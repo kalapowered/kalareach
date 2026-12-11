@@ -90,7 +90,6 @@ mod tests {
 
     use super::*;
     use crate::setup::start::Machine;
-    use crate::setup::steps::Environment;
 
     /// A Linux host with a desktop session or none, in no KalaReach session.
     fn linux(desktop: bool) -> Host {
@@ -108,7 +107,6 @@ mod tests {
             kr_directory: PathBuf::from("/home/someone/kr/bin"),
             in_store: true,
             state_root: PathBuf::from("/home/someone/state"),
-            environment: Environment::Recorded,
             root: false,
             macos: false,
             supported: true,

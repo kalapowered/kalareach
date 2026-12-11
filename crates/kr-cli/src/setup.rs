@@ -145,6 +145,7 @@ pub async fn first_run(
     let host = discover(paths, running)?;
     let console = Console {
         program: running.own(Program::Kr),
+        paths: paths.clone(),
         quiet: json,
         yes: arguments.yes,
     };
@@ -317,13 +318,6 @@ fn discover(paths: &HostPaths, running: &Running) -> Result<Host> {
         .map(|variable| std::env::split_paths(&variable).collect())
         .unwrap_or_default();
     let system = std::env::consts::OS;
-    // Reading the recorded identity creates nothing: the commands that read the host's state
-    // make the identity where there is none.
-    let environment = match paths.recorded_environment_id() {
-        Ok(Some(_)) => Environment::Recorded,
-        Ok(None) => Environment::Absent,
-        Err(error) => Environment::Unreadable(Shown::ipc(&error)),
-    };
     Ok(Host {
         layout: HomeLayout {
             home: home.clone(),
@@ -335,7 +329,6 @@ fn discover(paths: &HostPaths, running: &Running) -> Result<Host> {
         kr_directory: stable_directory(running),
         in_store: running.store().is_some(),
         state_root: paths.state_root().to_path_buf(),
-        environment,
         root: running_as_root(),
         macos: system == "macos",
         supported: system == "macos" || system == "linux",
@@ -478,6 +471,8 @@ fn report(results: &[(Step, Outcome)], recorded: &Recorded, notes: &[Shown]) -> 
 /// The terminal and this program's own commands.
 struct Console {
     program: PathBuf,
+    /// Where the installation's identity file stands.
+    paths: HostPaths,
     quiet: bool,
     /// The run is `--yes` or `--json`: the commands it runs write their own summary lines.
     yes: bool,
@@ -547,6 +542,16 @@ impl Surface for Console {
         terminal.discard_input().ok()?;
         output::say(prompt);
         whole_line(&mut std::io::BufReader::new(terminal.handle()))
+    }
+
+    fn identity(&self) -> Environment {
+        // Reading the recorded identity creates nothing: the commands that read the host's state
+        // make the identity where there is none.
+        match self.paths.recorded_environment_id() {
+            Ok(Some(_)) => Environment::Recorded,
+            Ok(None) => Environment::Absent,
+            Err(error) => Environment::Unreadable(Shown::ipc(&error)),
+        }
     }
 
     fn now(&self) -> Instant {

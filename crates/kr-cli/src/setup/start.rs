@@ -136,14 +136,15 @@ fn pmset_batt() -> Option<String> {
 }
 
 /// Whether a daemon answers. The read makes the host's identity where none is recorded, so with no
-/// identity, where no daemon has run, nothing is read.
-pub(super) fn daemon_answers(host: &Host, surface: &dyn Surface) -> bool {
-    !matches!(host.environment, Environment::Absent) && surface.invoke(&Call::PowerShow).ok
+/// identity, where no daemon has run, nothing is read. The identity is read here, at the step's own
+/// time.
+fn daemon_answers(surface: &dyn Surface) -> bool {
+    !matches!(surface.identity(), Environment::Absent) && surface.invoke(&Call::PowerShow).ok
 }
 
 /// Starts the host's daemon with no session, where none answers yet.
 pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Go) -> Outcome {
-    if daemon_answers(host, surface) {
+    if daemon_answers(surface) {
         return Outcome::AlreadyDone;
     }
     // A host that does not answer is the state that this step acts on: it starts the host, and its

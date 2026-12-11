@@ -210,7 +210,7 @@ pub(super) fn login_item(at: &Setting<'_>, go: Go) -> Outcome {
         // was taken out by the person.
         LoginState::None | LoginState::Gone
             if at.before.holds(Step::Login)
-                && matches!(at.host.environment, Environment::Recorded) =>
+                && matches!(surface.identity(), Environment::Recorded) =>
         {
             left_off(Call::LoginItemInstall.retry())
         }

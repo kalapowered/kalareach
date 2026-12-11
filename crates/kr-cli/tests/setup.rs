@@ -88,6 +88,13 @@ struct Stand {
     record_at_sign_in: RefCell<Option<Option<String>>>,
     /// What the sign-in command prints where it ends with success, in place of its document.
     sign_in_prints: Option<&'static str>,
+    /// What the identity's file says now: a file read that the stand-in answers at once.
+    identity: RefCell<Environment>,
+    /// What the identity's file says from the moment the person sends the Enter of the opening:
+    /// another terminal changed it while the prompt waited.
+    identity_after_enter: RefCell<Option<Environment>>,
+    /// How many times a step read the identity's file.
+    identity_reads: Cell<usize>,
 }
 
 /// What `kr account show --json` writes where the sign-in stands as `name` says. Each document is a
@@ -164,7 +171,28 @@ impl Stand {
             watched: None,
             record_at_sign_in: RefCell::new(None),
             sign_in_prints: None,
+            identity: RefCell::new(Environment::Recorded),
+            identity_after_enter: RefCell::new(None),
+            identity_reads: Cell::new(0),
         }
+    }
+
+    /// A stand-in whose identity's file says `environment` from the start.
+    fn with_identity(self, environment: Environment) -> Self {
+        *self.identity.borrow_mut() = environment;
+        self
+    }
+
+    /// A stand-in whose identity's file changes to `environment` when the person sends the Enter of
+    /// the opening.
+    fn with_identity_changing_at_the_enter(self, environment: Environment) -> Self {
+        *self.identity_after_enter.borrow_mut() = Some(environment);
+        self
+    }
+
+    /// How many times a step read the identity's file.
+    fn identity_reads(&self) -> usize {
+        self.identity_reads.get()
     }
 
     /// A stand-in whose sign-in command ends with success and prints `text`, which is not its
@@ -671,7 +699,18 @@ impl Surface for Stand {
         if asked >= ASKS_WITHOUT_END {
             return Some(String::new());
         }
-        self.typed.borrow_mut().pop_front()
+        let line = self.typed.borrow_mut().pop_front();
+        if line.as_deref() == Some("")
+            && let Some(changed) = self.identity_after_enter.borrow_mut().take()
+        {
+            *self.identity.borrow_mut() = changed;
+        }
+        line
+    }
+
+    fn identity(&self) -> Environment {
+        self.identity_reads.set(self.identity_reads.get() + 1);
+        self.identity.borrow().clone()
     }
 
     fn now(&self) -> Instant {
@@ -769,7 +808,6 @@ impl World {
             kr_directory: self.dir.path().join("store").join("current").join("bin"),
             in_store: true,
             state_root: self.state(),
-            environment: Environment::Recorded,
             root: false,
             macos: false,
             supported: true,
@@ -3297,14 +3335,12 @@ fn the_sign_in_is_read_again_where_a_sign_in_started_and_nowhere_else() {
             name,
         );
     }
-    let mut no_identity = host();
-    no_identity.environment = Environment::Absent;
     // No identity and a start step that did not come to done in this run: the read would make the
     // identity, so nothing is read.
     not_started(
-        Stand::new(),
+        Stand::new().with_identity(Environment::Absent),
         skipping(&["start"]),
-        no_identity,
+        host(),
         0,
         "no identity",
     );
@@ -3505,14 +3541,14 @@ enum Closes {
 
 /// One end of the account step as a run: its name, what its closing words hold, the plan, the
 /// stand-in and the change to the host.
-type AccountRun = (&'static str, Closes, Plan, Stand, fn(&mut Host));
+type AccountRun = (&'static str, Closes, Plan, Stand, fn(&Stand));
 
-/// A host as it stands.
-fn as_it_is(_: &mut Host) {}
+/// A stand-in as it stands.
+fn as_it_is(_: &Stand) {}
 
-/// A host on which no start has made an identity.
-fn with_no_identity(host: &mut Host) {
-    host.environment = Environment::Absent;
+/// A stand-in on which no start has made an identity.
+fn with_no_identity(stand: &Stand) {
+    *stand.identity.borrow_mut() = Environment::Absent;
 }
 
 /// The ends that the account step can come to, each as a run of every step.
@@ -3773,8 +3809,8 @@ fn the_closing_words_of_each_end_of_the_account_step() {
     for (name, _, plan, stand, edit) in account_runs() {
         let world = World::new();
         println!("== {name}");
-        let mut host = world.with_everything();
-        edit(&mut host);
+        let host = world.with_everything();
+        edit(&stand);
         let _completion = run_steps(&host, &plan, &stand, false);
     }
     println!("== end");
@@ -3862,8 +3898,8 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
     // its own, so the closing words hold the sentence twice.
     let mut said_by_the_pairing_too: BTreeSet<&str> = BTreeSet::new();
     for (name, closes, plan, stand, edit) in account_runs() {
-        let mut host = world.with_everything();
-        edit(&mut host);
+        let host = world.with_everything();
+        edit(&stand);
         let results = execute(&host, &plan, &stand, &mut Record::default());
         let sentence = account_later(&results).map(|line| line.to_string());
         match closes {
@@ -3966,8 +4002,8 @@ fn the_sentence_on_the_phone_without_an_account_stands_only_where_the_sign_in_en
         "waited-then-ended",
     ];
     for (name, _, plan, stand, edit) in account_runs() {
-        let mut host = world.with_everything();
-        edit(&mut host);
+        let host = world.with_everything();
+        edit(&stand);
         let results = execute(&host, &plan, &stand, &mut Record::default());
         let words = outcome(&results, Step::Account)
             .detail()
@@ -5122,10 +5158,11 @@ fn a_sign_in_that_does_not_finish_does_not_fail_the_run_and_the_pairing_still_st
 fn a_stop_at_the_opening_changes_nothing_and_writes_no_record() {
     let world = World::new();
     fs::remove_dir(world.state()).expect("the case's own empty folder");
-    let mut host = world.with_everything();
-    host.environment = Environment::Absent;
+    let host = world.with_everything();
     // The end of the input, a read error and Ctrl-C give no Enter.
-    let stand = Stand::new().at_the_end_of_input();
+    let stand = Stand::new()
+        .with_identity(Environment::Absent)
+        .at_the_end_of_input();
     let completion = run_steps(&host, &asking(), &stand, false);
     assert!(
         matches!(completion, Completion::Done),
@@ -5173,27 +5210,27 @@ fn assert_nothing_was_changed(world: &World, stand: &Stand) {
 fn a_setup_run_that_took_no_step_leaves_no_file_and_nothing_follows_it() {
     let world = World::new();
     fs::remove_dir(world.state()).expect("the case's own empty folder");
-    let mut host = world.with_everything();
-    host.environment = Environment::Absent;
+    let host = world.with_everything();
+    let no_identity = || Stand::new().with_identity(Environment::Absent);
 
-    let every_step_skipped = run_course(&host, &only(&[], false), &Stand::new(), false);
+    let every_step_skipped = run_course(&host, &only(&[], false), &no_identity(), false);
     assert!(!every_step_skipped.took_a_step, "an empty course");
 
-    let stand = Stand::new().at_the_end_of_input();
+    let stand = no_identity().at_the_end_of_input();
     let stopped = run_course(&host, &asking(), &stand, false);
     assert_eq!(stand.asks(), 1, "the opening asked, and the person stopped");
     assert!(!stopped.took_a_step, "a stop at the Enter");
 
     let mut as_root = host.clone();
     as_root.root = true;
-    let refused = run_course(&as_root, &asking(), &Stand::new(), false);
+    let refused = run_course(&as_root, &asking(), &no_identity(), false);
     assert!(!refused.took_a_step, "a refusal");
 
     assert!(!world.state().exists(), "no state folder is made");
     assert!(!world.zshrc().exists(), "no profile is made");
 
     // The control: a run whose course takes a step, and whose person says yes, took one.
-    let stand = Stand::new().typing(&[""]);
+    let stand = no_identity().typing(&[""]);
     let took = run_course(&host, &only(&[Step::Path], false), &stand, false);
     assert_eq!(stand.asks(), 1);
     assert!(took.took_a_step, "a run that wrote the search path");
@@ -5950,8 +5987,7 @@ fn a_run_in_which_no_step_ran_writes_no_record() {
 #[test]
 fn no_status_command_that_makes_the_identity_runs_before_the_start() {
     let world = World::new();
-    let mut host = world.with_everything();
-    host.environment = Environment::Absent;
+    let host = world.with_everything();
     let state_reads = |call: &Call| {
         matches!(
             call,
@@ -5960,7 +5996,7 @@ fn no_status_command_that_makes_the_identity_runs_before_the_start() {
     };
     // Every status command of the steps, the start step's power reading among them: where the
     // start step is skipped none runs, and where it runs none runs before it.
-    let stand = Stand::new();
+    let stand = Stand::new().with_identity(Environment::Absent);
     let results = execute(
         &host,
         &skipping(&["pair", "start"]),
@@ -5980,7 +6016,7 @@ fn no_status_command_that_makes_the_identity_runs_before_the_start() {
         outcome(&results, Step::Account)
     );
     assert!(!stand.sign_in_started());
-    let stand = Stand::new();
+    let stand = Stand::new().with_identity(Environment::Absent);
     execute(&host, &skipping(&["pair"]), &stand, &mut Record::default());
     let calls = stand.calls();
     let restart = calls
@@ -5994,8 +6030,12 @@ fn no_status_command_that_makes_the_identity_runs_before_the_start() {
     );
     // Where the identity cannot be read and this run starts no host, the steps that need it do
     // nothing and say that they could not read.
-    host.environment = Environment::Unreadable(Shown::said("the identity file is not readable"));
-    let stand = Stand::new();
+    let unreadable = || {
+        Stand::new().with_identity(Environment::Unreadable(Shown::said(
+            "the identity file is not readable",
+        )))
+    };
+    let stand = unreadable();
     let results = execute(
         &host,
         &skipping(&["start", "pair"]),
@@ -6020,7 +6060,7 @@ fn no_status_command_that_makes_the_identity_runs_before_the_start() {
     );
     // Where this run's start step holds, the step that needs the host goes by that result; the
     // choice of the start still says that it could not read.
-    let stand = Stand::new();
+    let stand = unreadable();
     let results = run_yes(&host, &stand);
     assert!(matches!(
         outcome(&results, Step::Startup),
@@ -6590,9 +6630,10 @@ fn a_boot_start_that_the_manager_was_not_asked_about_or_whose_keys_moved_is_not_
 #[test]
 fn a_failed_power_read_after_a_start_changes_nothing_and_says_that_it_could_not_read() {
     let world = World::new();
-    let mut host = linux(&world, false, true);
-    host.environment = Environment::Absent;
-    let stand = Stand::new().unreadable_saying("kr host power", "no access to the daemon");
+    let host = linux(&world, false, true);
+    let stand = Stand::new()
+        .with_identity(Environment::Absent)
+        .unreadable_saying("kr host power", "no access to the daemon");
     let results = execute(
         &host,
         &only(&[Step::Start, Step::Power], false),
@@ -6686,9 +6727,8 @@ fn the_login_item_follows_the_words_of_its_writer_state_by_state() {
 #[test]
 fn the_agents_step_with_no_host_says_that_the_host_has_not_started_and_runs_no_status() {
     let world = World::new();
-    let mut host = world.with_everything();
-    host.environment = Environment::Absent;
-    let stand = Stand::new();
+    let host = world.with_everything();
+    let stand = Stand::new().with_identity(Environment::Absent);
     let results = execute(
         &host,
         &only(&[Step::Agents], false),
@@ -6812,6 +6852,36 @@ fn a_run_that_found_everything_done_asks_once_writes_nothing_and_starts_no_notic
         before,
         "a run that found everything done writes nothing"
     );
+}
+
+/// `kr host startup --json` where the person chose a service start.
+const SERVICE_CHOSEN: &str = r#"{"ok":true,"environment_id":"x","startup":{"controller":"service","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1"}}"#;
+
+#[test]
+fn a_start_that_the_person_chose_while_the_prompt_waited_is_not_replaced() {
+    let world = World::new();
+    let host = world.with_everything();
+    // No identity stands when the opening is printed. In another terminal the person then chooses
+    // a service start, which records an identity, and the Enter follows: the step acts on what
+    // stands at its own time.
+    let stand = Stand::new()
+        .with_identity(Environment::Absent)
+        .with_identity_changing_at_the_enter(Environment::Recorded)
+        .replying("kr host startup --set standalone", SERVICE_CHOSEN);
+    let run = run_course(&host, &only(&[Step::Startup], false), &stand, false);
+    assert_eq!(stand.asks(), 1, "the opening asked once");
+    assert!(
+        !stand.actions().contains(&Call::StartupStandalone),
+        "a service start that was chosen meanwhile is replaced: {:?}",
+        stand.actions()
+    );
+    assert!(
+        stand.reads().contains(&Call::StartupShow),
+        "the step reads the choice at its own time: {:?}",
+        stand.reads()
+    );
+    assert!(stand.identity_reads() >= 1, "the step reads the identity");
+    assert!(!run.took_a_step, "the step found its work done");
 }
 
 #[test]

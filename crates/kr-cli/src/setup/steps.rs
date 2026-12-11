@@ -260,6 +260,10 @@ pub trait Surface {
     /// its line ending, or nothing where the input ended, the read failed or no terminal could be
     /// opened. An interrupt is not an answer: it ends the run.
     fn ask(&self, prompt: &Shown) -> Option<String>;
+    /// Whether this installation has an environment identity, read from its file now: a file read
+    /// that runs no command and creates nothing. A step that needs the identity reads it here at
+    /// its own time, never from what an earlier read saw.
+    fn identity(&self) -> Environment;
     /// The time now, on the clock that bounds a wait.
     fn now(&self) -> Instant;
     /// Waits this long before the next look.
@@ -303,8 +307,6 @@ pub struct Host {
     pub in_store: bool,
     /// The host's state directory, where `setup.json` is kept.
     pub state_root: PathBuf,
-    /// Whether this installation's environment identity is recorded.
-    pub environment: Environment,
     /// Whether this process runs as root.
     pub root: bool,
     /// Whether this is macOS.
@@ -714,14 +716,14 @@ enum Hosting {
     Unknown(Shown),
 }
 
-fn hosting(host: &Host, results: &[(Step, Outcome)]) -> Hosting {
+fn hosting(surface: &dyn Surface, results: &[(Step, Outcome)]) -> Hosting {
     let start = results
         .iter()
         .find(|(step, _)| *step == Step::Start)
         .map(|(_, outcome)| outcome);
     match start {
         Some(outcome) if outcome.holds() => Hosting::Runs,
-        Some(Outcome::Skipped | Outcome::Declined) | None => match &host.environment {
+        Some(Outcome::Skipped | Outcome::Declined) | None => match &surface.identity() {
             Environment::Recorded => Hosting::Runs,
             Environment::Absent => Hosting::NotStarted,
             Environment::Unreadable(reason) => Hosting::Unknown(reason.clone()),
@@ -733,7 +735,7 @@ fn hosting(host: &Host, results: &[(Step, Outcome)]) -> Hosting {
 /// What a step that needs the running host ends as where the host does not run: it changes nothing
 /// and names the start. None where the host runs.
 pub(super) fn without_the_host(at: &Setting<'_>) -> Option<Outcome> {
-    match hosting(at.host, at.results) {
+    match hosting(at.surface, at.results) {
         Hosting::Runs => None,
         Hosting::NotStarted => Some(Outcome::Blocked(shown!(
             "the host has not started. Run `{}`, then `kr setup` again",
@@ -885,11 +887,12 @@ fn shell_entry(at: &Setting<'_>, go: Go) -> Outcome {
 /// Whether a start is chosen: nothing chosen is work (`Ok(true)`), a start that stands is none
 /// (`Ok(false)`), and where the answer cannot be used the outcome says what to run, with what the
 /// read wrote on its errors, which the step shows before it.
-fn start_is_to_choose(host: &Host, surface: &dyn Surface) -> Result<bool, (Outcome, Unread)> {
+fn start_is_to_choose(surface: &dyn Surface) -> Result<bool, (Outcome, Unread)> {
     // The command that shows the start finds this installation's environment, and makes it where
     // it is not there: it is not run only to read, and where no identity is recorded there is
-    // nothing chosen to read.
-    let chosen = match &host.environment {
+    // nothing chosen to read. The identity is read here, at this step's own time: a choice that
+    // the person made meanwhile stands.
+    let chosen = match &surface.identity() {
         Environment::Absent => None,
         Environment::Unreadable(reason) => {
             return Err((
@@ -923,7 +926,7 @@ fn start_is_to_choose(host: &Host, surface: &dyn Surface) -> Result<bool, (Outco
 }
 
 fn choose_start(at: &Setting<'_>, go: Go) -> Outcome {
-    match start_is_to_choose(at.host, at.surface) {
+    match start_is_to_choose(at.surface) {
         Err((outcome, why)) => {
             why.show(at.surface);
             return outcome;
