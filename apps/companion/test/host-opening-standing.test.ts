@@ -58,9 +58,10 @@ describe('a read that names an opening, as the native side answers it', () => {
   })
 
   it('refuses an opening that was refused with the code and the words it was refused with', async () => {
-    const answer = await readUnder({ state: 'refused', code: 'PERMISSION_DENIED', message: 'The grant does not reach this session.' })
+    // A code of its own: no other standing answers with it, so a stand-in that gave the code of another standing would fail here.
+    const answer = await readUnder({ state: 'refused', code: 'INVALID_ARGUMENT', message: 'The grant does not reach this session.' })
     expect(answer.served).toBe(false)
-    expect(answer.code).toBe('PERMISSION_DENIED')
+    expect(answer.code).toBe('INVALID_ARGUMENT')
     expect(answer.words).toBe('The grant does not reach this session.')
   })
 
