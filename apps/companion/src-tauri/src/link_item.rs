@@ -592,8 +592,10 @@ pub async fn view(
         Ok(Taken::Idle | Taken::Running) => LinkItemView::Facts { facts },
         // A full desk refuses the item as busy, and the page then reads its words for an open that
         // runs ("This is already opening.") with Dismiss alone, though this item never opened. The
-        // desk is full only where 64 opens were taken or run and the computer refused each end; a
-        // day by this phone's clock, or a dismissal, gives a place back.
+        // desk is full only where 64 entries run or were taken, and the computer did not confirm
+        // each end of those that were taken. A sweep lets a taken entry go a day after its hand-off
+        // began and a running one never; a dismissal frees a place only where the computer confirms
+        // that end.
         Err(kind) => refused(kind),
     }
 }
@@ -921,8 +923,8 @@ mod tests {
 
     /// Keeping an item again answers what its open stands in, so that a view of an item whose open
     /// was taken says so and no other view does. The open reaches each state as an open does: the
-    /// claim starts the hand-off and stamps its start by this phone's clock, and the end of the
-    /// hand-off marks the open as taken.
+    /// claim starts the hand-off and stamps its start by this phone's monotonic clock, and the end
+    /// of the hand-off marks the open as taken.
     #[test]
     fn keeping_an_item_again_answers_the_state_of_its_open() {
         let desk = LinkDesk::default();
