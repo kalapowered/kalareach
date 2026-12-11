@@ -149,7 +149,7 @@ pub fn is_listing_text(text: &str) -> bool {
 ///
 /// The guard owns its own rules, which go row by row. Of the rows of a list that is read:
 ///
-/// - a row listed at a time that a JavaScript date cannot hold (later than [`MAX_LISTED_AT_MS`]) is
+/// - a row listed at a time that a JavaScript date cannot hold (later than `MAX_LISTED_AT_MS`) is
 ///   dropped;
 /// - a row is "paired here" only when one pairing has BOTH the row's host key and its endpoint;
 /// - a row with the endpoint of a pairing and another key is dropped: it claims a computer this
