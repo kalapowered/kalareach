@@ -32,6 +32,8 @@ export interface ListedHandle {
    * that did not go stays, and says why in `removals`.
    */
   readonly remove: (reference: string) => Promise<boolean>
+  /** Forgets what was read and reads again, for a read that could not be done. */
+  readonly retry: () => void
 }
 
 /**
@@ -134,6 +136,11 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
     [port, mark, read]
   )
 
+  const retry = useCallback(() => {
+    setKept(null)
+    read()
+  }, [read])
+
   const view = kept !== null && kept.generation === generation ? kept.view : null
-  return { read: view, loading: generation !== null && view === null, removals, remove }
+  return { read: view, loading: generation !== null && view === null, removals, remove, retry }
 }

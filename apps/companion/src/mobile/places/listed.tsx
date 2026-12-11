@@ -75,6 +75,25 @@ export function ListedSection({
       <h2 id={heading} className="visually-hidden">
         {LISTED_IN_ACCOUNT}
       </h2>
+      <ListedRows rows={rows} listed={listed} target={target} onGone={onGone} />
+    </section>
+  )
+}
+
+/** The rows of listed computers, and under them the line that says how a computer is paired. */
+export function ListedRows({
+  rows,
+  listed,
+  target,
+  onGone
+}: {
+  readonly rows: readonly ListedComputer[]
+  readonly listed: ListedHandle
+  readonly target: number
+  readonly onGone: () => void
+}): ReactNode {
+  return (
+    <>
       <ul className="pl-cards" data-testid="listed-cards">
         {rows.map((row) => (
           <ListedCard key={row.reference} row={row} listed={listed} target={target} onGone={onGone} />
@@ -83,7 +102,7 @@ export function ListedSection({
       <p className="pl-fact" data-testid="listed-pair-line">
         On that computer, run <code>kr pair</code>.
       </p>
-    </section>
+    </>
   )
 }
 
