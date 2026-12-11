@@ -288,13 +288,20 @@ fn run(command: Command) -> Result<()> {
             development,
         } => {
             let (document, _) = read_release(&tree)?;
-            fresh(
+            let (_, controller) = fresh(
                 &tree,
                 &checkout,
                 &document,
                 &elsewhere.at_hand(),
                 development,
             )?;
+            // The one line that shows a tester tree was held to the identifiers, as counts only.
+            if let Some(count) = controller {
+                println!(
+                    "the controller holds {count} of the tester catalogue root's {count} key \
+                     identifiers"
+                );
+            }
             Ok(())
         }
         Command::Sign {
@@ -305,7 +312,7 @@ fn run(command: Command) -> Result<()> {
             development,
         } => {
             let (document, _) = read_release(&tree)?;
-            let members = fresh(
+            let (members, _) = fresh(
                 &tree,
                 &checkout,
                 &document,
@@ -379,19 +386,20 @@ fn write(tree: &Path, members: &SignedMembers, signatures: &[serde_json::Value])
     std::fs::write(tree.join(MANIFEST_FILE), text).map_err(refusal)
 }
 
-/// The members the tree makes now, refused unless they are the ones `release.json` holds.
+/// The members the tree makes now, refused unless they are the ones `release.json` holds, and for a
+/// tester tree how many identifiers of the tester catalogue root its controller holds.
 fn fresh(
     tree: &Path,
     checkout: &Path,
     document: &Document,
     elsewhere: &record::Elsewhere,
     development: bool,
-) -> Result<SignedMembers> {
+) -> Result<(SignedMembers, Option<usize>)> {
     let written: ReleaseManifest = document
         .signed
         .manifest()
         .map_err(|error| Refusal(format!("release.json is not a release's manifest: {error}")))?;
-    guard::held(
+    let controller = guard::held(
         tree,
         checkout,
         Cut::of(checkout, &written.target)?,
@@ -416,7 +424,7 @@ fn fresh(
                 .to_owned(),
         ));
     }
-    Ok(members)
+    Ok((members, controller))
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {

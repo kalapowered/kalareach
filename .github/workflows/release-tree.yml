@@ -253,6 +253,7 @@ jobs:
             if [ "$CUT" = tester ] && [ "$executable" = kr-controller/kr-controller ]; then
               features=(--features kr-plugin-catalogue/tester-trust)
             fi
+            echo "build line: cargo build --locked --release --target $TARGET -p ${executable%/*} --bin ${executable#*/} ${features[*]}"
             cargo build --locked --release --target "$TARGET" -p "${executable%/*}" --bin "${executable#*/}" "${features[@]}"
           done
 
