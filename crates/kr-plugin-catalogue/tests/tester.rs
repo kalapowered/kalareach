@@ -2674,11 +2674,11 @@ async fn the_pin_compares_the_builds_as_a_set_and_refuses_what_differs() {
     ));
 }
 
-/// A pin made from an index names the package of it whole: the identifier, the version, the
-/// digest of the manifest and every build record of the entry. The pin so made equals the one
-/// written out by hand from the entry, accepts the entry itself, refuses an entry with one record
-/// dropped as lacking it, and refuses an entry with one record added as holding what it does not
-/// pin.
+/// A pin made from an index names every package of it whole: for each entry the identifier, the
+/// version, the digest of the manifest and every build record. The index here holds two distinct
+/// entries, each with two records of its own. The pin so made equals the one written out by hand
+/// from the two, accepts each entry, refuses an entry with one record dropped as lacking it, and
+/// refuses an entry with one record added as holding what it does not pin.
 #[tokio::test]
 async fn a_pin_from_an_index_names_every_build() {
     let home = tempfile::tempdir().expect("a temporary directory");
@@ -2693,37 +2693,62 @@ async fn a_pin_from_an_index_names_every_build() {
     );
     let (a, b) = (build("a"), build("b"));
     index.entries[0].builds = vec![a.clone(), b.clone()];
-    let entry = index.entries[0].clone();
+    let first = index.entries[0].clone();
+
+    // A second entry that differs from the first in every part the pin holds: the identifier, the
+    // version, the digest of the manifest and both records.
+    let second_id = PluginId::new("kalareach/second").expect("a valid plugin identifier");
+    let second_version = PackageVersion::parse("0.2.0").expect("a valid version");
+    let second_digest = PayloadDigest::of(b"the manifest of the second package");
+    let (c, d) = (build("c"), build("d"));
+    let mut second = first.clone();
+    second.plugin_id = second_id.clone();
+    second.version = second_version.clone();
+    second.manifest_digest = second_digest;
+    second.builds = vec![c.clone(), d.clone()];
+    index.entries.push(second.clone());
 
     let pin = TesterPin::from_index(&index);
-    let by_hand = TesterPin::new(vec![tester::PinnedPackage {
-        plugin_id: entry.plugin_id.clone(),
-        version: entry.version.clone(),
-        manifest_digest: entry.manifest_digest,
-        builds: vec![a.clone(), b],
-    }]);
+    let by_hand = TesterPin::new(vec![
+        tester::PinnedPackage {
+            plugin_id: first.plugin_id.clone(),
+            version: first.version.clone(),
+            manifest_digest: first.manifest_digest,
+            builds: vec![a, b],
+        },
+        tester::PinnedPackage {
+            plugin_id: second_id,
+            version: second_version,
+            manifest_digest: second_digest,
+            builds: vec![c, d],
+        },
+    ]);
     assert_eq!(
         pin, by_hand,
-        "the pin holds the identity of the entry and both of its records"
+        "the pin holds the identity of both entries and both records of each"
     );
-    assert_eq!(pin.check(&entry), Ok(()), "the control: the entry itself");
 
-    let mut dropped = entry.clone();
-    dropped.builds = vec![a];
-    assert!(
-        matches!(
-            pin.check(&dropped),
-            Err(tester::PinRefusal::BuildAbsent { .. })
-        ),
-        "an entry without one of the pinned records is refused as lacking it"
-    );
-    let mut added = entry;
-    added.builds.push(build("c"));
-    assert!(
-        matches!(
-            pin.check(&added),
-            Err(tester::PinRefusal::BuildUnpinned { .. })
-        ),
-        "an entry with a record the pin does not hold is refused"
-    );
+    for entry in [first, second] {
+        let name = entry.plugin_id.clone();
+        assert_eq!(pin.check(&entry), Ok(()), "the control: {name} itself");
+
+        let mut dropped = entry.clone();
+        dropped.builds.pop();
+        assert!(
+            matches!(
+                pin.check(&dropped),
+                Err(tester::PinRefusal::BuildAbsent { .. })
+            ),
+            "{name} without one of the pinned records is refused as lacking it"
+        );
+        let mut added = entry;
+        added.builds.push(build("e"));
+        assert!(
+            matches!(
+                pin.check(&added),
+                Err(tester::PinRefusal::BuildUnpinned { .. })
+            ),
+            "{name} with a record the pin does not hold is refused"
+        );
+    }
 }
