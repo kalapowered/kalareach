@@ -470,6 +470,8 @@ async fn a_device_is_told_what_the_worker_of_a_session_its_grant_admits_answers(
 /// same bytes. The session the grant does admit is asked, which shows the worker is reachable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_session_the_grant_does_not_admit_has_no_entry_and_its_worker_is_never_asked() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     tokio::time::timeout(CASE_DEADLINE, async {
         let (world, seen) = world(Mode::Working).await;
         let (other, other_seen, other_serving) =
@@ -520,10 +522,28 @@ async fn a_session_the_grant_does_not_admit_has_no_entry_and_its_worker_is_never
             "the worker of a session not admitted was never asked"
         );
 
-        // A session not admitted never reaches the directory: with the directory held, and the
-        // worker's bound at never, a glance of such sessions still ends at once with no entry.
-        let held = world.controller.directory.lock().await;
-        let ended = tokio::time::timeout(
+        // A session not admitted never reaches the directory: with the directory held by a task
+        // that lets it go by itself after [`LATE`], a glance of such sessions ends with no entry
+        // before the directory is let go. A glance that read the directory first would end only
+        // after it, and the task says which came first.
+        let let_go = Arc::new(AtomicBool::new(false));
+        let (holding, held) = tokio::sync::oneshot::channel();
+        let holder = tokio::spawn({
+            let controller = Arc::clone(&world.controller);
+            let let_go = Arc::clone(&let_go);
+            async move {
+                let directory = controller.directory.lock().await;
+                let _ = holding.send(());
+                tokio::time::sleep(LATE).await;
+                let_go.store(true, Ordering::SeqCst);
+                drop(directory);
+            }
+        });
+        tokio::time::timeout(TEN_SECONDS, held)
+            .await
+            .expect("the directory was held in time")
+            .expect("the holder took the directory");
+        let held_answer = tokio::time::timeout(
             TEN_SECONDS,
             glance_within(
                 &connection,
@@ -531,14 +551,18 @@ async fn a_session_the_grant_does_not_admit_has_no_entry_and_its_worker_is_never
                 bounds(NEVER, SHORT),
             ),
         )
-        .await;
-        drop(held);
+        .await
+        .expect("the glance ended");
+        let directory_was_let_go = let_go.load(Ordering::SeqCst);
         assert!(
-            ended.is_ok(),
+            !directory_was_let_go,
             "a session not admitted waited for the directory"
         );
-        let held_answer = ended.expect("the glance ended");
         assert_eq!(told(&held_answer), Ok(Vec::new()));
+        tokio::time::timeout(TEN_SECONDS, holder)
+            .await
+            .expect("the directory was let go in time")
+            .expect("the holder ended");
 
         // The list keeps the order of the call and leaves the denied one out.
         let mixed = glance_within(
@@ -1431,6 +1455,11 @@ async fn a_share_that_runs_out_while_its_worker_answers_refuses_the_whole_call()
             reads(&guest.other_seen).len(),
             0,
             "the other session's worker was never asked"
+        );
+        assert_eq!(
+            told(&refused),
+            Err(ErrorCode::PermissionDenied),
+            "the whole call is refused, and nothing the worker said is in it: {refused:?}"
         );
         assert_refused_naming_none(
             &refused,

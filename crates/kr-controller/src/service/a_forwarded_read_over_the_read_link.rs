@@ -661,10 +661,14 @@ async fn a_link_the_worker_ended_since_is_closed_before_its_replacement_is_opene
 
         // The worker hears the second read over the same link, and ends what it sends: the link is
         // an old one. It takes the next connection only when it has seen this one end.
-        let second = read_within(&silent, HELD_PATIENCE, &always)
-            .await
-            .expect("the read goes again over a fresh link");
-        assert_eq!(which(&second), "read 3");
+        // A read that opened its second link before it closed the first is not answered: it runs
+        // out of patience, and the case reads what the read holds.
+        let second = read_within(&silent, HELD_PATIENCE, &always).await;
+        assert_eq!(
+            second.as_ref().ok().map(which),
+            Some("read 3"),
+            "the read goes again over a fresh link: {second:?}"
+        );
         assert_eq!(
             script.sightings(),
             ["accepted 1", "ended 1", "accepted 2"],
@@ -874,10 +878,12 @@ async fn a_session_read_over_the_read_link_ends_a_failing_link_as_a_forwarded_re
                 .await
                 .expect("the worker answers");
             assert_eq!(which(&first), "read 1");
-            let second = session_read_within(&silent, HELD_PATIENCE)
-                .await
-                .expect("the read goes again over a fresh link");
-            assert_eq!(which(&second), "read 3");
+            let second = session_read_within(&silent, HELD_PATIENCE).await;
+            assert_eq!(
+                second.as_ref().ok().map(which),
+                Some("read 3"),
+                "the read goes again over a fresh link: {second:?}"
+            );
             assert_eq!(
                 script.sightings(),
                 ["accepted 1", "ended 1", "accepted 2"],
