@@ -290,12 +290,14 @@ async fn scene() -> Scene {
 /// pairings stand as they were; the service is asked the one read and nothing else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_listed_row_reaches_pairing_a_grant_a_connection_or_an_owner_action() {
+    // `_data` is named first so the directory of the records outlives the device that reads them: a
+    // field left out of this pattern would be dropped at the end of the statement.
     let Scene {
+        _data,
         companion,
         service,
         paired_key,
         paired_endpoint,
-        ..
     } = scene().await;
     let before = companion
         .call("pairing_view", json!({}))
@@ -364,12 +366,23 @@ async fn no_listed_row_reaches_pairing_a_grant_a_connection_or_an_owner_action()
 /// no read gave sends no request, the reference of a row sends one, and neither changes a pairing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_remove_goes_by_a_reference_of_the_latest_read_and_touches_no_pairing() {
+    // `_data` is named first so the directory of the records outlives the device that reads them.
     let Scene {
-        companion, service, ..
+        _data,
+        companion,
+        service,
+        ..
     } = scene().await;
     let before = companion
         .call("pairing_view", json!({}))
         .expect("the pairing view");
+    // The device holds one pairing before anything is asked, so the comparison below is of a
+    // pairing that stands and not of two empty lists.
+    assert_eq!(
+        before["hosts"].as_array().expect("the hosts").len(),
+        1,
+        "{before}"
+    );
 
     // Before any read, and with a reference made up: refused, and no request goes.
     for reference in ["", "000000000000000000000000", "a-made-up-reference"] {
@@ -410,6 +423,11 @@ async fn a_remove_goes_by_a_reference_of_the_latest_read_and_touches_no_pairing(
     let after = companion
         .call("pairing_view", json!({}))
         .expect("the pairing view");
+    assert_eq!(
+        after["hosts"].as_array().expect("the hosts").len(),
+        1,
+        "{after}"
+    );
     assert_eq!(after["hosts"], before["hosts"], "{after}");
 }
 
