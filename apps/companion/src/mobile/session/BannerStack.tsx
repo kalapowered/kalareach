@@ -1,13 +1,23 @@
 /**
  * The notices above a session.
  *
- * Closed, the stack is one row: the title of the first notice on one line, cut with an ellipsis where it
- * does not fit, and beside it the control that opens the stack. The first notice is the notice of lost
- * contact where one stands, else the first of the list; it is never behind the control. Nothing
- * else is drawn: no detail, no action of the notice, no second notice. The control shows wherever the row
- * hides something (another notice, or the first notice's own detail or action); a single notice that is
- * only a title has none. Open, every notice is whole (title, detail, its own action), then the control
- * that closes it; the open form scrolls inside its share.
+ * The form follows the count of the notices that have something to show. With exactly one notice the stack is
+ * whole: it shows that notice in the open form, with its title, its words and its own controls, and no control of
+ * its own, so that a person reaches the one act that helps (a retry, a way back) at once. Only where that notice
+ * is taller than the stack's box does it end with `Less`, which closes it to the row with `Details`; `Details`
+ * opens it again. With two or more notices the stack is closed until the person opens it: one row, the title of the
+ * first notice on one line, cut with an ellipsis where it does not fit, and beside it the control that opens the
+ * stack. The first notice is the notice of lost contact where one stands, else the first of the list; it is never
+ * behind the control. Nothing else is drawn in the row: no detail, no action of the notice, no second notice. Open,
+ * every notice is whole (title, detail, its own action), then the control that closes it; the open form scrolls
+ * inside its share.
+ *
+ * A second notice that arrives over a whole one closes the stack to its row, and the stack is whole again when one
+ * notice remains. A person's opening of several notices lasts until the count falls to one or to none. One
+ * exception, for the focus: while the focus is inside the stack, an arriving notice opens it and never closes it.
+ * The focus is never lost to a change of form: where a change removes the control that has it (the stack's control
+ * at a fall to one notice, a notice's own control when its notice goes), the first notice takes it by script and is
+ * no tab stop. Every change of form is at once; nothing here moves.
  *
  * Each child is a notice of its own, or a region that is empty until it has something to say. A
  * notice that is not shown is out of sight and not removed. The stack keeps one live region, in the
@@ -43,14 +53,30 @@ function hasSomething(element: Element): boolean {
   return (element.textContent ?? '').trim().length > 0 || element.querySelector('button') !== null
 }
 
+/** The box that a notice draws (the notice of lost contact stands in a slot of its own around it). */
+function bannerOf(notice: Element | null): HTMLElement | null {
+  const banner = notice?.closest('.banner') ?? notice?.querySelector('.banner') ?? null
+  return banner instanceof HTMLElement ? banner : null
+}
+
 /** Whether a notice has more than its title to show: a detail, or an action of its own. */
 function hasMore(notice: Element): boolean {
-  const banner = notice.closest('.banner') ?? notice.querySelector('.banner')
+  const banner = bannerOf(notice)
   if (banner === null) return false
   if (banner.querySelector('button, a[href]') !== null) return true
   const words = banner.querySelector(':scope > .spacer')
   const title = words?.querySelector('strong')?.textContent ?? ''
   return (words?.textContent ?? '').replace(title, '').trim().length > 0
+}
+
+/** What the stack's control says for `found` notices, or null where the stack has none. */
+function controlWords(found: number, whole: boolean, more: boolean, reach: boolean): string | null {
+  if (found > 1) return whole ? 'Less' : `${found - 1} more`
+  // A single notice that is only a title has nothing to open or to close.
+  if (found === 0 || !more) return null
+  // Whole, the one notice ends with `Less` only where it is taller than the stack's box.
+  if (whole) return reach ? 'Less' : null
+  return 'Details'
 }
 
 export function BannerStack({
@@ -65,32 +91,45 @@ export function BannerStack({
   const notices = useRef<HTMLDivElement | null>(null)
   const list = useRef<HTMLDivElement | null>(null)
   const settle = useRef<(() => void) | null>(null)
-  // The notices of the list that have something to show.
-  const [count, setCount] = useState(0)
-  // What the control shows: null for no control, 0 for the details of the one notice, else the notices behind the row.
-  const [behind, setBehind] = useState<number | null>(null)
+  const rescue = useRef<(() => void) | null>(null)
+  // The notices that have something to show, those of the list among them.
+  const [found, setFound] = useState(0)
+  const [listed, setListed] = useState(0)
+  // Whether the first notice has more than its title to show.
+  const [more, setMore] = useState(false)
+  // A person's opening of several notices, and a person's closing of the one notice that stands.
   const [open, setOpen] = useState(false)
+  const [shut, setShut] = useState(false)
+  // Whether the open form has a range to scroll: the stack is then a region, and a notice that stands alone ends with `Less`.
+  const [reach, setReach] = useState(false)
   // Where the status of a standing notice is drawn: outside the box that the closed row hides.
   const [place, setPlace] = useState<HTMLElement | null>(null)
   const standing = lead !== undefined && lead !== null && lead !== false
+  // The form follows the count: one notice is whole unless the person closed it, several are open only where the person opened them.
+  const whole = found === 1 ? !(shut && more) : open
+  const words = controlWords(found, whole, more, reach)
 
   // The children read their own state and may draw nothing or something at any commit, so the stack
   // marks what is in the page after each commit and as the page changes under it. It then:
   // - reads what its own box says (`settleBox`): whether it has a height, whether its notices are more than it
   //   shows, and where more stands beyond (`data-above`, `data-below`, which draw the soft edge) as it scrolls;
-  // - puts itself back at its top when a notice comes or changes.
+  // - puts itself back at its top when a notice comes or changes;
+  // - keeps the focus: it notes which control of the stack has it, and gives it to the first notice where that control goes.
   useLayoutEffect(() => {
     const outer = box.current
     const inner = notices.current
     const element = list.current
     if (outer === null || inner === null || element === null) return undefined
     let shown = ''
+    let counted: number | null = null
+    let held: Element | null = null
+    const drawn = (each: Element) => each.getClientRects().length > 0 || outer.getClientRects().length === 0
     const settleBox = () => {
       // A page with no layout (a test's) has no box to read: nothing is then said to be without height.
-      const drawn = outer.getClientRects().length > 0
-      const height = drawn ? outer.getBoundingClientRect().height : 0
-      const room = drawn && height >= TOLERANCE
-      inner.toggleAttribute('inert', drawn && !room)
+      const shows = outer.getClientRects().length > 0
+      const height = shows ? outer.getBoundingClientRect().height : 0
+      const room = shows && height >= TOLERANCE
+      inner.toggleAttribute('inert', shows && !room)
       const range = room && outer.hasAttribute('data-open') ? outer.scrollHeight - outer.clientHeight : 0
       const region = range > TOLERANCE
       // The open form that scrolls is reached by the keyboard and has a name; the closed row never scrolls, a box
@@ -104,6 +143,7 @@ export function BannerStack({
         outer.removeAttribute('aria-label')
         outer.removeAttribute('tabindex')
       }
+      setReach(region)
       outer.toggleAttribute('data-above', region && outer.scrollTop > TOLERANCE)
       outer.toggleAttribute('data-below', region && range - outer.scrollTop > TOLERANCE)
       // The soft edge is one line of the caption (1.3 rem) and never more than a sixth of the box.
@@ -111,27 +151,51 @@ export function BannerStack({
       outer.style.setProperty('--ms-fade', `${String(Math.floor(fade))}px`)
     }
     settle.current = settleBox
-    const mark = () => {
-      // The first notice is the notice of lost contact where one stands, else the first of the list that has
-      // something to show; every other notice is behind the control.
+    // The first notice is the notice of lost contact where one stands, else the first of the list that has
+    // something to show.
+    const findFirst = (): Element | null => {
       const standingLead = outer.querySelector('.ms-banners-lead')
-      let first = standingLead !== null && hasSomething(standingLead) ? standingLead : null
-      let found = first === null ? 0 : 1
-      let listed = 0
+      if (standingLead !== null && hasSomething(standingLead)) return standingLead
+      return Array.from(element.children).find(hasSomething) ?? null
+    }
+    // A control that the person had the focus on and that is now gone, or not drawn, leaves the focus on nothing: the
+    // first notice takes it, by script, and is no tab stop. A control that is still drawn was let go of by the person.
+    const rescueFocus = () => {
+      const was = held
+      if (was === null || (was.isConnected && drawn(was))) return
+      held = null
+      const active = document.activeElement
+      if (active !== null && active !== document.body && active !== was) return
+      const banner = bannerOf(findFirst())
+      if (banner === null) return
+      banner.setAttribute('tabindex', '-1')
+      banner.focus({ preventScroll: true })
+    }
+    rescue.current = rescueFocus
+    const mark = () => {
+      const standingLead = outer.querySelector('.ms-banners-lead')
+      const leading = standingLead !== null && hasSomething(standingLead)
+      let first: Element | null = leading ? standingLead : null
+      let listedNow = 0
       for (const child of Array.from(element.children)) {
         const something = hasSomething(child)
         if (something) {
-          found += 1
-          listed += 1
+          listedNow += 1
           first ??= child
         }
         child.toggleAttribute('data-rest', something && child !== first)
       }
-      setCount(listed)
-      const control = found > 1 ? found - 1 : first !== null && hasMore(first) ? 0 : null
-      setBehind(control)
-      // A stack that has no control cannot be closed by a person, so it is not left open.
-      if (control === null) setOpen(false)
+      const foundNow = listedNow + (leading ? 1 : 0)
+      setListed(listedNow)
+      setFound(foundNow)
+      setMore(first !== null && hasMore(first))
+      // The form follows the count. A person's opening of several notices lasts until the count falls to one or to
+      // none, and a person's closing of the one notice lasts while it stands alone.
+      if (foundNow <= 1) setOpen(false)
+      if (foundNow !== 1) setShut(false)
+      // While the focus is inside the stack, an arriving notice opens it: it never closes it under the person's hand.
+      if (counted !== null && foundNow > counted && foundNow > 1 && outer.contains(document.activeElement)) setOpen(true)
+      counted = foundNow
       const now = [
         outer.querySelector('.ms-banners-lead')?.textContent ?? '',
         ...Array.from(element.children).map((child) => child.textContent ?? '')
@@ -141,7 +205,21 @@ export function BannerStack({
         outer.scrollTop = 0
       }
       settleBox()
+      rescueFocus()
     }
+    const taken = (event: FocusEvent) => {
+      held = event.target instanceof Element ? event.target : null
+    }
+    const left = (event: FocusEvent) => {
+      const was = event.target
+      // Focus that the person moved, or let go of, is theirs. A control that went or was hidden under the focus keeps it
+      // here until the stack has looked, and a browser may or may not say that it let go.
+      queueMicrotask(() => {
+        if (held === was && was instanceof Element && was.isConnected && drawn(was)) held = null
+      })
+    }
+    outer.addEventListener('focusin', taken)
+    outer.addEventListener('focusout', left)
     mark()
     const watching = new MutationObserver(mark)
     watching.observe(outer, { childList: true, subtree: true, characterData: true })
@@ -155,7 +233,10 @@ export function BannerStack({
       watching.disconnect()
       sizing?.disconnect()
       outer.removeEventListener('scroll', settleBox)
+      outer.removeEventListener('focusin', taken)
+      outer.removeEventListener('focusout', left)
       settle.current = null
+      rescue.current = null
       outer.style.removeProperty('--ms-fade')
     }
   }, [])
@@ -163,16 +244,21 @@ export function BannerStack({
   // A change of form is a change of what the box holds, which no observer of the box has seen yet.
   useLayoutEffect(() => {
     settle.current?.()
-  }, [open])
+  }, [whole])
 
-  const words = open ? 'Less' : behind === null || behind === 0 ? 'Details' : `${behind} more`
+  // A change of form hides controls, and a change of the notices removes them: after each commit the stack looks again
+  // whether the focus went with one.
+  useLayoutEffect(() => {
+    rescue.current?.()
+  })
+
   return (
     <div
       className="ms-banners"
       ref={box}
-      data-open={open ? '' : undefined}
-      data-count={count + (standing ? 1 : 0)}
-      data-listed={count > 0 ? '' : undefined}
+      data-open={whole ? '' : undefined}
+      data-count={listed + (standing ? 1 : 0)}
+      data-listed={listed > 0 ? '' : undefined}
     >
       <AnnouncementScope>
         <StandingStatusPlace.Provider value={place}>
@@ -182,14 +268,15 @@ export function BannerStack({
             <div className="ms-banners-list" ref={list}>
               {children}
             </div>
-            {behind !== null ? (
+            {words !== null ? (
               <button
                 type="button"
                 className="ms-banners-toggle"
-                aria-expanded={open}
+                aria-expanded={whole}
                 aria-label={`${words}, notices`}
                 onClick={() => {
-                  setOpen((now) => !now)
+                  if (found > 1) setOpen((now) => !now)
+                  else setShut(whole)
                 }}
               >
                 {words}

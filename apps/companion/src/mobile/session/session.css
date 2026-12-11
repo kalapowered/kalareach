@@ -9,12 +9,15 @@
 /* ---- The notices ----------------------------------------------------------------------------- */
 
 /*
- * Closed, the stack is one row: the first notice's title on one line, cut with an ellipsis where it does not fit,
- * in the tone of that notice, and at the trailing end the control that opens the stack. The first notice is the
- * notice of lost contact where one stands, else the list's first. The row is one target tall at least and as tall
- * as its one line, and it never scrolls. Open, every notice is whole, then the control that closes the stack. A
- * notice that is not shown is only out of sight: it is still in the page and its words were announced. The stack
- * marks each notice after the first that has something to show.
+ * The form follows the count (BannerStack). A stack with one notice is whole: it carries the open mark and draws
+ * that notice in the open form, with its own controls, and it ends with `Less` only where the notice is taller than
+ * the stack's box. Two or more notices are closed until the person opens them: one row, the first notice's title on
+ * one line, cut with an ellipsis where it does not fit, in the tone of that notice, and at the trailing end the
+ * control that opens the stack. The first notice is the notice of lost contact where one stands, else the list's
+ * first. The row is one target tall at least and as tall as its one line, and it never scrolls. Open, every notice
+ * is whole, then the control that closes the stack. A notice that is not shown is only out of sight: it is still
+ * in the page and its words were announced. The stack marks each notice after the first that has something to show.
+ * Every change of form is at once: no rule here has a transition.
  */
 .ms-banners {
   position: relative;
