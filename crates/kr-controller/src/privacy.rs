@@ -1282,6 +1282,24 @@ impl EnvironmentPrivacy {
             && !inner.obligations.contains_key(&session_id)
     }
 
+    /// Whether `session_id`'s worker has taken the privacy mode that `published` says is in force:
+    /// the answer stored for the session holds that generation in that state, read under one lock
+    /// of the record.
+    ///
+    /// It says nothing of whether the worker's cleanup is complete ([`Self::session_is_settled`]
+    /// asks that). Until it holds, the worker may still hold what the mode removes.
+    #[must_use]
+    pub fn worker_has_taken(&self, session_id: SessionId, published: Published) -> bool {
+        let inner = self.inner();
+        inner
+            .sessions
+            .get(&session_id)
+            .and_then(|progress| progress.answer.as_ref())
+            .is_some_and(|answer| {
+                answer.generation == published.generation && answer.enabled == published.private
+            })
+    }
+
     /// Records that the archive removed what an ended worker retained, and ends its obligation,
     /// durably.
     ///

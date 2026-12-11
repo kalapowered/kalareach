@@ -153,6 +153,23 @@ fn unreadable_retained_answer() -> ProtocolError {
     )
 }
 
+/// Whether `mutation` is the attach of a pairing whose grant gives the scope with the rows above the
+/// live screen, which the worker draws by the same rule of the same history scope.
+fn draws_the_rows_above(mutation: &MutationRequest, acting: &Acting) -> bool {
+    mutation.method.method() == Some(Method::SessionAttach)
+        && acting.held == super::acting::Held::Pairing
+        && kr_worker::history_filter::reaches_rows_above(&acting.grant.history)
+}
+
+/// What a caller is told while privacy mode's state cannot be relied on yet: a transient refusal,
+/// the one the privacy reads give. The caller asks again.
+fn privacy_state_unreadable() -> ProtocolError {
+    ProtocolError::new(
+        ErrorCode::ResourceUnavailable,
+        "privacy mode's state could not be read",
+    )
+}
+
 /// Whether a detach whose call to the worker ended as `carried_out` took effect, or may have.
 ///
 /// The worker removes the attachment before the geometry step that follows, so an answer that is an
@@ -603,6 +620,22 @@ impl RemoteConnection {
         // worker without it is refused before the route is claimed.
         let serves_lane = self.inputs.serves_lane(&proxy);
         super::super::input::barrier::refuse_detach_without_attachment(serves_lane, mutation)?;
+        // While privacy mode is on and this session's worker has not taken it, the worker may still
+        // hold the rows that the mode removes, so an attach that is drawn the rows above the live
+        // screen is not made yet. It is refused before the route is claimed, so a repeat of it is
+        // asked as a new request once the worker has taken the mode.
+        if draws_the_rows_above(mutation, acting) {
+            let privacy = Arc::clone(&self.controller.privacy);
+            let waits = tokio::task::spawn_blocking(move || {
+                let published = privacy.state().now();
+                published.private && !privacy.worker_has_taken(session_id, published)
+            })
+            .await
+            .map_err(|_| privacy_state_unreadable())?;
+            if waits {
+                return Err(privacy_state_unreadable());
+            }
+        }
         if let Err(refusal) = self.claim_route(mutation, Some(session_id), validated, own_claim) {
             return Err(refusal.into_error());
         }
@@ -715,10 +748,7 @@ impl RemoteConnection {
         // is read before the attach is forwarded: whatever the worker sends this connection from
         // here on was read under that generation or a later one, and a change of it ends the link
         // ([`RelayGrant`]).
-        if answering == Method::SessionAttach
-            && acting.held == super::acting::Held::Pairing
-            && kr_worker::history_filter::reaches_rows_above(&history)
-        {
+        if draws_the_rows_above(&mutation, acting) {
             self.note_rows_above(self.controller.privacy.generation_now());
         }
         // The rights this request was decided with travel with the mutation: the grant as this

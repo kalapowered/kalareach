@@ -1775,6 +1775,135 @@ pub(super) async fn privacy_mode_is_turned_on(controller: &crate::service::Contr
     .expect("privacy mode's change ran");
 }
 
+/// A connection of a device paired to view sessions, whose history begins at `bound` and which has
+/// the live screen: with a bound of zero the worker draws its attach the rows above the live screen.
+fn a_viewing_pairing(
+    controller: &std::sync::Arc<crate::service::Controller>,
+    byte: u8,
+    bound: u64,
+) -> super::RemoteConnection {
+    let device = paired(controller, byte, |grant| {
+        grant.actions = [kr_protocol::rights::ActionRight::SessionView]
+            .into_iter()
+            .collect();
+        grant.history.lower_bound_ms =
+            Nullable::some(kr_protocol::scalars::TimestampMs::new(bound));
+        grant.history.include_live_screen = true;
+    });
+    super::RemoteConnection::for_test(controller, device)
+}
+
+/// What `connection` is answered when it attaches to the fake worker's session.
+async fn a_pairing_attaches(
+    world: &crate::service::a_close_a_worker_never_answers::Silent,
+    connection: &super::RemoteConnection,
+    request_id: u64,
+) -> kr_protocol::envelope::ControlFrame {
+    connection
+        .mutate(&device_mutation(
+            world,
+            connection,
+            Method::SessionAttach,
+            request_id,
+            ParamsValue::from_typed(&SessionAttachParams {
+                session_id: world.session_id,
+                mode: AttachMode::Terminal,
+                claim_geometry: false,
+                dimensions: Nullable::some(kr_protocol::session::Dimensions::new(40, 12)),
+                terminal_profile_id: Nullable::some("xterm-256color".to_owned()),
+                requested: [AttachmentCapability::ObserveTerminal]
+                    .into_iter()
+                    .collect(),
+            })
+            .expect("encodes"),
+        ))
+        .await
+}
+
+/// Whether `answer` is the refusal of an attach that waits for its worker to take privacy mode.
+fn the_attach_waits_for_privacy_mode(answer: &kr_protocol::envelope::ControlFrame) -> bool {
+    matches!(
+        answer,
+        kr_protocol::envelope::ControlFrame::Response(kr_protocol::envelope::Response {
+            outcome: kr_protocol::envelope::Outcome::Error(error),
+            ..
+        }) if error.code == kr_protocol::error::ErrorCode::ResourceUnavailable
+            && error.message == "privacy mode's state could not be read"
+    )
+}
+
+/// While privacy mode is on and the session's worker has not taken it, the worker may still hold the
+/// rows that the mode removes, so an attach that is drawn the rows above the live screen is refused,
+/// with the transient refusal the privacy reads give. The daemon's record has no answer from the
+/// worker, as the worker's answer is held back here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_with_rows_above_is_refused_while_its_worker_has_not_taken_privacy_mode() {
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let controller = &world.controller;
+    let connection = a_viewing_pairing(controller, 31, 0);
+    privacy_mode_is_turned_on(controller).await;
+    let answer = a_pairing_attaches(&world, &connection, 1).await;
+    assert!(
+        the_attach_waits_for_privacy_mode(&answer),
+        "an attach drawn the rows above waits for the worker: {answer:?}"
+    );
+    world.serving.abort();
+}
+
+/// Once the worker's answer is on record, the same attach is not refused for it: it is forwarded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_with_rows_above_is_not_refused_once_its_worker_has_taken_privacy_mode() {
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let controller = &world.controller;
+    let connection = a_viewing_pairing(controller, 32, 0);
+    privacy_mode_is_turned_on(controller).await;
+    the_record_says_the_session_removed_what_privacy_mode_takes(controller, world.session_id);
+    let answer = a_pairing_attaches(&world, &connection, 1).await;
+    assert!(
+        !the_attach_waits_for_privacy_mode(&answer),
+        "an attach after the worker's answer is not held back: {answer:?}"
+    );
+    world.serving.abort();
+}
+
+/// Only an attach drawn the rows above waits: a pairing whose history begins later is drawn the live
+/// screen alone and is not refused before the worker's answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_without_rows_above_is_not_refused_while_its_worker_has_not_taken_privacy_mode() {
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let controller = &world.controller;
+    let connection = a_viewing_pairing(controller, 33, 1);
+    privacy_mode_is_turned_on(controller).await;
+    let answer = a_pairing_attaches(&world, &connection, 1).await;
+    assert!(
+        !the_attach_waits_for_privacy_mode(&answer),
+        "an attach drawn the live screen alone does not wait: {answer:?}"
+    );
+    world.serving.abort();
+}
+
+/// With privacy mode off nothing waits for a worker's answer, whatever the attach is drawn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_with_rows_above_is_not_refused_while_privacy_mode_is_off() {
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let controller = &world.controller;
+    let connection = a_viewing_pairing(controller, 34, 0);
+    let answer = a_pairing_attaches(&world, &connection, 1).await;
+    assert!(
+        !the_attach_waits_for_privacy_mode(&answer),
+        "with privacy mode off an attach is not held back: {answer:?}"
+    );
+    world.serving.abort();
+}
+
 fn history_page_of(session_id: SessionId, request_id: u64) -> kr_protocol::envelope::Request {
     use kr_protocol::recovery::HistoryPageParams;
     use kr_protocol::scalars::U64;
