@@ -1166,7 +1166,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "QuestionDesk::environment_of",
                 kinds: &[SightKind::Target],
-                now: "the-digest-follows-from-the-jobs-print",
+                now: "1359e1ad3a882b6a08a91db19f703b264aa51745a87e741661b5c1649958ba5c",
                 why: "Reads one member of one recorded target: the identifier of the computer in the target that the desk recorded when it read a question, which a kept link item is held to before it opens. It reads no instance and no binding revision, builds no target and no request and sends nothing, so it names none of the six and sets no application instance.",
             },
             Account {
