@@ -1319,6 +1319,39 @@ describe("the phone's press that is judged at its begin", () => {
     }
   )
 
+  // The control that comes back is a new control for a press. A press whose own stamp lies before the moment that it
+  // came back commits nothing, though its handler ran after that moment and read the mount's new version.
+  it.each(PLACES)(
+    'commits nothing for a pointer-down on $name that began before it went off and came back and was handled after it',
+    ({ name, empty }) => {
+      const { log, view } = stood(empty)
+      const began = performance.now()
+      act(() => {
+        vi.advanceTimersByTime(10)
+      })
+      view.rerender(<Bare empty={empty} log={log} sendOff={!empty} stopOff={empty} />)
+      act(() => {
+        vi.advanceTimersByTime(10)
+      })
+      view.rerender(<Bare empty={empty} log={log} />)
+      const back = performance.now()
+      act(() => {
+        vi.advanceTimersByTime(10)
+      })
+      const control = screen.getByRole('button', { name })
+      fireEvent(control, fingerAt('pointerdown', began))
+      fireEvent(control, fingerAt('pointerup', performance.now()))
+      fireEvent(control, clickAt(1, performance.now()))
+      expect(committed(log, name)).toEqual([])
+      expect(said(log)).toEqual([wordsOf(name)])
+      // A press that begins at the moment that the control came back commits.
+      fireEvent(control, fingerAt('pointerdown', back))
+      fireEvent(control, fingerAt('pointerup', performance.now()))
+      fireEvent(control, clickAt(1, performance.now()))
+      expect(committed(log, name)).toHaveLength(1)
+    }
+  )
+
   it.each(PLACES)(
     'commits nothing for a click with no press that began a millisecond before $name was ready and was handled after it',
     ({ name, empty }) => {

@@ -59,9 +59,9 @@ const TITLE = 'More ways to send'
 export type Role = 'send' | 'stop'
 
 /**
- * A press that has begun on the control in the place: in which mount of the control, what it was, when it
- * began (read from the event's own stamp), in which version of the mount, whether it began before the
- * control was ready, and by what. The screen holds ONE record and hands it down, so a press that began in an
+ * A press that has begun on the control in the place: in which mount of the control, what it was, in which
+ * version of the mount, whether it began (by the event's own stamp) before the control was ready, and by
+ * what. The screen holds ONE record and hands it down, so a press that began in an
  * earlier mount (another session was shown under the finger) is found by the present one, and commits nothing.
  * A pointer press belongs to its own pointer: only that pointer's release or cancel ends it. `ended` says
  * that the press has just ended on this control, so the click that follows is its click, whatever pointer
@@ -72,7 +72,6 @@ export type Role = 'send' | 'stop'
 export interface Press {
   readonly mount: string
   readonly role: Role
-  readonly began: number
   /** The mount's number at the begin: it grows at each change of role and at each change from live to off. */
   readonly version: number
   /** Whether the begin lay before the time that the control was ready from: decided at the begin, kept to the click. */
@@ -214,11 +213,15 @@ export function SendControl({
   const [mounted] = useState(() => performance.now())
   const readyFrom = useRef(mounted + SETTLE_MS)
   // One number for this mount. It grows at each change of role and at each change from live to off, so a
-  // press that began before such a change is known by it. A change from off to live needs no count.
+  // press that began before such a change is known by it. A change from off to live needs no count, but the
+  // control that comes back is a new control for a press: the ready time becomes the larger of itself and the
+  // change's time (no settle time is added, the role is the same), so a press whose own stamp lies before it,
+  // handled after it, meets the time rule.
   const version = useRef(0)
   const wasLive = useRef(live)
   useLayoutEffect(() => {
     if (!live && wasLive.current) version.current += 1
+    if (live && !wasLive.current) readyFrom.current = Math.max(readyFrom.current, performance.now())
     wasLive.current = live
   }, [live])
   // Whether the control has stood in the place that the mount drew it in.
@@ -425,13 +428,11 @@ export function SendControl({
           // A disabled control takes no press, though an engine passes the pointer to it: a record of it would
           // go on to drop, with words, a press that the control never took.
           if (event.isPrimary && live) {
-            const began = beganAt(event.timeStamp)
             pressed.write({
               mount,
               role,
-              began,
               version: version.current,
-              early: began < readyFrom.current,
+              early: beganAt(event.timeStamp) < readyFrom.current,
               by: 'pointer',
               pointer: event.pointerId,
               ended: false
@@ -444,14 +445,12 @@ export function SendControl({
         onKeyDown={(event) => {
           if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {
             onDropped(null)
-            const began = beganAt(event.timeStamp)
             // Enter clicks at the key's press, Space at its release: a press has ended when its click comes.
             pressed.write({
               mount,
               role,
-              began,
               version: version.current,
-              early: began < readyFrom.current,
+              early: beganAt(event.timeStamp) < readyFrom.current,
               by: 'key',
               pointer: -1,
               ended: event.key === 'Enter'
