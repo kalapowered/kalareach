@@ -2032,7 +2032,7 @@
               "type": "null"
             }
           ],
-          "description": "The id of the catalogue the compiled generation is installed from, as `plugin.install`\ntakes it; null where the compiled generation does not hold the package."
+          "description": "The id of the catalogue of this build's compiled generation, as `plugin.install` takes it;\nnull where the compiled generation does not hold the package."
         },
         "build_package_digest": {
           "anyOf": [
@@ -2072,7 +2072,7 @@
           "type": "boolean"
         },
         "in_this_build": {
-          "description": "Whether the package generation compiled into this build holds the package, so that it can\nbe installed here.",
+          "description": "Whether the package generation compiled into this build holds the package.",
           "type": "boolean"
         },
         "installed": {
@@ -10001,7 +10001,7 @@
         },
         {
           "const": "none_declared",
-          "description": "The configuration names it, and the admitted release declares none.",
+          "description": "The admitted release declares none.",
           "type": "string"
         },
         {
@@ -10021,12 +10021,12 @@
         },
         {
           "const": "not_installed",
-          "description": "The configuration names it and it is not installed in this environment.",
+          "description": "It is not installed in this environment.",
           "type": "string"
         },
         {
           "const": "unknown",
-          "description": "The configuration names it, and the admissions in force could not be computed or their\npackages read, so what a new session gets of it is not known.",
+          "description": "The admissions in force could not be computed or their packages read, so what a new\nsession gets of it is not known.",
           "type": "string"
         }
       ]
@@ -19903,7 +19903,7 @@
           "type": "boolean"
         },
         "launch_probes": {
-          "description": "What each admitted package's launch probe reads of its application, as this daemon runs it.\n\nSection 7 has a launch record the mode its application runs in, and a package declares how\nthat is read: the application's own diagnostic. This host starts no launch that records\none. The doctor runs the same declaration for the executable this daemon's own search path\nnames, in this daemon's own environment, which a launch's may differ from, and says what it\nread, word for word.",
+          "description": "What each admitted package's launch probe reads of its application, as this daemon runs it.\n\nSection 7 has a launch record the mode its application runs in, and a package declares how\nthat is read: the application's own diagnostic. This host starts no launch that records\none. The doctor runs the same declaration for the executable the search path this daemon\nholds names (a `kr` command's where one reported it, and otherwise the daemon's own), in\nthis daemon's own environment, which a launch's may differ from, and says what it read, word\nfor word.",
           "items": {
             "$ref": "#/$defs/LaunchProbeReport"
           },
@@ -20149,7 +20149,7 @@
       "description": "The parameters of `host.search_path.report`.",
       "properties": {
         "directories": {
-          "description": "The directories of the person's search path in the order they are searched: at most 256, and\nat most 16,384 bytes in all. An empty or relative entry is dropped; a report over either\nbound is refused whole.",
+          "description": "The directories of the reporting command's search path in the order they are searched: at\nmost 256, and at most 16,384 bytes in all. An empty or relative entry is dropped; a report\nover either bound is refused whole.",
           "items": {
             "type": "string"
           },
@@ -22502,7 +22502,7 @@
     },
     "LaunchProbeReport": {
       "additionalProperties": false,
-      "description": "What a package's launch probe read of its application, as `kr doctor` reports it.\n\nThe executable is this daemon's reading of it: the first its package's match rule names on the\ndaemon's own search path. The probe runs in the daemon's own environment and directory, so a\nlaunch whose environment differs (a `CODEX_HOME` of its own, say) can read another mode. This\nhost starts no launch that records a mode of its own.",
+      "description": "What a package's launch probe read of its application, as `kr doctor` reports it.\n\nThe executable is this daemon's reading of it: the first its package's match rule names on the\nsearch path the daemon holds (a `kr` command's where one reported it, and otherwise the\ndaemon's own). The probe runs in the daemon's own environment and directory, so a\nlaunch whose environment differs (a `CODEX_HOME` of its own, say) can read another mode. This\nhost starts no launch that records a mode of its own.",
       "properties": {
         "executable": {
           "anyOf": [
@@ -24312,12 +24312,12 @@
         },
         {
           "const": "host.search_path.report",
-          "description": "Tell the daemon the search path of the person's own terminal, at the host itself, so that it looks for agent programs where the person's shell does. The request holds the directories and nothing else: at most 256 of them and 16,384 bytes in all, an empty or relative entry is dropped, and a report over either bound is refused whole. The daemon keeps the report in its memory alone, replaces the earlier one with it, and writes nothing to disk.",
+          "description": "Tell the daemon the search path of a `kr` command that the user ran, at the host itself, so that it looks for agent programs where that command does. The request holds the directories and nothing else: at most 256 of them and 16,384 bytes in all, an empty or relative entry is dropped, and a report over either bound is refused whole. The daemon keeps the report in its memory alone, replaces the earlier one with it, and writes nothing to disk.",
           "type": "string"
         },
         {
           "const": "host.agent_programs.list",
-          "description": "For each agent package this host holds or its build carries, whether a program of the package is found in the known search paths, and what stands of the package: installed, enabled, admitted, the grant its command integration needs, the integration's state and whether the build's own generation holds it, with the catalogue, version and package hash of the release it holds, which `plugin.install` takes. The look never runs a program, and the answer holds no path of any file or directory.",
+          "description": "For each agent package this host holds or its build carries, whether a program of the package is found in the known search paths, and what stands of the package: installed, enabled, admitted, the grant its command integration needs, the integration's state and whether this build's compiled generation holds it, with the catalogue id, version and package hash of this build's release of it, which `plugin.install` takes. The look never runs a program, and the answer holds no path of any file or directory.",
           "type": "string"
         },
         {
@@ -31541,7 +31541,7 @@
         },
         {
           "const": "unknown",
-          "description": "The host cannot say. Either no search path was reported and the daemon's own has no program\nof the package, or a program of the package stands on the path and the host cannot vouch\nfor it: another account can write it or a folder on its way, or this platform has no check.\nThe answer gives no reason and no path.",
+          "description": "The host cannot say. This is so in three cases. No search path was reported and the\ndaemon's own has no program of the package. A program of the package stands on the path and\nthe host cannot vouch for it: another account can write it or a folder on its way, or this\nplatform has no check. The rules of an installed package cannot be read. The answer gives no\nreason and no path.",
           "type": "string"
         }
       ]
@@ -38810,7 +38810,7 @@
       "oneOf": [
         {
           "const": "kr_command",
-          "description": "A `kr` command run in the person's own terminal reported it.",
+          "description": "A `kr` command that the user ran reported it.",
           "type": "string"
         }
       ]

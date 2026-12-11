@@ -5973,8 +5973,8 @@ export interface AgentProgram {
    */
   admission: AgentAdmission | null
   /**
-   * The id of the catalogue the compiled generation is installed from, as `plugin.install`
-   * takes it; null where the compiled generation does not hold the package.
+   * The id of the catalogue of this build's compiled generation, as `plugin.install` takes it;
+   * null where the compiled generation does not hold the package.
    */
   build_catalogue_id: string | null
   /**
@@ -5997,8 +5997,7 @@ export interface AgentProgram {
    */
   enabled: boolean
   /**
-   * Whether the package generation compiled into this build holds the package, so that it can
-   * be installed here.
+   * Whether the package generation compiled into this build holds the package.
    */
   in_this_build: boolean
   /**
@@ -19598,9 +19597,10 @@ export interface HostDoctorResult {
    *
    * Section 7 has a launch record the mode its application runs in, and a package declares how
    * that is read: the application's own diagnostic. This host starts no launch that records
-   * one. The doctor runs the same declaration for the executable this daemon's own search path
-   * names, in this daemon's own environment, which a launch's may differ from, and says what it
-   * read, word for word.
+   * one. The doctor runs the same declaration for the executable the search path this daemon
+   * holds names (a `kr` command's where one reported it, and otherwise the daemon's own), in
+   * this daemon's own environment, which a launch's may differ from, and says what it read, word
+   * for word.
    */
   launch_probes: LaunchProbeReport[]
   /**
@@ -19819,7 +19819,8 @@ export interface EffectiveConfiguration1 {
  * What a package's launch probe read of its application, as `kr doctor` reports it.
  *
  * The executable is this daemon's reading of it: the first its package's match rule names on the
- * daemon's own search path. The probe runs in the daemon's own environment and directory, so a
+ * search path the daemon holds (a `kr` command's where one reported it, and otherwise the
+ * daemon's own). The probe runs in the daemon's own environment and directory, so a
  * launch whose environment differs (a `CODEX_HOME` of its own, say) can read another mode. This
  * host starts no launch that records a mode of its own.
  */
@@ -20162,9 +20163,9 @@ export interface HostPolicyConfirmResult {
  */
 export interface HostSearchPathReportParams {
   /**
-   * The directories of the person's search path in the order they are searched: at most 256, and
-   * at most 16,384 bytes in all. An empty or relative entry is dropped; a report over either
-   * bound is refused whole.
+   * The directories of the reporting command's search path in the order they are searched: at
+   * most 256, and at most 16,384 bytes in all. An empty or relative entry is dropped; a report
+   * over either bound is refused whole.
    */
   directories: string[]
 }
@@ -33593,9 +33594,10 @@ export interface HostDoctorResult1 {
    *
    * Section 7 has a launch record the mode its application runs in, and a package declares how
    * that is read: the application's own diagnostic. This host starts no launch that records
-   * one. The doctor runs the same declaration for the executable this daemon's own search path
-   * names, in this daemon's own environment, which a launch's may differ from, and says what it
-   * read, word for word.
+   * one. The doctor runs the same declaration for the executable the search path this daemon
+   * holds names (a `kr` command's where one reported it, and otherwise the daemon's own), in
+   * this daemon's own environment, which a launch's may differ from, and says what it read, word
+   * for word.
    */
   launch_probes: LaunchProbeReport[]
   /**
