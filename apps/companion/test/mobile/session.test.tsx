@@ -500,7 +500,23 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     await person.click(screen.getByTestId('composer-retarget'))
     await person.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => {
-      expect(sent).toEqual(['5'])
+      // What the page says of the send and the stand-in store's record of it, so that a failure names its own cause.
+      const lines = [
+        ...Array.from(document.querySelectorAll('[role="status"]'), (line) => (line.textContent ?? '').trim()),
+        (screen.queryByTestId('send-state')?.textContent ?? '').trim()
+      ].filter((line) => line !== '')
+      const calls = controls.drafts.calls.map((call) => call.kind).join(', ')
+      const stored = controls.drafts
+        .all()
+        .map(
+          (held) =>
+            `${held.id} version ${held.revision} ${held.state} binding ${held.agentBindingRevision ?? 'none'}${held.copyOf === null ? '' : ` copy of ${held.copyOf}`}`
+        )
+        .join('; ')
+      expect(
+        sent,
+        `status lines: ${JSON.stringify(lines)}; the store's calls: [${calls}]; the store holds: [${stored}]`
+      ).toEqual(['5'])
     })
   })
 
