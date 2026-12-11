@@ -1580,6 +1580,15 @@
 }
 
 /*
+ * The sheet that closes a session is drawn under the document's body (the session's bar blurs what is behind it, which
+ * makes the bar the box of a fixed sheet), where the rule above does not reach: it clears the home indicator the same.
+ */
+:root[data-surface='ios'] body > .sheet-layer .sheet,
+:root[data-surface='android'] body > .sheet-layer .sheet {
+  padding-block-end: var(--safe-bottom);
+}
+
+/*
  * A passing message on the phone rests above the tab bar and above a software keyboard, whichever of
  * the two reaches higher, and on the session above its composer (`--toast-composer-room`, which the
  * message measures where a composer is drawn): there it lies over the last lines of the conversation

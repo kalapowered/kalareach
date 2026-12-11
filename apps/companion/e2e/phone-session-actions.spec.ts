@@ -120,6 +120,29 @@ for (const size of CASES) {
       expect(launches).toEqual([{ arguments: ['claude'] }])
     })
 
+    test('the sheet of actions, drawn at the page’s top level, keeps its footer above the bottom inset', async ({ page }) => {
+      await openInControl(page, surface, size, 2)
+      // A stand-in for the home indicator's inset: the page's own variable, which the shell's rule for a sheet reads.
+      await page.evaluate(() => {
+        document.documentElement.style.setProperty('--safe-bottom', '34px')
+      })
+      await page.getByRole('button', { name: 'Session actions' }).click()
+      const list = page.getByRole('dialog', { name: 'Session actions' })
+      await expect(list).toBeVisible()
+      const action = list.getByRole('button', { name: 'Close session', exact: true })
+      await action.click()
+      const question = page.getByRole('dialog', { name: 'Close this session?' })
+      await expect(question).toBeVisible()
+      // The sheet has come to rest: the layout has not moved for a few frames.
+      await expect.poll(async () => (await question.getByRole('button', { name: 'Cancel', exact: true }).boundingBox())?.y).toBeGreaterThan(0)
+      const edges = await page.evaluate(() => {
+        const footer = document.querySelector('body > .sheet-layer .dialog-footer')
+        const height = document.documentElement.clientHeight
+        return { footer: footer === null ? Number.NaN : footer.getBoundingClientRect().bottom, height }
+      })
+      expect(edges.footer, 'the footer ends above the inset').toBeLessThanOrEqual(edges.height - 34 + 1)
+    })
+
     test('the close is asked, done and leads back to the list', async ({ page }) => {
       await openInControl(page, surface, size, 2)
       const actions = page.getByRole('button', { name: 'Session actions' })
