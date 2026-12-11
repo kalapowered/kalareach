@@ -487,13 +487,16 @@ fn enable_end(ran: &Ran) -> Option<End> {
     (went_well == ran.ok).then_some(end)
 }
 
-/// What the host's configuration says of the power setting.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// What the host's configuration says of the power setting. Only the two things that setup acts on
+/// are held: no text that arrived stays in the value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Power {
     /// No value is declared: the default stands.
     Unset,
-    /// A value is declared, `off` included, and this is the setting.
-    Declared(String),
+    /// The declared value is `mains_only`, which is what setup sets.
+    MainsOnly,
+    /// Another value is declared, `off` included: the person's own choice.
+    Another,
 }
 
 /// What `host power` says, where it says it: nothing where no daemon answers, the answer is not the
@@ -505,7 +508,11 @@ fn power_read(ran: &Ran) -> Option<Power> {
     }
     let document = serde_json::from_slice::<PowerDocument>(&ran.output).ok()?;
     if document.setting_declared? {
-        Some(Power::Declared(document.power?.setting))
+        Some(if document.power?.setting == "mains_only" {
+            Power::MainsOnly
+        } else {
+            Power::Another
+        })
     } else {
         Some(Power::Unset)
     }
@@ -515,7 +522,7 @@ fn power_read(ran: &Ran) -> Option<Power> {
 /// `off` included.
 #[cfg(test)]
 fn power_declared(ran: &Ran) -> Option<bool> {
-    power_read(ran).map(|power| matches!(power, Power::Declared(_)))
+    power_read(ran).map(|power| power != Power::Unset)
 }
 
 /// Keeps a computer awake on mains power, after the host runs, on every computer whose power setting
@@ -530,10 +537,10 @@ pub(super) fn keep_awake(at: &Setting<'_>, go: Go) -> Outcome {
     match power_read(&ran) {
         // The configuration could not be read: it may declare a value, so nothing is chosen over it.
         None => unread_because(&Call::PowerShow, &Unread::of(&ran), surface),
-        Some(Power::Declared(setting)) if setting == "mains_only" => Outcome::AlreadyDone,
+        Some(Power::MainsOnly) => Outcome::AlreadyDone,
         // A value that the person set stays, `off` too: setup keeps the computer awake on mains
         // power only where nothing is chosen, and the battery choice is the person's own.
-        Some(Power::Declared(_)) => Outcome::Kept,
+        Some(Power::Another) => Outcome::Kept,
         Some(Power::Unset) if at.before.holds(Step::Power) => left_off(Call::PowerMains.retry()),
         Some(Power::Unset) => act(surface, &Call::PowerMains, go),
     }

@@ -95,6 +95,11 @@ struct Stand {
     identity_after_enter: RefCell<Option<Environment>>,
     /// How many times a step read the identity's file.
     identity_reads: Cell<usize>,
+    /// Whether the read of lingering fails from its second read on: the system answers once, and
+    /// then does not.
+    linger_unread_after_the_first: bool,
+    /// How many times lingering was read.
+    linger_reads: Cell<usize>,
 }
 
 /// What `kr account show --json` writes where the sign-in stands as `name` says. Each document is a
@@ -174,7 +179,15 @@ impl Stand {
             identity: RefCell::new(Environment::Recorded),
             identity_after_enter: RefCell::new(None),
             identity_reads: Cell::new(0),
+            linger_unread_after_the_first: false,
+            linger_reads: Cell::new(0),
         }
+    }
+
+    /// A stand-in whose read of lingering fails from the second read on.
+    fn with_lingering_unread_after_its_first_read(mut self) -> Self {
+        self.linger_unread_after_the_first = true;
+        self
     }
 
     /// A stand-in whose identity's file says `environment` from the start.
@@ -454,6 +467,16 @@ impl Surface for Stand {
                 | Call::PowerShow
                 | Call::LingerStatus
         );
+        if *call == Call::LingerStatus && self.linger_unread_after_the_first {
+            let read = self.linger_reads.get();
+            self.linger_reads.set(read + 1);
+            if read >= 1 {
+                return Ran {
+                    errors: b"the system did not answer".to_vec(),
+                    ..Ran::default()
+                };
+            }
+        }
         if status && let Some(errors) = self.unreadable.get(call.retry()) {
             return Ran {
                 errors: errors.as_bytes().to_vec(),
@@ -6919,6 +6942,35 @@ fn startup_with_the_definition_in(state: &str) -> &'static str {
         )
         .into_boxed_str(),
     )
+}
+
+#[test]
+fn a_failed_read_of_lingering_after_the_boot_start_was_made_says_nothing_further_was_changed() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    // The pair reads lingering before either half changes (the system answers); the boot start is
+    // made; lingering's own read, at its own time, then fails.
+    let stand = Stand::new()
+        .holding("keys-directory")
+        .with_lingering_unread_after_its_first_read();
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(
+        matches!(outcome(&results, Step::Boot), Outcome::Done),
+        "{:?}",
+        outcome(&results, Step::Boot)
+    );
+    let Outcome::CouldNotRead(words) = outcome(&results, Step::Linger) else {
+        panic!("{:?}", outcome(&results, Step::Linger));
+    };
+    let words = words.to_string();
+    assert!(words.contains("nothing further was changed"), "{words}");
+    assert!(!words.contains("nothing was changed"), "{words}");
+    assert!(!stand.calls().contains(&Call::LingerEnable));
 }
 
 #[test]
