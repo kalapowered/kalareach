@@ -1138,9 +1138,9 @@ mod tests {
     use std::process::{Child, Command, ExitStatus, Stdio};
 
     use super::{
-        Call, Duration, ERROR_LINE_LIMIT, Instant, LOOK, Outlasting, POLITE_WAIT, Reader, Streams,
-        Waited, end_child, gathered, run_own_program, settle, signalled_number, still_ours,
-        wait_within,
+        Call, Duration, ERROR_LINE_LIMIT, Instant, LOOK, OVERRUN, Outlasting, POLITE_WAIT, Reader,
+        Streams, Waited, end_child, gathered, run_own_program, settle, signalled_number,
+        still_ours, wait_within,
     };
 
     /// How long a case waits for its child to say `ready`.
@@ -1466,6 +1466,18 @@ mod tests {
             started.elapsed() < Duration::from_secs(5),
             "the polite wait ran past the stop: {:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_polite_wait_leaves_part_of_the_overrun_to_the_end_by_force() {
+        // The run is given the polite wait as a constant of its own and ends a child that ignores
+        // the request at the stop, which is the overrun after the bound. A polite wait as long as
+        // the overrun, or longer, ends at the stop, and the end by force then has no time left to
+        // be waited for.
+        assert!(
+            POLITE_WAIT < OVERRUN,
+            "the polite wait of {POLITE_WAIT:?} leaves no time of the overrun of {OVERRUN:?}"
         );
     }
 
