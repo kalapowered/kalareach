@@ -3153,32 +3153,23 @@ impl SignedInAccount {
     ///
     /// # Errors
     ///
-    /// Returns an error when no account is signed in, or the usage could not be read.
+    /// Returns an error when no account is signed in, or the usage could not be read. A read
+    /// changes nothing, so a read that the transport could not tell the outcome of is the class of
+    /// a service that is not available now, never of an unknown outcome.
     pub async fn usage(&self) -> Result<Option<GrantUsage>> {
         match self.read_grant()? {
             None => Err(signed_out()),
             Some(grant) if !grant.carries(USAGE_SCOPE) => Ok(None),
             Some(_) => {
-                let access = self.token(USAGE_SCOPE).await?;
-                // The figures are the grant's whose token asks for them, taken together with the
-                // token under the lock; a grant that replaced it meanwhile gets its own read.
-                let generation = {
-                    let _held = self.hold().await?;
-                    match self.read_grant()? {
-                        Some(current) if current.access_token.expose() == access.expose() => {
-                            generation(&current)
-                        }
-                        Some(_) | None => {
-                            return Err(ClientError::refusal(
-                                ErrorCode::OutcomeUnknown,
-                                crate::shown::Shown::said(
-                                    "the sign-in changed while its usage was being read",
-                                ),
-                            ));
-                        }
-                    }
-                };
-                let usage = self.service.usage(&access).await?;
+                // The token and the generation of the grant it belongs to come out of one hold,
+                // so that no sign-in that replaces this one in between, whatever text its token
+                // has, can lend its generation to these figures.
+                let (access, generation) = self
+                    .token_for(USAGE_SCOPE, false, |grant, token| {
+                        (token, generation(grant))
+                    })
+                    .await?;
+                let usage = self.service.usage(&access).await.map_err(read_failed)?;
                 Ok(Some(GrantUsage { generation, usage }))
             }
         }

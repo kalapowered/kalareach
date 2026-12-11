@@ -960,6 +960,9 @@ struct Stub {
     /// When set, a usage read waits for a permit before it answers.
     usage_held: Option<tokio::sync::Semaphore>,
     usage_reads: AtomicUsize,
+    /// When set, a usage read ends the way this class says, as a transport does that cannot tell
+    /// whether the service answered.
+    usage_fails: Mutex<Option<ErrorCode>>,
     revoke_works: std::sync::atomic::AtomicBool,
     /// When set, the first revocation the service takes is the last: it answers the ones after it
     /// as a service that cannot be reached.
@@ -1061,6 +1064,18 @@ async fn usage_is_read_from_the_summary_inside_the_services_envelope() {
 
 fn issued_for(subject: &str, refresh: &str, scopes: &[&str]) -> IssuedGrant {
     issued_as(Client::Desktop, subject, refresh, scopes)
+}
+
+/// Tokens issued with an access token of the text `access`, whatever the refresh token is.
+fn issued_with_access(subject: &str, refresh: &str, access: &str, scopes: &[&str]) -> IssuedGrant {
+    IssuedGrant {
+        access_token: AccountToken::new(access).expect("a token"),
+        expires_in_seconds: 600,
+        refresh_token: RefreshToken::new(refresh).expect("a token"),
+        scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+        subject: subject.to_owned(),
+        client: Client::Desktop,
+    }
 }
 
 /// Tokens issued to a request made as `client`.
@@ -1196,7 +1211,14 @@ impl AccountService for Stub {
             if let Some(held) = &self.usage_held {
                 held.acquire().await.expect("a permit").forget();
             }
-            Ok(AccountUsage::default())
+            let failure = *self.usage_fails.lock().expect("the plan");
+            match failure {
+                Some(code) => Err(ClientError::Host(ProtocolError::new(
+                    code,
+                    "the usage could not be read".to_owned(),
+                ))),
+                None => Ok(AccountUsage::default()),
+            }
         })
     }
 }
@@ -4571,6 +4593,133 @@ fn generation_of(signed_in: &SignedInAccount) -> String {
     match signed_in.status().expect("a status") {
         AccountStatus::SignedIn { generation, .. } => generation,
         other => panic!("not signed in: {other:?}"),
+    }
+}
+
+/// The usage read takes its token and its generation from one hold of the account, as the list's
+/// read does. The first grant's token is being made by a refresh, which holds the account across
+/// its request, and a sign-in that replaces the grant waits for it; the replacing grant's access
+/// token has the same text as the one the refresh gives. The figures are the first grant's, and
+/// the generation is the first grant's, not the replacing one's that a later read by the token's
+/// text would find.
+#[tokio::test]
+async fn usage_takes_its_token_and_its_generation_from_one_hold_of_the_account() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::holding());
+    stub.answer_refresh(|_| {
+        Ok(Refreshed::Rotated(issued_with_access(
+            "account-1",
+            "rotated-a",
+            "shared-access",
+            &["openid", USAGE_SCOPE],
+        )))
+    });
+    let store = Arc::new(MemoryStore::new());
+    let signed_in = account(&stub, &store);
+    signed_in
+        .commit(
+            issued_for("account-1", "grant-a", &["openid", USAGE_SCOPE]),
+            "a-nonce",
+            || Some(()),
+        )
+        .await
+        .expect("the first sign-in");
+    let first = generation_of(&signed_in);
+    expire();
+
+    let reading = {
+        let signed_in = Arc::clone(&signed_in);
+        tokio::spawn(async move { signed_in.usage().await })
+    };
+    for _ in 0..10_000 {
+        if stub.refreshes.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        stub.refreshes.load(Ordering::SeqCst),
+        1,
+        "the read is making its token, with the account held"
+    );
+    let replacing = {
+        let signed_in = Arc::clone(&signed_in);
+        tokio::spawn(async move {
+            signed_in
+                .commit(
+                    issued_with_access(
+                        "account-1",
+                        "grant-b",
+                        "shared-access",
+                        &["openid", USAGE_SCOPE],
+                    ),
+                    "b-nonce",
+                    || Some(()),
+                )
+                .await
+        })
+    };
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !replacing.is_finished(),
+        "the replacing sign-in waits for the account"
+    );
+    stub.release();
+
+    // Each wait has a bound of its own, so that a hold that is never given back fails the case.
+    let bound = std::time::Duration::from_secs(60);
+    let read = tokio::time::timeout(bound, reading)
+        .await
+        .expect("the read ends")
+        .expect("the read runs")
+        .expect("a read")
+        .expect("the grant carries the usage scope");
+    tokio::time::timeout(bound, replacing)
+        .await
+        .expect("the sign-in ends")
+        .expect("the sign-in runs")
+        .expect("the second sign-in, the same account");
+    let second = generation_of(&signed_in);
+    assert_ne!(first, second, "each grant is its own generation");
+    assert_eq!(read.generation, first, "the figures are the first grant's");
+    rewind();
+}
+
+/// A usage read that fails is a failure of a read: the class of a service that is not available
+/// now when the transport could not tell whether the service answered, never an unknown outcome,
+/// since a read changes nothing. Any other class stays what it was.
+#[tokio::test]
+async fn a_usage_read_that_fails_is_a_service_not_available_now_and_never_unknown() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for (failure, expected) in [
+        (ErrorCode::OutcomeUnknown, ErrorCode::UpstreamUnavailable),
+        (
+            ErrorCode::UpstreamUnavailable,
+            ErrorCode::UpstreamUnavailable,
+        ),
+        (ErrorCode::InvalidArgument, ErrorCode::InvalidArgument),
+    ] {
+        let stub = Arc::new(Stub::new());
+        *stub.usage_fails.lock().expect("the plan") = Some(failure);
+        let store = Arc::new(MemoryStore::new());
+        let signed_in = account(&stub, &store);
+        signed_in
+            .commit(
+                issued_for("account-1", "grant-a", &["openid", USAGE_SCOPE]),
+                "a-nonce",
+                || Some(()),
+            )
+            .await
+            .expect("a sign-in");
+        let Err(error) = signed_in.usage().await else {
+            panic!("{failure:?}: a read that failed gave figures");
+        };
+        assert_eq!(error.code(), expected, "{failure:?}");
+        assert_eq!(stub.usage_reads.load(Ordering::SeqCst), 1, "{failure:?}");
     }
 }
 
