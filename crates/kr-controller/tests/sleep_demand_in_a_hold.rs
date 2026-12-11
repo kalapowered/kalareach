@@ -30,6 +30,7 @@ use kr_protocol::ids::{ApplicationInstanceId, BrokerBindingId, ConnectionId, Env
 use kr_protocol::method::Method;
 use kr_protocol::scalars::{Digest256, Nullable, TimestampMs, Uuid};
 use kr_protocol::session::{ApplicationState, SessionReadParams, SessionReadResult};
+use kr_worker::application::Producer;
 use kr_worker::broker::binder::MatchedExecutable;
 use kr_worker::broker::catalogue::{Admissions, testing};
 use kr_worker::broker::connectors::{
@@ -467,6 +468,26 @@ async fn a_turn_that_starts_behind_a_stalled_broker_commit_keeps_the_count() {
         .await;
 }
 
+/// Waits until the evidence loop waits on its stream and every ask that it queued for the ledger's
+/// reader is a read that the reader has finished: no round is under way and no read of the ledger
+/// is pending or under way. A round that begins between the reads of the counts is seen, because
+/// the counts of the rounds are read on both sides of the counts of the asks.
+async fn the_loop_waits_and_the_reader_is_idle(producer: &Producer, what: &str) {
+    let began = Instant::now();
+    loop {
+        let (rounds, waits) = producer.loop_rounds();
+        let (queued, done) = producer.ledger_asks();
+        if producer.loop_rounds() == (rounds, waits) && rounds == waits && queued == done {
+            return;
+        }
+        assert!(
+            began.elapsed() < REACH,
+            "the evidence loop and the ledger's reader did not come to rest {what} within {REACH:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// Two questions are open and the scan counted them. A storage call holds the session by a write
 /// transaction in the file that the question ledger shares, and only then does one question run
 /// out of time, by the worker's clock, which the case moves by hand. The ledger's reader writes
@@ -474,13 +495,18 @@ async fn a_turn_that_starts_behind_a_stalled_broker_commit_keeps_the_count() {
 /// host keeps counting a request waiting for a person.
 ///
 /// The order of events, each step confirmed by what the case observes and none by a delay:
-/// the scan counts both questions; the prune's hold is confirmed by its arrival; the clock moves
-/// past the short question's deadline, which was far off until then; the loop is woken, which asks
-/// the reader; the reader's own failed read is confirmed by the count of its failed reads (which
-/// rises once the reader has dealt with the failure); then the host's count is read for the watch's
-/// length while the hold still stands, as the cases above read it. A scan and a reader that took
-/// the error for no question (the base's) show the lower count in the first scan that hears the
-/// worker.
+/// the scan counts both questions; the prune's hold is confirmed by its arrival; the loop is shown
+/// to wait with every ask that it queued a read that the reader has finished, so that no read is
+/// under way on the clock as it stood; the clock moves past the short question's deadline, which
+/// was far off until then; the loop is woken until the count of the asks that it queued has risen,
+/// which is the reader being asked on the moved clock (a wake is stored nowhere, and the loop's own
+/// recheck of an open question is fifteen seconds away); the
+/// reader's own failed read is confirmed by the count of its failed reads (which rises once the
+/// reader has dealt with the failure), and the case keeps waiting while that read is under way and
+/// fails at once when the read has finished without failing; then the host's count is read for the
+/// watch's length while the hold still stands, as the cases above read it. A scan and a reader that
+/// took the error for no question (the base's) show the lower count in the first scan that hears
+/// the worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_question_whose_expiry_write_fails_beside_one_that_stays_open_keeps_the_count() {
     let clock = ManualSharedClock::new();
@@ -544,17 +570,45 @@ async fn a_question_whose_expiry_write_fails_beside_one_that_stays_open_keeps_th
         rig.the_worker_answers_held().await,
         "the worker did not give a held answer while the prune stood"
     );
-    // The hold stands and the short question is not due. The clock moves now, so the question is due
-    // only from here on, and a wake of the loop asks the ledger's reader, whose expiry write meets
-    // the write lock and fails after its busy wait of five seconds.
-    let failed_before = producer.failed_ledger_reads();
+    // The hold stands and the short question is not due. No read of the ledger is under way, so the
+    // clock moves with nothing that has read it as it was. The question is due only from here on,
+    // and a wake of the loop asks the ledger's reader, whose expiry write meets the write lock and
+    // fails after its busy wait of five seconds.
+    the_loop_waits_and_the_reader_is_idle(&producer, "before the clock moved").await;
     clock.advance(Duration::from_millis(SHORT_EXPIRY_MS + 1));
-    worker.service.move_application_clock(Duration::ZERO);
+    let failed_before = producer.failed_ledger_reads();
+    let asked_before = producer.ledger_asks().0;
+    // An ask queued after the clock moved is read on the moved clock. A wake is stored nowhere, so
+    // it is made while the loop waits and repeated until the count of its asks has risen.
     let began = Instant::now();
-    while producer.failed_ledger_reads() == failed_before {
+    while producer.ledger_asks().0 == asked_before {
         assert!(
             began.elapsed() < REACH,
-            "the ledger's reader did not fail a read within {REACH:?} of the question falling due: its expiry write did not meet the write lock"
+            "the evidence loop did not ask the ledger's reader within {REACH:?} of the clock moving past the question's deadline"
+        );
+        let (rounds, waits) = producer.loop_rounds();
+        if rounds == waits {
+            worker.service.move_application_clock(Duration::ZERO);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The read that the reader was asked for ends in a failure, once its busy wait is over. The
+    // case waits while that read is under way, and the bound is that of a read that never ends. A
+    // failure is counted before the read is, so a read that is finished without a failure counted is
+    // a read that did not fail.
+    let began = Instant::now();
+    loop {
+        let (queued, done) = producer.ledger_asks();
+        if producer.failed_ledger_reads() > failed_before {
+            break;
+        }
+        assert!(
+            done < queued,
+            "the ledger's reader read the ledger with the question due and the read did not fail: its expiry write did not meet the write lock"
+        );
+        assert!(
+            began.elapsed() < COUNT_BOUND,
+            "the ledger's reader did not end the read it was asked for within {COUNT_BOUND:?}"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
