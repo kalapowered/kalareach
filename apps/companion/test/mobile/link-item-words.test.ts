@@ -36,8 +36,7 @@ const KINDS = {
   mismatch: 'open',
   busy: 'open',
   no_browser: 'open',
-  hand_off_failed: 'open',
-  not_built: 'open'
+  hand_off_failed: 'open'
 } as const satisfies Record<LinkRefusalKind, 'address' | 'state' | 'open'>
 
 const ALL = Object.keys(KINDS) as LinkRefusalKind[]

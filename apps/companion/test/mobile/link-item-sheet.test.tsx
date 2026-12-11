@@ -357,7 +357,6 @@ describe('Open on a link item', () => {
     ['unreachable', 'The computer cannot be reached.'],
     ['no_browser', 'This phone has no default browser.'],
     ['hand_off_failed', 'This phone could not open it.'],
-    ['not_built', 'This phone cannot open links yet.'],
     ['busy', 'This is already opening.']
   ])('says_one_sentence_for_an_open_that_the_phone_refused_as_%s', async (kind, words) => {
     const world = linkWorld()

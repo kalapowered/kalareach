@@ -61,8 +61,7 @@ const OTHER_WORDS: Record<Exclude<LinkRefusalKind, AddressKind>, string> = {
   unreachable: 'The computer cannot be reached.',
   busy: 'This is already opening.',
   no_browser: 'This phone has no default browser.',
-  hand_off_failed: 'This phone could not open it.',
-  not_built: 'This phone cannot open links yet.'
+  hand_off_failed: 'This phone could not open it.'
 }
 
 /** Whether a refusal is of the address itself: the item stays, as plain words, with Dismiss. */

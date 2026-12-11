@@ -1836,7 +1836,6 @@ export type LinkRefusalKind =
   | 'busy'
   | 'no_browser'
   | 'hand_off_failed'
-  | 'not_built'
 
 /** A refusal. It carries its kind alone: a refused address never reaches the page in any form. */
 export interface LinkRefusal {
