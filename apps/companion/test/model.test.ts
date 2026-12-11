@@ -805,8 +805,9 @@ describe('the raw terminal', () => {
     expect(styleOf({ ...PLAIN, foreground: { indexed: 196 } }, palette).color).toBe('#ff0000')
   })
 
-  it('gives the wheel to the application in control mode while the program reads a mouse, whatever is held', () => {
-    // The view counts the turns, at the cell under the pointer, and the view takes nothing of it.
+  it('gives the wheel to the application in control mode unless the program reports no mouse, whatever is held', () => {
+    // The program reads a mouse in a form the view writes or in one it cannot, or no screen is held:
+    // the view counts the turns, at the cell under the pointer, and takes nothing of it.
     for (const program of ['reaches', 'unwritable', null] as const) {
       expect(routeWheel('control', { deltaX: 0, deltaY: 48, zoomGesture: false, sideways: false }, program)).toEqual({
         kind: 'application'

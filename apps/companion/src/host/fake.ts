@@ -1324,6 +1324,12 @@ export interface FakeTerminalView {
   show(screen?: Partial<TerminalScreen>, settled?: number, note?: TerminalNote): void
   /** Publishes that it waits for a screen, as after the host's reset. */
   wait(settled?: number): void
+  /**
+   * Changes how the program reads the wheel on this view while it is open, as a program does that
+   * starts or stops reporting the mouse: the screen it shows is published again with the change, and
+   * every screen after it carries it.
+   */
+  readWheel(wheel: TerminalWheel): void
   /** Publishes that it ended, for `reason`. */
   end(reason: string): void
   /** Publishes `state` as it is, a malformed one included. */
@@ -5805,9 +5811,11 @@ function fakeTerminalView(
     last = state
     listener(state)
   }
+  // How the program reads the wheel now: as the view opened with, until a test changes it.
+  let wheelNow = held.wheel
   const screenAt = () => ({
     ...terminalScreen(sessionId, grids.at(-1) ?? grid, place, held.rowsAbove),
-    wheel: held.wheel
+    wheel: wheelNow
   })
   // What the last screen a test had shown set apart from the host's own drawing: a later frame at a
   // new size keeps it.
@@ -5906,6 +5914,12 @@ function fakeTerminalView(
     },
     wait(settled) {
       publish({ state: 'waiting', attachment, settled: settled ?? applied, control: controlNow() })
+    },
+    readWheel(wheel) {
+      wheelNow = wheel
+      shownApart = { ...shownApart, wheel }
+      if (last === null || last.state !== 'showing' || closed || ended) return
+      publish({ ...last, screen: { ...last.screen, wheel } })
     },
     end(reason) {
       ended = true

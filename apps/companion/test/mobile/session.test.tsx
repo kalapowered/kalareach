@@ -1703,7 +1703,8 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(queued).toBeGreaterThan(0)
       await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
       await person.click(await screen.findByRole('switch', { name: 'Take control', checked: true }))
-      // A drag moves the window only in view mode.
+      // Control mode over a program that reads the mouse leaves the drag to the program: back in view
+      // mode the window moves with it again.
       await screen.findByRole('switch', { name: 'Take control', checked: false })
       // The return took the restore's place, and the drag with it: a second drag of the same size
       // has all its room again, and is sent.
@@ -2092,6 +2093,149 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     }
   })
 
+  it('moves no window while a touch in control mode is still a tap, and toggles the program keyboard once', async () => {
+    const restore = laidOutPhone()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalWheel('unreported')
+      const person = await onTerminal(port)
+      await waitFor(() => {
+        expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
+      })
+      await takeControl(person, controls)
+      programKeyboard()?.blur()
+      // A touch that slips nine pixels across: more than a cell of 8, less than the tap's reach of 10.
+      finger('pointerdown', 1, 100, 100)
+      finger('pointermove', 1, 109, 100)
+      finger('pointerup', 1, 109, 100)
+      expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, live: true }])
+      expect(gridShift()).toEqual({ x: 0, y: 0 })
+      expect(programKeyboard()).toHaveFocus()
+      // The same finger carried past the reach is a drag, which moves the window by what it crossed.
+      finger('pointerdown', 2, 330, 100)
+      finger('pointermove', 2, 300, 100)
+      finger('pointerup', 2, 300, 100)
+      const last = controls.terminalViews[0]?.moves.at(-1)
+      expect(last && 'across' in last ? last.across : 0).toBeGreaterThan(0)
+      // A drag is no tap: the keyboard is left as it was.
+      expect(programKeyboard()).toHaveFocus()
+    } finally {
+      restore()
+    }
+  })
+
+  it('moves the window across but not up in control mode over a program that reports no mouse, with no rows above', async () => {
+    const restore = laidOutPhone()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalWheel('unreported')
+      controls.terminalRowsAbove(false)
+      const person = await onTerminal(port)
+      await waitFor(() => {
+        expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
+      })
+      await takeControl(person, controls)
+      // The gesture begins: a drag to the left moves the window across, where room stands.
+      finger('pointerdown', 1, 330, 100)
+      finger('pointermove', 1, 300, 100)
+      finger('pointerup', 1, 300, 100)
+      const across = controls.terminalViews[0]?.moves.at(-1)
+      expect(across && 'across' in across ? across.across : 0).toBeGreaterThan(0)
+      const made = controls.terminalViews[0]?.moves.length
+      // A drag down asks for room up, which this device does not have: nothing moves, and no Live stands.
+      finger('pointerdown', 2, 100, 100)
+      finger('pointermove', 2, 100, 164)
+      finger('pointerup', 2, 100, 164)
+      expect(controls.terminalViews[0]?.moves).toHaveLength(made ?? 0)
+      expect(gridShift().y).toBe(0)
+      expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+      expect(programInputs(controls)).toEqual([])
+    } finally {
+      restore()
+    }
+  })
+
+  it('turns no carried distance into input when the program changes what it reads during a gesture', async () => {
+    const restore = laidOutPhone()
+    try {
+      const { port, controls } = fakeHost()
+      const person = await onTerminal(port)
+      await waitFor(() => {
+        expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
+      })
+      await takeControl(person, controls)
+      // Half a row toward the program, then the program writes a form this view cannot send and back:
+      // the half row is dropped, and the rest of the finger's way counts from where it was.
+      finger('pointerdown', 1, 49, 105)
+      finger('pointermove', 1, 49, 97)
+      act(() => {
+        controls.terminalViews[0]?.readWheel('unwritable')
+      })
+      act(() => {
+        controls.terminalViews[0]?.readWheel('reaches')
+      })
+      finger('pointermove', 1, 49, 89)
+      finger('pointerup', 1, 49, 89)
+      await act(async () => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0)
+        })
+      })
+      expect(programInputs(controls)).toEqual([])
+      // The program stops reporting the mouse in the middle of a turning drag: the drag becomes no move
+      // and no input, and what the finger does until it lifts is neither.
+      finger('pointerdown', 2, 49, 105)
+      act(() => {
+        controls.terminalViews[0]?.readWheel('unreported')
+      })
+      finger('pointermove', 2, 49, 40)
+      finger('pointerup', 2, 49, 40)
+      expect(programInputs(controls)).toEqual([])
+      expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, live: true }])
+      // And the other way: a drag that moves the window ends where the program starts to read the wheel.
+      finger('pointerdown', 3, 100, 100)
+      act(() => {
+        controls.terminalViews[0]?.readWheel('reaches')
+      })
+      finger('pointermove', 3, 100, 164)
+      finger('pointerup', 3, 100, 164)
+      expect(programInputs(controls)).toEqual([])
+      expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, live: true }])
+    } finally {
+      restore()
+    }
+  })
+
+  it('offers no Live once the view has ended, though the window was above the live screen', async () => {
+    const restore = laidOutPhone()
+    try {
+      const { port, controls } = fakeHost()
+      const person = await onTerminal(port)
+      await waitFor(() => {
+        expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
+      })
+      finger('pointerdown', 1, 100, 100)
+      finger('pointermove', 1, 100, 132)
+      finger('pointerup', 1, 100, 132)
+      await waitFor(() => {
+        expect(firstLine()).toBe('$ echo earlier 11')
+      })
+      expect(screen.getByRole('button', { name: 'Back to the live screen' })).toBeInTheDocument()
+      act(() => {
+        controls.terminalViews[0]?.end('The session ended.')
+      })
+      // In the tray and with the tray shut, no control stands for a move nothing can take.
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+      })
+      const more = screen.queryByRole('button', { name: 'More keys and options' })
+      if (more !== null) await person.click(more)
+      expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+    } finally {
+      restore()
+    }
+  })
+
   it('moves to the live screen before a key goes to the program from a window above it, and sends the key once', async () => {
     const restore = laidOutPhone()
     try {
@@ -2162,6 +2306,17 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
   it('offers no room up to a device that is not given the rows above: Up is off, a drag moves nothing, no Live', async () => {
     const restore = laidOutPhone()
     try {
+      // The same drag is a move where the rows above are given: the gesture does begin.
+      const given = fakeHost()
+      await onTerminal(given.port)
+      await waitFor(() => {
+        expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
+      })
+      finger('pointerdown', 1, 100, 100)
+      finger('pointermove', 1, 100, 164)
+      finger('pointerup', 1, 100, 164)
+      expect(given.controls.terminalViews[0]?.moves).toEqual([{ number: 1, across: 0, down: -4 }])
+      cleanup()
       const { port, controls } = fakeHost()
       controls.terminalRowsAbove(false)
       await onTerminal(port)
