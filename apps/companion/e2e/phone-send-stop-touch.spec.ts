@@ -1,0 +1,70 @@
+/**
+ * A finger's tap on Send and on Stop in a session's composer, as a real touch makes it
+ * (`page.touchscreen.tap`: a pointer of the touch kind goes down and lifts on the control, and the browser sends the
+ * click). A pointer's click that no recorded press led to does nothing; a tap is a recorded press, so one tap on
+ * Send sends once and one tap on Stop stops once. Chromium and WebKit.
+ */
+
+import type { Locator } from '@playwright/test'
+
+import { expect, test, type Page } from './page-errors'
+
+import { SETTLE_MS } from '../src/mobile/session/settle'
+
+const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** A common phone of each platform. */
+const PHONES = [
+  { surface: 'ios', label: 'iOS 390 by 844', width: 390, height: 844 },
+  { surface: 'android', label: 'Android 360 by 800', width: 360, height: 800 }
+] as const
+
+type Phone = (typeof PHONES)[number]
+
+test.use({ hasTouch: true })
+
+/** Opens the session on its conversation, where a turn is running, and waits for the composer. */
+async function openSession(page: Page, phone: Phone): Promise<void> {
+  await page.setViewportSize({ width: phone.width, height: phone.height })
+  await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
+  await page.getByRole('tab', { name: 'Chat' }).click()
+  await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
+  await expect(page.getByLabel('Message this session')).toBeVisible()
+}
+
+/** One tap of a finger at the centre of a control. */
+async function tap(page: Page, control: Locator): Promise<void> {
+  await control.scrollIntoViewIfNeeded()
+  const box = await control.boundingBox()
+  expect(box, 'the control has a box').not.toBeNull()
+  if (box === null) return
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+}
+
+for (const phone of PHONES) {
+  test(`one tap of a finger on Send sends once, on ${phone.label}`, async ({ page }) => {
+    await openSession(page, phone)
+    const field = page.getByLabel('Message this session')
+    await field.fill('then run the linter')
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    await expect(send).toBeEnabled()
+    await tap(page, send)
+    // The words left the field, and one send was applied: a turn is running, so Stop takes Send's place.
+    await expect(field).toHaveValue('')
+    await expect(page.locator('.m-composer').getByText('Applied')).toHaveCount(1)
+    await expect(page.getByTestId('composer-interrupt')).toBeVisible()
+  })
+
+  test(`one tap of a finger on Stop stops once, on ${phone.label}`, async ({ page }) => {
+    await openSession(page, phone)
+    // With the field empty and a turn running, Stop holds Send's place.
+    const stop = page.getByTestId('composer-interrupt')
+    await expect(stop).toBeVisible()
+    // The control has stood where it is for longer than the settle time: a press that begins now is taken.
+    await page.waitForTimeout(SETTLE_MS + 150)
+    await tap(page, stop)
+    await expect(page.locator('.m-composer').getByText('Applied')).toHaveCount(1)
+    await expect(stop).toBeHidden()
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+  })
+}
