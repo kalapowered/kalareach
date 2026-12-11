@@ -4,17 +4,20 @@ In a few words, `kr setup` is meant to get a just installed host ready to be use
 unattended. In a terminal, setup reads what is already done, prints the list of what this run will
 do, and asks once: `Press Enter to go on, or Ctrl-C to stop.` The answer to that question is used
 for every item of the list of things it will do, which it prints before reading. Only an empty line
-goes on, and after that no more questions are asked. If there's nothing to do, no list is printed,
-nothing is asked and nothing is done. Each step that changes something says so in one short line. A
-step that found its work done, or had none, says nothing. Setup runs the program's own commands
+goes on, and after that setup asks no more questions of its own. If there's nothing to do, no list is
+printed, nothing is asked and nothing is done, but a read that failed and hides a line is said in one
+line. Each step that changes something says so in one short line, except the start choice and the
+network join, which say nothing when done. A step that found its work done, or had none, says nothing. Setup runs the program's own commands
 (`kr shell install`, `kr host startup`, `kr host network`, `kr skill install`,
 `kr account sign-in`, `kr pair`) and changes nothing that a command of its own would not change.
 
 ## The opening
 
-The list contains a line for each and only each step that the run needs to take in order to do the
-work that this system has and that is not done yet. The run will take each and only each step listed
-in the list, in the order that the list’s lines appear. The lines are:
+The list contains a line for each step that the run needs to take in order to do the work that this
+system has and that is not done yet; some steps share a line (the path and the shell, the start
+choice and the starts, the boot start and lingering, the sign-in and the pairing). The run takes
+only the steps that the list names, in the order of the steps: a start choice that the start line
+names is made before the network is joined, which the list names first. The lines are:
 
 ```
 KalaReach setup will:
@@ -27,7 +30,8 @@ KalaReach setup will:
 Press Enter to go on, or Ctrl-C to stop.
 ```
 
-The start line names each start that this run makes: now, each time you sign in, and each time this
+The first line names only the half that the run does: `put kr on your search path` or `put kr into
+your shell`. The start line names each start that this run makes: now, each time you sign in, and each time this
 computer starts. It reads one of these:
 
 ```
@@ -41,18 +45,22 @@ start KalaReach each time you sign in
 ```
 
 The start at boot names the boot start and lingering together, and the run takes both or neither. It
-is not possible to start one without the other. Where the run chooses how the host starts and no
+is possible to have the boot start without lingering: where the system refuses lingering, the next
+run takes lingering again. Where the run chooses how the host starts and no
 start line stands, the line `let KalaReach start on its own (not as a system service)` follows the
 line for the search path.
 
 The agents line names only the agents that are left to connect: `connect Claude Code (adds
 KalaReach's hooks to its settings)` or `connect Codex (adds KalaReach's hooks to its settings)`. The
 last line names the sign-in only where this computer has to sign in, and the pairing only where no
-device is paired. It reads `sign this computer in`, or `pair your phone (it can then control this
+device is paired or the devices are read only after this run starts the host. It reads `sign this computer in`, or `pair your phone (it can then control this
 computer's terminals)`, or both as shown above.
 
 Where setup cannot read which devices are paired, the list has no pairing, and the line `Setup could
-not read which devices are paired, so it starts no pairing.` stands under it. Where this run starts
+not read which devices are paired, so it starts no pairing.` stands under it, also where there is no
+other line. Where a daemon answers and the account cannot be read, `Setup could not read this
+computer's account, so it starts no sign-in.` stands too. The first error line of the failed read
+comes before each. Where this run starts
 the host, the devices are read after the start, and the list keeps the pairing.
 
 Queued keys do not answer it. Keys that you typed while the installer ran stay in the terminal's
@@ -81,9 +89,9 @@ the value.
 - It starts nothing by itself at login or at boot, turns lingering on and changes the sleep policy
   only in a run at a terminal, where the Enter at the opening is the yes. Under `--yes` and `--json`
   the answer to each of those four steps is no. A step that the list did not name changes nothing,
-  and says so: ``this run did not list it, so nothing was changed; run `kr setup` again to do it``.
-- It never suggests automatic login. A Mac host serves only while someone is signed in, and setup
-  says so.
+  and says so: ``this run did not list it, so nothing was changed; run `<the step's own command>`
+  to do it``. The sign-in and the pairing name their own command in words of their own.
+- It never suggests automatic login. A Mac host serves only while someone is signed in.
 - It writes the startup file's block only in the person's home folder, and it follows no link that
   leaves it. A link whose target is missing is refused, not followed. The one other file it writes,
   the record, is in the host's state folder, which `KR_STATE_DIR` or `XDG_STATE_HOME` can put
@@ -94,12 +102,13 @@ the value.
   command, before setup starts. Furthermore, a stop at the opening, or a run in which every step is
   skipped or already done, on a host with no record, creates no file, no directory and no record:
   the record is kept only when at least one step ran in this run. A status command that would create
-  the host's identity (`kr host startup` and `kr skill status` do) is not run where no identity is
+  the host's identity (`kr host startup`, `kr skill status` and `kr host power` do) is not run where no identity is
   recorded yet. On Linux the boot and lingering steps read `kr host startup` too. But if no identity
   has been recorded yet and if the start step has not yet been run in the current run, the boot step
   will say that the host has not started yet and neither step will read anything. However, the other
   status command, `kr shell status`, will read the manifest of the release and the startup files
-  without creating anything.
+  without creating anything. Where no identity is recorded and this run starts no host, the list has
+  no boot start, lingering or power line, and the power step reads nothing.
 - Outside a program store, it runs only as a program named `kr`, with `kr-controller` and
   `kr-worker` beside it. Such a `kr` puts its own directory on the search path, and no update keeps
   that directory.
@@ -122,13 +131,13 @@ the value.
 | 4 | `startup` | Runs `kr host startup --set standalone`. A start you chose before, `standalone` or `service`, stays as it is. | runs | runs |
 | 5 | `network` | Runs `kr host network --join`. When the command does not finish, it prints the command to run later and goes on. | runs | runs |
 | 6 | `start` | Runs `kr host restart`, which starts the host's daemon with no session. No session is stopped: the workers keep running, the new daemon finds them again, and a phone's connection closes until it is up. A daemon that already answers is left as it is, and the step says nothing. Over SSH on a Mac it first says that the Keychain fails from a remote shell. | runs | runs |
-| 7 | `login` | On macOS and on a Linux desktop, runs `kr host login-item install`: the host starts when you sign in. | runs | **no** |
+| 7 | `login` | On macOS and on a Linux desktop, runs `kr host login-item install`: the host starts when you sign in. A status that cannot be read is no work: the step says so and installs nothing. | runs | **no** |
 | 8 | `boot` | On Linux, where the first start recorded the owner-only directory as the key store, runs `kr host startup --set service --boot`: the user's service manager starts the daemon when it starts itself. A host whose keys are in the system's keyring does not get it. | runs | **no** |
 | 9 | `linger` | Reads the setting after a boot start, and if not set, uses `kr host linger --enable`. This will cause the daemon to start when the computer boots, as opposed to when you log in. It never uses `sudo`. Where the system refuses, it prints the administrator's command. The list names this step and the boot start together, and the run takes both or neither. | runs | **no** |
-| 10 | `power` | On a computer with a battery, runs `kr host power --set mains_only`, so that the computer stays awake while an agent works, on mains power only. It is never set to `battery_too` during setup, but it is set by `kr host power`. Once you set it, it stays set. If it cannot be read during setup, it is left alone and a message is given saying it could not be read. | runs | **no** |
+| 10 | `power` | On a computer with a battery, runs `kr host power --set mains_only`, so that the computer stays awake while an agent works, on mains power only. It is never set to `battery_too` during setup, but it is set by `kr host power`. Once you set it, it stays set. If it cannot be read during setup, it is left alone and a message is given saying it could not be read. Where no host has started and this run starts none, it reads nothing and says so. | runs | **no** |
 | 11 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. An agent is "already connected" only where its status says installed and lists nothing that no longer matches (a hook element that is missing, an older skill); otherwise the install runs again. For Claude Code the run says `Claude Code is connected.`; for Codex it says `Codex is connected. Open Codex once and trust its hooks.` The installer's own lines show only where it fails; under `--yes` they show as it runs. If the setup command is run with `--json`, the installer will not report a next step, but `kr skill install --json` will. | runs | runs |
 | 12 | `account` | Reads `kr account show --json`, but only after the host has started. A computer that is signed in and holds the relay's right is "already done"; so is one whose host uses another service as its relay, which needs no account. An account that the configuration withholds is never "already done". Where the sign-in would fail until something else is put right, the step is "not done yet" and names that. Otherwise it starts `kr account sign-in` with no question and waits until you are signed in, up to ten minutes. See below. | runs, waits | stops |
-| 13 | `pair` | Only where no device is paired: says how to get the phone app and runs `kr pair` at once. Where the list of devices cannot be read, it starts no pairing. See below. | runs | stops |
+| 13 | `pair` | Only where no device is paired: says how to get the phone app and runs `kr pair` at once. Where the list of devices cannot be read, it starts no pairing. Where no daemon runs and this run starts none, it reads no list and says so. See below. | runs | stops |
 
 The terminal profile is not a step of setup. `kr host terminal-profile install` stays a command for
 you to run. A `setup.json` of an earlier run that names the `terminal` step is still read.
@@ -144,10 +153,11 @@ skipped or already done records nothing. Under `--json` setup says none of it an
 A step that fails does not stop the run. The run ends with a failure status. The failed step will be
 indicated, along with the command needed to run it manually. A step that cannot read what is already
 done (a status command that failed) does nothing: it is "not done yet" and names the command to run
-when you can. The network step that did not finish is "not done yet" too, and does not fail the run.
+when you can; the first line that the command wrote on its errors comes before those words. The network step that did not finish is "not done yet" too, and does not fail the run.
 Output from commands that alter state will be suppressed, unless the command fails. (In that case,
-all output, from both streams, will be printed.) If the command completes successfully, nothing will
-be printed. Instead, setup will print a single line summarizing what it did. If the `--yes` option
+its output and its errors will be printed, up to the first megabyte of each, and a failure document
+as its message.) If the command completes successfully, nothing will be printed. Instead, setup will
+print a single line summarizing what it did, except for the start choice and the network join. If the `--yes` option
 is given, the command's output will be printed as it is produced.
 
 ## Signing the computer in
@@ -193,12 +203,12 @@ first says the sentence for that case: forward the port from the machine that ha
 open the address there. It then runs `kr account sign-in` with its input closed and the bound of any
 command, two minutes. What the command prints is held, as for every command that changes something:
 it shows only where the command fails, with both of its streams, and a failure shows its own
-sentence. The command will launch a browser, or instruct you to open the address in your browser,
-and terminate. Simply enter your email address in the browser, and you will receive an email with a
+sentence. The command will launch a browser, or print the address, and terminate; setup holds what
+it prints and gives you the address itself. Simply enter your email address in the browser, and you will receive an email with a
 code that you can enter. Note that the email will not be sent until you press the button on the
 page.
 
-Setup then says one of these, and waits:
+Setup then says one of these, and waits unless the last says otherwise:
 
 - Where a page opened and you can see it: `Sign in on the browser page that opened. Setup goes on
   when you are signed in.`
@@ -207,17 +217,20 @@ Setup then says one of these, and waits:
   This form of operation is also chosen if there is no display on the computer where you are trying
   to sign in (e. g. when you are operating a remote shell), or if the attempt to start a browser
   does not give a positive answer (e. g. because there is no display).
-- Where the command's answer is not the one that setup expects, only `Setup goes on when you are
-  signed in.`, once a read shows that a sign-in is open.
+- Where the command failed, was ended at its limit, or its answer is not the one that setup
+  expects, setup has no address. Once a read shows the sign-in waiting for the browser, setup says
+  ``A sign-in is open, but setup has no address for it. Run `kr account sign-in` for a new one, then
+  `kr setup` again.`` and does not wait. Once a read shows it finishing, setup says `Setup goes on
+  when you are signed in.` and waits.
 
 The first two lines are displayed prior to the first read. While the sign-in is open, the setup
-reads the output of the command `kr account show --json` at a two-second interval. The setup
-continues when either the sign-in is no longer open or ten minutes have elapsed. The setup doesn't
-read anything after ten minutes. If a read is still open, the setup waits two seconds for it to
-complete. Where the sign-in is still open after ten minutes, setup goes on to the next step, and the
+reads the output of the command `kr account show --json` with two seconds between reads. The setup
+continues when either the sign-in is no longer open or ten minutes have elapsed. No read starts
+with less than one second of the ten minutes left. A read that is still open then is ended, and
+setup waits no more than two seconds for that. Where the sign-in is still open after ten minutes, setup goes on to the next step, and the
 closing words say once that the sign-in is still to do. The pairing code is not displayed while the
 setup is waiting for the sign-in. When you are signed in setup says `This computer is signed in.` No
-read follows the last step. The words say only what the last read found:
+read of setup's own follows the last step; the daily update read can follow a run that took a step. The words say only what the last read found:
 
 - Signed in, with the relay's right: "signed in", and the step is "done". If the account lacks the
   right, the words above for the configuration stand.
@@ -249,8 +262,10 @@ words. Run the sign-in at any time.
 
 This step will only be run if no devices are paired with the host. Setup reads the host's devices
 with `kr device list --json` once, when it makes the list; where this run starts the host, it reads
-them after the start. Where a device is paired the list has no pairing line and the step is "already
-done"; more devices are paired by `kr pair`. Where the list cannot be read (the command fails, or
+them after the start. Where a device is paired the list has no pairing line, except where this run
+starts the host: there the step is "already done" after the read that follows the start. More
+devices are paired by `kr pair`. Where no daemon runs and this run starts none, setup reads no list:
+the step says so and starts no pairing. Where the list cannot be read (the command fails, or
 its answer is not the list of devices), the opening says `Setup could not read which devices are
 paired, so it starts no pairing.` No pairing starts, and the step is "not done yet". A read after
 the start that fails says the same, with `kr pair` as the command to run.
@@ -261,12 +276,12 @@ after the sign-in's wait. The wait ends as soon as the sign-in is no longer open
 it ended without you, or setup cannot tell where it stands. It ends after ten minutes too, when the
 sign-in may still be open. The pairing follows each of them. `kr pair` will read from the same
 terminal that setup would have read enter from (falling back to standard input if it cannot open the
-terminal). `kr pair`'s output and errors will go to this terminal as well. Setup reads only the code
+terminal). `kr pair`'s output and errors will go to setup's own output and error streams. Setup reads only the code
 that `kr pair` exited with: 0 means `kr pair` completed successfully and you're done. 10 means you
 cancelled `kr pair`, or 11 means the pairing invitation ended and you chose not to create a new one;
 in either case, you don't have a device paired yet, so you're not done with this step of setup. You
-can run `kr pair` later to pair a device. 1 means setup wasn't able to determine the outcome of `kr
-pair`, but it's possible your phone is now paired. You can run `kr device list` to see. Any other
+can run `kr pair` later to pair a device. 1 means `kr pair` was not able to determine its own outcome,
+but it's possible your phone is now paired. You can run `kr device list` to see. Any other
 exit code means `kr pair` failed. setup will not capture `kr pair`'s output, nor will it interpose a
 pseudo-terminal between you and `kr pair`.
 
@@ -281,14 +296,18 @@ setup stops before the step and prints `kr pair` as the command to run.
 
 A command that outlasts its limit gets a request to end, by its own process number, then one
 second, then an end by force. A command's limit is two minutes, and the pairing's is thirty minutes. The
-time-limit is a deadline: setup will ensure that it has waited for the command to terminate and read
-all its output within two seconds of the time limit. Where waiting for a command fails, the command
+time-limit is a deadline: setup returns within two seconds of it, with the output that it has read
+by then. A command that is still there after the end by force is left to a thread that collects it
+when it ends, and setup goes on. A program that cannot start, and a reader that cannot be made,
+are failures that say the system's reason. Where waiting for a command fails, the command
 may be collected already and its number may belong to another process, so setup treats it as ended,
 says so, and sends it no signal. Of the output that setup holds or captures, it keeps the first
-megabyte of each stream; after the command has ended on its own it will wait for two seconds, at
+megabyte of each stream (of a read's errors, only their first line, cut at 200 characters, and only
+where the read failed); after the command has ended on its own it will wait for two seconds, at
 most, for its pipes to close, both together, but after an end at the limit it will not wait at all;
 if, when it gives up waiting, the output pipe has not closed, setup will consider the answer to have failed and not to have been done. Under `--yes` the
-lines of an action, and the pairing's lines, are the command's own and are not limited by setup.
+lines of an action are the command's own, as are the pairing's lines at a terminal, and setup does
+not limit them.
 
 ## After a restart: login, boot and sleep
 
@@ -415,12 +434,12 @@ the block's. [remove.md](remove.md) shows how to take the block out by hand.
 - `--yes` shows no opening and asks nothing. It keeps the answer no for the four steps that start
   by themselves or change power (the sign-in start, the boot start, lingering and the stay-awake
   choice). It stops before the sign-in and the pairing. A run at a terminal takes each of them that
-  its list names.
+  its list names. A run without `--yes` requires a controlling terminal to press Enter, and a
+  terminal to write to.
 - `--json` is not a dry run but a form of output. It requires `--yes`, and without `--yes` refuses
   to run (`--json` alone is refused, before a `kr` that a package manager installed is admitted to
   its store). With `--yes`, it does what `--yes` does, and additionally prints a single JSON document
-  of the form `{"ok": ..., "steps": [{"step", "outcome", "detail"}], "record": {...}}`. Without
-  `--yes`, requires a controlling terminal to press Enter, and a terminal to write to.
+  of the form `{"ok": ..., "steps": [{"step", "outcome", "detail"}], "record": {...}}`.
 
 ## The record
 
@@ -429,7 +448,8 @@ word of its outcome, and the files that hold the block. It is a summary for the 
 "already done". Nothing removes by it: each integration keeps a record of its own, and a removal
 finds the search path block by its two marker lines.
 
-A step that was declined, skipped or failed leaves no entry, and the check leaves none. The record
+A step that was declined, skipped or failed adds no entry and keeps the one it had, and the check
+leaves none. The record
 is written only when at least one step ran in this run, and holds something that the record read
 did not: a run in which every step was skipped or already done, or that stopped at the opening,
 writes no record and makes no directory. The record is written through a
@@ -445,7 +465,7 @@ has already said its own outcome by then, "done" included. Under `--json` the sa
 `record.failure`, and `ok` is false.
 
 A status answer that lacks a field which its step needs, or that is an empty object, is not
-"nothing chosen": the step is "not done yet" and changes nothing, also under `--yes`. The start
+"nothing chosen": the step is "not done yet" and changes nothing, also under `--yes`. The startup
 step also reads the state of the host's configuration document, and a state that cannot be read
 leaves the step "not done yet".
 
