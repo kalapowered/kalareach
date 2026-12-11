@@ -65,7 +65,10 @@ const ACCOUNT_STATES: readonly {
   readonly scene: Scene
   readonly heading: string
   readonly buttons: readonly string[]
+  /** What the screen shows that is a line or a control: each is whole on the screen when it is scrolled to. */
   readonly shows: readonly string[]
+  /** What the screen says in a paragraph, which may be taller than the window at the largest text size. */
+  readonly reads: readonly string[]
 }[] = [
   {
     name: 'a sign-in that cannot read the list',
@@ -73,7 +76,8 @@ const ACCOUNT_STATES: readonly {
     scene: { account: { ...SIGNED_IN, machines_readable: false }, machines: { state: 'signed_out' } },
     heading: "Sign in again to see your account's computers.",
     buttons: ['Sign in', 'Back', 'Sign out'],
-    shows: ['account-who']
+    shows: ['account-who'],
+    reads: []
   },
   {
     name: 'a list that could not be read',
@@ -81,7 +85,8 @@ const ACCOUNT_STATES: readonly {
     scene: { account: SIGNED_IN, machines: { state: 'could_not_read' } },
     heading: "Could not read your account's computers.",
     buttons: ['Try again', 'Back', 'Sign out'],
-    shows: ['account-who']
+    shows: ['account-who'],
+    reads: []
   },
   {
     name: 'a service that lists no computers',
@@ -89,7 +94,8 @@ const ACCOUNT_STATES: readonly {
     scene: { account: SIGNED_IN, machines: { state: 'not_offered' } },
     heading: 'This service does not list computers.',
     buttons: ['Back', 'Sign out'],
-    shows: ['account-who']
+    shows: ['account-who'],
+    reads: []
   },
   {
     name: 'a list with no computer in it',
@@ -97,7 +103,8 @@ const ACCOUNT_STATES: readonly {
     scene: { account: SIGNED_IN, machines: { state: 'listed', generation: 'grant-1', rows: [] } },
     heading: 'No computers are listed yet.',
     buttons: ['Back', 'Sign out'],
-    shows: ['none-listed-line', 'account-who']
+    shows: ['account-who'],
+    reads: ['none-listed-line']
   }
 ]
 
@@ -113,6 +120,22 @@ async function arrange(page: Page, scene: Scene): Promise<void> {
 async function reached(control: Locator, name: string): Promise<void> {
   await control.scrollIntoViewIfNeeded()
   await expect(control, `${name} is whole on the screen`).toBeInViewport({ ratio: 1 })
+}
+
+/**
+ * A paragraph is read by scrolling to it and is not held to lie whole in the window: at the largest
+ * text size it can be taller than the window. It starts on the screen once scrolled to, and it runs
+ * past neither side of the window.
+ */
+async function readable(page: Page, paragraph: Locator, name: string): Promise<void> {
+  await paragraph.scrollIntoViewIfNeeded()
+  await expect(paragraph, `${name} is on the screen`).toBeInViewport()
+  const box = await paragraph.boundingBox()
+  const width = page.viewportSize()?.width ?? 0
+  expect(box?.x ?? -1, `${name} starts inside the left edge`).toBeGreaterThanOrEqual(0)
+  expect((box?.x ?? width + 1) + (box?.width ?? width + 1), `${name} ends inside the right edge`).toBeLessThanOrEqual(
+    width
+  )
 }
 
 /** The ratio the system gives the page, set before it loads, as a phone that already had it opens it. */
@@ -395,6 +418,7 @@ for (const surface of ['ios', 'android'] as const) {
               await expectFingerTall(control, surface, name)
             }
             for (const id of state.shows) await reached(page.getByTestId(id), id)
+            for (const id of state.reads) await readable(page, page.getByTestId(id), id)
             expect(await overrunning(page, '.first-run-page')).toEqual([])
             await picture(page, `account-${state.slug}-${label}`)
           })
