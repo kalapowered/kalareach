@@ -181,6 +181,9 @@ const SCENES: readonly Scene[] = [
     query: `session=${SESSION}`,
     open: async (page) => {
       await openConversation(page)
+      // The small control stands beside Send while the field holds a draft; with the field empty Stop takes
+      // its place and the small control is gone.
+      await page.getByLabel('Message this session').fill('then run the linter')
       await page.getByRole('button', { name: 'More ways to send' }).click()
     }
   }
@@ -382,8 +385,12 @@ for (const surface of SURFACES) {
         )
       }
 
-      // The room the bar takes is one variable, which the page reads.
-      expect(bar.room, 'the room the bar takes is published').toBeCloseTo(bar.height, 0)
+      // The room the bar takes is one variable, which the page reads. It is the bar's height in whole
+      // pixels: never less than the height, and at most one pixel more.
+      expect(bar.room, 'the published room is never less than the bar’s height').toBeGreaterThanOrEqual(bar.height)
+      expect(bar.room, 'the published room is at most one pixel more than the bar’s height').toBeLessThanOrEqual(
+        bar.height + 1
+      )
       await page.screenshot({ path: screenshotPath(pictureOf('bar', surface, combo)) })
     })
   }
