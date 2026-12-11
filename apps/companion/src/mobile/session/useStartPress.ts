@@ -4,11 +4,14 @@
  * A start is a deliberate act of one press, from its begin to its release, on the button that the person
  * aimed at. Two guards keep it so, as Send and Stop keep theirs:
  *
- * - The settle time (`SETTLE_MS`). A row that is drawn, or comes back where nothing of it stood a moment
- *   before (a command ended, an agent quit, a keyboard went down, a launch settled), takes no press that
- *   begins within the settle time: a tap that was meant for what stood there before does not start an
- *   agent, and nothing is said of it. A button that turns from dimmed to live in its place has no settle
- *   time: the person aimed at that button, and a take of control followed at once by a start must work.
+ * - The settle time (`SETTLE_MS`). The row's place, or the row, that comes where nothing of the row stood a
+ *   moment before (a command ended, an agent quit, a keyboard went down, a launch settled, a reading drew the
+ *   place) takes no press that begins within the settle time after it came: a tap that was meant for what
+ *   stood there before does not start an agent, and nothing is said of it. There is one deadline for the
+ *   place and the row in it, and it holds whatever the controls are at the press's begin. A button that
+ *   turns from dimmed to live in its place sets no deadline and clears none: the person aimed at that
+ *   button, and a take of control followed at once by a start works where the place is older than the
+ *   settle time. A press at once after a take is refused where the place itself came less than that ago.
  * - The press's own values. A press commits only where the button stayed live for the whole press and, at
  *   the release, the command that the button shows, the prompt's generation and buffer revision that the
  *   launch quotes and the control (how many times it has changed hands) are those at the press's begin.
@@ -66,11 +69,12 @@ export function useStartPress({
   readonly drawing: ChipsDrawing
   readonly offers: LaunchOffers | null
 }): PressGuard {
-  // When the row last came where nothing of it stood, on the clock that a press's begin is read on.
+  // When the place or the row last came where nothing of the row stood, on the clock that a press's begin is read
+  // on. A place that turns into the row, or the row into its place, sets nothing and clears nothing.
   const settleFrom = useRef(Number.NEGATIVE_INFINITY)
   const stood = useRef<RowStands>('none')
   useLayoutEffect(() => {
-    if (stands === 'row' && stood.current === 'none') settleFrom.current = performance.now()
+    if (stands !== 'none' && stood.current === 'none') settleFrom.current = performance.now()
     stood.current = stands
   }, [stands])
 

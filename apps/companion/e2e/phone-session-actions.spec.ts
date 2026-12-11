@@ -11,6 +11,7 @@ import type { Locator } from '@playwright/test'
 
 import { expect, test, type Page } from './page-errors'
 
+import { SETTLE_MS } from '../src/mobile/session/settle'
 import { overrunning } from './layout'
 import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
@@ -43,6 +44,16 @@ async function openInControl(page: Page, surface: Surface, size: Size, agents: n
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await page.getByRole('switch', { name: 'Take control' }).click()
   await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+}
+
+/**
+ * Waits until a control of the row is live and its settle time is over. A row's place that comes where nothing of it
+ * stood takes no press that begins within the settle time after it came, and the place came before the controls went
+ * live, so a press that begins after this is taken.
+ */
+async function expectPressable(control: Locator): Promise<void> {
+  await expect(control).toBeEnabled()
+  await control.page().waitForTimeout(SETTLE_MS + 100)
 }
 
 /** What a touch at the centre of a control finds: its size, and whether the touch reaches it. */
@@ -112,7 +123,9 @@ for (const size of CASES) {
       await expectRoomState(page, false)
       const row = page.getByRole('group', { name: 'Start an agent' })
       await expect(row).toBeVisible()
-      await row.getByRole('button', { name: 'Start Claude Code' }).click()
+      const chip = row.getByRole('button', { name: 'Start Claude Code' })
+      await expectPressable(chip)
+      await chip.click()
       await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
       const launches = await page.evaluate(
         () => window.krTestHost?.launches.map((launch) => launch.command) ?? []
@@ -218,6 +231,7 @@ for (const size of CASES) {
       test.skip(lowRoom, 'the row is not drawn in the low-room state')
       await openInControl(page, surface, size, 2)
       const chip = page.getByRole('group', { name: 'Start an agent' }).getByRole('button', { name: 'Start Claude Code' })
+      await expectPressable(chip)
       await chip.focus()
       await page.keyboard.press('Enter')
       await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
