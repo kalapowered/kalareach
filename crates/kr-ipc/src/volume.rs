@@ -852,7 +852,7 @@ mod tests {
     }
 
     /// The mount of the device file system answers no volume attribute, so it has no identity to
-    /// give. On macOS only: no other platform mounts it.
+    /// give. On macOS only: the case asks the system's own mount at `/dev`.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_mount_of_the_device_file_system_has_no_identity() {
