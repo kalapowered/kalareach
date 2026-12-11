@@ -828,6 +828,13 @@ pub const NARROWER: &[Narrower] = &[
             },
             Account {
                 krate: "kr_cli",
+                name: "send",
+                kinds: &[SightKind::Target],
+                now: "0000000000000000000000000000000000000000000000000000000000000000",
+                why: "Builds the target of the one request with which `kr new`, `kr doctor` and `kr setup` report their search path, by `ActionTarget::environment`: it names the environment alone, with `application_instance_id` and `agent_binding_revision` null, and its method is `host.search_path.report`; no text of `kr_cli` named `send` names one of the six, and none sets an application instance.",
+            },
+            Account {
+                krate: "kr_cli",
                 name: "send_geometry",
                 kinds: &[SightKind::Request],
                 now: "absent",
