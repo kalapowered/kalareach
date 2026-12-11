@@ -72,15 +72,13 @@ function shownEnd(sheet: HTMLElement): number | null {
 /**
  * The block's own height at its real width (its padding and the safe area in it) against the room, less
  * what must stand above it: the request's first line, or a link's whole host, whole, as the sheet opens.
- * The height is that of the block's bounding rectangle, the frame that the press guard reads the block's
- * top from (`roomOfPart`), not the whole-pixel height: the fit and the guard read the block by one frame
- * too. The block has the same rectangle in both states, so this measure does not change with the state
- * that it chooses.
+ * The block has the same rectangle in both states, so this measure does not change with the state that it
+ * chooses.
  */
 function decide(sheet: HTMLElement): Fit {
   const block = blockOf(sheet)
   if (block === null || !hasLayout()) return 'fits'
-  return formFor(block.getBoundingClientRect().height, shownEnd(sheet) ?? floorOf(sheet), fitRoom(sheet))
+  return formFor(block.offsetHeight, shownEnd(sheet) ?? floorOf(sheet), fitRoom(sheet))
 }
 
 /**
@@ -123,7 +121,7 @@ function keyOf(sheet: HTMLElement, held: string | null, opens: number, textSize:
     opens,
     textSize,
     head: head?.offsetHeight ?? 0,
-    block: block.getBoundingClientRect().height,
+    block: block.offsetHeight,
     room: fitRoom(sheet)
   })
 }
