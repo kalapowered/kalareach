@@ -164,6 +164,164 @@ fn holds(path: &str, needle: &str) -> bool {
         .any(|window| window == needle.as_bytes())
 }
 
+/// The key identifiers that the generated trust file of the tester set holds: each a literal of 64
+/// lowercase hexadecimal digits between double quotes, and nothing else the file says. A file with
+/// none is a failure and never a pass, since a search with nothing to look for finds nothing in
+/// every program.
+fn tester_identifiers(text: &str) -> Result<Vec<String>, String> {
+    let found: Vec<String> = text
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .filter(|literal| {
+            literal.len() == 64
+                && literal
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        .map(str::to_owned)
+        .collect();
+    if found.is_empty() {
+        return Err("the file holds no literal of 64 lowercase hexadecimal digits".to_owned());
+    }
+    Ok(found)
+}
+
+/// The root of the tester catalogue is in the programs built with the tester set and in no program
+/// a release ships: each program of `held_tester` holds every identifier, which is what makes the
+/// search a search that can find, and no program of `shipped` holds one. The identifiers and both
+/// lists are named, since an empty one searches nothing; no message says an identifier's value.
+fn the_tester_root_is_in_the_tester_build_only(
+    identifiers: &[String],
+    held_tester: &[String],
+    shipped: &[String],
+) {
+    assert!(
+        !identifiers.is_empty(),
+        "the tester root names the identifiers to look for"
+    );
+    assert!(
+        !held_tester.is_empty() && !shipped.is_empty(),
+        "programs of both kinds are named"
+    );
+    for program in held_tester {
+        for identifier in identifiers {
+            assert!(
+                holds(program, identifier),
+                "{program} is built with the tester set and lacks an identifier of the tester root, so the search cannot find one"
+            );
+        }
+    }
+    for program in shipped {
+        for identifier in identifiers {
+            assert!(
+                !holds(program, identifier),
+                "{program} is a shipped program and holds an identifier of the tester root"
+            );
+        }
+    }
+}
+
+/// Writes `bytes` as a file named `name` in `folder` and returns its path.
+fn place_program(folder: &Path, name: &str, bytes: &[u8]) -> String {
+    let path = folder.join(name);
+    std::fs::write(&path, bytes).expect("a program is written");
+    path.to_str().expect("a path of text").to_owned()
+}
+
+/// The reader of the generated trust file takes the literals of 64 lowercase hexadecimal digits
+/// between double quotes and nothing else: not a literal of 63 or 65 digits, of capital digits or
+/// of other characters, and not an identifier that stands in a comment; a file with none fails.
+#[test]
+fn the_tester_identifiers_are_the_64_digit_literals_of_the_generated_file() {
+    let first = "ab".repeat(32);
+    let second = "01".repeat(32);
+    let text = format!(
+        "pub const TESTER_ROOT_KEYS: &[&str] = &[\n    \"{first}\",\n    \"{second}\",\n];\n\
+         // {first}\n\
+         const SHORT: &str = \"{}\";\n\
+         const LONG: &str = \"{}\";\n\
+         const CAPITAL: &str = \"{}\";\n\
+         const OTHER: &str = \"{}\";\n",
+        "a".repeat(63),
+        "a".repeat(65),
+        "AB".repeat(32),
+        "xy".repeat(32),
+    );
+    assert_eq!(tester_identifiers(&text), Ok(vec![first, second]));
+    assert!(tester_identifiers("pub const TESTER_ROOT_KEYS: &[&str] = &[];\n").is_err());
+    assert!(tester_identifiers("").is_err());
+}
+
+/// The check passes where the program built with the tester set holds each identifier and the
+/// shipped program holds none.
+#[test]
+fn the_tester_root_check_passes_where_the_tester_build_alone_holds_it() {
+    let folder = kr_ipc::testing::PrivateTempDir::create();
+    let identifiers = vec!["ab".repeat(32), "01".repeat(32)];
+    let tester = place_program(
+        folder.path(),
+        "tester",
+        format!("code {} between {} code", identifiers[0], identifiers[1]).as_bytes(),
+    );
+    let shipped = place_program(folder.path(), "shipped", b"code that names no identifier");
+    the_tester_root_is_in_the_tester_build_only(&identifiers, &[tester], &[shipped]);
+}
+
+/// The check fails where it cannot find what it looks for or where it finds it in the wrong
+/// place: a program built with the tester set that lacks one identifier, a shipped program that
+/// holds one, no identifier to look for, and no program of one kind.
+#[test]
+fn the_tester_root_check_fails_where_the_search_cannot_find_it_or_finds_it_in_a_shipped_program() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let folder = kr_ipc::testing::PrivateTempDir::create();
+    let identifiers = vec!["ab".repeat(32), "01".repeat(32)];
+    let both = format!("code {} between {} code", identifiers[0], identifiers[1]);
+    let holds_both = [place_program(folder.path(), "holds-both", both.as_bytes())];
+    let holds_one = [place_program(
+        folder.path(),
+        "holds-one",
+        identifiers[0].as_bytes(),
+    )];
+    let holds_none = [place_program(
+        folder.path(),
+        "holds-none",
+        b"code that names none",
+    )];
+    let fails = |identifiers: &[String], held: &[String], shipped: &[String]| {
+        catch_unwind(AssertUnwindSafe(|| {
+            the_tester_root_is_in_the_tester_build_only(identifiers, held, shipped);
+        }))
+        .is_err()
+    };
+
+    assert!(
+        !fails(&identifiers, &holds_both, &holds_none),
+        "the control: the tester build holds both and the shipped program none"
+    );
+    assert!(
+        fails(&identifiers, &holds_one, &holds_none),
+        "a tester build that lacks one identifier fails the search"
+    );
+    assert!(
+        fails(&identifiers, &holds_both, &holds_one),
+        "a shipped program that holds one identifier fails the check"
+    );
+    assert!(
+        fails(&[], &holds_both, &holds_none),
+        "no identifier to look for fails the check"
+    );
+    assert!(
+        fails(&identifiers, &[], &holds_none),
+        "no program built with the tester set fails the check"
+    );
+    assert!(
+        fails(&identifiers, &holds_both, &[]),
+        "no shipped program fails the check"
+    );
+}
+
 /// KR-REQ-03.02: a program a release ships holds neither the sentence of the refusal nor the name of
 /// the variable that asks, and the programs built for the suites hold both. A shipped program that
 /// held the test-only launchd refusal would refuse the person's own per-user service.
