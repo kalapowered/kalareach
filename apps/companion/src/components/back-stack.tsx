@@ -15,6 +15,7 @@
  * desktop surface registers nothing.
  */
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 
 /** The layers, lowest first. */
 export const BACK_LAYER = {
@@ -93,7 +94,10 @@ export function BackStackProvider({
           return
         }
         top.asked = true
-        top.back()
+        // The change that the item makes is committed before this returns, so a Back that comes at
+        // once reads the stack as the first one left it: the item gone, or standing again under the
+        // name of its new screen. An item that changes nothing stays marked and is passed.
+        flushSync(top.back)
       }),
     [source]
   )

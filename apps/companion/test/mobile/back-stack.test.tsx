@@ -4,7 +4,7 @@
  */
 
 import { act, cleanup, render } from '@testing-library/react'
-import { StrictMode, type ReactNode } from 'react'
+import { StrictMode, useState, type ReactNode } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
@@ -64,6 +64,25 @@ function Item({
   return null
 }
 
+/**
+ * A surface that each Back moves on to the next of `steps`, under the name of the step it shows, and
+ * that leaves the stack after the last: the shell going from the account page to the session it was
+ * opened over, and from the session to the list.
+ */
+function Walker({ steps, calls }: { steps: readonly string[]; calls: string[] }): ReactNode {
+  const [at, setAt] = useState(0)
+  useBackItem(
+    BACK_LAYER.place,
+    at < steps.length,
+    () => {
+      calls.push(steps[at] ?? '')
+      setAt(at + 1)
+    },
+    steps[at]
+  )
+  return null
+}
+
 describe('the stack of open surfaces', () => {
   it('asks the application to leave once, and closes nothing, where no surface is open', () => {
     const { source, leaves, press } = backs()
@@ -105,6 +124,24 @@ describe('the stack of open surfaces', () => {
     press(2)
     expect(calls).toEqual(['sheet', 'place'])
     expect(leaves.count).toBe(0)
+  })
+
+  it('commits the change of a Back before the next one is read, so two Backs at once never leave over an open surface', () => {
+    const { source, leaves, press } = backs()
+    const calls: string[] = []
+    render(
+      <BackStackProvider source={source}>
+        <Walker steps={['account', 'session']} calls={calls} />
+      </BackStackProvider>
+    )
+    // Two Backs with no commit of the page between them: the first moves the surface on, the second
+    // closes it where it now stands, and neither leaves the application.
+    press(2)
+    expect(calls).toEqual(['account', 'session'])
+    expect(leaves.count).toBe(0)
+    press()
+    expect(leaves.count).toBe(1)
+    expect(calls).toEqual(['account', 'session'])
   })
 
   it('asks a surface again once it shows another screen, and passes it while its screen is the same', () => {

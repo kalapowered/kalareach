@@ -200,6 +200,31 @@ describe('settings without leaving a live session', () => {
     expect(controls.appLeft.count).toBe(1)
   })
 
+  it('closes the session over which the account was opened on a second Back that follows at once, and leaves nothing', async () => {
+    const { person, controls } = start('android')
+    await inSession(person)
+    await person.click(screen.getByRole('button', { name: 'Settings' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Settings' })
+    await person.click(within(sheet).getByTestId('settings-account'))
+    await screen.findByTestId('mobile-account')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
+    })
+
+    // Two Backs with no wait between them: the first goes to the session, the second closes it.
+    act(() => {
+      controls.pressBack()
+      controls.pressBack()
+    })
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Message this session')).toBeNull()
+    })
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
+    expect(controls.appLeft.count).toBe(0)
+    pressBack(controls)
+    expect(controls.appLeft.count).toBe(1)
+  })
+
   it('keeps Tab inside the sheet whichever appearance is chosen', async () => {
     const { person } = start('ios')
     await inSession(person)
