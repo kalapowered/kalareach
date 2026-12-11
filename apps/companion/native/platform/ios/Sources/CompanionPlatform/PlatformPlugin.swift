@@ -35,7 +35,7 @@ struct AttemptArguments: Decodable {
   let attempt: String
 }
 
-/// Whether the screen is kept on.
+/// The web address to show in the Safari view, as the application retained and approved it.
 struct LinkArguments: Decodable {
   let href: String
 }
@@ -50,6 +50,7 @@ enum LinkShown: String {
   case refused
 }
 
+/// Whether the screen is kept on.
 struct KeepAwakeArguments: Decodable {
   let on: Bool
 }
