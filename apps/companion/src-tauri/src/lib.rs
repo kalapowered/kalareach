@@ -386,11 +386,17 @@ fn build_account(
         Arc::clone(&http) as Arc<dyn AccountHttp>
     ));
     let store = companion_platform::secrets::open(app).map_err(|error| error.to_string())?;
-    // A queue an earlier release kept names no client: the application's requests went out as its
-    // own client, the one it still uses.
+    // A queue an earlier release kept names no client: its requests went out as the client that
+    // release was, which is not the client a request is made as now, so it has an expression of its
+    // own and does not follow `client`.
+    let client_of_old_entries = if cfg!(mobile) {
+        Client::Mobile
+    } else {
+        Client::Desktop
+    };
     #[allow(unused_mut, reason = "a desktop also locks across processes")]
     let mut signed_in = SignedInAccount::new(Arc::clone(&service), store, client)
-        .with_client_of_old_entries(client);
+        .with_client_of_old_entries(client_of_old_entries);
     #[cfg(desktop)]
     {
         use tauri::Manager as _;
