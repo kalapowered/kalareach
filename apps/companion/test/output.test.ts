@@ -10,6 +10,7 @@ import {
   emptyOutput,
   OutputReader,
   placed,
+  roomForOlder,
   textOfPages,
   withNewer,
   withOlder,
@@ -175,6 +176,13 @@ describe('the window over retained output (KR-REQ-13.15)', () => {
   it('is at the live end when it holds nothing and the host has said where the output ends', () => {
     expect(atEnd(emptyOutput())).toBe(false)
     expect(atEnd({ ...emptyOutput(), end: '300' })).toBe(true)
+  })
+
+  it('has room for an older page only while no page would go from the live end', () => {
+    const window = withNewer(emptyOutput(), page(100, 'a'.repeat(100)), answer, 250)
+    expect(roomForOlder(window, 150, 250)).toBe(true)
+    expect(roomForOlder(window, 151, 250)).toBe(false)
+    expect(roomForOlder(emptyOutput(), 250, 250)).toBe(true)
   })
 
   it('records where the reader is, and nothing at the live end', () => {

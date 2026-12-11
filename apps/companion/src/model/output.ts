@@ -25,6 +25,15 @@ export const OUTPUT_WINDOW_BYTES = 512 * 1024
 /** A cursor past any a host can reach: a read from it answers where the output ends now. */
 export const PAST_THE_END = '18446744073709551615'
 
+/**
+ * The most bytes the reads that fill a short view fetch in all since the view opened. It counts what
+ * the host sent, not what the window still holds.
+ */
+export const FILL_BYTES = 512 * 1024
+
+/** The most requests the reads that fill a short view make in all since the view opened. */
+export const FILL_REQUESTS = 8
+
 /** One page of retained output. */
 export interface OutputPage {
   /** The cursor its first byte is at. */
@@ -109,6 +118,14 @@ export function withOlder(
     pages,
     following: dropped ? false : window.following
   }
+}
+
+/**
+ * Whether the window can take an older page of `size` bytes without a page going from its newest
+ * end, which is the live end while the reader is there.
+ */
+export function roomForOlder(window: OutputWindow, size: number, bound: number = OUTPUT_WINDOW_BYTES): boolean {
+  return held(window.pages) + size <= bound
 }
 
 /**

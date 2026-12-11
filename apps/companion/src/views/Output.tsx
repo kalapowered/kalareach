@@ -5,7 +5,9 @@
  * reader who scrolls up reads older pages, and scrolling back down reads newer ones; the window
  * holds a bounded run of pages and lets pages go from the far end, and the page the reader is
  * looking at stays where it is on the screen as pages come and go. A change of view and back
- * returns the reader to the same place. Where the host no longer keeps output, the view says so in
+ * returns the reader to the same place. While the text does not fill the view, the view reads the
+ * next older page by itself, within a bound on what it fetches, and never lets the live end go to
+ * make room. Where the host no longer keeps output, the view says so in
  * the host's terms rather than showing a shorter history as if it were all there was.
  *
  * A live session's output is read from its own worker and an ended one's from the host's archive,
@@ -30,10 +32,13 @@ import { ask } from '../mobile/model/call'
 import {
   atEnd,
   emptyOutput,
+  FILL_BYTES,
+  FILL_REQUESTS,
   OUTPUT_PAGE_BYTES,
   OUTPUT_WINDOW_BYTES,
   PAST_THE_END,
   placed,
+  roomForOlder,
   textOfPages,
   withNewer,
   withOlder,
@@ -71,6 +76,25 @@ const max = (a: bigint, b: bigint) => (a > b ? a : b)
  * the read.
  */
 const MAX_SPAN_ANSWERS = 16
+
+/**
+ * What the reads that fill a short view have used since the view opened. They are over for good
+ * once `over` is set: a stop that nothing undoes was met.
+ */
+interface Fill {
+  /** The requests they have made. */
+  requests: number
+  /** The bytes the host has sent them, counted as they came and not as the window holds them. */
+  bytes: number
+  over: boolean
+  /** Whether the first of them is due, which is when the opening they run under is taken. */
+  begun: boolean
+  /** The opening they run under: the one that stood when the first of them was due. */
+  under: string | undefined
+}
+
+/** Whether the reads that fill a short view have made all the requests, or fetched all the bytes, they may. */
+const spent = (fill: Fill): boolean => fill.requests >= FILL_REQUESTS || fill.bytes >= FILL_BYTES
 
 /** A run of output read in one or more answers, and what the host said about the output. */
 interface Span {
@@ -123,8 +147,13 @@ export function RetainedOutput({
   const now = useCallback(() => sessions.get(sessionId).output, [sessions, sessionId])
   // Where the reader was before pages came or went, restored once they have been laid out.
   const keep = useRef<{ readonly from: string; readonly offset: number } | null>(null)
-  // One read at a time under an opening: the opening that made it, while one is on its way.
-  const reading = useRef<{ readonly under: string | undefined } | null>(null)
+  // One read at a time under an opening: the opening that made it, while one is on its way, and the
+  // promise that ends when it has.
+  const reading = useRef<{ readonly under: string | undefined; done: Promise<void> } | null>(null)
+  // What the reads that fill a short view have used, and whether they are over.
+  const filling = useRef<Fill>({ requests: 0, bytes: 0, over: false, begun: false, under: undefined })
+  // Whether the view has closed, which ends the reads that fill it.
+  const closed = useRef(false)
   // Where the reader is now, kept as they scroll and recorded as they leave.
   const position = useRef<OutputWindow['anchor']>(null)
   const [initial] = useState(() => output)
@@ -161,13 +190,19 @@ export function RetainedOutput({
    * begins, so the read goes on from where each answer ended until it reaches `upTo`, the host has
    * nothing more, or the host answers from somewhere else. The first answer may begin later than
    * asked, where the host's output now begins, with what it let go; it then carries as many bytes
-   * as were asked for from there, which can run past `upTo`, and what runs past is not kept.
+   * as were asked for from there, which can run past `upTo`, and what runs past is not kept. A read
+   * that fills a short view is counted in its `fill`, answer by answer, with all the bytes that
+   * came, those past `upTo` too; it asks for no further answer once the budget is spent.
    */
   const span = useCallback(
-    async (from: bigint, upTo: bigint): Promise<Span> => {
+    async (from: bigint, upTo: bigint, fill?: Fill): Promise<Span> => {
       /** An answer's bytes, cut at `upTo`, and the cursor after them. */
       const within = (answer: HistoryPageResult): { bytes: Uint8Array; next: bigint } => {
         const bytes = base64UrlToBytes(answer.bytes)
+        if (fill !== undefined) {
+          fill.requests += 1
+          fill.bytes += bytes.length
+        }
         const start = BigInt(answer.from_cursor)
         const room = upTo > start ? Number(upTo - start) : 0
         return bytes.length > room
@@ -179,7 +214,11 @@ export function RetainedOutput({
       const parts = [opening.bytes]
       let at = opening.next
       let last = first
-      for (let answers = 1; at < upTo && answers < MAX_SPAN_ANSWERS; answers += 1) {
+      for (
+        let answers = 1;
+        at < upTo && answers < MAX_SPAN_ANSWERS && (fill === undefined || !spent(fill));
+        answers += 1
+      ) {
         const more = await page(String(at), upTo - at)
         const next = within(more)
         if (BigInt(more.from_cursor) !== at || next.bytes.length === 0) break
@@ -210,9 +249,9 @@ export function RetainedOutput({
       if (waiting || (reading.current !== null && reading.current.under === token)) {
         return Promise.resolve()
       }
-      const mine = { under: token }
+      const mine = { under: token, done: Promise.resolve() }
       reading.current = mine
-      return read()
+      mine.done = read()
         .then(() => {
           if (current()) setFailure(null)
         })
@@ -222,6 +261,7 @@ export function RetainedOutput({
         .finally(() => {
           if (reading.current === mine) reading.current = null
         })
+      return mine.done
     },
     [waiting, token, current]
   )
@@ -249,9 +289,15 @@ export function RetainedOutput({
     [run, page, span, change, pageBytes, windowBytes]
   )
 
-  /** Reads the page before the window's first. */
+  /**
+   * Reads the page before the window's first. A read that fills a short view comes with its `fill`:
+   * it is counted, it never lets a page go from the live end to make room, and it ends the reads
+   * that fill the view where it meets a stop: an answer that is empty, does not join the window or
+   * does not begin earlier than the window's first page, a window that changed under it, an
+   * opening that was replaced, or a request that failed.
+   */
   const readOlder = useCallback(
-    () =>
+    (fill?: Fill) =>
       run(async () => {
         const window = now()
         const first = window.pages[0]
@@ -260,19 +306,77 @@ export function RetainedOutput({
         // Asked from before what the host keeps, the host answers from where its output now
         // begins and says what it let go and why; the span reads on from there to the window.
         const from = max(0n, upTo - BigInt(pageBytes))
-        const answer = await span(from, upTo)
-        if (!current()) return
+        let answer: Span
+        try {
+          answer = await span(from, upTo, fill)
+        } catch (error) {
+          if (fill !== undefined) fill.over = true
+          throw error
+        }
+        if (!current()) {
+          if (fill !== undefined) fill.over = true
+          return
+        }
         const scroll = scroller.current
         const anchor = scroll === null ? null : anchorOf(scroll)
-        if (anchor !== null) keep.current = anchor
+        // At the live end the reader stays there as older pages are read to fill the view.
+        if (anchor !== null && !(fill !== undefined && now().following)) keep.current = anchor
+        const joins = BigInt(answer.page.next) === upTo
+        const fits = fill === undefined || roomForOlder(now(), answer.page.bytes.length, windowBytes)
+        if (
+          fill !== undefined &&
+          (!joins ||
+            !fits ||
+            answer.page.bytes.length === 0 ||
+            BigInt(answer.page.from) >= upTo ||
+            now().pages[0]?.from !== first.from)
+        ) {
+          fill.over = true
+        }
         change((held) =>
-          BigInt(answer.page.next) === upTo
+          joins && fits
             ? withOlder(held, answer.page, { oldest: answer.oldest, gap: answer.gap }, windowBytes)
             : { ...held, oldest: answer.oldest, gap: answer.gap ?? held.gap }
         )
       }),
     [run, span, change, now, current, pageBytes, windowBytes]
   )
+
+  /**
+   * Whether a read that fills a short view should start now: the view has a height and its text
+   * does not overflow it, there is an older page to read that the window has room for, and no stop
+   * has been met. A view with no height is not on show, and nothing is read for it.
+   */
+  const wantsOlder = useCallback((): boolean => {
+    const fill = filling.current
+    const element = scroller.current
+    if (waiting || fill.over || closed.current || element === null) return false
+    if (element.clientHeight === 0 || element.scrollHeight > element.clientHeight) return false
+    const window = now()
+    const first = window.pages[0]
+    if (first === undefined || reachedStart(window)) return false
+    // A read is due. The first one takes the opening it runs under; a read after the opening has
+    // changed or been replaced is a stop, as is a spent budget, and so is a window with no room:
+    // the live end is never dropped to fill a short view.
+    if (!fill.begun) {
+      fill.begun = true
+      fill.under = token
+    }
+    const upTo = BigInt(first.from)
+    const size = Number(upTo - max(0n, upTo - BigInt(pageBytes)))
+    if (fill.under !== token || !current() || spent(fill) || !roomForOlder(window, size, windowBytes)) {
+      fill.over = true
+      return false
+    }
+    return true
+  }, [waiting, token, current, now, pageBytes, windowBytes])
+
+  /** Reads the next older page when the view has room for text above what it holds. */
+  const fillShortView = useCallback(async () => {
+    // A read on its way may be the one that fills the view: it is waited for, and then the view is looked at.
+    while (reading.current !== null && reading.current.under === token) await reading.current.done
+    if (wantsOlder()) await readOlder(filling.current)
+  }, [token, wantsOlder, readOlder])
 
   /** Reads the page after the window's last, or from where the output ended when it holds none. */
   const readNewer = useCallback(
@@ -341,6 +445,19 @@ export function RetainedOutput({
     if (output.following) element.scrollTop = element.scrollHeight
   }, [output.pages, output.following])
 
+  // After a layout, while the text does not fill the view, the next older page is read.
+  useLayoutEffect(() => {
+    void fillShortView()
+  }, [output.pages, fillShortView])
+
+  // Closing the view ends the reads that fill it, one the view was waiting on included.
+  useEffect(() => {
+    closed.current = false
+    return () => {
+      closed.current = true
+    }
+  }, [])
+
   // Leaving records where the reader was, in the session's own store.
   useEffect(
     () => () => {
@@ -353,6 +470,8 @@ export function RetainedOutput({
   const onScroll = () => {
     const element = scroller.current
     if (element === null) return
+    // A reader who scrolls has taken the view over: it is no longer filled for them.
+    filling.current.over = true
     const window = now()
     const bottom = element.scrollHeight - element.scrollTop - element.clientHeight
     const following = bottom < 4 && atEnd(window)
