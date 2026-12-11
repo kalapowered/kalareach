@@ -1048,7 +1048,15 @@ fn pair(
     let paired = match course.devices() {
         Devices::Read(paired) => paired,
         Devices::AfterStart => devices_paired(surface),
-        Devices::NotRead => None,
+        // No daemon answers and this run started none: setup read nothing, which is not a read that
+        // failed.
+        Devices::NotRead => {
+            return Outcome::Pending(shown!(
+                "no daemon runs, so setup read no list of devices and started no pairing. Run `{}` \
+                 to pair your phone",
+                Call::Pair.retry()
+            ));
+        }
     };
     match paired {
         Some(true) => return Outcome::AlreadyDone,
@@ -1503,23 +1511,30 @@ fn say_how_to_sign_in(surface: &dyn Surface, page: &Page) {
 /// in the same order: none inside a session, none where this computer is signed in or cannot sign
 /// in, and, where the host's daemon does not answer, one only if this run starts the daemon. The
 /// opening's list and the step both go by it. `daemon` says whether the daemon answers now, and
-/// `starting` whether this run starts it.
+/// `starting` whether this run starts it. Nothing where the daemon answers and the account cannot
+/// be read: that is neither work nor no work, and the course says that it could not read it.
 pub(super) fn sign_in_has_work(
     host: &Host,
     surface: &dyn Surface,
     daemon: bool,
     starting: bool,
-) -> bool {
+) -> Option<bool> {
     if host.in_session {
-        return false;
+        return Some(false);
     }
     if !daemon {
-        return starting;
+        return Some(starting);
     }
-    matches!(
-        standing(&surface.invoke(&Call::AccountShow)),
-        Standing::SignedOut | Standing::Waiting | Standing::Finishing | Standing::Ended
-    )
+    match standing(&surface.invoke(&Call::AccountShow)) {
+        Standing::SignedOut | Standing::Waiting | Standing::Finishing | Standing::Ended => {
+            Some(true)
+        }
+        Standing::Silent | Standing::Unread => None,
+        Standing::SignedIn
+        | Standing::NoRelayRight
+        | Standing::Withheld
+        | Standing::Unavailable => Some(false),
+    }
 }
 
 /// Whether a sign-in is open: it waits for the browser, or the browser's answer is being used.

@@ -21,6 +21,11 @@ const HEADING: &str = "KalaReach setup will:";
 const UNREAD_DEVICES: &str =
     "Setup could not read which devices are paired, so it starts no pairing.";
 
+/// What the opening says where a daemon answers and it could not read this computer's account: this
+/// run starts no sign-in, whatever a later read would say.
+const UNREAD_ACCOUNT: &str =
+    "Setup could not read this computer's account, so it starts no sign-in.";
+
 /// The question: the one that a run in a terminal asks.
 const PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop.";
 
@@ -140,6 +145,16 @@ struct Said {
     pairs: bool,
 }
 
+/// Says, in one line each, the reads of the course that failed where the failure hides a line.
+fn say_the_reads_that_failed(surface: &dyn Surface, course: &Course) {
+    if course.account_unread() {
+        surface.say(&Shown::said(UNREAD_ACCOUNT));
+    }
+    if course.devices_unread() {
+        surface.say(&Shown::said(UNREAD_DEVICES));
+    }
+}
+
 /// How the opening ended.
 pub(super) enum Opened {
     /// The person stopped, or the opening could not be answered: nothing has been changed.
@@ -152,20 +167,21 @@ pub(super) enum Opened {
 /// once, so that the prompt is the last line. The run goes on where the person sent an empty line:
 /// what was typed before the prompt is thrown away, and any other line shows the prompt again. The
 /// end of the input and a read error are no answer: nothing has been changed, and the run stops. A
-/// run whose course takes no step changes nothing, asks nothing, and tells nothing here. A list of
-/// devices that could not be read is said under the list: this run then starts no pairing.
+/// run whose course takes no step changes nothing, asks nothing, and tells nothing here. A read that
+/// failed and hides a line is said in one line, under the list: the account's state, which starts no
+/// sign-in, and the list of devices, which starts no pairing. A run with no list says them with no
+/// heading, and still asks nothing.
 pub(super) fn opening(host: &Host, surface: &dyn Surface, course: &Course) -> Opened {
     let lines = lines(course);
     if lines.is_empty() {
+        say_the_reads_that_failed(surface, course);
         return Opened::Go { told: false };
     }
     surface.say(&Shown::said(HEADING));
     for line in lines {
         surface.say(&shown!("  - {}", line));
     }
-    if course.devices_unread() {
-        surface.say(&Shown::said(UNREAD_DEVICES));
-    }
+    say_the_reads_that_failed(surface, course);
     let told = tell_of_the_daily_read(host, surface);
     loop {
         match surface.ask(&Shown::said(PROMPT)) {

@@ -48,6 +48,8 @@ pub struct Course {
     parts: Vec<(Step, Part)>,
     agents: Vec<Agent>,
     devices: Devices,
+    /// Whether a daemon answers and the account could not be read: the run starts no sign-in.
+    account_unread: bool,
 }
 
 impl Course {
@@ -60,6 +62,7 @@ impl Course {
             parts: Step::ALL.map(|step| (step, Part::Leaves)).to_vec(),
             agents: Vec::new(),
             devices: Devices::NotRead,
+            account_unread: false,
         };
         if host.refusal().is_some() {
             return course;
@@ -138,8 +141,12 @@ impl Course {
         // own conditions decide, and the account is read once, here, where the daemon answers.
         // Nothing is read of the devices where no daemon answers: a host that is not running has no
         // list to read.
-        if asks && wanted(Step::Account) && sign_in_has_work(host, surface, daemon, starting) {
-            course.set(Step::Account, Part::Takes);
+        if asks && wanted(Step::Account) {
+            match sign_in_has_work(host, surface, daemon, starting) {
+                Some(true) => course.set(Step::Account, Part::Takes),
+                Some(false) => {}
+                None => course.account_unread = true,
+            }
         }
         if asks && wanted(Step::Pair) && !host.in_session {
             if daemon {
@@ -204,5 +211,11 @@ impl Course {
     /// Whether the course tried to read which devices are paired and could not.
     pub(super) fn devices_unread(&self) -> bool {
         self.devices == Devices::Read(None)
+    }
+
+    /// Whether the course tried to read this computer's account, where a daemon answers, and could
+    /// not.
+    pub(super) const fn account_unread(&self) -> bool {
+        self.account_unread
     }
 }

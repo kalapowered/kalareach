@@ -434,6 +434,7 @@ impl Surface for Stand {
                 | Call::AccountShow
                 | Call::NetworkShow
                 | Call::DeviceList
+                | Call::LoginItemStatus
         );
         if status && self.unreadable.contains(call.retry()) {
             return Ran::default();
@@ -5050,6 +5051,126 @@ fn a_device_list_that_fails_for_the_opening_starts_no_pairing_when_a_later_read_
         .filter(|call| **call == Call::DeviceList)
         .count();
     assert_eq!(reads, 1, "the list is read once, for the whole run");
+}
+
+#[test]
+fn a_login_item_whose_status_cannot_be_read_is_no_work_and_the_step_says_so() {
+    let world = World::new();
+    let host = linux(&world, true, false);
+    let plan = only(&[Step::Login], false);
+    // The command fails, or says a document that holds no state: neither is "not installed".
+    let failing = Stand::new().unreadable("kr host login-item install");
+    let stateless = Stand::new().replying("kr host login-item install", "{}");
+    for (what, stand) in [("a failure", failing), ("no state", stateless)] {
+        let course = Course::read(&host, &plan, &Record::default(), &stand);
+        assert!(!course.takes(Step::Login), "{what}");
+        let results = execute(&host, &plan, &stand, &mut Record::default());
+        let login = outcome(&results, Step::Login);
+        assert!(
+            matches!(login, Outcome::Pending(_)) && !login.fails(),
+            "{what}: {login:?}"
+        );
+        let said = login.detail().expect("a detail").to_string();
+        assert!(said.contains("could not read"), "{what}: {said}");
+        assert!(
+            !stand.actions().contains(&Call::LoginItemInstall),
+            "{what}: {:?}",
+            stand.actions()
+        );
+    }
+}
+
+#[test]
+fn an_account_that_cannot_be_read_is_said_in_one_line_and_starts_no_sign_in() {
+    let world = World::new();
+    let host = world.with_everything();
+    let said_account = "Setup could not read this computer's account, so it starts no sign-in.";
+    for (what, answer) in [
+        ("a command that fails", Ran::default()),
+        (
+            "an answer that is not its document",
+            Ran {
+                ok: true,
+                output: b"not a document".to_vec(),
+                ..Ran::default()
+            },
+        ),
+    ] {
+        let stand = Stand::new().holding("daemon").account_says(vec![answer]);
+        let said = said_before_the_first_prompt(&host, &asking(), &stand);
+        assert_eq!(
+            said.iter().filter(|line| *line == said_account).count(),
+            1,
+            "{what}: {said:?}"
+        );
+        assert!(
+            said.iter()
+                .all(|line| !(line.starts_with("  - ") && line.contains("sign this computer in"))),
+            "{what}: {said:?}"
+        );
+        assert!(!stand.sign_in_started(), "{what}");
+    }
+}
+
+#[test]
+fn reads_that_failed_and_hide_a_line_are_said_where_the_list_is_otherwise_empty() {
+    let world = World::new();
+    let host = world.with_everything();
+    let profile = zshrc_profile(&world);
+    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    an_earlier_run_did(&world, &["network"]);
+    let done = [
+        "shell",
+        "startup",
+        "claude-code",
+        "codex",
+        "daemon",
+        "signed-in",
+    ];
+    // The account and the list of devices cannot be read: each has one line, there is no list and no
+    // heading, nothing asks for an Enter, and nothing changes.
+    let stand = Stand::new()
+        .already(&done)
+        .account_says(vec![Ran::default()])
+        .unreadable("kr device list");
+    let _completion = run_steps(&host, &asking(), &stand, false);
+    let said = stand.said();
+    assert_eq!(
+        said[..2],
+        [
+            "Setup could not read this computer's account, so it starts no sign-in.",
+            "Setup could not read which devices are paired, so it starts no pairing.",
+        ],
+        "{said:?}"
+    );
+    assert!(
+        said.iter().all(|line| line != "KalaReach setup will:"),
+        "the opening has no heading: {said:?}"
+    );
+    assert_eq!(stand.asks(), 0, "no Enter is asked for");
+    assert!(stand.actions().is_empty(), "{:?}", stand.actions());
+    assert!(stand.attached().is_empty());
+}
+
+#[test]
+fn the_pairing_says_that_it_read_nothing_where_no_daemon_runs_and_none_was_started() {
+    let world = World::new();
+    let host = world.with_everything();
+    // The start is skipped and no daemon answers: no list is read, which is no failed read.
+    let stand = Stand::new();
+    let results = execute(&host, &skipping(&["start"]), &stand, &mut Record::default());
+    let pair = outcome(&results, Step::Pair);
+    assert!(
+        matches!(pair, Outcome::Pending(_)) && !pair.fails(),
+        "{pair:?}"
+    );
+    let said = pair.detail().expect("a detail").to_string();
+    assert!(
+        said.contains("read no list of devices") && !said.contains("could not read"),
+        "{said}"
+    );
+    assert!(!stand.calls().contains(&Call::DeviceList));
+    assert!(stand.attached().is_empty());
 }
 
 #[test]
