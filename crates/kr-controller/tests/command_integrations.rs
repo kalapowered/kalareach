@@ -703,6 +703,83 @@ async fn agent_programs(
         .expect("the list decodes")
 }
 
+/// What the list of agent programs answers one call: the list, or the code it was refused under.
+async fn agent_programs_reply(
+    endpoint: kr_ipc::paths::Endpoint,
+) -> Result<kr_protocol::agent_programs::HostAgentProgramsListResult, ErrorCode> {
+    let mut client = LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("connects");
+    client
+        .request(
+            Method::HostAgentProgramsList,
+            &kr_protocol::agent_programs::HostAgentProgramsListParams {},
+        )
+        .await
+        .expect("reaches the daemon")
+        .map(|answer| answer.to_typed().expect("the list decodes"))
+        .map_err(|error| error.code)
+}
+
+/// KR-REQ-07.45: one look for agent programs runs at a time. While one is held on its blocking
+/// thread, a second call is refused under the retryable code a busy catalogue gives, and once the
+/// first has ended a third is served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_07_45_a_second_look_for_agent_programs_is_refused_while_the_first_is_held() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use kr_controller::catalogue::TestingPoint;
+
+    let daemon = daemon(None).await;
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (reached, at_the_look) = std::sync::mpsc::channel::<()>();
+    let (released, reached) = (
+        std::sync::Mutex::new(released),
+        std::sync::Mutex::new(reached),
+    );
+    let held = AtomicBool::new(false);
+    // Only the first look is held.
+    daemon
+        .controller
+        .catalogue()
+        .at_testing_point(move |point| {
+            if point == TestingPoint::Look && !held.swap(true, Ordering::SeqCst) {
+                let _ = reached
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .send(());
+                let _ = released
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .recv_timeout(Duration::from_secs(60));
+            }
+        });
+
+    let first = tokio::spawn(agent_programs_reply(daemon.client_endpoint.clone()));
+    tokio::task::spawn_blocking(move || at_the_look.recv_timeout(Duration::from_secs(30)))
+        .await
+        .expect("the wait ends")
+        .expect("the first look reached its thread");
+
+    let second = agent_programs_reply(daemon.client_endpoint.clone()).await;
+    assert_eq!(
+        second.map(|_| ()),
+        Err(ErrorCode::ResourceUnavailable),
+        "a second look ran while the first was held"
+    );
+
+    release.send(()).expect("the first look is let go");
+    first
+        .await
+        .expect("the first call ends")
+        .expect("the first look is served once it is let go");
+    let third = agent_programs_reply(daemon.client_endpoint.clone()).await;
+    assert!(
+        third.is_ok(),
+        "a look after the first ended is refused: {third:?}"
+    );
+}
+
 /// What a daemon whose package is installed and granted its integration holds.
 const INTEGRATION_GRANT: &[PluginCapability] = &[
     PluginCapability::UpstreamAction,

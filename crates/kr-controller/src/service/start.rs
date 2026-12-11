@@ -1419,6 +1419,7 @@ impl Controller {
             admissions_due: Arc::new(tokio::sync::Notify::new()),
             admission_notes: std::sync::Mutex::new(Vec::new()),
             integrations: Arc::new(crate::catalogue::integrations::Integrations::new()),
+            agent_program_look: Arc::new(tokio::sync::Semaphore::new(1)),
             accepted_configuration: Mutex::new(accepted_configuration),
             in_force: std::sync::Mutex::new(in_force),
             // Read once, here: what a daemon holds changes with the login that started it and with

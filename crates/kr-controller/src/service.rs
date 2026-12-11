@@ -1196,6 +1196,10 @@ pub struct Controller {
     /// The reader of admitted packages a session's command integrations are filled from, which
     /// checks each package once.
     integrations: Arc<crate::catalogue::integrations::Integrations>,
+    /// The one permit of the look for agent programs. The blocking thread of a look holds it until
+    /// the look has ended, whether or not its caller still waits, so that calls on a stalled disk
+    /// cannot use up the daemon's blocking threads; a second look meanwhile is refused.
+    agent_program_look: Arc<tokio::sync::Semaphore>,
     /// The environment's grants and invitations, which the sharing and device method groups act on.
     sharing: Arc<crate::sharing::SharingService>,
     /// The environment's voice service: the coordinator and the seams it reads and proposes

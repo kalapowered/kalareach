@@ -366,6 +366,9 @@ pub enum TestingPoint {
     /// Each commit a change of the catalogue makes, inside the admission it runs under, which
     /// holds the change's registration standing until the commit is over.
     Commit,
+    /// The look for agent programs, on the blocking thread that holds its permit, before it reads
+    /// anything.
+    Look,
 }
 
 /// A hook a test runs at each [`TestingPoint`].
@@ -714,6 +717,14 @@ impl CatalogueModule {
             .testing_hook
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(TestingHook(Arc::new(hook)));
+    }
+
+    /// Runs the hook of a test, where one is set, at `point`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn reached(&self, point: TestingPoint) {
+        if let Some(hook) = self.testing_hook() {
+            (hook.0)(point);
+        }
     }
 
     #[cfg(feature = "testing")]

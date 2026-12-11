@@ -12,6 +12,7 @@ use kr_protocol::agent_programs::{
     HostSearchPathReportResult,
 };
 use kr_protocol::envelope::{MutationRequest, ParamsValue};
+use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::PluginId;
 use kr_protocol::scalars::U64;
 
@@ -84,27 +85,49 @@ impl Controller {
     ///
     /// # Errors
     ///
-    /// Returns a registry error when the catalogue's records cannot be read, and a supervision
-    /// error when the read of the installed packages does not finish in time.
+    /// Returns the retryable `RESOURCE_UNAVAILABLE` refusal when another look is still running or
+    /// the catalogue is busy, a registry error when the catalogue's records cannot be read, and a
+    /// supervision error when the read of the installed packages does not finish in time.
     pub(super) async fn host_agent_programs_list(self: &Arc<Self>) -> Result<ParamsValue> {
+        // One look at a time. The blocking thread of the look holds the permit until it ends, so a
+        // look whose caller gave up leaves no room for a second one on a stalled disk.
+        let permit = Arc::clone(&self.agent_program_look)
+            .try_acquire_owned()
+            .map_err(|_| {
+                ControllerError::supervision(
+                    "another look for agent programs is still running; ask again when it has ended",
+                )
+            })?;
         let start = tokio::time::Instant::now();
         let snapshot = self.current_snapshot(start).await;
         let standings = self
             .catalogue
             .standings_within(start + WORKER_EXCHANGE)
             .await
-            .map_err(|error| ControllerError::RegistryUnavailable {
-                detail: format!(
-                    "the catalogue's records could not be read: {}",
-                    error.message
-                ),
+            .map_err(|error| {
+                // A busy catalogue gives the code that a busy look gives.
+                if error.code == ErrorCode::ResourceUnavailable {
+                    ControllerError::refused(&error)
+                } else {
+                    ControllerError::RegistryUnavailable {
+                        detail: format!(
+                            "the catalogue's records could not be read: {}",
+                            error.message
+                        ),
+                    }
+                }
             })?;
         // What is in force, as the last acceptance put it. A document edited since is not put into
         // force by a read, which would write records.
         let enabled = self.in_force().command_integrations;
         let integrations_read = Arc::clone(&self.integrations);
         let search_path = self.catalogue.search_path();
+        #[cfg(feature = "testing")]
+        let module = Arc::clone(&self.catalogue);
         let answered = tokio::task::spawn_blocking(move || {
+            let _look = permit;
+            #[cfg(feature = "testing")]
+            module.reached(crate::catalogue::TestingPoint::Look);
             let reading = snapshot
                 .as_ref()
                 .map(|snapshot| integrations_read.read(&snapshot.packages));
