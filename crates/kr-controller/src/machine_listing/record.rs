@@ -470,8 +470,10 @@ mod tests {
     /// schema under that word, and reads back as the same answer after a reopen.
     #[test]
     fn every_answer_the_type_holds_is_stored_under_a_word_the_schema_accepts() {
-        // The match has no wildcard arm: a new kind of answer does not compile until it has its
-        // place in the walk, and the walk then holds it against the list of words and the schema.
+        // The match has no wildcard arm, so a new kind of answer stops this case compiling until
+        // someone gives it a place in the walk. A kind whose word is in the list of words but that
+        // the walk does not reach leaves the list longer than the walk, which the comparison below
+        // reports. A kind that the walk reaches is held against the list and the schema.
         fn after(answer: Option<Confirmed>) -> Option<Confirmed> {
             match answer {
                 None => Some(Confirmed::Listed),
