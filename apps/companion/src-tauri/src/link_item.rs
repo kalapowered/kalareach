@@ -1020,6 +1020,23 @@ mod tests {
         );
     }
 
+    /// An entry whose open runs never ages: a sweep two days after its hand-off began, for an item
+    /// that the computer says ended long ago, keeps it, so that the mark of the open's end finds it.
+    #[test]
+    fn an_open_that_runs_is_never_let_go_by_age() {
+        let desk = LinkDesk::default();
+        desk.keep(id_of(1), entry_ended(Taken::Running, 1))
+            .expect("the entry whose open runs is kept");
+        let began = began_of(&desk, 1);
+        desk.keep_at(id_of(2), entry_in(Taken::Idle, 0), began + KEPT_FOR * 2)
+            .expect("a new item is kept, and the desk is swept two days after the start");
+        assert_eq!(
+            taken_of(&desk, 1),
+            Some(Taken::Running),
+            "an open that runs is kept whatever the span since its start"
+        );
+    }
+
     /// A sweep that runs while a hand-off is out, for an item that the computer says ended long ago,
     /// keeps the entry, so that the mark of the taken open finds it.
     #[test]
