@@ -51,7 +51,13 @@ import type {
   VoiceStopResult
 } from '@kalareach/protocol'
 
-import type { AccountView, ServiceLine, UsageView } from '../model/account'
+import type {
+  AccountView,
+  MachinesView,
+  RemovalView,
+  ServiceLine,
+  UsageView
+} from '../model/account'
 import type {
   DeletionConfirmAnswer,
   DeletionPreview,
@@ -350,6 +356,26 @@ export interface FakeAccount {
   holdUsage(): void
   /** Answers the held usage read at `index`, counting from the first one held. */
   answerUsage(index: number, usage: UsageView): void
+  /** How many times the page read the account's computers. */
+  readonly machineReads: number
+  /** The references the page asked to remove, in order. */
+  readonly machineRemovals: readonly string[]
+  /** Sets what a read of the account's computers answers. */
+  setMachines(machines: MachinesView): void
+  /** Makes every read of the account's computers fail from now on, as a rejected call. */
+  failMachines(): void
+  /** Holds every read of the account's computers from now on until the test answers it. */
+  holdMachines(): void
+  /** Answers the held read of the computers at `index`, counting from the first one held. */
+  answerMachines(index: number, machines: MachinesView): void
+  /** Sets what a remove of a listed computer answers. */
+  setRemoval(removal: RemovalView): void
+  /** Makes every remove fail from now on, as a rejected call. */
+  failRemoval(): void
+  /** Holds every remove from now on until the test answers it. */
+  holdRemoval(): void
+  /** Answers the held remove at `index`, counting from the first one held. */
+  answerRemoval(index: number, removal: RemovalView): void
   /** Makes the next sign-outs fail the way the backend reports it: still signed in. */
   failSignOut(): void
   /** Deleting the account. */
@@ -1717,6 +1743,16 @@ export function fakeHost(
   let servicesFail = false
   let usageHeld = false
   const heldUsage: ((usage: UsageView) => void)[] = []
+  let accountMachines: MachinesView = { state: 'signed_out' }
+  let machineReads = 0
+  let machinesFail = false
+  let machinesHeld = false
+  const heldMachines: ((machines: MachinesView) => void)[] = []
+  let accountRemoval: RemovalView = { state: 'removed' }
+  const machineRemovals: string[] = []
+  let removalFails = false
+  let removalHeld = false
+  const heldRemovals: ((removal: RemovalView) => void)[] = []
   let signOutFails = false
   let signIns = 0
   let pendingSignIn: ((view: AccountView) => void) | null = null
@@ -3733,6 +3769,7 @@ export function fakeHost(
         return Promise.resolve(accountView)
       }
       accountUsage = { state: 'signed_out' }
+      accountMachines = { state: 'signed_out' }
       setAccount({ state: 'signed_out', outcome: 'signed_out' })
       return Promise.resolve(accountView)
     },
@@ -3742,6 +3779,24 @@ export function fakeHost(
             heldUsage.push(resolve)
           })
         : Promise.resolve(accountUsage),
+    accountMachines: () => {
+      machineReads += 1
+      if (machinesFail) return Promise.reject(new Error('the application could not read'))
+      return machinesHeld
+        ? new Promise<MachinesView>((resolve) => {
+            heldMachines.push(resolve)
+          })
+        : Promise.resolve(accountMachines)
+    },
+    accountMachineRemove: (reference) => {
+      machineRemovals.push(reference)
+      if (removalFails) return Promise.reject(new Error('the application could not remove'))
+      return removalHeld
+        ? new Promise<RemovalView>((resolve) => {
+            heldRemovals.push(resolve)
+          })
+        : Promise.resolve(accountRemoval)
+    },
     accountServices: () =>
       servicesFail
         ? Promise.reject(new Error('the application could not say'))
@@ -3765,6 +3820,7 @@ export function fakeHost(
         // The backend signs the device out before it answers.
         if (next?.state === 'closed') {
           accountUsage = { state: 'signed_out' }
+          accountMachines = { state: 'signed_out' }
           setAccount({ state: 'signed_out', outcome: null })
         }
         return next ?? ({ state: 'unsettled' } as const)
@@ -4226,6 +4282,36 @@ export function fakeHost(
       },
       answerUsage(index, usage) {
         heldUsage[index]?.(usage)
+      },
+      get machineReads() {
+        return machineReads
+      },
+      get machineRemovals() {
+        return machineRemovals
+      },
+      setMachines(machines) {
+        accountMachines = machines
+      },
+      failMachines() {
+        machinesFail = true
+      },
+      holdMachines() {
+        machinesHeld = true
+      },
+      answerMachines(index, machines) {
+        heldMachines[index]?.(machines)
+      },
+      setRemoval(removal) {
+        accountRemoval = removal
+      },
+      failRemoval() {
+        removalFails = true
+      },
+      holdRemoval() {
+        removalHeld = true
+      },
+      answerRemoval(index, removal) {
+        heldRemovals[index]?.(removal)
       },
       failSignOut() {
         signOutFails = true

@@ -15,7 +15,13 @@ import { Channel, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-app
 import { listen } from '@tauri-apps/api/event'
 
 import { detectSurface } from '../mobile/platform'
-import type { AccountView, ServiceLine, UsageView } from '../model/account'
+import type {
+  AccountView,
+  MachinesView,
+  RemovalView,
+  ServiceLine,
+  UsageView
+} from '../model/account'
 import type {
   DeletionConfirmAnswer,
   DeletionSendAnswer,
@@ -743,6 +749,9 @@ export function tauriPort(): HostPort {
     accountSignInCancel: () => call<undefined>('account_sign_in_cancel', {}),
     accountSignOut: () => call<AccountView>('account_sign_out', {}),
     accountUsage: () => call<UsageView>('account_usage', {}),
+    accountMachines: () => call<MachinesView>('account_machines', {}),
+    accountMachineRemove: (reference) =>
+      call<RemovalView>('account_machine_remove', { reference }),
     accountServices: () => call<readonly ServiceLine[]>('account_services', {}),
     accountDeletionView: () => call<DeletionViewAnswer>('account_deletion_view', {}),
     accountDeletionSendCode: () => call<DeletionSendAnswer>('account_deletion_send_code', {}),

@@ -85,6 +85,45 @@ export type UsageView =
   | { readonly state: 'signed_out' }
 
 /**
+ * One computer the account lists. It is information for the person and never a way to a computer: it
+ * holds no key, address or identifier a request could be built from, and the reference only names the
+ * row to the application that gave it.
+ */
+export interface ListedComputer {
+  /** What a remove names the row by, from the latest read. */
+  readonly reference: string
+  /** The platform, in the application's own word for it. */
+  readonly platform: string
+  /** What tells this computer from another: a display aid, not an identity. */
+  readonly mark: string
+  /** True only when this device is paired with this computer. */
+  readonly here: boolean
+  /** When the account service made the entry, in UTC milliseconds by its clock. */
+  readonly listed_at_ms: number
+}
+
+/** The computers the account lists. */
+export type MachinesView =
+  | {
+      readonly state: 'listed'
+      /** The grant the list was read with. */
+      readonly generation: string
+      readonly rows: readonly ListedComputer[]
+    }
+  | { readonly state: 'no_scope' }
+  | { readonly state: 'not_offered' }
+  | { readonly state: 'could_not_read' }
+  | { readonly state: 'signed_out' }
+
+/** What removing a listed computer came to. */
+export type RemovalView =
+  | { readonly state: 'removed' }
+  | { readonly state: 'not_listed' }
+  | { readonly state: 'account_changed' }
+  | { readonly state: 'failed' }
+  | { readonly state: 'signed_out' }
+
+/**
  * One managed service this application can hold a client of, and what a person can do instead of
  * it when it holds none. It explains availability and nothing else: no control waits on it.
  */

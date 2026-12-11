@@ -116,7 +116,13 @@ import type {
   VoiceStopResult
 } from '@kalareach/protocol'
 
-import type { AccountView, ServiceLine, UsageView } from '../model/account'
+import type {
+  AccountView,
+  MachinesView,
+  RemovalView,
+  ServiceLine,
+  UsageView
+} from '../model/account'
 import type {
   DeletionConfirmAnswer,
   DeletionSendAnswer,
@@ -3069,6 +3075,20 @@ export interface HostPort {
 
   /** The account's usage, and nothing about money. */
   accountUsage(): Promise<UsageView>
+
+  /**
+   * The computers the account lists, as rows with no key, each marked when this device is paired
+   * with it. A row is information for the person: it reaches no pairing, grant, connection or owner
+   * action. A rejected call is shown as a read that could not be done.
+   */
+  accountMachines(): Promise<MachinesView>
+
+  /**
+   * Removes a listed computer from the account's list, named by the reference its row had in the
+   * latest read. A reference that no latest read gave, and a sign-in other than the one that read
+   * the row, are refused before any request goes.
+   */
+  accountMachineRemove(reference: string): Promise<RemovalView>
 
   /**
    * Which managed services this application holds a client of, and what a person can do instead
