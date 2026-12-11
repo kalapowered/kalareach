@@ -1499,16 +1499,15 @@ impl Device {
     /// and with every listed pairing seen when this one was in use or had not been seen, so a
     /// pairing that was owed is not taken in its place. Then the record goes, and with it the
     /// waiting attempt that names the host, in one hold of the records' writer lock, so a later
-    /// start does not resume an attempt that brings the record back. Then the file is written a
-    /// second time with what the records list now, so no pairing that was seen outlives its record:
-    /// a host that gives the same identities again is a new pairing, and is owed.
+    /// start does not resume an attempt that brings the record back. The file is not written again
+    /// when the records have changed: it keeps the digest of each forgotten pairing in `seen`, so a
+    /// host that gives the same identities again is not taken by itself, and the person picks it. A
+    /// new pairing has identities of its own, and is owed.
     ///
     /// A write of the records can report a failure after the record is gone, as one does whose
     /// last step, making the rename durable, fails. What the records hold decides: a host no longer
     /// in them is forgotten whatever the write said, and the rest of the forgetting is done, so no
-    /// connection is kept to a host this computer does not list. The second write of the file that
-    /// fails leaves the pairing seen until the next decision cuts it: a host that gives the same
-    /// identities again is then not taken by itself, and the person picks it.
+    /// connection is kept to a host this computer does not list.
     ///
     /// The caller holds the choice gate, which is the file's one lock against another writer.
     ///
@@ -1568,7 +1567,14 @@ impl Device {
         // as it was, and one that failed after the rename left the new file in place.
         let mut written = false;
         let mut refusal = None;
-        if !(readable && first == before) {
+        if readable && first == before {
+            // The file holds this state already, and an earlier write of it may have renamed it into
+            // place and failed to flush its folder: the folder is flushed before the records'
+            // change relies on the file, as the stop's step does.
+            if let Err(error) = usefile::flush_folder(&self.use_file) {
+                refusal = Some(UseWrite::Forget.failed(&error));
+            }
+        } else {
             match self.write_use_checked(&listed, &first, kept_in_use, UseWrite::Forget) {
                 Ok(true) => written = true,
                 Ok(false) => {
@@ -1629,18 +1635,6 @@ impl Device {
             self.remember(InUse::Unknown(words));
         } else {
             self.remember_in_use(kept_in_use);
-            if let Ok(left) = self.pairing.hosts.list() {
-                let second = usefile::UseState {
-                    in_use: first.in_use,
-                    seen: first.seen.intersection(&marks_of(&left)).copied().collect(),
-                };
-                if second != first
-                    && let Err(error) =
-                        self.write_use_if(&left, &second, kept_in_use, UseWrite::Forget)
-                {
-                    tracing::warn!(%error, "the pairings seen could not be cut after a host was forgotten");
-                }
-            }
         }
         lock(&self.contact).remove(&host);
         // A lease kept for a host this computer forgot is not one a later pairing with it may reuse.

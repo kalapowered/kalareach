@@ -1291,11 +1291,12 @@ async fn a_host_forgotten_and_paired_with_again_is_taken_up_once() {
     host.stop().await;
 }
 
-/// A pairing that was seen and then forgotten is cut from what is seen, so a pairing that comes
-/// back with the same three identities is owed again: of the two pairings owed the last is taken
-/// and the other is seen.
+/// A pairing that was seen and then forgotten stays in what is seen, so a pairing that comes back
+/// with the same three identities is not owed: of the two pairings listed only the other one is
+/// owed, and it is taken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_again() {
+async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_stays_seen_and_is_not_taken()
+{
     let owner = DeviceKeys::generate().expect("keys");
     let a = Host::start(&owner).await;
     let b = Host::start(&owner).await;
@@ -1352,16 +1353,16 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
     // is let go. The ask is joined after that.
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
-        Some(declared_by(&a)),
-        "the last pairing owed is taken"
+        Some(declared_by(&b)),
+        "the only pairing owed is taken, and the one that came back is not"
     );
     assert_eq!(
         companion.device().use_read(),
         UseRead::State(UseState {
-            in_use: Some(Mark::of(&PairingId::of(&record_a))),
+            in_use: Some(Mark::of(&PairingId::of(&record_b))),
             seen: marks_of(&[record_b, record_a]),
         }),
-        "the other pairing is seen by the same write"
+        "the forgotten pairing stays seen beside the one that was taken"
     );
     next.release();
     tokio::time::timeout(TAKEN_WITHIN, asked)
@@ -1373,11 +1374,10 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
 }
 
 /// A pairing that was seen leaves the list by a way that writes nothing to the file (the store
-/// removes it, which only a case can do). The next decision cuts it from what was seen,
-/// even though it takes nothing, so a host that gives the same identities again is owed again.
+/// removes it, which only a case can do). The next decision keeps it in what was seen, so a host
+/// that gives the same identities again is not taken by itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_seen_pairing_that_the_store_removed_is_cut_by_the_next_decision_and_owed_when_it_returns()
- {
+async fn a_seen_pairing_that_the_store_removed_stays_seen_and_is_not_taken_when_it_returns() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
@@ -1400,8 +1400,8 @@ async fn a_seen_pairing_that_the_store_removed_is_cut_by_the_next_decision_and_o
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         companion.device().use_read(),
-        UseRead::State(UseState::default()),
-        "the decision cut the pairing that no record names"
+        UseRead::State(seen.clone()),
+        "the decision kept the digest of the pairing that no record names"
     );
 
     companion
@@ -1411,10 +1411,19 @@ async fn a_seen_pairing_that_the_store_removed_is_cut_by_the_next_decision_and_o
         .record(record)
         .expect("the pairing is recorded again with the same identities");
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
     assert_eq!(
-        until_in_use(companion, TAKEN_WITHIN).await,
-        Some(declared_by(&host)),
-        "the pairing that came back is owed again and taken"
+        companion.device().use_read(),
+        UseRead::State(seen),
+        "the pairing that came back is seen, so nothing is taken"
+    );
+    assert!(
+        companion
+            .device()
+            .host_in_use()
+            .expect("the choice is known")
+            .is_none(),
+        "no host is in use"
     );
     host.stop().await;
 }

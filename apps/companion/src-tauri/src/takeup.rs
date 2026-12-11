@@ -601,17 +601,18 @@ fn read_and_decide<R: Runtime>(
         }
     };
 
-    // A pairing that no record names is cut from what was seen before anything is decided, whatever
-    // else this decision does: a host that gives the same identities again is a new pairing.
-    let seen: BTreeSet<Mark> = file.seen.intersection(&marks).copied().collect();
-    let cut = seen.len() != file.seen.len();
+    // What was seen is kept whatever the records list now: a pairing that no record names stays in
+    // the file by its digest, so a host that gives the same identities again is not taken by
+    // itself. A new pairing has identities of its own.
+    let seen: BTreeSet<Mark> = file.seen.clone();
     let mut in_use = file
         .in_use
         .and_then(|mark| ids.iter().position(|id| Mark::of(id) == mark));
-    // Where the saved choice names no listed pairing and the list holds another pairing of the same
-    // host, the host stays in use: its newest pairing takes the choice's place, and the same write
-    // sees it. The pairing flows refuse a host that the records list, so only records that were
-    // changed otherwise reach this.
+    // Where the saved choice names no listed pairing, this application remembers a pairing in use,
+    // and the list holds another pairing of that pairing's host, the host stays in use: its newest
+    // pairing takes the choice's place, and the same write sees it. The pairing flows refuse a host
+    // that the records list, so only records that were changed otherwise reach this. Where there is
+    // no such move, a saved choice that names no listed pairing is written as none in use.
     let mut kept = file.in_use;
     let mut moved = false;
     if in_use.is_none()
@@ -624,6 +625,7 @@ fn read_and_decide<R: Runtime>(
         kept = Some(Mark::of(&ids[at]));
         moved = true;
     }
+    let dangling = in_use.is_none() && file.in_use.is_some();
     let owed: Vec<usize> = (0..ids.len())
         .filter(|&at| {
             !seen.contains(&Mark::of(&ids[at])) && !stands_for(attempt.as_ref(), &ids[at])
@@ -640,7 +642,7 @@ fn read_and_decide<R: Runtime>(
         let id = ids[at];
         device.remember_in_use(Some(id));
         let needs_keeper = !reaches_own_host && !contact.keeps_pairing(&id);
-        if cut || moved || !owed.is_empty() {
+        if moved || !owed.is_empty() {
             let next = UseState {
                 in_use: kept,
                 seen: seen_with_owed,
@@ -669,7 +671,7 @@ fn read_and_decide<R: Runtime>(
 
     device.remember_in_use(None);
     if reaches_own_host || state.connection_state().connected {
-        if cut || !owed.is_empty() {
+        if dangling || !owed.is_empty() {
             let next = UseState {
                 in_use: None,
                 seen: seen_with_owed,
@@ -709,7 +711,7 @@ fn read_and_decide<R: Runtime>(
             Err(nothing_to_start())
         };
     }
-    if cut {
+    if dangling {
         let next = UseState { in_use: None, seen };
         write(
             device,
