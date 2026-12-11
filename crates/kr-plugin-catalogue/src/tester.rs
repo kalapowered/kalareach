@@ -588,8 +588,9 @@ mod tests {
 
     /// The set stands only where the tester bundle's lock names exactly the entries of its index,
     /// each at the index's version and manifest digest, and the pin is made from those entries. A
-    /// lock that lacks an entry's package, names one that the index does not hold, or differs in a
-    /// version or a digest, an index with no entry, and a file that names no key all give nothing.
+    /// lock that lacks an entry's package, names one that the index does not hold, names one twice,
+    /// or differs in a version or a digest, an index with no entry, and a file that names no key all
+    /// give nothing.
     #[test]
     fn a_lock_that_does_not_name_exactly_the_entries_of_the_index_makes_the_build_trust_nothing() {
         let keys = crate::seed_trust_tester::TESTER_ROOT_KEYS;
@@ -642,6 +643,33 @@ mod tests {
         assert!(
             pinned_set(keys, threshold, &with_another_package, index).is_none(),
             "a lock that names a package the index does not hold makes the build trust nothing"
+        );
+        let with_a_package_twice = edited_lock(|lock| {
+            let packages = lock["packages"]
+                .as_array_mut()
+                .expect("the lock's packages");
+            let again = packages[0].clone();
+            packages.push(again);
+        });
+        assert!(
+            pinned_set(keys, threshold, &with_a_package_twice, index).is_none(),
+            "a lock that names a package twice makes the build trust nothing"
+        );
+        let with_one_package_twice_and_the_other_lacking = edited_lock(|lock| {
+            let packages = lock["packages"]
+                .as_array_mut()
+                .expect("the lock's packages");
+            packages[1] = packages[0].clone();
+        });
+        assert!(
+            pinned_set(
+                keys,
+                threshold,
+                &with_one_package_twice_and_the_other_lacking,
+                index
+            )
+            .is_none(),
+            "a lock that names one package twice and lacks the other makes the build trust nothing"
         );
         let another_version = edited_lock(|lock| {
             lock["packages"][0]["version"] = "9.9.9".into();
