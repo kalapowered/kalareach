@@ -49,7 +49,8 @@ export function useReaderPlace({
   ids,
   messages,
   sendCount,
-  rowsKey
+  rowsKey,
+  scope
 }: {
   readonly root: RefObject<HTMLElement | null>
   readonly keeper: Keeper
@@ -61,6 +62,8 @@ export function useReaderPlace({
   readonly sendCount: number
   /** Changes when the rows that are drawn change. */
   readonly rowsKey: string
+  /** The log that is read: the opening's token, or the session's identifier where there is no opening. */
+  readonly scope: string
 }): {
   /** How many messages arrived while the reader was away from the end. */
   readonly fresh: number
@@ -80,6 +83,10 @@ export function useReaderPlace({
     latest.current = { ids, view, following }
     if (ids.length > 0) awayFromEmpty.current = false
   })
+  // The mark belongs to one log: it goes with a change of scope, and with no other change.
+  useLayoutEffect(() => {
+    awayFromEmpty.current = false
+  }, [scope])
   // Where the page itself last put the pane. The scroll event that follows is the page's own: it tells nothing of the
   // reader, and the place that was held must not be taken again from it, since a row above may still grow (a long row
   // that is found cut only after the first layout) and the place would then be taken from a layout that has moved it.

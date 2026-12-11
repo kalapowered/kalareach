@@ -108,6 +108,7 @@ export function Stream({
   foot,
   emptyWords,
   openLink,
+  session,
   opening,
   over,
   keeper,
@@ -133,6 +134,8 @@ export function Stream({
   /** What an empty conversation says, or null where something else already says why it is empty. */
   readonly emptyWords: string | null
   readonly openLink: (url: string) => void
+  /** The session that is shown. */
+  readonly session: string
   /** The screen's opening of the session, or the empty string before it has one: what the stream holds of it ends with it. */
   readonly opening: string
   /** Whether the opening has ended or been refused, so that nothing more may be sent and what a sheet holds is not kept. */
@@ -179,7 +182,8 @@ export function Stream({
     ids: stream.ids,
     messages: stream.messages,
     sendCount: sends.length,
-    rowsKey: `${String(stream.rows.length)}|${first}|${last}`
+    rowsKey: `${String(stream.rows.length)}|${first}|${last}`,
+    scope: opening === '' ? session : opening
   })
   // The person's own message fades in once, when it is made, for a press or a touch and never for a key: whether the
   // last input was a key is read as the rows change, not while drawing.

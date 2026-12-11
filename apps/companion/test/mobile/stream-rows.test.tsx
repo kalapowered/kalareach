@@ -130,6 +130,7 @@ function Sends({
       foot={null}
       emptyWords={null}
       openLink={() => undefined}
+      session="session-a"
       opening=""
       over={false}
       keeper={keeper}

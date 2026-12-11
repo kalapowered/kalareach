@@ -2186,6 +2186,7 @@ export function MobileSession({
               palette
             })}
             openLink={openLink}
+            session={sessionId}
             opening={token ?? ''}
             over={over}
           />
