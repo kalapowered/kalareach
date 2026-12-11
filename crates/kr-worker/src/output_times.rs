@@ -891,38 +891,56 @@ mod tests {
     }
 
     /// The write asks for the file's write lock when it begins, under the connection's wait, so a
-    /// connection that holds the file for a moment is waited for. A write that read the schema row
-    /// first and asked at its first insert was refused at once, with no wait, by the same holder.
+    /// connection that holds the file is waited for. A write that read the schema row first and
+    /// asked at its first insert was refused at once, with no wait, by the same holder.
+    ///
+    /// The write opens a connection of its own, so the case cannot hear that connection's wait
+    /// begin. It holds the lock before the write's thread exists, hears that thread say it is about
+    /// to call, and keeps the lock until the write returns or two seconds have passed. A refusal
+    /// returns within milliseconds, so the two seconds only bound how long the case looks for one:
+    /// a write still out after them is waiting inside the store, which waits five seconds, and
+    /// they stand for no order of events. A write that reaches the lock only after the release is
+    /// not refused, so the case then passes without having met the fault.
+    ///
+    /// The held lock is a local of the scope and the write's thread belongs to it, so the lock is
+    /// let go and the thread joined on every path. Each wait of the case has a bound.
     #[test]
     fn a_write_waits_for_a_connection_that_holds_the_file_and_is_not_refused() {
-        const HELD_FOR: std::time::Duration = std::time::Duration::from_millis(300);
+        const REFUSAL_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+        const END_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
         let (index, path, _kept) = index("held");
         index.note_at(0, 10, 1_000, true, 5_000);
         index.flush().expect("writes, and makes the file");
         index.note_at(20, 10, 2_000, true, 5_000);
-        let (held, holding) = std::sync::mpsc::channel();
-        let holder = std::thread::spawn({
-            let path = path.clone();
-            move || {
-                let connection = rusqlite::Connection::open(&path).expect("the index opens");
-                connection
-                    .execute_batch("BEGIN IMMEDIATE")
-                    .expect("the write lock is held");
-                held.send(()).expect("the case waits for the signal");
-                std::thread::sleep(HELD_FOR);
-                connection
-                    .execute_batch("COMMIT")
-                    .expect("the write lock is let go");
-            }
+        let (called, early, let_go, late) = std::thread::scope(|scope| {
+            let holder = rusqlite::Connection::open(&path).expect("the index opens");
+            holder
+                .execute_batch("BEGIN IMMEDIATE")
+                .expect("the write lock is held");
+            let (calling, call) = std::sync::mpsc::channel();
+            let (returning, result) = std::sync::mpsc::channel();
+            let index = &index;
+            scope.spawn(move || {
+                // The last statement before the call.
+                let _ = calling.send(());
+                let _ = returning.send(index.flush());
+            });
+            let called = call.recv_timeout(END_BOUND);
+            let early = called.is_ok().then(|| result.recv_timeout(REFUSAL_BOUND));
+            let let_go = holder.execute_batch("COMMIT");
+            let late = matches!(early, Some(Err(std::sync::mpsc::RecvTimeoutError::Timeout)))
+                .then(|| result.recv_timeout(END_BOUND));
+            (called, early, let_go, late)
         });
-        let signalled = holding.recv_timeout(std::time::Duration::from_secs(10));
-        let flushed = signalled.is_ok().then(|| index.flush());
-        let ended = holder.join();
-        assert!(signalled.is_ok(), "the holder took the write lock");
-        assert!(ended.is_ok(), "the holder let the write lock go");
+        assert!(called.is_ok(), "the write's thread reached its call");
+        assert!(let_go.is_ok(), "the write lock was let go: {let_go:?}");
         assert!(
-            matches!(flushed, Some(Ok(()))),
-            "the write waits for the holder and is made: {flushed:?}"
+            matches!(early, Some(Err(std::sync::mpsc::RecvTimeoutError::Timeout))),
+            "the write waits inside the store while the file is held, and was not refused: {early:?}"
+        );
+        assert!(
+            matches!(late, Some(Ok(Ok(())))),
+            "the write ends and is made once the lock is let go, within {END_BOUND:?}: {late:?}"
         );
         let read = read(&path, 0, 100, 16).expect("reads");
         assert_eq!(read.marks.len(), 2, "both intervals are in the file");

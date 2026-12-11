@@ -6414,39 +6414,33 @@ mod tests {
     }
 
     /// The recovery asks for the write lock when it begins, under the connection's wait, so a
-    /// writer that holds the file for a moment is waited for. A recovery that read first and asked
-    /// for the lock at its first write was refused at once, with no wait, by the same writer.
+    /// writer that holds the file is waited for. A recovery that read first and asked for the lock
+    /// at its first write was refused at once, with no wait, by the same writer.
+    ///
+    /// The writer lets go from the recovery's own wait, so the recovery has met the held lock
+    /// whenever the case passes, and no clock or thread decides the order. The case has no helper
+    /// to join: the writer's connection belongs to the journal's busy handler, which gives it up
+    /// when the journal drops on any path, and the recovery's wait ends at its second refusal.
     #[test]
     fn the_recovery_waits_for_a_writer_that_holds_the_file_and_is_not_refused() {
-        const HELD_FOR: std::time::Duration = std::time::Duration::from_millis(300);
         let (path, directory) = a_journal_file();
         let mut journal = Journal::open(&path).expect("opens");
         journal.accept(&submission(9, 1)).expect("accepts");
         journal
             .mark_dispatching(actor(), action_id_from([9; 16]), TimestampMs::new(1_100))
             .expect("marks");
-        let (held, holding) = std::sync::mpsc::channel();
-        let holder = std::thread::spawn({
-            let path = path.clone();
-            move || {
-                let connection = holding_the_write_lock(&path);
-                held.send(()).expect("the case waits for the signal");
-                std::thread::sleep(HELD_FOR);
-                connection
-                    .execute_batch("COMMIT")
-                    .expect("the write lock is let go");
-            }
-        });
-        let signalled = holding.recv_timeout(std::time::Duration::from_secs(10));
-        let recovered = signalled
-            .is_ok()
-            .then(|| journal.resolve_unfinished_dispatches(TimestampMs::new(2_000)));
-        let ended = holder.join();
-        assert!(signalled.is_ok(), "the holder took the write lock");
-        assert!(ended.is_ok(), "the holder let the write lock go");
+        let let_go =
+            let_go_when_the_wait_begins(&mut journal.connection, holding_the_write_lock(&path));
+        let recovered = journal.resolve_unfinished_dispatches(TimestampMs::new(2_000));
+        let let_go = let_go.try_recv();
         assert!(
-            matches!(recovered, Some(Ok(1))),
-            "the recovery waits for the writer and moves its one receipt: {recovered:?}"
+            matches!(let_go, Ok(Ok(()))),
+            "the recovery waited for the held write lock and the writer let it go: {let_go:?}, \
+             and the recovery said {recovered:?}"
+        );
+        assert!(
+            matches!(recovered, Ok(1)),
+            "the recovery moves its one receipt once the writer has let go: {recovered:?}"
         );
         drop(journal);
         std::fs::remove_dir_all(&directory).ok();
@@ -6935,6 +6929,33 @@ mod tests {
             .execute_batch("BEGIN IMMEDIATE")
             .expect("the write lock is held");
         holder
+    }
+
+    /// Makes `waiter` let `holder` go when it first waits for another connection's lock: the busy
+    /// handler commits `holder`, which ends its hold, and asks for one more attempt. A second
+    /// refusal ends the wait, so the wait cannot go on for ever. The handler replaces the
+    /// connection's own wait.
+    ///
+    /// Returns the end that carries how the commit went. It carries nothing if `waiter` never
+    /// waits, as a begin that is refused with no wait never does.
+    fn let_go_when_the_wait_begins(
+        waiter: &mut Connection,
+        holder: Connection,
+    ) -> std::sync::mpsc::Receiver<rusqlite::Result<()>> {
+        let (said, outcome) = std::sync::mpsc::channel();
+        let mut holder = Some(holder);
+        waiter
+            .busy_handler(Some(move |_attempt: i32| match holder.take() {
+                Some(holder) => {
+                    let ended = holder.execute_batch("COMMIT");
+                    let again = ended.is_ok();
+                    let _ = said.send(ended);
+                    again
+                }
+                None => false,
+            }))
+            .expect("a busy handler is set");
+        outcome
     }
 
     #[test]
