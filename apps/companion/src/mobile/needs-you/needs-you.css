@@ -522,7 +522,13 @@ li:has(> .nu-line) {
   box-sizing: border-box;
   inline-size: 100%;
   min-inline-size: 0;
-  padding: 13px 24px var(--nu-foot-end);
+  padding: 13px 24px max(var(--nu-foot-end), var(--safe-bottom));
+}
+
+/* The block carries the inset under the page itself, so that it keeps clear of it where it sticks at the
+   sheet's lower edge as well as where it ends the scroll: the sheet adds none of its own. */
+.m-shell .sheet:has(.nu-sheet) {
+  padding-block-end: 0;
 }
 
 /* The safety sentence is the first part of the block. It is the block's own child (its place is a

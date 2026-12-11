@@ -20,10 +20,17 @@
   --target: 48px;
 }
 
+/*
+ * The platform's inset under the page (a home indicator or a gesture bar), read here once. Every
+ * surface that keeps clear of it reads this variable and none reads the platform's value itself.
+ */
+:root {
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 :root[data-surface='ios'],
 :root[data-surface='android'] {
   --safe-top: env(safe-area-inset-top, 0px);
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   /*
@@ -196,9 +203,17 @@
 }
 
 .m-main {
+  /*
+   * The place's own layer, above both bars. A sheet that a place opens is drawn inside the place, and
+   * the layer it is drawn in decides what it covers: where the web view makes a scroller a layer of its
+   * own and gives it no level, the bars lie over the sheet and its scrim. The level is explicit, so that
+   * every engine draws the same and a sheet and its scrim cover both bars. A position with a level
+   * makes a layer and no containing block: a sheet is still placed against the screen.
+   */
+  position: relative;
+  z-index: 3;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  -webkit-overflow-scrolling: touch;
   padding-inline: calc(var(--safe-left) + var(--gap-4)) calc(var(--safe-right) + var(--gap-4));
   /* While a passing message stands, the list ends above it: the page takes the message's own measured
      height (`--toast-room`, which the message publishes) as room at its end, so that the last card
@@ -246,11 +261,20 @@
   /* `--tab-edge-room-large-text` is for 200 per cent and above: the gap, and a measured room on the
      narrowest screens (below). */
   --tab-edge-room-large-text: var(--gap-2);
+  /*
+   * The bar is as low as the platform allows and takes the room its targets need and no more.
+   * `--tab-pad` is the room above and below a tab's glyph and label, which makes the row 48.5 px high
+   * at the default text and grows it by the label's line only. `--tabbar-sink` is how far the row
+   * sits into the inset under the page: the bar pads under its row by the inset less this, never
+   * below nothing, so the home indicator keeps clear of the row without a strip of its own.
+   */
+  --tab-pad: 2px;
+  --tabbar-sink: 12px;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   border-block-start: 1px solid var(--line);
-  padding-block-end: var(--safe-bottom);
+  padding-block-end: max(calc(var(--safe-bottom) - var(--tabbar-sink)), 0px);
   padding-inline: calc(var(--safe-left)) calc(var(--safe-right));
 }
 
@@ -275,7 +299,7 @@
   gap: 2px;
   min-block-size: var(--target);
   min-inline-size: 0;
-  padding: var(--gap-2) 0;
+  padding: var(--tab-pad) 0;
   border: 0;
   background: none;
   color: var(--faint);
@@ -376,7 +400,7 @@
 @supports (height: 1lh) {
   .m-tab-badge {
     min-inline-size: 1lh;
-    inset-block-end: calc(26px - max(15px, 1lh - var(--gap-2)));
+    inset-block-end: calc(26px - max(15px, 1lh - var(--tab-pad)));
     inset-inline-start: calc(14px + (1lh - 17px) / 2);
   }
 }
@@ -1653,7 +1677,7 @@
   justify-content: center;
   min-block-size: 100dvh;
   padding-block: calc(env(safe-area-inset-top, 0px) + var(--gap-6))
-    calc(env(safe-area-inset-bottom, 0px) + var(--gap-6));
+    calc(var(--safe-bottom) + var(--gap-6));
   padding-inline: calc(env(safe-area-inset-left, 0px) + var(--gap-4))
     calc(env(safe-area-inset-right, 0px) + var(--gap-4));
   background: var(--bg);
