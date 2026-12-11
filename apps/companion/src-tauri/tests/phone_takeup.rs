@@ -557,8 +557,9 @@ async fn a_forget_whose_records_fail_after_the_rename_is_told_and_brings_no_conn
     assert!(
         told["message"]
             .as_str()
-            .is_some_and(|words| words.contains("could not confirm that the change is saved")),
-        "the failure says what is not confirmed: {told}"
+            .is_some_and(|words| words.contains("this computer forgot the host.")
+                && words.contains("data for the host is gone")),
+        "the failure says what the step read of the list (not listed) and that the data is gone: {told}"
     );
     assert!(
         listed_by(companion).is_empty(),
@@ -1037,11 +1038,10 @@ async fn a_forget_whose_first_write_fails_removes_nothing() {
         .call("hosts_forget", json!({ "reference": reference }))
         .expect_err("the forget is refused");
     assert!(
-        refused["message"]
-            .as_str()
-            .is_some_and(|words| words.contains("could not forget the host")
-                && !words.contains("could not keep its choice of host")),
-        "the refusal says why: {refused}"
+        refused["message"].as_str().is_some_and(|words| words
+            .contains("did not finish forgetting the host: try again")
+            && !words.contains("nothing was")),
+        "the refusal says that it did not finish, as the step's read of the list shows: {refused}"
     );
     assert_eq!(
         in_use(companion),
@@ -1102,12 +1102,11 @@ async fn a_forget_whose_first_write_fails_at_the_flush_leaves_the_file_as_it_sta
     drop(refused_flush);
     let refused = answered.expect_err("the forget is refused");
     assert!(
-        refused["message"]
-            .as_str()
-            .is_some_and(|words| words.contains("the file was written")
-                && !words.contains("could not forget the host")
-                && !words.contains("put back")),
-        "the refusal says that the file was written and not proved: {refused}"
+        refused["message"].as_str().is_some_and(|words| words
+            .contains("did not finish forgetting the host: try again")
+            && !words.contains("the file was written")
+            && !words.contains("put back")),
+        "the refusal says that the forget did not finish, and nothing of the file: {refused}"
     );
     assert!(
         matches!(
@@ -1201,12 +1200,11 @@ async fn a_choice_by_hand_whose_write_fails_at_the_flush_leaves_the_file_as_it_s
     drop(refused_flush);
     let refused = answered.expect_err("the choice is refused");
     assert!(
-        refused["message"]
-            .as_str()
-            .is_some_and(|words| words.contains("the file was written")
-                && !words.contains("could not keep its choice of host")
-                && !words.contains("put back")),
-        "the refusal says that the file was written and not proved: {refused}"
+        refused["message"].as_str().is_some_and(|words| words
+            .contains("did not finish saving its choice of host: try again")
+            && !words.contains("the file was written")
+            && !words.contains("put back")),
+        "the refusal says that the choice did not finish, and nothing of the file: {refused}"
     );
     let chosen = companion
         .device()
@@ -2551,9 +2549,9 @@ async fn a_stop_whose_write_fails_keeps_the_stopped_file_and_is_refused() {
         .expect_err("the stop is refused");
     assert!(
         refused["message"].as_str().is_some_and(|words| words
-            .contains("could not save that the pairing was stopped")
-            && !words.contains("could not keep its choice of host")),
-        "the refusal says why: {refused}"
+            .contains("did not finish saving that the pairing was stopped")
+            && !words.contains("try again")),
+        "the refusal says that the stop did not finish and promises no retry: {refused}"
     );
     assert!(
         matches!(records.resumable_attempt(), Resumable::Stopped),
@@ -2646,9 +2644,9 @@ async fn a_stop_whose_mark_and_seen_write_fail_is_refused_and_goes_through_once_
     drop(fault);
     assert!(
         refused["message"].as_str().is_some_and(|words| words
-            .contains("could not save that the pairing was stopped")
-            && !words.contains("could not keep its choice of host")),
-        "the refusal says why: {refused}"
+            .contains("did not finish saving that the pairing was stopped")
+            && !words.contains("try again")),
+        "the refusal says that the stop did not finish and promises no retry: {refused}"
     );
     assert!(
         matches!(records.waiting_attempt(), Ok(Some(_))),

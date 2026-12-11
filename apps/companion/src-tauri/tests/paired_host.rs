@@ -1318,8 +1318,9 @@ async fn a_forget_whose_write_reports_a_failure_once_the_record_is_gone_still_en
     assert!(
         told["message"]
             .as_str()
-            .is_some_and(|words| words.contains("could not confirm that the change is saved")),
-        "the failure says what is not confirmed: {told}"
+            .is_some_and(|words| words.contains("this computer forgot the host.")
+                && words.contains("data for the host is gone")),
+        "the failure says what the step read of the list (not listed) and that the data is gone: {told}"
     );
 
     let view = companion

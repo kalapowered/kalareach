@@ -19,8 +19,9 @@ use tauri::{AppHandle, Manager as _, Runtime};
 use crate::connection::{self, Attempt, Connection};
 use crate::contact::{Publication, Target};
 use crate::device::hosts::{UNNAMED_HOST, reference_of};
+use crate::device::{NOTHING_WRITTEN, Settle};
 use crate::error::{CommandError, Result};
-use crate::state::{AppState, Started};
+use crate::state::{AppState, Settled, Started};
 
 /// How long [`use_host`] waits for the first attempt before it answers with where things stand.
 const FIRST_ATTEMPT_WITHIN: Duration = Duration::from_secs(60);
@@ -28,16 +29,16 @@ const FIRST_ATTEMPT_WITHIN: Duration = Duration::from_secs(60);
 /// Makes `host` the one this application's commands go to, and says where that stands once the
 /// first attempt to reach it has ended.
 ///
-/// The choice is kept for the next run before it is made, so one that could not be kept is not made
-/// and the host in use stays as it was. The connection is kept: when it ends it is taken up again,
-/// and the application says it is not connected for as long as it is not.
+/// The choice is kept for the next run before it is made. The connection is kept: when it ends it
+/// is taken up again, and the application says it is not connected for as long as it is not.
 ///
 /// # Errors
 ///
 /// Returns a local failure when this computer's pairing records could not be opened or the choice
-/// could not be kept. The step that makes the choice can also stop part of the way, through a
-/// panic, which is logged: the failure then says so and sends the person to the connection's state,
-/// because the choice may or may not have been made.
+/// did not finish: the sentence says only that, and that it can be tried again, and the settle
+/// step that ends the act reads which host is in use. The step that makes the choice can also stop
+/// part of the way, through a panic, which is logged: the failure then says so and sends the person
+/// to the connection's state, because the choice may or may not have been made.
 pub async fn use_host<R: Runtime>(app: &AppHandle<R>, host: PairedHost) -> Result<Publication> {
     let state = app.state::<AppState>();
     let device = state.device()?;
@@ -118,26 +119,37 @@ pub(crate) fn target_of(host: &PairedHost) -> Target {
 ///
 /// # Errors
 ///
-/// Returns a local failure when this computer's pairing records could not be changed, and then the
-/// host is still listed; and a refusal when the attempt did not end within its bound, and then the
-/// host is still listed and the attempt has been stopped. A failure that the records report after the host was removed is returned
-/// when all of the forgetting is done: the host is gone from the list, and the failure says that
-/// the change is not yet confirmed saved.
+/// Returns a refusal when the attempt did not end within its bound, and the attempt has been
+/// stopped. Returns a local failure when the forget did not come to proof, in words that follow
+/// what the settle step read of the list after the act: that the host is still listed (it did not
+/// finish, and can be tried again), that it is not listed (it is forgotten), or that the list could
+/// not be read. Where the rest of the forgetting ran, the failure says that this computer's data for
+/// the host is gone, whatever proof the removal came to.
 pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> Result<Publication> {
     let state = app.state::<AppState>();
     let device = state.device()?;
     // Before the gate, with no lock held: the attempt of this device is stopped and its end is
     // waited for, and no attempt begins until the records have been written.
     let order = device.order_forget().await?;
-    let forgotten = state.forget_host(
+    let Settled { act, read } = state.forget_host(
         host.host_device_id,
         "no host is in use: you forgot the one this application was reaching",
         || device.forget_host(host.host_device_id),
     );
     drop(order);
-    // What the records could not prove: told once the rest of the forgetting is done, since the
-    // host is forgotten all the same.
-    let unproved = forgotten.act?;
+    // A forget that did not go through says so in words that follow what the settle step read of
+    // the list, and the rest of the forgetting is not done.
+    let unproved = match act {
+        Ok(unproved) => unproved,
+        Err(error) => {
+            return Err(forget_failed(
+                &error,
+                read.as_ref(),
+                host.host_device_id,
+                false,
+            ));
+        }
+    };
     // The feed of a host this computer no longer reaches is one it no longer reads, so a request
     // it left there is not waited for: nothing could say it is settled.
     if let Ok(settings) = state.settings() {
@@ -157,7 +169,52 @@ pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> R
     let (link, forgotten) = (Arc::clone(&device.pairing().link), host.clone());
     // A task that panics has left nothing to wait for, and the person's forgetting has been done.
     let _ = tauri::async_runtime::spawn(async move { link.forget_host(&forgotten).await }).await;
-    unproved.map_or_else(|| Ok(state.connection_state()), Err)
+    // What the records could not prove: told once the rest of the forgetting is done, which the
+    // sentence says.
+    unproved.map_or_else(
+        || Ok(state.connection_state()),
+        |error| {
+            Err(forget_failed(
+                &error,
+                read.as_ref(),
+                host.host_device_id,
+                true,
+            ))
+        },
+    )
+}
+
+/// The refusal that follows a forget that did not come to proof, in words that say the act's own
+/// result and, of what stands, only what the settle step read of the list:
+///
+/// - the host is still listed: the forget did not finish, and can be tried again;
+/// - the host is not listed: it is forgotten;
+/// - the list could not be read: whether the host is forgotten is not known.
+///
+/// `cleaned` says that the rest of the forgetting ran (this computer's contact, lease and data for
+/// the host), whatever proof the removal came to: the sentence then says that the data is gone. The
+/// branch that tried no change to the file says that nothing was written. What the store said goes
+/// to the log.
+fn forget_failed(
+    error: &CommandError,
+    read: Option<&Settle>,
+    host: kr_protocol::ids::DeviceId,
+    cleaned: bool,
+) -> CommandError {
+    tracing::warn!(error = %error.message, "the forget of a host did not come to proof");
+    let mut words = match read.and_then(|read| read.lists(host)) {
+        Some(true) => "this computer did not finish forgetting the host: try again.",
+        Some(false) => "this computer forgot the host.",
+        None => "this computer could not read whether the host is forgotten.",
+    }
+    .to_owned();
+    if error.message == NOTHING_WRITTEN {
+        words.push_str(" Nothing was written.");
+    }
+    if cleaned {
+        words.push_str(" This computer's data for the host is gone.");
+    }
+    CommandError::local_failure(words)
 }
 
 /// What the voice calls ask of the pairings: how this computer is paired with `host`, and nothing

@@ -289,11 +289,14 @@ impl Ending {
     /// naming of a pairing and the settling of a checkpoint keep their own rules. The call waits
     /// for the records' writer lock, with no bound, as the task's own writes do. An attempt that
     /// ended before this call, by a process end or a call that did not mark it, is not protected: a
-    /// launch takes it up. A call that did not mark does not hold the stop back, and it does not
-    /// let the stop skip what is seen: the call is made once more after the task has ended, and
-    /// its answer says which attempt is read, and its pairing is seen before the file is cleared. A
-    /// file that cannot be read has every listed pairing seen before it is cleared, since no key
-    /// names its pairing.
+    /// launch takes it up.
+    ///
+    /// The call is made once more after the task has ended, whatever the first answered. The
+    /// second answer says whether the stop is protected (a durable mark or a durably absent file),
+    /// except that a mark that the first call proved durable stays proved for the same attempt. What
+    /// is seen before the file is cleared is the union of the listed pairings of the host that the
+    /// first call's attempt names, the pairing of the second call's attempt, and every listed
+    /// pairing where either call could not read the file, since no key names its pairing.
     async fn run(mut self, task: Option<tauri::async_runtime::JoinHandle<()>>) {
         // Inline, as the records' other writes are.
         let first = self.device.pairing.hosts.mark_stopped();
@@ -301,20 +304,15 @@ impl Ending {
             let _ = task.await;
         }
         self.ended = true;
-        let stopped = match first {
-            StopOutcome::Marked(key) => StopOutcome::Marked(key),
-            first => {
-                if let StopOutcome::Unreadable(failure)
-                | StopOutcome::NotProved { error: failure, .. } = &first
-                {
-                    tracing::warn!(%failure, "the stop could not mark the waiting attempt");
-                }
-                // The task has ended, so only this stop writes the file now: the one call reads
-                // and marks again, because a seen write that is refused after it ends the stop
-                // with the file unmarked, and a restart would take the attempt up.
-                self.device.pairing.hosts.mark_stopped()
-            }
-        };
+        if let StopOutcome::Unreadable(failure) | StopOutcome::NotProved { error: failure, .. } =
+            &first
+        {
+            tracing::warn!(%failure, "the stop could not mark the waiting attempt");
+        }
+        // The task has ended, so only this stop writes the file now: the one call reads and marks
+        // again, whatever the first answered. A file that the task replaced, or cleared, or that a
+        // newer attempt took after the first call is what this call reads.
+        let second = self.device.pairing.hosts.mark_stopped();
         // The clear is the one of the attempt that the call named, so a newer attempt that took
         // the file after the call keeps it. With no key (no file at the call, or a file that
         // could not be read) it clears whatever file stands then: one that the aborted task made
@@ -329,26 +327,35 @@ impl Ending {
         // that the call read: a clear with no write of what was seen would leave the pairing to
         // the next decision.
         //
-        // The stop is protected where the mark is durable or the file is durably absent: a clear
-        // that then fails leaves a file that a later start ends. Where it is not, a clear whose
-        // removal ran and whose proof failed leaves a stop that is not proved; a clear whose
-        // removal did not run is refused, with the error that it was.
-        let protected = matches!(stopped, StopOutcome::Marked(_) | StopOutcome::Absent);
-        self.outcome = Some(match stopped {
-            StopOutcome::Marked(key)
-            | StopOutcome::NotProved {
-                attempt: Some(key), ..
-            } => match self.device.see_stopped(&key) {
-                Ok(()) => cleared(
-                    self.device.pairing.hosts.clear_stopped_attempt_of(&key),
-                    protected,
-                ),
-                Err(refusal) => Ended::Refused(refusal),
-            },
-            StopOutcome::Absent | StopOutcome::NotProved { attempt: None, .. } => {
-                self.clear_unnamed(false, protected)
+        // The stop is protected where the second call proves the mark durable or the file durably
+        // absent, or where it names the attempt that the first call proved marked: a clear that
+        // then fails leaves a file that a later start ends. Where it is not, a clear whose removal
+        // ran and whose proof failed leaves a stop that is not proved; a clear whose removal did
+        // not run is refused, with the error that it was.
+        let protected = match (&first, &second) {
+            (_, StopOutcome::Marked(_) | StopOutcome::Absent) => true,
+            (StopOutcome::Marked(marked), StopOutcome::NotProved { attempt, .. }) => {
+                attempt.as_ref() == Some(marked)
             }
-            StopOutcome::Unreadable(_) => self.clear_unnamed(true, protected),
+            _ => false,
+        };
+        // What is seen is the union of what each read names: the listed pairings of the host that
+        // the first call's attempt names, the pairing of the attempt that the second call names,
+        // and every listed pairing where either read could not be read. An absent file at the
+        // second call does not mean that the task recorded nothing.
+        let every = matches!(first, StopOutcome::Unreadable(_))
+            || matches!(second, StopOutcome::Unreadable(_));
+        let seen = self.device.see_stop(key_of(&first), key_of(&second), every);
+        self.outcome = Some(match (seen, key_of(&second)) {
+            (Err(refusal), _) => Ended::Refused(refusal),
+            (Ok(()), Some(key)) => cleared(
+                self.device.pairing.hosts.clear_stopped_attempt_of(key),
+                protected,
+            ),
+            // With no key (no file at the call, or a file that could not be read) it clears
+            // whatever file stands then: one that the aborted task made after the call, or a newer
+            // attempt that another instance stored after it.
+            (Ok(()), None) => cleared(self.device.pairing.hosts.clear_attempt(), protected),
         });
         self.device.progress.send_replace(AttemptState::Idle);
         let device = Arc::clone(&self.device);
@@ -360,17 +367,19 @@ impl Ending {
         tokio::task::yield_now().await;
         (device.changed)();
     }
+}
 
-    /// The clear of a file that no key names. A file that cannot be read may hold an attempt that
-    /// recorded its pairing, and the pairing cannot be found without the file, so every listed
-    /// pairing is seen before the file is cleared: no decision then takes up a pairing that the
-    /// person stopped. A write that fails ends the step with the file in place, as for an attempt
-    /// that is named.
-    fn clear_unnamed(&self, unreadable: bool, protected: bool) -> Ended {
-        if unreadable && let Err(refusal) = self.device.see_every_listed() {
-            return Ended::Refused(refusal);
-        }
-        cleared(self.device.pairing.hosts.clear_attempt(), protected)
+/// The attempt that a stop's call named: one that it marked, or that it found and could not prove
+/// marked. None where it found no file or one that could not be read.
+const fn key_of(outcome: &StopOutcome) -> Option<&AttemptKey> {
+    match outcome {
+        StopOutcome::Marked(key)
+        | StopOutcome::NotProved {
+            attempt: Some(key), ..
+        } => Some(key),
+        StopOutcome::Absent
+        | StopOutcome::Unreadable(_)
+        | StopOutcome::NotProved { attempt: None, .. } => None,
     }
 }
 
@@ -615,31 +624,31 @@ pub enum UseWrite {
 }
 
 impl UseWrite {
-    /// The refusal for a write that failed with `error`.
-    fn failed(self, error: &impl std::fmt::Display) -> CommandError {
+    /// The refusal for a write that failed with `error`, before or after its rename. It says that
+    /// the act did not finish, and says nothing of what the file holds: the settle step reads that.
+    /// A choice and a forget can be tried again. A stop promises no retry: the page offers no stop
+    /// once the view is idle. Where the cause is the file's own size limit, no retry mends it, and
+    /// the sentence says the limit. What the system said goes to the log.
+    fn failed(self, error: &std::io::Error) -> CommandError {
+        tracing::warn!(%error, "a write of the file that keeps the host in use did not finish");
+        if error.kind() == std::io::ErrorKind::FileTooLarge {
+            return CommandError::too_large(
+                "this computer's saved choices have reached the size limit of the file that keeps them",
+            );
+        }
         CommandError::local_failure(match self {
-            Self::Choice => format!("this computer could not keep its choice of host: {error}"),
-            Self::Seen => {
-                format!("this computer could not save which pairings it has seen: {error}")
-            }
-            Self::Stop => {
-                format!("this computer could not save that the pairing was stopped: {error}")
-            }
-            Self::Forget => format!(
-                "this computer could not forget the host, as its saved choice of host could not be changed: {error}"
-            ),
+            Self::Choice => "this computer did not finish saving its choice of host: try again",
+            Self::Seen => "this computer did not finish saving which pairings it has seen",
+            Self::Stop => "this computer did not finish saving that the pairing was stopped",
+            Self::Forget => "this computer did not finish forgetting the host: try again",
         })
     }
-
-    /// The refusal for a write that renamed the new file into place and then failed to make its
-    /// name durable: the file was written and is not proved, so these words do not say that the
-    /// file could not be changed, whatever the kind of write.
-    fn failed_in_place(error: &impl std::fmt::Display) -> CommandError {
-        CommandError::local_failure(format!(
-            "this computer could not prove that its saved choice of host is kept: {error}; the file was written, and a power loss may bring back the earlier one"
-        ))
-    }
 }
+
+/// What a forget that tried no change to the file that keeps the host in use is refused with when
+/// the folder of that file could not be flushed: nothing was written.
+pub const NOTHING_WRITTEN: &str =
+    "this computer wrote nothing: the file that keeps its choice of host could not be flushed";
 
 /// Runs the work it is given once, under a lock that the application holds.
 type Gate = Box<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
@@ -1196,9 +1205,11 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns a local failure when the file could not be written, and then it is as it was, or when
-    /// the folder of the new file could not be flushed after the rename, and then the file is the
-    /// new one and the failure says that a power loss may bring the earlier file back.
+    /// Returns a local failure when the file could not be written or when the folder of the new file
+    /// could not be flushed after the rename. The failure does not say which: a write that failed
+    /// before its rename leaves the file as it was, and one that failed after it leaves the new
+    /// file, which a power loss may take back. The settle step that ends the act reads the file
+    /// and says what stands.
     pub fn write_use_if(
         &self,
         listed: &[PairedHost],
@@ -1212,23 +1223,16 @@ impl Device {
                     .zip(listed)
                     .all(|(held, read)| PairingId::of(held) == PairingId::of(read))
         };
-        let in_place = std::cell::Cell::new(false);
         let written = self.pairing.hosts.act_if(
             |records| match records {
                 Records::Present(hosts) => same(hosts),
                 Records::Absent => listed.is_empty(),
                 Records::Unreadable(_) => false,
             },
-            || {
-                usefile::write(&self.use_file, state).map_err(|failure| {
-                    in_place.set(failure.in_place);
-                    failure.error
-                })
-            },
+            || usefile::write(&self.use_file, state).map_err(|failure| failure.error),
         );
         match written {
             None => Ok(false),
-            Some(Err(error)) if in_place.get() => Err(UseWrite::failed_in_place(&error)),
             Some(Err(error)) => Err(for_what.failed(&error)),
             Some(Ok(())) => Ok(true),
         }
@@ -1257,65 +1261,66 @@ impl Device {
         result.expect("the gate ran the work")
     }
 
-    /// Writes the pairing that the attempt the person stopped made into the pairings seen, under the
-    /// choice gate, so a decision that reads the records never takes a pairing that was stopped.
-    /// The attempt is the one named by `key`, and its pairing is found by its host and endpoint: a
-    /// listed pairing with both. Nothing is written when no attempt of that key stands or no listed
-    /// pairing names it, or when it is seen already.
+    /// Writes what a stop sees into the pairings seen, under the choice gate, so a decision that
+    /// reads the records never takes a pairing that was stopped. What is seen is the union of three
+    /// sets, and nothing is written when they are empty or seen already:
+    ///
+    /// - the listed pairings of the host that `first` names, the key of the attempt that the first
+    ///   call of the stop found: the file may be gone by the second call, and the task may have
+    ///   recorded a pairing of that host before it cleared it;
+    /// - the listed pairing of the attempt that `second` names, found by its host and endpoint,
+    ///   where an attempt of that key stands now;
+    /// - every listed pairing where `every` says that a read could not be read, since no key names
+    ///   the pairing of a file that cannot be read.
     ///
     /// # Errors
     ///
     /// Returns a local failure when the attempt, the list or the file could not be read or the file
     /// could not be written, and then the stopped file must stand: a stop that ends so does not
     /// clear it, and the next launch does these steps again.
-    fn see_stopped(&self, key: &AttemptKey) -> Result<()> {
+    fn see_stop(
+        &self,
+        first: Option<&AttemptKey>,
+        second: Option<&AttemptKey>,
+        every: bool,
+    ) -> Result<()> {
         self.under_gate(|| {
-            let attempt = match self.pairing.hosts.waiting_attempt() {
-                Ok(Some(attempt)) if attempt.key() == *key => attempt,
-                Ok(_) => return Ok(()),
-                Err(failure) => return Err(failed(&failure)),
-            };
             let listed = self
                 .pairing
                 .hosts
                 .list()
                 .map_err(|failure| failed(&failure))?;
-            let named = marks_of(
-                &listed
-                    .iter()
-                    .filter(|each| {
-                        each.host_device_id == attempt.host_device_id
-                            && each.host_endpoint_id == attempt.host_endpoint_id
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            );
+            let mut named = BTreeSet::new();
+            if every {
+                named.extend(marks_of(&listed));
+            }
+            if let Some(key) = first {
+                named.extend(
+                    listed
+                        .iter()
+                        .filter(|each| each.host_device_id == key.host_device_id)
+                        .map(|each| usefile::Mark::of(&PairingId::of(each))),
+                );
+            }
+            if let Some(key) = second {
+                match self.pairing.hosts.waiting_attempt() {
+                    Ok(Some(attempt)) if attempt.key() == *key => named.extend(
+                        listed
+                            .iter()
+                            .filter(|each| {
+                                each.host_device_id == attempt.host_device_id
+                                    && each.host_endpoint_id == attempt.host_endpoint_id
+                            })
+                            .map(|each| usefile::Mark::of(&PairingId::of(each))),
+                    ),
+                    Ok(_) => {}
+                    Err(failure) => return Err(failed(&failure)),
+                }
+            }
             if named.is_empty() {
                 return Ok(());
             }
             self.see_marks(&listed, named)
-        })
-    }
-
-    /// Writes every listed pairing into the pairings seen, under the choice gate, for a stop whose
-    /// attempt file could not be read: no key names its pairing, so no listed pairing is left to a
-    /// decision. Nothing is written when every one is seen already.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::see_stopped`].
-    fn see_every_listed(&self) -> Result<()> {
-        self.under_gate(|| {
-            let listed = self
-                .pairing
-                .hosts
-                .list()
-                .map_err(|failure| failed(&failure))?;
-            let every = marks_of(&listed);
-            if every.is_empty() {
-                return Ok(());
-            }
-            self.see_marks(&listed, every)
         })
     }
 
@@ -1373,7 +1378,7 @@ impl Device {
             Ok(())
         } else {
             Err(CommandError::refused(
-                "the list of computers changed while the attempt was stopped: stop it again",
+                "the list of computers changed while the attempt was stopped",
             ))
         }
     }
@@ -1422,10 +1427,10 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns a local failure when the choice could not be kept, and then it is not made. A write
-    /// that renamed the new file into place and then failed to flush its folder is written and not
-    /// proved: it leaves the new file there, as it stands, and the failure says so. The earlier
-    /// file is not written again.
+    /// Returns a local failure when the choice did not finish: the write failed before its rename,
+    /// and the file is as it was, or after it, and the new file stands and a power loss may take it
+    /// back. The failure does not say which, and the earlier file is not written again; the settle
+    /// step that ends the act reads the file and says what stands.
     pub fn use_host(&self, host: &PairedHost) -> Result<()> {
         let id = PairingId::of(host);
         // The pairings seen so far stay seen, and every listed pairing joins them: a choice in
@@ -1450,13 +1455,13 @@ impl Device {
         if let Err(failure) = &written
             && !failure.in_place
         {
-            return Err(UseWrite::Choice.failed(failure));
+            return Err(UseWrite::Choice.failed(&failure.error));
         }
         // The file is a state on disk now, which is all that a migration makes of it. What the
         // device remembers follows it at the settle step that ends the act.
         *lock(&self.unmigrated) = None;
         (self.changed)();
-        written.map_err(|failure| UseWrite::failed_in_place(&failure))
+        written.map_err(|failure| UseWrite::Choice.failed(&failure.error))
     }
 
     /// Whether this computer holds a record of being paired with `host`.
@@ -1501,26 +1506,25 @@ impl Device {
     /// new pairing has identities of its own, and is owed.
     ///
     /// A write of the records can report a failure after the record is gone, as one does whose
-    /// last step, making the rename durable, fails. What the records hold decides: a host no longer
-    /// in them is forgotten whatever the write said, and the rest of the forgetting is done, so no
-    /// connection is kept to a host this computer does not list.
+    /// last step, making the rename durable, fails. The answer to that is a failure that comes with
+    /// the clean-up done (this computer's contact and lease for the host): what the settle step
+    /// reads of the list after the act says whether the host is listed, and the sentence for the
+    /// person follows that read.
     ///
     /// The caller holds the choice gate, which is the file's one lock against another writer.
     ///
-    /// Answers `None` when the host is forgotten and the records say so durably, and the failure
-    /// when it is forgotten and the records could not prove that: the write failed after its
-    /// rename, so the new file stands (the host unlisted, and where its attempt could not be ended
-    /// its mark in it) and is durable only once its folder is flushed. The forget is done all the
-    /// same: no connection is brought back to a host that the records no longer list.
+    /// Answers `None` when the removal ran and the records prove it durable, and the failure when
+    /// the removal ran and the records could not prove that: it does not say that the file lists no
+    /// host, since no read here shows it.
     ///
     /// # Errors
     ///
     /// Returns a local failure when the file could not be read or written or the records could not
-    /// be changed, and then no record is removed and the host stays listed. The first write is not
-    /// taken back: where it was made, the file stands as it left it, with no host in use where the
-    /// host was. A first write whose folder could not be flushed after the rename is written and
-    /// not proved. A write of the records that failed before its rename is such a refusal too,
-    /// whether or not the host was listed.
+    /// be changed. Then no clean-up ran. The failure does not say whether the host is listed, and
+    /// the first write is not taken back: where it was made, the file stands as it left it, with no
+    /// host in use where the host was. Where the file held the state already and only the flush of
+    /// its folder failed, no change was tried and the failure says that nothing was written
+    /// ([`NOTHING_WRITTEN`]). The settle step that ends the act reads the list.
     pub fn forget_host(&self, host: DeviceId) -> Result<Option<CommandError>> {
         let listed = self
             .pairing
@@ -1564,7 +1568,8 @@ impl Device {
             // place and failed to flush its folder: the folder is flushed before the records'
             // change relies on the file, as the stop's step does.
             if let Err(error) = usefile::flush_folder(&self.use_file) {
-                refusal = Some(UseWrite::Forget.failed(&error));
+                tracing::warn!(%error, "the folder of the file that keeps the host in use could not be flushed");
+                refusal = Some(CommandError::local_failure(NOTHING_WRITTEN));
             }
         } else {
             match self.write_use_if(&listed, &first, UseWrite::Forget) {
@@ -1586,7 +1591,7 @@ impl Device {
                 Ok(ForgetOutcome::Gone { write_error, .. }) => {
                     unproved = write_error.map(|error| {
                         CommandError::local_failure(format!(
-                            "this computer forgot the host, but could not confirm that the change is saved: {error}"
+                            "the removal of the host could not be proved durable: {error}"
                         ))
                     });
                     None

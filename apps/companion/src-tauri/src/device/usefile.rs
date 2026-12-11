@@ -241,7 +241,7 @@ pub fn write(path: &Path, state: &UseState) -> Result<(), WriteFailure> {
     let bytes = state.to_bytes();
     if over_the_limit(bytes.len()) {
         return Err(before(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
+            std::io::ErrorKind::FileTooLarge,
             "the file would be larger than the limit of the file",
         )));
     }
