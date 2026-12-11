@@ -87,6 +87,8 @@ interface Fill {
   /** The bytes the host has sent them, counted as they came and not as the window holds them. */
   bytes: number
   over: boolean
+  /** Whether they ended on a bound: the bytes, the requests, or the room the window has for a page. */
+  limit: boolean
   /** Whether the first of them is due, which is when the opening they run under is taken. */
   begun: boolean
   /** The opening they run under: the one that stood when the first of them was due. */
@@ -152,7 +154,10 @@ export function RetainedOutput({
   // promise that ends when it has.
   const reading = useRef<{ readonly under: string | undefined; done: Promise<void> } | null>(null)
   // What the reads that fill a short view have used, and whether they are over.
-  const filling = useRef<Fill>({ requests: 0, bytes: 0, over: false, begun: false, under: undefined })
+  const filling = useRef<Fill>({ requests: 0, bytes: 0, over: false, limit: false, begun: false, under: undefined })
+  // Whether the reader is offered a read of older output: the fill ended on a bound and the text is
+  // still short.
+  const [offered, setOffered] = useState(false)
   // The opening and its state as the view has them now, for a read that began under an older render.
   const latest = useRef({ token, waiting })
   // Where the view put the scroller itself, read back after the write: a scroll event that finds the
@@ -355,6 +360,8 @@ export function RetainedOutput({
             now().pages[0]?.from !== first.from)
         ) {
           fill.over = true
+          // A page that stopped short on the budget, or one the window has no room for, is a bound.
+          if (!fits || (!joins && spent(fill))) fill.limit = true
         }
         change((held) =>
           joins && fits
@@ -387,19 +394,44 @@ export function RetainedOutput({
     }
     const upTo = BigInt(first.from)
     const size = Number(upTo - max(0n, upTo - BigInt(pageBytes)))
-    if (fill.under !== token || !current() || spent(fill) || !roomForOlder(window, size, windowBytes)) {
+    if (fill.under !== token || !current()) {
       fill.over = true
+      return false
+    }
+    if (spent(fill) || !roomForOlder(window, size, windowBytes)) {
+      fill.over = true
+      fill.limit = true
       return false
     }
     return true
   }, [waiting, token, current, now, pageBytes, windowBytes])
+
+  /**
+   * Whether the reader is offered a read of older output: the reads that fill a short view ended on
+   * a bound, the text is still short, and there is older output to read.
+   */
+  const offers = useCallback((): boolean => {
+    const element = scroller.current
+    const window = now()
+    return (
+      filling.current.limit &&
+      element !== null &&
+      element.clientHeight > 0 &&
+      element.scrollHeight <= element.clientHeight &&
+      !reachedStart(window)
+    )
+  }, [now])
 
   /** Reads the next older page when the view has room for text above what it holds. */
   const fillShortView = useCallback(async () => {
     // A read on its way may be the one that fills the view: it is waited for, and then the view is looked at.
     while (reading.current !== null && reading.current.under === token) await reading.current.done
     if (wantsOlder()) await readOlder(filling.current)
-  }, [token, wantsOlder, readOlder])
+    // After the layout that asked, not during it.
+    queueMicrotask(() => {
+      setOffered(offers())
+    })
+  }, [token, wantsOlder, readOlder, offers])
   // The fill check as the latest render has it, for the observer of the view's size.
   const refill = useRef(fillShortView)
 
@@ -557,6 +589,18 @@ export function RetainedOutput({
             </Button>
           }
         />
+      ) : null}
+      {offered ? (
+        <div className="output-edge">
+          <Button
+            tone="quiet"
+            onClick={() => {
+              void readOlder()
+            }}
+          >
+            Older output
+          </Button>
+        </div>
       ) : null}
       <div
         className="output-scroll"
