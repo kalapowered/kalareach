@@ -52,6 +52,12 @@ interface TouchAtCentre {
 /** How many frames the geometry of a start gets to stand still in: about two seconds. */
 const STILL_FRAMES = 120
 
+/** The most real time that the geometry of a start gets to stand still in, whatever the frames are (a page that draws none). */
+const STILL_MS = 5000
+
+/** The most real time that the end of the animations, or two frames of the page, get. */
+const WAIT_MS = 5000
+
 /** Brings one start to the middle of every scroller that holds it. The only scroll of a measure. */
 async function bringToCentre(button: Locator): Promise<void> {
   await button.evaluate((node) => {
@@ -61,11 +67,13 @@ async function bringToCentre(button: Locator): Promise<void> {
 
 /**
  * Whether the start's box and the scroll of every scroller that holds it stood still for three frames in a row within
- * `STILL_FRAMES` frames: a rule of the page that moves a pane after the scroll (the stream of a conversation that holds
- * no row keeps following its end) has then done so, and a scroll that an engine left half done has ended.
+ * `STILL_FRAMES` frames and `STILL_MS` of real time: a rule of the page that moves a pane after the scroll (the stream of a
+ * conversation that holds no row keeps following its end) has then done so, and a scroll that an engine left half done
+ * has ended. A frame that does not come is not waited for longer than a tenth of a second.
  */
 async function standsStill(button: Locator): Promise<boolean> {
   return button.evaluate(async (node, bound) => {
+    const until = performance.now() + bound.ms
     const geometry = (): string => {
       const box = node.getBoundingClientRect()
       const parts = [box.left, box.top, box.width, box.height]
@@ -74,27 +82,32 @@ async function standsStill(button: Locator): Promise<boolean> {
     }
     let last = geometry()
     let still = 0
-    for (let frame = 0; frame < bound; frame += 1) {
-      await new Promise((resolve) => requestAnimationFrame(resolve))
+    for (let frame = 0; frame < bound.frames && performance.now() < until; frame += 1) {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          resolve()
+        })
+        setTimeout(resolve, 100)
+      })
       const now = geometry()
       still = now === last ? still + 1 : 0
       last = now
       if (still >= 3) return true
     }
     return false
-  }, STILL_FRAMES)
+  }, { frames: STILL_FRAMES, ms: STILL_MS })
 }
 
 /**
  * Says what a touch at the centre of one start meets, and what of it lies outside the visible area. It scrolls nothing:
  * the start is brought to the middle first (`bringToCentre`) and its geometry stands still (`standsStill`).
  *
- * A start that is taller than the room in view still has its centre in view. A control that is dimmed may give a touch
- * to what holds it, in an engine that gives none to the control: only an element that is neither the start nor what
- * holds it counts as standing over it. The start's box and its words are also held against the visible area of the
- * window and of every scroller that holds them (the area inside its borders): a start or its words cut at an edge of
- * one of them is reported with the edge and the amount, so that the touch's centre alone cannot pass a start that is
- * half out of sight.
+ * A control that is dimmed may give a touch to what holds it, in an engine that gives none to the control: only an
+ * element that is neither the start nor what holds it counts as standing over it (the hit check). The start's box and
+ * its words are also held, by their true top and bottom, left and right edges, against the visible area of the window
+ * and of every scroller that holds them (the area inside its borders): a start or its words cut at an edge of one of
+ * them, a part taller than the area included, is reported with the edge and the amount, so that the touch's centre
+ * alone cannot pass a start that is half out of sight.
  */
 async function touchAtCentre(button: Locator): Promise<TouchAtCentre> {
   return button.evaluate((node, nothingElse) => {
@@ -125,11 +138,9 @@ async function touchAtCentre(button: Locator): Promise<TouchAtCentre> {
     for (const [part, rect] of parts) {
       if (rect === undefined) continue
       for (const area of areas) {
-        // A part that is taller than the area has no way to lie within it: its centre must lie within it.
-        const tall = rect.height > area.bottom - area.top + 1
-        const centre = rect.top + rect.height / 2
-        const above = tall ? area.top - centre : area.top - rect.top
-        const below = tall ? centre - area.bottom : rect.bottom - area.bottom
+        // The true edges: a part that is taller than the area is cut by it, and is reported as that.
+        const above = area.top - rect.top
+        const below = rect.bottom - area.bottom
         const left = area.left - rect.left
         const right = rect.right - area.right
         if (above > 0.5) cut.push(`${part} reaches ${above.toFixed(1)} px above ${area.name}`)
@@ -163,7 +174,7 @@ async function expectStartsWhole(page: Page): Promise<void> {
     await bringToCentre(button)
     expect(
       await standsStill(button),
-      `the geometry of start ${String(each)} stood still within ${String(STILL_FRAMES)} frames of its scroll`
+      `the geometry of start ${String(each)} stood still within ${String(STILL_FRAMES)} frames and ${String(STILL_MS)} ms of its scroll`
     ).toBe(true)
     const seen = await touchAtCentre(button)
     expect(seen.met, `what stands over the centre of start ${String(each)}`).toBe(NOTHING_ELSE)
@@ -213,8 +224,20 @@ async function picture(
   phone: (typeof PHONES)[number],
   text: (typeof TEXTS)[number]
 ): Promise<void> {
-  await page.evaluate(() => Promise.all(document.getAnimations().map((each) => each.finished.catch(() => undefined))))
   const file = `palette-${state}-${phone.label}-${text.label}-${test.info().project.name}`
+  const ended = await page.evaluate(
+    (bound) =>
+      Promise.race([
+        Promise.all(document.getAnimations().map((each) => each.finished.catch(() => undefined))).then(() => true),
+        new Promise<boolean>((resolve) => {
+          setTimeout(() => {
+            resolve(false)
+          }, bound)
+        })
+      ]),
+    WAIT_MS
+  )
+  expect(ended, `the animations ended within ${String(WAIT_MS)} ms before the picture ${file}`).toBe(true)
   await page.screenshot({ path: screenshotPath(file) })
 }
 
@@ -281,11 +304,23 @@ for (const phone of PHONES) {
   }
 }
 
-/** Two frames of the page, so that a layout that a change set off has settled before it is read. */
+/** Two frames of the page, so that a layout that a change set off has settled before it is read. They get `WAIT_MS`. */
 async function framesDrawn(page: Page): Promise<void> {
-  await page.evaluate(
-    () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+  const drawn = await page.evaluate(
+    (bound) =>
+      new Promise<boolean>((done) => {
+        setTimeout(() => {
+          done(false)
+        }, bound)
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            done(true)
+          })
+        })
+      }),
+    WAIT_MS
   )
+  expect(drawn, `two frames of the page were drawn within ${String(WAIT_MS)} ms`).toBe(true)
 }
 
 /**
