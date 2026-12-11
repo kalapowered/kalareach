@@ -82,7 +82,7 @@ use url::Url;
 pub mod deletion;
 
 use super::json::Unreadable;
-use super::machines::{ListedMachines, MachineService, MachinesRead, OfferedScopes};
+use super::machines::{ListedMachines, MachineService, MachinesRead, OfferedScopes, read_failed};
 use super::{ServiceFuture, ServiceHeader, ServiceHttpAnswer};
 use crate::error::{ClientError, Result};
 use crate::shown::Shown;
@@ -1261,9 +1261,15 @@ impl ManagedAccountService {
     ///
     /// Returns an error when the service cannot be asked, does not answer 200, or answers a
     /// document that is not read whole ([`OfferedScopes::from_metadata`]). The caller then asks
-    /// for no scope that it may do without, and the sign-in goes on.
+    /// for no scope that it may do without, and the sign-in goes on. A read changes nothing, so a
+    /// transport that cannot tell whether the service answered is the class of a service that is
+    /// not available now, never of an unknown outcome.
     pub async fn offered_scopes(&self) -> Result<OfferedScopes> {
-        let answer = self.http.get(&self.url(OFFERED_SCOPES_PATH), &[]).await?;
+        let answer = self
+            .http
+            .get(&self.url(OFFERED_SCOPES_PATH), &[])
+            .await
+            .map_err(read_failed)?;
         if answer.status != 200 {
             return Err(upstream("the read of the offered scopes", answer.status));
         }

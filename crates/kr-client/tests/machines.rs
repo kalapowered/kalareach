@@ -598,6 +598,24 @@ impl ServiceHttp for Failing {
     }
 }
 
+impl AccountHttp for Failing {
+    fn post_form<'a>(
+        &'a self,
+        _url: &'a str,
+        _body: &'a [u8],
+    ) -> ServiceFuture<'a, ServiceHttpAnswer> {
+        self.failure()
+    }
+
+    fn get<'a>(
+        &'a self,
+        _url: &'a str,
+        _headers: &'a [ServiceHeader<'a>],
+    ) -> ServiceFuture<'a, ServiceHttpAnswer> {
+        self.failure()
+    }
+}
+
 /// The routes over a transport that fails as `code` says.
 fn service_over_failing(code: ErrorCode) -> ManagedMachineService {
     let host = Arc::new(Host {
@@ -1298,6 +1316,29 @@ async fn a_failed_read_of_the_offered_scopes_is_a_failure_and_not_an_unoffered_s
         .await
         .expect("a read");
     assert!(matches!(read, MachinesRead::Listed(_)), "{read:?}");
+}
+
+/// A transport that fails on the read of the service's metadata is the class of a service that is
+/// not available now when it could not tell whether the service answered, as it is for the list:
+/// a read changes nothing, so nothing of it is unknown. Any other class stays what it was.
+#[tokio::test]
+async fn a_transport_that_fails_on_the_metadata_read_is_a_service_not_available_now() {
+    for (failure, expected) in [
+        (ErrorCode::OutcomeUnknown, ErrorCode::UpstreamUnavailable),
+        (
+            ErrorCode::UpstreamUnavailable,
+            ErrorCode::UpstreamUnavailable,
+        ),
+        (ErrorCode::InvalidArgument, ErrorCode::InvalidArgument),
+    ] {
+        let service =
+            ManagedAccountService::new(Arc::new(Failing(failure)) as Arc<dyn AccountHttp>);
+        let error = service
+            .offered_scopes()
+            .await
+            .expect_err("a transport that failed");
+        assert_eq!(error.code(), expected, "{failure:?}");
+    }
 }
 
 /// A service that replaces the sign-in while its list is out.
