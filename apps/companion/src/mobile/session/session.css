@@ -14,31 +14,36 @@
  * announced. The stack marks each notice after the first that has something to show.
  */
 .ms-banners {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  column-gap: var(--gap-2);
   position: relative;
 }
 
 /*
- * The stack leaves the pane to the person. Its bound is the larger of a third of the session's height and
- * the height of its closed form (the first notice and the first one of the list, so that they stand whole
- * wherever the session can give them the room), and never more than half of it: the stack writes it as
- * `--ms-banners-room` from the session that holds it (the head and the bar around the pane take a share of
- * the screen that grows with the text, so a share of the screen would not be the session's). What does not
- * fit scrolls inside the stack, which rests at its top (the title of the first notice is in view). A finger
- * on it scrolls it and does not pass the scroll on to the page at its end. A control that the focus brings
- * into view (a key, a screen reader's cursor) is put clear of the soft edge below: the stack keeps the edge's
- * own size as scroll padding, so the edge never covers a control's words or its focus ring. Where the closed
- * form fits, the notices are shorter than the bound and nothing here shows.
+ * The stack is an item of the session in normal flow (mobile.css) and its share of the session is the layout's own:
+ * its content's height, and no more than half of the session or what the foot, the group above it and the body's
+ * least height leave. The open form no longer holds to a third of the session; it takes its content's height up to
+ * that share. What does not fit scrolls inside the stack, which rests at its top (the title of the first notice is
+ * in view). A finger on it scrolls it and does not pass the scroll on to the page at its end. A control that the
+ * focus brings into view (a key, a screen reader's cursor) is put clear of the soft edge below: the stack keeps
+ * the edge's own size as scroll padding, so the edge never covers a control's words or its focus ring.
  */
 .ms-banners {
-  max-block-size: var(--ms-banners-room, none);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scroll-padding-block: var(--ms-fade, 1.3rem);
+}
+
+/*
+ * What the stack draws is one box inside it, so that the live region (a sibling of this box) stays outside what
+ * is inert where the stack has no height. The gap between the stack and the body is the end of this box's own
+ * content: where the stack has no height it has no content in view and the gap goes with it.
+ */
+.ms-banners-notices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  column-gap: var(--gap-2);
+  padding-block-end: var(--session-gap, 0px);
 }
 
 /*

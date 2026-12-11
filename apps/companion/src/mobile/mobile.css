@@ -724,37 +724,39 @@
  * screen's edge.
  */
 .m-session {
+  /* The space between the parts. The notices stack carries its own share of it (below), so that a stack with no height leaves none. */
+  --session-gap: var(--gap-3);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   /* The body takes what the foot leaves and never less than its own slots need, which the view's floor sets. */
   grid-template-rows: 1fr auto;
   block-size: 100%;
-  gap: var(--gap-3);
+  gap: var(--session-gap);
 }
 
 /*
- * The notices stand first in the session, above the body that scrolls: the switch row is sticky in that body, so
- * a stack inside it would pass under the row and lose its controls to a finger and to the wheel. The slot is
- * only the stack's place (the stack is its own box, session.css): with nothing to show the stack is out of the
- * flow and takes neither room nor a gap, and where the foot, the switch row and the view's floor leave it no
- * room it gives way as well (BannerStack). Where it shows, the session's own gap is the space under it.
+ * The session in normal flow, nothing positioned over another: the notices stack, the body (the switch row, then
+ * the view), the group above the foot, the foot. The stack is above the body that scrolls: the switch row is
+ * sticky in that body, so a stack inside it would pass under the row and lose its controls to a finger and to
+ * the wheel. The slot is only the stack's place (the stack is its own box, session.css), at the session's full
+ * width in every state. The stack's share of the session is the layout's: no code measures it. The tray is the one
+ * layer that rises over the stack, because a person opened it (TerminalDock).
  */
 .m-session > .ms-notices {
   display: contents;
 }
 
 .m-session > .ms-notices > .ms-banners {
-  flex: 0 1 auto;
   min-block-size: 0;
   min-inline-size: 0;
 }
 
 /*
- * A stack with nothing to show, or one that has no room (data-gone), stays in the page with its live region but
- * is out of the flow, as the status row's empty line is: it takes no height and no gap that the session would put
- * after it, and its words are still announced when they come.
+ * A stack with nothing to show stays in the page with its live region but is out of the flow, as the status row's
+ * empty line is: it takes no height and no gap, and its words are still announced when they come. A stack that the
+ * layout leaves no height is in the flow and draws nothing (BannerStack makes it inert).
  */
-.m-session > .ms-notices > .ms-banners:is([data-count='0'], [data-gone]) {
+.m-session > .ms-notices > .ms-banners[data-count='0'] {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -764,11 +766,22 @@
 }
 
 /*
- * The grid views take a row for the stack only while it shows. The body keeps its own row, and its least height
- * in the conversation is the switch row's room.
+ * The grid views take a row for the stack only while it has a notice: its content's height, and no more than half
+ * of the session. The row takes what the foot and the body's least height leave, so the layout gives the stack its
+ * share and what does not fit scrolls inside it. The gap under the stack is the end of its own content (session.css),
+ * so the session's row gap is off while it stands and the foot carries the gap above it: a stack that gets no height
+ * leaves no gap.
  */
-.m-session:has(> .ms-notices > .ms-banners:not([data-count='0'], [data-gone])) {
-  grid-template-rows: auto 1fr auto;
+.m-session:has(> .ms-notices > .ms-banners:not([data-count='0'])) {
+  grid-template-rows: fit-content(50%) 1fr auto;
+}
+
+.m-session:not([data-pane='terminal']):has(> .ms-notices > .ms-banners:not([data-count='0'])) {
+  row-gap: 0;
+}
+
+.m-session:not([data-pane='terminal']):has(> .ms-notices > .ms-banners:not([data-count='0'])) > .m-composer {
+  margin-block-start: var(--session-gap);
 }
 
 /*
@@ -867,11 +880,13 @@
  * up or without: the row of agent starts first (with a keyboard up it is not drawn; with none it stays while the
  * terminal keeps its floor, and gives way only in a window that is a phone's made short, by its own measure, or
  * in the composer's low-room state), then the air between the parts (below), the terminal's rows down to one, the group down to one
- * target (it scrolls), and last the body's floor, the switch row and the one row: the body is given less than
+ * target (it scrolls), then the notices stack down to nothing (it scrolls inside its share, and at nothing it is
+ * inert), and last the body's floor, the switch row and the one row: the body is given less than
  * its floor, down to nothing, and what it holds is reached by scrolling it or by lowering the keyboard. The
  * field's line, the key row, the program's place and the group's one target keep their height, never overlap,
  * and never lie under the keyboard. Where the room holds the floor, the body has it, since it takes all that
- * the group and the foot leave.
+ * the stack, the group and the foot leave. The stack no longer holds to a third of the session when it is open: it takes its
+ * content's height up to half of the session, and gives way before the body in the order above.
  */
 .m-session[data-pane='terminal'] {
   /* The grid's padding over and under its lines. Three parts read it: the view's floor, the grid and the cursor's place. */
@@ -894,13 +909,26 @@
   --terminal-pad-block: var(--gap-1);
 }
 
-/* The body's size without growing is its floor (the view's floor, the switch row and the notices); it grows into what is left. */
+/* The body's size without growing is its floor (the view's floor and the switch row); it grows into what is left. */
 .m-session[data-pane='terminal'] > .ms-body {
   flex: 1 1 auto;
 }
 
 .m-session[data-pane='terminal'] > .m-composer {
   flex: none;
+}
+
+/*
+ * The notices stack gives way first and whole, before the body does: it shrinks a thousand times as fast as the body
+ * (the group above the foot, session.css, shrinks faster still), and the body keeps `min-block-size: 0` below, so
+ * that its floor still goes last. Its box is at most half of the session. Its own content carries the gap under it
+ * (session.css) and the margin takes the session's gap off, so the stack and the gap that stands after it add up to
+ * its box and a stack with no height leaves no gap.
+ */
+.m-session[data-pane='terminal'] > .ms-notices > .ms-banners:not([data-count='0']) {
+  flex: 0 1000 auto;
+  max-block-size: 50%;
+  margin-block-end: calc(-1 * var(--session-gap));
 }
 
 /*
@@ -968,9 +996,9 @@
   grid-template-rows: minmax(var(--switch-room), 1fr) auto;
 }
 
-/* While the notices stack shows it takes the first row, and the body keeps its least height under it. */
-.m-session[data-pane='semantic']:has(> .ms-notices > .ms-banners:not([data-count='0'], [data-gone])) {
-  grid-template-rows: auto minmax(var(--switch-room), 1fr) auto;
+/* While the notices stack has a notice it takes the first row, and the body keeps its least height under it. */
+.m-session[data-pane='semantic']:has(> .ms-notices > .ms-banners:not([data-count='0'])) {
+  grid-template-rows: fit-content(50%) minmax(var(--switch-room), 1fr) auto;
 }
 
 .m-main:has(> .m-session[data-pane='semantic']) {
@@ -1323,7 +1351,7 @@
 }
 
 .m-session[data-pane='terminal'][data-keyboard] {
-  row-gap: var(--gap-1);
+  --session-gap: var(--gap-1);
 }
 
 .m-session[data-pane='terminal'][data-keyboard] > .m-composer > .m-composer-body {
