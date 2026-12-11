@@ -104,6 +104,9 @@ impl Controller {
         if relay_is_account_service {
             scopes.push(kr_client::services::account::RELAY_LEASE_SCOPE);
         }
+        // Every host that signs in names the scope that lists its computer in the account. The
+        // sign-in asks for it only where the service offers it ([`crate::account`]).
+        scopes.push(kr_client::services::account::MACHINE_PUBLISH_SCOPE);
         let route = Self::outbound_of(started);
         let closed = matches!(&route, Ok(Outbound::Closed(_)));
         // A host over a document it cannot use selects nothing, so it would read as naming no

@@ -438,12 +438,17 @@ async fn browser_answers(redirect_address: &str, authorise_url: &str) {
 
 /// The requests `server` was given at the account system's own endpoints: the token endpoint, the
 /// identity read and the revocation. Other requests are the daemon's other clients, which a host
-/// that names the managed service for them makes of it whatever the accounts do.
+/// that names the managed service for them makes of it whatever the accounts do, and the read of
+/// the scopes the service offers, which a managed sign-in makes with no credential before it
+/// builds its request.
 fn account_requests(server: &AccountServer) -> Vec<Seen> {
     server
         .seen()
         .into_iter()
-        .filter(|seen| seen.path.starts_with("/auth/"))
+        .filter(|seen| {
+            seen.path.starts_with("/auth/")
+                && seen.path != kr_client::services::account::OFFERED_SCOPES_PATH
+        })
         .collect()
 }
 

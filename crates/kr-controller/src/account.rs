@@ -77,9 +77,10 @@ use std::time::Duration;
 use kr_client::services::account::{
     AccountHttp, AccountService, AccountStatus, AccountTokenSource, Answer, AnswerFault,
     AuthorisationGrant, AuthorisationRequest, BACKUP_WRITE_SCOPE, Client, Commit, Exchanged,
-    IdentityRead, ManagedAccountService, PendingAuthorisation, RELAY_LEASE_SCOPE, Redirect,
-    SignedInAccount, TokenOfAccount, Unrevoked,
+    IdentityRead, MACHINE_PUBLISH_SCOPE, ManagedAccountService, PendingAuthorisation,
+    RELAY_LEASE_SCOPE, Redirect, SignedInAccount, TokenOfAccount, Unrevoked,
 };
+use kr_client::services::machines::OfferedScopes;
 use kr_client::services::{AccountToken, HttpDeadlines, ServiceFuture};
 use kr_crypto::store::SecretStore;
 use kr_loopback::{BindError, Listener};
@@ -125,6 +126,8 @@ pub struct Service {
     scopes: Vec<&'static str>,
     /// The account service at that origin.
     account: Arc<dyn AccountService>,
+    /// The same service as the type that reads the scopes it offers, which the trait does not.
+    metadata: Arc<ManagedAccountService>,
     /// Why every request to it is turned away, when the host's outbound route is closed: the
     /// account it keeps can be read and ended, and nothing is sent until the route is open.
     closed: Option<String>,
@@ -161,10 +164,12 @@ impl Service {
                 None,
             ),
         };
+        let metadata = Arc::new(ManagedAccountService::at_origin(origin.as_str(), transport));
         Self {
             origin: origin.as_str().to_owned(),
             scopes,
-            account: Arc::new(ManagedAccountService::at_origin(origin.as_str(), transport)),
+            account: Arc::clone(&metadata) as Arc<dyn AccountService>,
+            metadata,
             closed,
             closed_by_document: false,
         }
@@ -176,6 +181,39 @@ impl Service {
     pub fn over_an_unusable_document(mut self, unusable: bool) -> Self {
         self.closed_by_document = unusable;
         self
+    }
+}
+
+/// What one sign-in request asks for, and as which client.
+#[derive(Debug, PartialEq, Eq)]
+struct Asking {
+    client: Client,
+    resources: Vec<&'static str>,
+}
+
+/// The request a sign-in makes for a host that would ask for `scopes`, given what the service
+/// offers.
+///
+/// The host asks as its own client, and for the scope that lists its computer, only where the
+/// service's offered list names that scope: the service adds the scope and the client's record
+/// together, so a service that offers the scope has the record. Every other case is the desktop's
+/// client with no machine scope: a service that does not offer the scope (an older one), a read of
+/// the offered list that failed, and the account of a storage service, which never asks as the
+/// host. A read that failed does not stop the sign-in.
+fn asking_of(
+    scopes: &[&'static str],
+    storage: bool,
+    offered: Option<&kr_client::Result<OfferedScopes>>,
+) -> Asking {
+    let lists =
+        !storage && matches!(offered, Some(Ok(offered)) if offered.offers(MACHINE_PUBLISH_SCOPE));
+    Asking {
+        client: if lists { Client::Host } else { Client::Desktop },
+        resources: scopes
+            .iter()
+            .copied()
+            .filter(|scope| *scope != MACHINE_PUBLISH_SCOPE || lists)
+            .collect(),
     }
 }
 
@@ -567,6 +605,7 @@ struct Held {
     origin: String,
     scopes: Vec<&'static str>,
     account: Arc<dyn AccountService>,
+    metadata: Arc<ManagedAccountService>,
     signed_in: SignedInAccount,
 }
 
@@ -758,6 +797,7 @@ impl HostAccount {
                         origin: service.origin,
                         scopes: service.scopes,
                         account: service.account,
+                        metadata: service.metadata,
                         signed_in,
                     }),
                     refused,
@@ -1221,11 +1261,20 @@ impl HostAccount {
                 .before_it_is_shown_as_waiting
                 .wait()
                 .await;
+            // What the service offers is read before the request is built, and a read that fails
+            // asks for no scope that is optional: the sign-in goes on without it.
+            let storage = self.inner.only.is_some();
+            let offered = if !storage && held.scopes.contains(&MACHINE_PUBLISH_SCOPE) {
+                Some(held.metadata.offered_scopes().await)
+            } else {
+                None
+            };
+            let asking = asking_of(&held.scopes, storage, offered.as_ref());
             let request = AuthorisationRequest::asking_at_origin(
                 &held.origin,
-                Client::Desktop,
+                asking.client,
                 Redirect::Loopback,
-                &held.scopes,
+                &asking.resources,
             )
             .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
             let url = request.url();
@@ -2013,6 +2062,89 @@ mod tests {
              what it issued. What was issued ends by itself when it expires. To sign in, start \
              again on the host."
         );
+    }
+
+    /// What the managed host would ask for: voice, backup, the relay lease and the scope that lists
+    /// its computer, in that order.
+    const HOST_SCOPES: [&str; 4] = ["voice", "backup.write", "relay.lease", "machine.publish"];
+
+    fn offered(names: &[&str]) -> kr_client::Result<super::OfferedScopes> {
+        let document = serde_json::json!({ "scopes_supported": names });
+        super::OfferedScopes::from_metadata(&serde_json::to_vec(&document).expect("json"))
+    }
+
+    /// A service that offers the publish scope has the host's client record, so the host asks as
+    /// its own client and for the scope, with every other scope it asked for before, in its order.
+    #[test]
+    fn a_service_that_offers_the_publish_scope_is_asked_as_the_hosts_client() {
+        let asking = super::asking_of(
+            &HOST_SCOPES,
+            false,
+            Some(&offered(&[
+                "openid",
+                "voice",
+                "machine.publish",
+                "machine.list",
+            ])),
+        );
+        assert_eq!(asking.client, super::Client::Host);
+        assert_eq!(asking.resources, HOST_SCOPES);
+    }
+
+    /// A service that offers no machine scope is asked as the desktop's client for what the host
+    /// asked for before, and the publish scope is left out: the sign-in is whole without it.
+    #[test]
+    fn a_service_that_does_not_offer_the_publish_scope_is_asked_as_the_desktops_client() {
+        for names in [
+            &["openid", "voice", "relay.lease"][..],
+            &[][..],
+            // The scope that lists is not the scope that publishes.
+            &["machine.list"][..],
+        ] {
+            let asking = super::asking_of(&HOST_SCOPES, false, Some(&offered(names)));
+            assert_eq!(asking.client, super::Client::Desktop, "{names:?}");
+            assert_eq!(
+                asking.resources,
+                ["voice", "backup.write", "relay.lease"],
+                "{names:?}"
+            );
+        }
+    }
+
+    /// A read of the offered scopes that failed, or that the reader refused whole, asks for no
+    /// scope that is optional and does not stop the sign-in.
+    #[test]
+    fn a_read_of_the_offered_scopes_that_failed_asks_as_the_desktops_client() {
+        let failed = super::OfferedScopes::from_metadata(b"this is not a document");
+        assert!(failed.is_err());
+        let asking = super::asking_of(&HOST_SCOPES, false, Some(&failed));
+        assert_eq!(asking.client, super::Client::Desktop);
+        assert_eq!(asking.resources, ["voice", "backup.write", "relay.lease"]);
+        // A document that names one scope twice is refused whole, though it names the scope.
+        let doubled = offered(&["machine.publish", "machine.publish"]);
+        assert!(doubled.is_err());
+        assert_eq!(
+            super::asking_of(&HOST_SCOPES, false, Some(&doubled)).client,
+            super::Client::Desktop
+        );
+        // No read at all is not a service that offers the scope.
+        assert_eq!(
+            super::asking_of(&HOST_SCOPES, false, None).client,
+            super::Client::Desktop
+        );
+    }
+
+    /// The account of a storage service the person runs asks as the desktop's client and for no
+    /// machine scope, whatever it was handed and whatever the service offers.
+    #[test]
+    fn a_storage_account_always_asks_as_the_desktops_client() {
+        let asking = super::asking_of(
+            &HOST_SCOPES,
+            true,
+            Some(&offered(&["backup.write", "machine.publish"])),
+        );
+        assert_eq!(asking.client, super::Client::Desktop);
+        assert_eq!(asking.resources, ["voice", "backup.write", "relay.lease"]);
     }
 
     use std::sync::atomic::{AtomicUsize, Ordering};
