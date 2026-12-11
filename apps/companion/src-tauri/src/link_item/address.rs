@@ -18,10 +18,11 @@ use super::LinkRefusalKind;
 /// The host of this application's own callback address, which an installed application claims.
 const OWN_CALLBACK_HOST: &str = "reach.kala.to";
 
-/// The exact path the application claims on that host, as the platform's own filter reads it: the
-/// path with its percent escapes decoded once. An address with this path would return to this
-/// application and not to a browser. A different path that only begins with the same letters is
-/// not claimed, so it is not refused.
+/// The path the application claims on that host, as the platform's own filter reads it: the path
+/// with its percent escapes decoded once. An address with this path would return to this
+/// application and not to a browser. Slashes at the end of the path do not make another path of
+/// it, so the path is also refused with them. A different path that only begins with the same
+/// letters, or that goes on with another segment, is not claimed, so it is not refused.
 const OWN_CALLBACK_PATH: &str = "/app/oauth/callback";
 
 /// The most bytes of a path the page draws before the path is cut and the cut is marked.
@@ -141,7 +142,7 @@ pub fn read_link(address: &str) -> Result<ParsedLink, LinkRefusalKind> {
         });
     };
     check_labels(&host)?;
-    if host == OWN_CALLBACK_HOST && decoded_path(&url) == OWN_CALLBACK_PATH.as_bytes() {
+    if host == OWN_CALLBACK_HOST && is_the_callbacks_path(&decoded_path(&url)) {
         return Err(Kind::OwnCallback);
     }
     let domain = registrable_domain(&host)?;
@@ -179,6 +180,16 @@ fn decoded_path(url: &Url) -> Vec<u8> {
         }
     }
     decoded
+}
+
+/// Whether `decoded`, a path with its escapes decoded, is the callback's: the same bytes once the
+/// slashes at its end are taken off. A slash that an escape wrote is one of them.
+fn is_the_callbacks_path(decoded: &[u8]) -> bool {
+    let mut path = decoded;
+    while let Some(shorter) = path.strip_suffix(b"/") {
+        path = shorter;
+    }
+    path == OWN_CALLBACK_PATH.as_bytes()
 }
 
 /// The value of one hexadecimal digit, in either case.
@@ -549,16 +560,41 @@ mod tests {
         }
     }
 
-    /// Only the callback's own path is refused: a path that begins with the same letters, that goes
-    /// on after them, that differs in case, or that is escaped twice is another path, which the
-    /// platform's filter does not claim, so the address is read as any other.
+    /// Slashes at the end of the callback's path make no other path of it: the address is the
+    /// callback in every spelling of the path and of the slashes.
+    #[test]
+    fn the_callback_address_is_refused_with_slashes_at_the_end_of_its_path() {
+        for address in [
+            "https://reach.kala.to/app/oauth/callback/",
+            "https://reach.kala.to/app/oauth/callback//",
+            "https://reach.kala.to/app/oauth/callback///?code=x&state=y",
+            "https://reach.kala.to/app/oauth/callback/#f",
+            "https://reach.kala.to:8443/app/oauth/callback/",
+            "https://reach.kala.to/app/oauth/%63allback/",
+            "https://reach.kala.to/app/oauth/callback%2F",
+            "https://reach.kala.to/app/oauth/callback%2f%2F",
+            "https://reach.kala.to/app/oauth/callback/%2F",
+            "https://reach.kala.to/app%2Foauth%2Fcallback%2F",
+            "https://reach.kala.to/app/oauth/./callback/",
+        ] {
+            assert_eq!(kind(address), LinkRefusalKind::OwnCallback, "{address}");
+        }
+    }
+
+    /// Only the callback's own path is refused, with or without slashes at its end: a path that
+    /// begins with the same letters, that goes on after them with other letters or with another
+    /// segment, that differs in case, or that is escaped twice is another path, which the platform's
+    /// filter does not claim, so the address is read as any other.
     #[test]
     fn a_path_that_is_not_the_callbacks_is_not_refused() {
         for address in [
             "https://reach.kala.to/app/oauth/callback-help",
             "https://reach.kala.to/app/oauth/callbacks",
-            "https://reach.kala.to/app/oauth/callback/",
             "https://reach.kala.to/app/oauth/callback/more",
+            "https://reach.kala.to/app/oauth/callback/more/",
+            "https://reach.kala.to/app/oauth/callback//more",
+            "https://reach.kala.to/app/oauth/callback/%2Fmore",
+            "https://reach.kala.to/app/oauth/callbacks/",
             "https://reach.kala.to/app/oauth/Callback",
             "https://reach.kala.to/app/oauth/%2563allback",
             "https://reach.kala.to/app/oauth",
