@@ -174,8 +174,6 @@ pub enum LinkRefusalKind {
     NoBrowser,
     /// The platform did not take the address.
     HandOffFailed,
-    /// This build does not offer the command yet.
-    NotBuilt,
 }
 
 /// A refusal. It carries its kind alone: an address that broke a rule never reaches the page, in
