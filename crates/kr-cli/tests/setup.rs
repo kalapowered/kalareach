@@ -4230,7 +4230,7 @@ fn closing_rows(world: &World) -> Vec<ClosingRow> {
         ),
         (
             "the boot start with keys not chosen waits for the host",
-            linux(&world, false, false),
+            linux(world, false, false),
             only(&[Step::Start, Step::Boot, Step::Linger], false),
             Stand::new().holding("keys-not_chosen"),
             vec!["kr host restart", "kr setup"],

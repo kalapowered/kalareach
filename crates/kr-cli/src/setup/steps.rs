@@ -1201,7 +1201,7 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
             if failed {
                 words.after_a_failure(shown!(
                     "the install failed for {}",
-                    Shown::joined(failed_agents.iter().map(|label| Shown::said(*label)), ", ")
+                    Shown::joined(failed_agents.iter().map(|label| Shown::said(label)), ", ")
                 ))
             } else {
                 words
