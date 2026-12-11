@@ -88,6 +88,16 @@ export function drawing(reading: LaunchSurfaceReading, mayType: boolean): Launch
   return { kind: 'not_held_here', input, offers }
 }
 
+/** What the page says where no start can be made now for a reason other than the editor's. */
+export const SURFACE_WORDS = {
+  notServed: 'Starting something here is not available on this host.',
+  cannotStart: 'This device can look but not start.',
+  takeControl: 'Take control of the terminal to start something here.',
+  heldElsewhere: "Another connection holds this terminal's input.",
+  notInContact: 'Not in contact with this host, so nothing can be started on it.',
+  unread: (why: string): string => `The launch surface could not be read: ${why}`
+} as const
+
 /** What the page says of each reason the editor is not verified. */
 export const UNVERIFIED_WORDS: Readonly<Record<LaunchUnverifiedReason, string>> = {
   closing: 'This session is closing.',
