@@ -1242,6 +1242,13 @@ export interface FakeHostControls {
    */
   terminalWheel(wheel: TerminalWheel): void
   /**
+   * Sets whether the raw terminal views opened from now on may go above the live screen: they may
+   * unless a test says otherwise. A view that may not has no room up, as the host sends it for a
+   * device that is not given the rows above: the window moves down its live screen and back, and
+   * never into the history.
+   */
+  terminalRowsAbove(allowed: boolean): void
+  /**
    * Holds the control requests of every raw terminal view opened from now on: a take waits, taking
    * control, until the test grants or refuses it on the view.
    */
@@ -1673,6 +1680,7 @@ export function fakeHost(
     readonly reason: PresentationReason | undefined
   } = { presentation: 'viewport', reason: 'unqualified_terminal_profile' }
   let terminalWheel: TerminalWheel = 'reaches'
+  let terminalRowsAbove = true
   let holdingTerminalControl = false
   const openedPanes: string[] = []
   let capabilityRevision = 4
@@ -3326,7 +3334,8 @@ export function fakeHost(
         {
           holdingMoves: holdingTerminalMoves,
           holdingControl: holdingTerminalControl,
-          wheel: terminalWheel
+          wheel: terminalWheel,
+          rowsAbove: terminalRowsAbove
         },
         {
           // Read and pressed on the view's own link, which is the one that can hold the input.
@@ -5181,6 +5190,9 @@ export function fakeHost(
     terminalWheel(wheel) {
       terminalWheel = wheel
     },
+    terminalRowsAbove(allowed) {
+      terminalRowsAbove = allowed
+    },
     holdTerminalControl() {
       holdingTerminalControl = true
     },
@@ -5673,7 +5685,8 @@ function fakeTerminalView(
     readonly holdingMoves: boolean
     readonly holdingControl: boolean
     readonly wheel: TerminalWheel
-  } = { holdingMoves: false, holdingControl: false, wheel: 'reaches' },
+    readonly rowsAbove: boolean
+  } = { holdingMoves: false, holdingControl: false, wheel: 'reaches', rowsAbove: true },
   launch: {
     readonly read: (controls: boolean) => Promise<LaunchSurfaceReading>
     readonly press: (controls: boolean, press: LaunchPress) => Promise<ShellLaunchResult>
@@ -5702,7 +5715,7 @@ function fakeTerminalView(
   let wentLive = false
   let taken = 0
   let queued: TerminalMove[] = []
-  const session = fakeScreenOf(sessionId)
+  const session = fakeScreenOf(sessionId, held.rowsAbove)
   // The anchor and the return place of a window at `at`, as native code mints them from its screen:
   // none for the live screen's first line and column, where a view starts.
   const anchorOf = (at: TerminalPlace): TerminalAnchor | null => {
@@ -5728,7 +5741,8 @@ function fakeTerminalView(
       grids.at(-1) ?? grid,
       row === null
         ? { column: anchor.column, line: anchor.line, above: 0 }
-        : { column: anchor.column, line: 0, above: Math.max(0, session.history.length - row) }
+        : { column: anchor.column, line: 0, above: Math.max(0, session.history.length - row) },
+      held.rowsAbove
     )
   }
   const livePlace = (): TerminalPlace => {
@@ -5745,7 +5759,7 @@ function fakeTerminalView(
     if (!wentLive && note === 'unavailable') place = HOME
     if (!wentLive && note === 'gone') place = { column: 0, line: 0, above: session.history.length }
     if (note === undefined || wentLive) {
-      for (const move of queued) place = moved(sessionId, grids.at(-1) ?? grid, place, move)
+      for (const move of queued) place = moved(sessionId, grids.at(-1) ?? grid, place, move, held.rowsAbove)
     }
     queued = []
     applied = Math.max(applied, taken)
@@ -5791,7 +5805,10 @@ function fakeTerminalView(
     last = state
     listener(state)
   }
-  const screenAt = () => ({ ...terminalScreen(sessionId, grids.at(-1) ?? grid, place), wheel: held.wheel })
+  const screenAt = () => ({
+    ...terminalScreen(sessionId, grids.at(-1) ?? grid, place, held.rowsAbove),
+    wheel: held.wheel
+  })
   // What the last screen a test had shown set apart from the host's own drawing: a later frame at a
   // new size keeps it.
   let shownApart: Partial<TerminalScreen> = {}
@@ -5911,7 +5928,7 @@ function fakeTerminalView(
         const before = grids.at(-1) ?? grid
         grids.push(size)
         // The host holds the window inside what a window of the new size can reach.
-        place = heldInside(sessionId, size, place)
+        place = heldInside(sessionId, size, place, held.rowsAbove)
         // A view that shows draws its screen again at a size it is told that differs from the last,
         // after the call has answered, as the view's own channel carries it.
         if (size.columns !== before.columns || size.rows !== before.rows) {
@@ -5957,7 +5974,7 @@ function fakeTerminalView(
             }
           }
         } else if (!held.holdingMoves && !closed && !ended && asked.number > applied) {
-          place = moved(sessionId, grids.at(-1) ?? grid, place, asked)
+          place = moved(sessionId, grids.at(-1) ?? grid, place, asked, held.rowsAbove)
           applied = asked.number
           setTimeout(() => {
             if (ended) return
@@ -6519,12 +6536,13 @@ interface FakeScreen {
   readonly live: readonly string[]
 }
 
-function fakeScreenOf(sessionId: string): FakeScreen {
+function fakeScreenOf(sessionId: string, rowsAbove = true): FakeScreen {
   if (sessionId === SESSION_MAIN) {
     return {
       columns: 80,
       rows: 8,
-      history: Array.from({ length: 12 }, (_, index) => `$ echo earlier ${index + 1}`),
+      // A device that is not given the rows above has none: its oldest row is the live top.
+      history: rowsAbove ? Array.from({ length: 12 }, (_, index) => `$ echo earlier ${index + 1}`) : [],
       live: [
         '$ cargo test -p kr-client',
         '   Compiling kr-client v0.1.0',
@@ -6559,8 +6577,8 @@ function roomOf(session: FakeScreen, grid: TerminalGrid, place: TerminalPlace): 
 }
 
 /** `place`, held inside what a window of `grid` can reach on the session's screen. */
-function heldInside(sessionId: string, grid: TerminalGrid, place: TerminalPlace): TerminalPlace {
-  const session = fakeScreenOf(sessionId)
+function heldInside(sessionId: string, grid: TerminalGrid, place: TerminalPlace, rowsAbove = true): TerminalPlace {
+  const session = fakeScreenOf(sessionId, rowsAbove)
   const rows = Math.min(grid.rows, session.rows)
   const columns = Math.min(grid.columns, session.columns)
   const top = Math.min(place.above > 0 ? -place.above : place.line, session.rows - rows)
@@ -6572,10 +6590,16 @@ function heldInside(sessionId: string, grid: TerminalGrid, place: TerminalPlace)
 }
 
 /** Where `move` takes a window of `grid` at `place`, held to its room, as native code moves it. */
-function moved(sessionId: string, grid: TerminalGrid, place: TerminalPlace, move: TerminalMove): TerminalPlace {
+function moved(
+  sessionId: string,
+  grid: TerminalGrid,
+  place: TerminalPlace,
+  move: TerminalMove,
+  rowsAbove = true
+): TerminalPlace {
   const top = place.above > 0 ? -place.above : place.line
   if ('live' in move) return top < 0 ? { column: place.column, line: 0, above: 0 } : place
-  const room = roomOf(fakeScreenOf(sessionId), grid, place)
+  const room = roomOf(fakeScreenOf(sessionId, rowsAbove), grid, place)
   const down = Math.min(room.down, Math.max(-room.up, move.down))
   const across = Math.min(room.right, Math.max(-room.left, move.across))
   const next = top + down
@@ -6599,10 +6623,11 @@ function moved(sessionId: string, grid: TerminalGrid, place: TerminalPlace, move
 export function terminalScreen(
   sessionId: string,
   grid: TerminalGrid,
-  place: TerminalPlace = HOME
+  place: TerminalPlace = HOME,
+  rowsAbove = true
 ): TerminalScreen {
   const main = sessionId === SESSION_MAIN
-  const session = fakeScreenOf(sessionId)
+  const session = fakeScreenOf(sessionId, rowsAbove)
   const { columns, rows } = session
   const top = place.above > 0 ? -place.above : place.line
   const window = {
