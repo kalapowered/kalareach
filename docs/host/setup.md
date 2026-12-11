@@ -126,7 +126,7 @@ value, whatever the value, and says nothing of it.
   command, before setup starts. The opening runs no command of `kr`, reads no record and reads no
   identity file: the record is read once, after the Enter. A stop at the opening, or a run in which
   every step is skipped or already done, on a host with no record, creates no file, no directory
-  and no record: the record is kept only when at least one step ran in this run. A status command
+  and no record. The record is kept only when at least one step ran in this run. A status command
   that would create the host's identity (`kr host startup`, `kr skill status` and `kr host power`
   do) is not run where no identity is recorded yet. A step reads the identity file when it runs,
   never before the Enter, so a choice that you make in another terminal meanwhile stands. On Linux
