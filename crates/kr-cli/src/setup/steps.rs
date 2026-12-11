@@ -520,10 +520,12 @@ pub(super) fn run_action(surface: &dyn Surface, call: &Call, _go: Go) -> Ran {
 }
 
 /// What a step ends as where its own read finds work that the run's course did not take: it changes
-/// nothing, and says that the opening did not name it.
-pub(super) fn not_in_the_course() -> Outcome {
-    Outcome::Pending(Shown::said(
-        "this run did not list it, so nothing was changed; run `kr setup` again to do it",
+/// nothing, and says that the opening did not name it. The words name the step's own command, which
+/// the person runs to do it: another run of setup with the same choices would decide the same.
+pub(super) fn not_in_the_course(command: &'static str) -> Outcome {
+    Outcome::Pending(shown!(
+        "this run did not list it, so nothing was changed; run `{}` to do it",
+        command
     ))
 }
 
@@ -740,8 +742,9 @@ fn put_on_path(host: &Host, surface: &dyn Surface, record: &mut Record, go: Opti
         record.path_files = here;
         return Outcome::AlreadyDone;
     }
+    // The path has no command of its own: setup writes the block.
     let Some(_go) = go else {
-        return not_in_the_course();
+        return not_in_the_course("kr setup");
     };
     for profile in missing {
         match path::add(profile, &host.home, &host.kr_directory) {
@@ -782,7 +785,7 @@ fn shell_entry(surface: &dyn Surface, go: Option<Go>) -> Outcome {
         return Outcome::AlreadyDone;
     }
     let Some(go) = go else {
-        return not_in_the_course();
+        return not_in_the_course(Call::ShellInstall.retry());
     };
     act(surface, &Call::ShellInstall, go)
 }
@@ -835,7 +838,7 @@ fn choose_start(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
         Ok(true) => {}
     }
     let Some(go) = go else {
-        return not_in_the_course();
+        return not_in_the_course(Call::StartupStandalone.retry());
     };
     act(surface, &Call::StartupStandalone, go)
 }
@@ -845,7 +848,7 @@ fn join_network(surface: &dyn Surface, record: &Record, go: Option<Go>) -> Outco
         return Outcome::AlreadyDone;
     }
     let Some(go) = go else {
-        return not_in_the_course();
+        return not_in_the_course(Call::NetworkJoin.retry());
     };
     if run_action(surface, &Call::NetworkJoin, go).ok {
         Outcome::Done
@@ -900,7 +903,7 @@ fn connect_agents(host: &Host, surface: &dyn Surface, course: &Course, go: Optio
     let (mut found, mut connected, mut already) = (0_u32, 0_u32, 0_u32);
     let mut failed = None;
     let mut unread_call = None;
-    let mut unlisted = false;
+    let mut unlisted = None;
     for agent in Agent::ALL {
         if host.on_path(agent.program()).is_none() {
             continue;
@@ -918,7 +921,7 @@ fn connect_agents(host: &Host, surface: &dyn Surface, course: &Course, go: Optio
             Connected::No => {}
         }
         let Some(go) = go.filter(|_| course.agents().contains(&agent)) else {
-            unlisted = true;
+            unlisted.get_or_insert(agent);
             continue;
         };
         match act(surface, &Call::SkillInstall(agent), go) {
@@ -939,12 +942,14 @@ fn connect_agents(host: &Host, surface: &dyn Surface, course: &Course, go: Optio
         unread(&call)
     } else if connected > 0 {
         // The agents that were connected say so above; one that is left as it is says so too.
-        if unlisted && let Some(words) = not_in_the_course().detail() {
+        if let Some(agent) = unlisted
+            && let Some(words) = not_in_the_course(Call::SkillInstall(agent).retry()).detail()
+        {
             surface.say(words);
         }
         Outcome::Done
-    } else if unlisted {
-        not_in_the_course()
+    } else if let Some(agent) = unlisted {
+        not_in_the_course(Call::SkillInstall(agent).retry())
     } else if already > 0 {
         Outcome::AlreadyDone
     } else if found == 0 {

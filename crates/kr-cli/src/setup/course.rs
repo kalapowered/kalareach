@@ -106,26 +106,21 @@ impl Course {
             }),
         );
         // The host starts at boot only with both of its steps: the boot start itself, and lingering,
-        // which lets the user services run before anyone signs in. Neither runs alone.
+        // which lets the user services run before anyone signs in. Neither runs alone, so the pair
+        // is judged as one: where it has work, the person turned it off only if the record holds a
+        // half whose work is absent now. A boot start whose lingering failed is taken again, and
+        // its lingering with it.
         let boot_work =
             wanted(Step::Boot) && wanted(Step::Linger) && login::boot_has_work(host, surface);
-        let boot = judge(Step::Boot, true, &|| boot_work);
-        let linger = judge(Step::Linger, true, &|| boot_work);
-        if boot == Part::Takes && linger == Part::Takes {
-            course.set(Step::Boot, boot);
-            course.set(Step::Linger, linger);
+        let pair = if !boot_work {
+            Part::Leaves
+        } else if login::boot_pair_turned_off(host, surface, record) {
+            Part::TurnedOff
         } else {
-            for (step, part) in [(Step::Boot, boot), (Step::Linger, linger)] {
-                course.set(
-                    step,
-                    if part == Part::TurnedOff {
-                        part
-                    } else {
-                        Part::Leaves
-                    },
-                );
-            }
-        }
+            Part::Takes
+        };
+        course.set(Step::Boot, pair);
+        course.set(Step::Linger, pair);
         course.set(
             Step::Power,
             judge(Step::Power, true, &|| {

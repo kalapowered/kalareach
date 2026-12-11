@@ -140,7 +140,7 @@ pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Option<Go>) -
         return Outcome::AlreadyDone;
     }
     let Some(go) = go else {
-        return not_in_the_course();
+        return not_in_the_course(Call::Restart.retry());
     };
     if host.macos && host.machine.remote {
         surface.say(&Shown::said(

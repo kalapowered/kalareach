@@ -11,7 +11,7 @@ use kr_client::shown::Shown;
 use serde::Deserialize;
 
 use super::course::Go;
-use super::plan::Outcome;
+use super::plan::{Outcome, Record, Step};
 use super::steps::{Call, Environment, Host, Ran, Surface, act, not_in_the_course, run_action};
 use crate::linger::End;
 
@@ -123,7 +123,7 @@ pub(super) fn login_item(host: &Host, surface: &dyn Surface, go: Option<Go>) -> 
         return Outcome::AlreadyDone;
     }
     let Some(go) = go else {
-        return not_in_the_course();
+        return not_in_the_course(Call::LoginItemInstall.retry());
     };
     act(surface, &Call::LoginItemInstall, go)
 }
@@ -157,6 +157,20 @@ pub(super) fn boot_has_work(host: &Host, surface: &dyn Surface) -> bool {
         return !linger_on(surface);
     }
     boot.keys.as_deref() == Some("directory")
+}
+
+/// Whether the person turned off what an earlier run did for the boot pair: the record holds the
+/// boot start and it does not stand now, or the record holds lingering and it is off now. A half
+/// whose work an earlier run did not do is not turned off, and a pair that the record does not hold
+/// is taken again. Nothing is read where no identity is recorded: the record of an earlier run says
+/// nothing of the host that stands now.
+pub(super) fn boot_pair_turned_off(host: &Host, surface: &dyn Surface, record: &Record) -> bool {
+    if matches!(host.environment, Environment::Absent) {
+        return false;
+    }
+    (record.holds(Step::Boot)
+        && !read_boot(surface).is_some_and(|boot| boot.chosen && boot.enabled))
+        || (record.holds(Step::Linger) && !linger_on(surface))
 }
 
 /// Starts the host at boot on Linux, where the first start recorded the owner-only directory.
@@ -197,7 +211,7 @@ pub(super) fn boot_start(host: &Host, surface: &dyn Surface, go: Option<Go>) -> 
         }
     }
     let Some(go) = go else {
-        return not_in_the_course();
+        return not_in_the_course(Call::StartupBoot.retry());
     };
     act(surface, &Call::StartupBoot, go)
 }
@@ -212,7 +226,7 @@ pub(super) fn lingering(host: &Host, surface: &dyn Surface, go: Option<Go>) -> O
         return Outcome::AlreadyDone;
     }
     let Some(go) = go else {
-        return not_in_the_course();
+        return not_in_the_course(Call::LingerEnable.retry());
     };
     let uid = host.machine.uid;
     // The command names the end that it reached, and setup says one sentence for each. A document
@@ -322,7 +336,7 @@ pub(super) fn keep_awake(host: &Host, surface: &dyn Surface, go: Option<Go>) -> 
         // own.
         Some(false) => match go {
             Some(go) => act(surface, &Call::PowerMains, go),
-            None => not_in_the_course(),
+            None => not_in_the_course(Call::PowerMains.retry()),
         },
         // The configuration could not be read: it may declare a value, so nothing is chosen over it.
         None => Outcome::Pending(shown!(

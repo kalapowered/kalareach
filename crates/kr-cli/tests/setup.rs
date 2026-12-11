@@ -2029,6 +2029,122 @@ fn a_refusal_by_the_system_names_the_administrators_command() {
 }
 
 #[test]
+fn a_boot_start_whose_lingering_was_refused_is_completed_by_the_next_run() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    let Some(refused) = real_enable(Ending::Refused) else {
+        return;
+    };
+    let plan = only(&[Step::Boot, Step::Linger], false);
+    let mut record = Record::default();
+    // The first run makes the boot start, and the system refuses lingering.
+    let first = Stand::new().holding("keys-directory").enabling(refused);
+    let results = execute(&host, &plan, &first, &mut record);
+    assert!(matches!(outcome(&results, Step::Boot), Outcome::Done));
+    assert!(matches!(
+        outcome(&results, Step::Linger),
+        Outcome::Pending(_)
+    ));
+    assert!(record.holds(Step::Boot) && !record.holds(Step::Linger));
+    // The second run finds the boot start in place and lingering off: it takes both steps, leaves
+    // the boot start alone and turns lingering on.
+    let second = Stand::new().holding("keys-directory").holding("boot");
+    let course = Course::read(&host, &plan, &record, &second);
+    assert!(course.takes(Step::Boot) && course.takes(Step::Linger));
+    let results = execute(&host, &plan, &second, &mut record);
+    assert!(matches!(
+        outcome(&results, Step::Boot),
+        Outcome::AlreadyDone
+    ));
+    assert!(matches!(outcome(&results, Step::Linger), Outcome::Done));
+    let actions = second.actions();
+    assert!(
+        actions.contains(&Call::LingerEnable) && !actions.contains(&Call::StartupBoot),
+        "{actions:?}"
+    );
+    assert!(record.holds(Step::Boot) && record.holds(Step::Linger));
+}
+
+#[test]
+fn a_half_of_the_boot_pair_that_the_person_turned_off_stays_off() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    // The record holds both halves of an earlier run. Then the boot start was turned off, or the
+    // boot start stands and lingering was turned off.
+    for (what, held) in [
+        ("the boot start", vec!["keys-directory"]),
+        ("lingering", vec!["keys-directory", "boot"]),
+    ] {
+        let mut record = Record::default();
+        record.note(Step::Boot, &Outcome::Done);
+        record.note(Step::Linger, &Outcome::Done);
+        let stand = held
+            .iter()
+            .fold(Stand::new(), |stand, fact| stand.holding(fact));
+        let results = execute(
+            &host,
+            &only(&[Step::Boot, Step::Linger], false),
+            &stand,
+            &mut record,
+        );
+        for step in [Step::Boot, Step::Linger] {
+            let came = outcome(&results, step);
+            assert!(
+                matches!(came, Outcome::Skipped),
+                "{what} turned off, {}: {came:?}",
+                step.id()
+            );
+        }
+        let actions = stand.actions();
+        assert!(
+            !actions.contains(&Call::StartupBoot) && !actions.contains(&Call::LingerEnable),
+            "{what}: {actions:?}"
+        );
+    }
+}
+
+#[test]
+fn a_boot_step_that_the_course_did_not_take_names_its_own_command() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    // Lingering is skipped, so the pair is not taken: the boot start has work, and says what runs
+    // it.
+    let stand = Stand::new().holding("keys-directory");
+    let results = execute(
+        &host,
+        &only(&[Step::Boot], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let said = outcome(&results, Step::Boot)
+        .detail()
+        .expect("a detail")
+        .to_string();
+    assert!(
+        said.contains("`kr host startup --set service --boot`") && !said.contains("kr setup"),
+        "{said}"
+    );
+    assert!(!stand.actions().contains(&Call::StartupBoot));
+    // The boot start is skipped and stands, so lingering has work and says what runs it.
+    let stand = Stand::new().holding("keys-directory").holding("boot");
+    let results = execute(
+        &host,
+        &only(&[Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let said = outcome(&results, Step::Linger)
+        .detail()
+        .expect("a detail")
+        .to_string();
+    assert!(
+        said.contains("`kr host linger --enable`") && !said.contains("kr setup"),
+        "{said}"
+    );
+    assert!(!stand.actions().contains(&Call::LingerEnable));
+}
+
+#[test]
 fn a_failed_enable_is_said_by_the_end_the_command_names_and_setup_asks_the_system_nothing_after_it()
 {
     let world = World::new();
