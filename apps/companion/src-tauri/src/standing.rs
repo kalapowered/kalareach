@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::link::LinkError;
 use kr_client::pairing::paired::PairedHost;
 use kr_client::{ClientError, Session};
@@ -234,6 +235,11 @@ impl Dial {
     /// The host this dial reaches.
     pub(crate) fn host_device_id(&self) -> kr_protocol::ids::DeviceId {
         self.host.host_device_id
+    }
+
+    /// The pairing this dial is for.
+    pub(crate) fn pairing(&self) -> PairingId {
+        PairingId::of(&self.host)
     }
 
     /// Reaches the host on a connection of its own, as the device it paired as, and returns the
@@ -481,6 +487,9 @@ struct Current {
 /// One session's opened link.
 struct Opened {
     opening: String,
+    /// The pairing the opening was made for: a command is admitted to the link only under this
+    /// pairing, whatever the host in use is by then.
+    pairing: PairingId,
     /// The link, or nothing while the host could not be reached for the first time and the watch
     /// is probing.
     link: Option<Arc<Link>>,
@@ -740,6 +749,7 @@ impl PairedLinks {
                     session_id,
                     Opened {
                         opening: opening.to_owned(),
+                        pairing: dial.pairing(),
                         link: None,
                         standing: standing.clone(),
                         watch: Some(watch),
@@ -780,6 +790,7 @@ impl PairedLinks {
                     session_id,
                     Opened {
                         opening: opening.to_owned(),
+                        pairing: dial.pairing(),
                         link: Some(link),
                         standing: standing.clone(),
                         watch,
@@ -826,13 +837,42 @@ impl PairedLinks {
         }
     }
 
-    /// The link of the opening a command names, or the words for why there is none.
+    /// The link of the opening a command names, for a command that goes to the pairing `pairing`,
+    /// or the words for why there is none. A link is admitted and reused only for the pairing that
+    /// it was opened for.
     ///
     /// # Errors
     ///
-    /// Refuses a token that is not the session's current opening, and says why a current one has
-    /// no link to use now.
-    pub(crate) fn opened_link(&self, session_id: SessionId, opening: &str) -> Result<Leased> {
+    /// Refuses a token that is not the session's current opening, an opening that was made for
+    /// another pairing, and says why a current one has no link to use now.
+    pub(crate) fn opened_link(
+        &self,
+        session_id: SessionId,
+        opening: &str,
+        pairing: &PairingId,
+    ) -> Result<Leased> {
+        self.link_of(session_id, opening, Some(pairing))
+    }
+
+    /// The link of the opening a call names, as the opening holds it, with no check of the pairing:
+    /// for a read of the opening itself and not for a command that goes to a host.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::opened_link`], but for the pairing.
+    fn held_link(&self, session_id: SessionId, opening: &str) -> Result<Leased> {
+        self.link_of(session_id, opening, None)
+    }
+
+    /// The link of an opening, under one hold of the lock that a host change closes the links
+    /// under: the opening is the session's current one, and, where `pairing` names one, it was made
+    /// for that pairing.
+    fn link_of(
+        &self,
+        session_id: SessionId,
+        opening: &str,
+        pairing: Option<&PairingId>,
+    ) -> Result<Leased> {
         let inner = self.lock();
         let Some(held) = inner
             .opened
@@ -845,6 +885,11 @@ impl PairedLinks {
                  again.",
             ));
         };
+        if pairing.is_some_and(|pairing| held.pairing != *pairing) {
+            return Err(CommandError::unavailable(
+                "The host in use changed while this was being asked.",
+            ));
+        }
         let reaching = || {
             CommandError::unavailable(
                 "Contact with this session was lost. It is being reached again.",
@@ -894,6 +939,7 @@ impl PairedLinks {
         {
             let inner = self.lock();
             if let Some(held) = inner.opened.get(&session_id)
+                && held.pairing == dial.pairing()
                 && matches!(&held.standing, SessionStanding::Open { via: "pairing", .. })
                 && let Some(link) = &held.link
                 && link.grant_id.is_none()
@@ -1116,7 +1162,7 @@ impl PairedLinks {
         session_id: SessionId,
         opening: &str,
     ) -> Result<Option<GrantId>> {
-        Ok(self.opened_link(session_id, opening)?.grant_id)
+        Ok(self.held_link(session_id, opening)?.grant_id)
     }
 
     /// Ties a raw terminal view to an opening: `close` runs when the opening is left, replaced or
@@ -1259,7 +1305,7 @@ impl PairedLinks {
     /// book marks and a reconnect does not ask about. For a test of what the link's book keeps.
     #[doc(hidden)]
     pub async fn unresolved(&self, session_id: SessionId, opening: &str) -> Option<usize> {
-        let link = self.opened_link(session_id, opening).ok()?;
+        let link = self.held_link(session_id, opening).ok()?;
         Some(link.session.submitted_actions().await.len())
     }
 
@@ -1852,8 +1898,17 @@ pub(crate) mod tests {
         (link, action_id)
     }
 
+    /// The pairing that the opened link of [`paired_links_holding`] was opened for, and another.
+    fn pairing_of(number: u8) -> PairingId {
+        PairingId {
+            host_device_id: kr_protocol::ids::DeviceId::new(Uuid::from_bytes([number; 16])),
+            host_endpoint_id: kr_protocol::scalars::EndpointKey::from_bytes([number; 32]),
+            device_id: kr_protocol::ids::DeviceId::new(Uuid::from_bytes([number + 100; 16])),
+        }
+    }
+
     /// The links of a paired host holding `opened` as the session's opened link and `ambient` as its
-    /// ambient link.
+    /// ambient link. The opened link was opened for `pairing_of(1)`.
     pub(crate) fn paired_links_holding(
         session_id: SessionId,
         opened: &Arc<Link>,
@@ -1866,6 +1921,7 @@ pub(crate) mod tests {
                 session_id,
                 Opened {
                     opening: "screen".to_owned(),
+                    pairing: pairing_of(1),
                     link: Some(Arc::clone(opened)),
                     standing: SessionStanding::Closed,
                     watch: None,
@@ -1920,6 +1976,40 @@ pub(crate) mod tests {
                 "the book no longer holds the earlier sends"
             );
         }
+    }
+
+    /// A link is admitted and reused only for the pairing that it was opened for: the lookup of an
+    /// opened link under another pairing of the same host is refused, and the same pairing finds it.
+    #[tokio::test]
+    async fn an_opened_link_is_found_only_under_the_pairing_it_was_opened_for() {
+        let environment_id = EnvironmentId::new(Uuid::from_bytes([1; 16]));
+        let session_id = SessionId::new(Uuid::from_bytes([2; 16]));
+        let (shared, _) = link_holding_a_send(environment_id, session_id, None, 5).await;
+        let (ambient, _) = link_holding_a_send(environment_id, session_id, None, 6).await;
+        let links = paired_links_holding(session_id, &shared, &ambient);
+
+        assert!(
+            links
+                .opened_link(session_id, "screen", &pairing_of(1))
+                .is_ok(),
+            "the pairing that the link was opened for finds it"
+        );
+        let mut newer = pairing_of(1);
+        newer.device_id = kr_protocol::ids::DeviceId::new(Uuid::from_bytes([9; 16]));
+        let Err(refused) = links.opened_link(session_id, "screen", &newer) else {
+            panic!("another pairing of the same host is refused");
+        };
+        assert!(
+            refused.message.contains("host in use changed"),
+            "{}",
+            refused.message
+        );
+        assert!(
+            links
+                .opened_link(session_id, "screen", &pairing_of(2))
+                .is_err(),
+            "another host's pairing is refused"
+        );
     }
 
     /// A call that is opening a link holds the ambient slot, and an ambient link a failed call lets

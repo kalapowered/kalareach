@@ -634,7 +634,11 @@ impl WorkerLinks {
         // worker as if no host were in use.
         if let Some(context) = state.paired_context()? {
             return match opening {
-                Some(opening) => state.paired_links().opened_link(session_id, opening),
+                Some(opening) => state.paired_links().opened_link(
+                    session_id,
+                    opening,
+                    &kr_client::pairing::checkpoint::PairingId::of(&context.host),
+                ),
                 None => {
                     state
                         .paired_links()
