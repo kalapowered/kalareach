@@ -681,6 +681,13 @@ impl GrantMark {
         matches!(self.0, Some(AccountStatus::SignedIn { .. }))
     }
 
+    /// Whether the store could not be read, so that the mark says nothing of the grant: neither a
+    /// sign-in nor a sign-out. An unread mark is equal to no mark, itself included.
+    #[must_use]
+    pub const fn is_unread(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// The name of the sign-in the mark is of, the one that [`TokenOfAccount::generation`] and
     /// [`HostAccount::sign_ins_held`] name it by: none for a host signed out, a sign-in that ended
     /// or a store that cannot be read.
@@ -724,6 +731,13 @@ impl GrantMark {
     #[must_use]
     pub const fn signed_out() -> Self {
         Self(Some(AccountStatus::SignedOut))
+    }
+
+    /// The mark of a store that cannot be read, for a suite that stands the account in.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub const fn unread() -> Self {
+        Self(None)
     }
 
     /// The mark of the sign-in named `generation`, for a suite that stands the account in.
