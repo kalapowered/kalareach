@@ -486,8 +486,12 @@ fn the_tester_root_check_fails_where_the_search_cannot_find_it_or_finds_it_in_a_
 /// profile, each alone as a release tree builds it and in the build of the whole workspace, and the
 /// suites' own with the feature, and names them in `KR_SHIPPED_HELD` and `KR_SHIPPED_PROGRAMS`, one
 /// path to a line.
+///
+/// The control daemon built with the tester set holds the tester root's key identifier, which the
+/// generated trust file names; no shipped program holds it. The gate names the daemon in
+/// `KR_SHIPPED_TESTER_HELD`.
 #[test]
-#[ignore = "reads the programs that KR_SHIPPED_HELD and KR_SHIPPED_PROGRAMS name; scripts/shipped-hold-gate.sh builds them and runs this"]
+#[ignore = "reads the programs that KR_SHIPPED_HELD, KR_SHIPPED_TESTER_HELD and KR_SHIPPED_PROGRAMS name; scripts/shipped-hold-gate.sh builds them and runs this"]
 fn a_shipped_program_holds_none_of_the_launchd_refusal() {
     let paths = |variable: &str| -> Vec<String> {
         std::env::var(variable)
@@ -498,6 +502,7 @@ fn a_shipped_program_holds_none_of_the_launchd_refusal() {
             .collect()
     };
     let held = paths("KR_SHIPPED_HELD");
+    let tester_held = paths("KR_SHIPPED_TESTER_HELD");
     let shipped = paths("KR_SHIPPED_PROGRAMS");
     assert!(
         !held.is_empty() && !shipped.is_empty(),
@@ -531,6 +536,14 @@ fn a_shipped_program_holds_none_of_the_launchd_refusal() {
     the_start_seam_is_in_the_suites_kr_only(&held, &shipped);
     the_login_start_seams_are_in_the_suites_kr_only(&held, &shipped);
     the_agent_hook_seams_are_in_the_suites_kr_only(&held, &shipped);
+
+    let generated = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kr-plugin-catalogue/src/seed_trust_tester.rs");
+    let text = std::fs::read_to_string(&generated).unwrap_or_else(|error| {
+        panic!("the generated trust file of the tester set cannot be read: {error}")
+    });
+    let identifiers = tester_identifiers(&text).unwrap_or_else(|error| panic!("{error}"));
+    the_tester_root_is_in_the_tester_build_only(&identifiers, &tester_held, &shipped);
 }
 
 /// The system a program is built for, read from the first bytes of the file, which no list of the
