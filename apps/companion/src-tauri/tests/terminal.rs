@@ -4353,6 +4353,46 @@ async fn a_launch_is_pressed_on_the_views_link_and_a_moved_prompt_is_refused() {
         .expect("joins")
         .expect_err("the prompt moved");
     assert_eq!(refused["code"], "DRAFT_CONFLICT", "{refused}");
+    assert_eq!(
+        refused["outcome"], "refused",
+        "the session answered and refused it: {refused}"
+    );
+}
+
+/// KR-REQ-13.11: a launch that the worker answers with its own word that it cannot say whether the
+/// command was installed is told as `unknown`, with the code the worker gave, and never as a
+/// refusal; the same press under any other category of code is the session's refusal. Only the
+/// code differs between the presses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_the_worker_cannot_account_for_is_unknown_and_not_refused() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let mut lease = WorkerLease::default();
+    let (view, mut link) =
+        controlling(&page, &mut worker, 3, &reporting(Mouse::Sgr), &mut lease).await;
+    let press = json!({
+        "command": { "arguments": ["claude"] },
+        "expected_prompt_generation": "12",
+        "expected_buffer_revision": "3",
+    });
+    for (code, expected) in [
+        (ErrorCode::OutcomeUnknown, "unknown"),
+        (ErrorCode::DraftConflict, "refused"),
+        (ErrorCode::EditorBusy, "refused"),
+    ] {
+        let pressing = page.invoke_later(
+            "terminal_view_launch",
+            json!({ "view": view, "press": press }),
+        );
+        let launch = link.expect(Method::ShellLaunch).await;
+        link.refuse_with(&launch, code, "the worker's word").await;
+        let told = pressing
+            .await
+            .expect("joins")
+            .expect_err("the launch was not installed");
+        assert_eq!(told["code"], code.as_str(), "{code:?}: {told}");
+        assert_eq!(told["outcome"], expected, "{code:?}: {told}");
+    }
 }
 
 /// KR-REQ-13.11: the page names the command to install and the prompt it quotes, and nothing else:

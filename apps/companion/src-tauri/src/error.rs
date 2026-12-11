@@ -71,14 +71,16 @@ impl CommandError {
         self
     }
 
-    /// The failure for the computer's own answer to a request, which refused it.
+    /// The failure for the computer's own answer to a request.
     ///
     /// Only a caller that holds an answer read off the wire says it: a protocol error value alone
-    /// proves nothing, because this application builds them too.
+    /// proves nothing, because this application builds them too. The answer is a refusal unless its
+    /// code is the computer's word that it cannot say what became of the request, which is
+    /// `unknown` ([`Known::of_answer`]).
     #[must_use]
     pub fn answered(error: kr_protocol::error::ProtocolError) -> Self {
         let mut failure = Self::new(error.code, error.message);
-        failure.outcome = Known::Refused;
+        failure.outcome = Known::of_answer(error.code);
         failure
     }
 
@@ -561,5 +563,51 @@ mod tests {
             .as_deref(),
             Some("refused")
         );
+    }
+
+    /// An answer that says the computer cannot say what became of the request is `unknown` on every
+    /// path that holds an answer, and the same code with any other category is a refusal: the
+    /// worker's word for a launch that it cannot account for, and a service's.
+    #[test]
+    fn an_answer_that_says_it_cannot_say_is_unknown_on_every_path() {
+        use kr_client::ClientError;
+        use kr_client::services::Alternatives;
+        use kr_protocol::error::ProtocolError;
+
+        let word = |failure: &CommandError| {
+            serde_json::to_value(failure).expect("serialises")["outcome"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        let cannot_say = || ProtocolError::new(ErrorCode::OutcomeUnknown, "it cannot say");
+        let refusal = || ProtocolError::new(ErrorCode::PermissionDenied, "the host said");
+        let service = |error: ProtocolError| ClientError::Refused {
+            error,
+            retry_after_seconds: None,
+            action: kr_client::retry::UserAction::Wait,
+            service_code: None,
+            alternatives: Alternatives::for_test(&[]),
+        };
+        // The answer read off the wire (the launch's).
+        assert_eq!(
+            word(&CommandError::answered(cannot_say())).as_deref(),
+            Some("unknown")
+        );
+        assert_eq!(
+            word(&CommandError::answered(refusal())).as_deref(),
+            Some("refused")
+        );
+        // The submission's answer, from the host and from a service.
+        for (error, expected) in [
+            (ClientError::Host(cannot_say()), "unknown"),
+            (ClientError::Host(refusal()), "refused"),
+            (service(cannot_say()), "unknown"),
+            (service(refusal()), "refused"),
+        ] {
+            assert_eq!(
+                word(&CommandError::of_submission(error)).as_deref(),
+                Some(expected)
+            );
+        }
     }
 }
