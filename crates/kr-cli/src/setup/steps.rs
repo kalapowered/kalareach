@@ -5,6 +5,8 @@
 //! first step ([`opening`]); no step asks. A later part adds a step by adding a [`Step`], a [`Call`]
 //! for each command it runs and an arm of `run_step`; nothing here changes shape.
 
+use std::fmt;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -14,7 +16,8 @@ use kr_client::shown::Shown;
 use kr_protocol::hostinfo::configuration::{ControllerStartup, DocumentState};
 use kr_shell_integration::host::startup::HomeLayout;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{DeserializeOwned, MapAccess, Visitor};
 
 use super::course::{Course, Devices, Go};
 use super::plan::{Outcome, Plan, Record, Step};
@@ -960,21 +963,53 @@ const PHONE_PAGE: &str = "https://reach.kala.to/tester";
 /// that each say whether the device is `revoked`; no member has a default, and a sequence in place of
 /// the object, or an entry that is not an object, is not the list.
 pub(super) fn devices_paired(surface: &dyn Surface) -> Option<bool> {
-    let ran = surface.invoke(&Call::DeviceList);
-    if !ran.ok {
+    let Object(document) = read::<Object<DeviceList>>(&surface.invoke(&Call::DeviceList))?;
+    if !document.ok {
         return None;
     }
-    let document: serde_json::Value = serde_json::from_slice(&ran.output).ok()?;
-    let document = document.as_object()?;
-    if !document.get("ok")?.as_bool()? {
-        return None;
+    Some(
+        document
+            .devices
+            .iter()
+            .any(|Object(device)| !device.revoked),
+    )
+}
+
+/// The `device list` answer. Every member is needed, and it is an object: a sequence in place of it,
+/// or an entry that is not an object, is no list.
+#[derive(Deserialize)]
+struct DeviceList {
+    ok: bool,
+    devices: Vec<Object<DeviceOne>>,
+}
+
+#[derive(Deserialize)]
+struct DeviceOne {
+    revoked: bool,
+}
+
+/// A JSON object and nothing else. A derived reader also takes a sequence for a struct, member by
+/// member in the order of its fields, which a command that writes an object never writes.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OnlyAnObject<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for OnlyAnObject<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Object<T>, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        deserializer.deserialize_map(OnlyAnObject(PhantomData))
     }
-    let mut paired = false;
-    for device in document.get("devices")?.as_array()? {
-        let revoked = device.as_object()?.get("revoked")?.as_bool()?;
-        paired |= !revoked;
-    }
-    Some(paired)
 }
 
 fn pair(
