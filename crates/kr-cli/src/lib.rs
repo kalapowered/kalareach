@@ -101,6 +101,7 @@ pub mod repair;
 pub mod report;
 pub mod resolve;
 pub mod restart_launch;
+pub mod search_path;
 pub mod secret_input;
 pub mod service_manager;
 pub mod session;

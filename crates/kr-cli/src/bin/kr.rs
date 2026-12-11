@@ -284,6 +284,9 @@ async fn run(cli: Cli) -> Result<Completion> {
     let paths = HostPaths::discover()?;
     match cli.command {
         Command::New(arguments) => {
+            // The daemon looks for agent programs on the search path of this terminal, which only
+            // this command knows.
+            kr_cli::search_path::report(&paths).await;
             let presentation = arguments.presentation.resolve(stdio_is_terminal())?;
             // Both modes are real choices, and neither is a substitute for the other: a managed
             // request the host cannot serve is refused by name rather than created as a stock
@@ -928,6 +931,9 @@ async fn run(cli: Cli) -> Result<Completion> {
         }
         Command::Export(arguments) => export(&paths, arguments, cli.json).await,
         Command::Doctor(arguments) => {
+            // The daemon reports the integrations it finds on the search path of this terminal, so
+            // it is told that path before it is asked.
+            kr_cli::search_path::report(&paths).await;
             // Before any host is asked: what the content export needs of the person is settled
             // first, so a command that could not show them the content never reads it.
             let content_asked = if arguments.include_content {
@@ -1657,7 +1663,10 @@ async fn run(cli: Cli) -> Result<Completion> {
                 Ok(Completion::Done)
             }
         },
-        Command::Setup(arguments) => kr_cli::setup::first_run(&paths, &arguments, cli.json).await,
+        Command::Setup(arguments) => {
+            kr_cli::search_path::report(&paths).await;
+            kr_cli::setup::first_run(&paths, &arguments, cli.json).await
+        }
         Command::Shell(arguments) => {
             // Nothing here reaches the host: setup configures this user's own shell, and the
             // diagnostics read the installed packages and the files those shells actually read.
