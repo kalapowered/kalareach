@@ -81,3 +81,78 @@ impl Course {
         self.takes(step).then_some(Go(()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use kr_shell_integration::host::startup::HomeLayout;
+
+    use super::*;
+    use crate::setup::start::Machine;
+    use crate::setup::steps::Environment;
+
+    /// A Linux host with a desktop session or none, in no KalaReach session.
+    fn linux(desktop: bool) -> Host {
+        let home = PathBuf::from("/home/someone");
+        Host {
+            home: home.clone(),
+            shell: None,
+            layout: HomeLayout {
+                home,
+                zdotdir: None,
+                xdg_config_home: None,
+                powershell: None,
+            },
+            search_path: Vec::new(),
+            kr_directory: PathBuf::from("/home/someone/kr/bin"),
+            in_store: true,
+            state_root: PathBuf::from("/home/someone/state"),
+            environment: Environment::Recorded,
+            root: false,
+            macos: false,
+            supported: true,
+            in_session: false,
+            machine: Machine {
+                battery: false,
+                desktop,
+                remote: false,
+                uid: 1000,
+            },
+            telling: None,
+        }
+    }
+
+    #[test]
+    fn only_a_step_that_the_run_takes_is_given_the_right_to_change_something() {
+        // The person skipped the search path: it gets no right, and a step that the run takes does.
+        let skipped = Plan::new(&["path".to_owned()], false).expect("a plan");
+        let course = Course::of(&linux(false), &skipped);
+        assert!(course.go(Step::Path).is_none(), "a skipped step");
+        assert!(
+            course.go(Step::Shell).is_some(),
+            "a step that the run takes"
+        );
+        // A server has no login item, and the check reads and changes nothing.
+        assert!(
+            course.go(Step::Login).is_none(),
+            "a step that does not apply"
+        );
+        assert!(course.go(Step::Check).is_none(), "the check");
+        // `--yes` answers no to the steps that start the host by itself or change the power
+        // policy, and it stops before the sign-in and the pairing.
+        let by_yes = Plan::new(&[], true).expect("a plan");
+        let course = Course::of(&linux(true), &by_yes);
+        for step in [
+            Step::Login,
+            Step::Boot,
+            Step::Linger,
+            Step::Power,
+            Step::Account,
+            Step::Pair,
+        ] {
+            assert!(course.go(step).is_none(), "{step:?} under --yes");
+        }
+        assert!(course.go(Step::Start).is_some(), "a step that --yes takes");
+    }
+}

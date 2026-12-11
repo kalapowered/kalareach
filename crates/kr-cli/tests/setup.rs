@@ -4650,6 +4650,27 @@ fn a_step_that_is_skipped_has_no_line_in_the_opening() {
 }
 
 #[test]
+fn the_opening_names_the_choice_of_the_start_only_where_no_start_line_covers_it() {
+    let world = World::new();
+    let host = world.with_everything();
+    let choice = "  - let KalaReach start on its own (not as a system service)".to_owned();
+    // The list has a start line (the run starts the host now): it covers the choice.
+    let said = said_before_the_first_prompt(&host, &asking(), &Stand::new());
+    assert!(!said.contains(&choice), "{said:?}");
+    // The start and the boot start are skipped, and a server has no login item: no start line is
+    // left, and the choice has a line of its own.
+    let said = said_before_the_first_prompt(&host, &skipping(&["start", "boot"]), &Stand::new());
+    assert!(said.contains(&choice), "{said:?}");
+    // Where the choice is skipped too, the list has no line for it.
+    let said = said_before_the_first_prompt(
+        &host,
+        &skipping(&["start", "boot", "startup"]),
+        &Stand::new(),
+    );
+    assert!(!said.contains(&choice), "{said:?}");
+}
+
+#[test]
 fn the_opening_has_no_sign_in_and_no_pairing_line_inside_a_session() {
     let world = World::new();
     let mut host = world.with_everything();
@@ -6596,8 +6617,12 @@ fn a_failed_power_read_after_a_start_changes_nothing_and_says_that_it_could_not_
     );
 }
 
+/// A step that an earlier setup made and that is off now says so and makes nothing again, and the
+/// run does not fail. That a left-off step never takes 'ready' away is the closing's own case in
+/// the library (`only_a_step_that_is_not_done_or_could_not_read_takes_ready_away`): the closing
+/// words go to the process's output, which a stand-in cannot read.
 #[test]
-fn a_left_off_step_prints_its_line_and_the_run_is_still_ready() {
+fn a_left_off_step_prints_its_line_and_makes_nothing_again() {
     let world = World::new();
     let host = linux(&world, true, false);
     an_earlier_run_did(&world, &["login"]);
@@ -6615,11 +6640,6 @@ fn a_left_off_step_prints_its_line_and_the_run_is_still_ready() {
     assert!(
         !stand.calls().contains(&Call::LoginItemInstall),
         "a step that was left off is not made again"
-    );
-    assert!(
-        said.iter()
-            .any(|line| line == "KalaReach is ready. Type kr to start a session."),
-        "a left-off step never counts against ready: {said:?}"
     );
 }
 
