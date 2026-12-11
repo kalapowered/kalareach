@@ -1,0 +1,116 @@
+{
+  "signatures": [
+    {
+      "keyid": "df1157c1983962aadab2f0bd3604a3cf70c1682e9ad5f84e24c7d8966815d9f2",
+      "sig": "062316ae0542f73ebf1b0c22e3d935a08667ef1152a0a136bf8fcc7c92753eb518e15cc0dee58e798e0445a10515c3cdac4e361ed4563abf79a81c1b783d04680b731b9e36ea1ef09cc14802636d2fde0b8ca39dfbc554a8c36a43885554337fd5f4362ae0ee94c3c8afe816025a5999a091736637216fa4e511708446e8c4b8a90d68c47eb59346b2d07dab8f070423c19139342350efa65ea6febe53d4a2c5261672327643eb0a32a17fab7bf92f546b7bb5fe2a918d38718a20890c81c75ca5d204135f27774b44562879566cc774421238beddb2d7e2a2569971005056db3188975b268b4f1b38d211b999a22b049354f42b8797a115eba6d162e9d1cb91b6e36ae8efff8c129e3ad7d970f33abf512cda424b6ecc68d68d8e5589c4ec93875b3ac9901662021b15b8ff4ee1f416b8b4511642e5d9dba74bdfe55ca0d05a95f089535b841c54587b79a2cc15ff465ae0a5119184936c0d72f08a3a6a73656a5b977265c54f08ad85dea0489dff1c4187d3331e8edef303f6171768fc8d43"
+    }
+  ],
+  "signed": {
+    "_type": "targets",
+    "delegations": {
+      "keys": {},
+      "roles": []
+    },
+    "expires": "2027-12-11T00:00:00Z",
+    "spec_version": "1.0.0",
+    "targets": {
+      "index.json": {
+        "hashes": {
+          "sha256": "dff97d302f481e132bc4f7ccee1c2c757cef05d0c4649ae77cc0ff389c053600"
+        },
+        "length": 9107
+      },
+      "packages/kalareach/claude-code/0.5.0/README.md": {
+        "hashes": {
+          "sha256": "3134eb0cfde9e7c2c6a3f0c3301fc307c34e415c96bca6976407559f7e089fde"
+        },
+        "length": 12445
+      },
+      "packages/kalareach/claude-code/0.5.0/bridge/hooks.json": {
+        "hashes": {
+          "sha256": "c81a5d098b6282ddfc1111183e308e3ab6094bcb76a6455019df7133c0f0f641"
+        },
+        "length": 1408
+      },
+      "packages/kalareach/claude-code/0.5.0/bridge/mcp-servers.json": {
+        "hashes": {
+          "sha256": "b514ddff583d9c3d926233ce402b4e7d27eb3b76cffce369f5ea4cb30460c82a"
+        },
+        "length": 169
+      },
+      "packages/kalareach/claude-code/0.5.0/bridge/plugin-manifest.json": {
+        "hashes": {
+          "sha256": "1cb6238953bafc5e2872e8af3a430d94ca8452c11e51dc43946889f7268b126c"
+        },
+        "length": 326
+      },
+      "packages/kalareach/claude-code/0.5.0/connector.json": {
+        "hashes": {
+          "sha256": "f86f2131f523d403c987b5c076b0b5ee973349f6c362bcf894c79797eec45b3a"
+        },
+        "length": 3890
+      },
+      "packages/kalareach/claude-code/0.5.0/fixtures/conformance.json": {
+        "hashes": {
+          "sha256": "56bbd8764904a0943768e6b8ecebb49b2c23dbed7874442d47bbeab0e16e20a5"
+        },
+        "length": 8929
+      },
+      "packages/kalareach/claude-code/0.5.0/fixtures/frames.json": {
+        "hashes": {
+          "sha256": "9c4247e5863ca03b98541119ca7d28cf271f84585d451b3bb88fa31f42732387"
+        },
+        "length": 3860
+      },
+      "packages/kalareach/claude-code/0.5.0/plugin.json": {
+        "hashes": {
+          "sha256": "836eca7865fbec409b5623f4062c26e44fe3f30e7babdd5eb3bb54130f5963ff"
+        },
+        "length": 9890
+      },
+      "packages/kalareach/claude-code/0.5.0/presentation.json": {
+        "hashes": {
+          "sha256": "d23e72101d1f4322be2f33a31ed852a5dbd9765c44b79d566a22ac5f8a5bd375"
+        },
+        "length": 7799
+      },
+      "packages/kalareach/codex/0.4.0/README.md": {
+        "hashes": {
+          "sha256": "a8bf8dec068699fbbe37b39f6937f9edd11caa9228a5ce896722d951518edbf0"
+        },
+        "length": 14217
+      },
+      "packages/kalareach/codex/0.4.0/connector.json": {
+        "hashes": {
+          "sha256": "8751825a55a76ec6a38a9325938e59904a5737d5996e865797a599ac95a9ec5d"
+        },
+        "length": 83698
+      },
+      "packages/kalareach/codex/0.4.0/fixtures/conformance.json": {
+        "hashes": {
+          "sha256": "5481eac3070126d1836501fa9c312b68fd83a064aa6f8a879e607b19fccea819"
+        },
+        "length": 9648
+      },
+      "packages/kalareach/codex/0.4.0/fixtures/frames.json": {
+        "hashes": {
+          "sha256": "e040f7ad560326287c6b4e0746c20a1dc4aafbc914a61cef67769692f6d6b614"
+        },
+        "length": 14039
+      },
+      "packages/kalareach/codex/0.4.0/plugin.json": {
+        "hashes": {
+          "sha256": "93bf159ccfc1cc8cd222db2225f4a7ac2b476e76e318b9362ff5d34fb374c716"
+        },
+        "length": 5987
+      },
+      "packages/kalareach/codex/0.4.0/presentation.json": {
+        "hashes": {
+          "sha256": "28e6313dcd84c47f691f84a96e810aa66a26de0d9c44aee63abeafd810471394"
+        },
+        "length": 11041
+      }
+    },
+    "version": 1
+  }
+}
