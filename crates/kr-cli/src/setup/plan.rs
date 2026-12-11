@@ -316,7 +316,8 @@ impl Outcome {
             Self::LeftOff(_) => "left off",
             Self::CouldNotRead(_) => "could not read",
             Self::PartlyDone(_) => "partly done",
-            Self::ByHand(_) | Self::Pending(_) | Self::Blocked(_) => "not done yet",
+            Self::ByHand(_) => "by hand",
+            Self::Pending(_) | Self::Blocked(_) => "not done yet",
             Self::Failed(_) => "failed",
             Self::Refused(_) => "refused",
         }

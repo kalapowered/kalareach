@@ -4670,9 +4670,14 @@ fn by_hand_words(shell: Option<&str>) -> (String, PathBuf) {
         matches!(path_step, Outcome::ByHand(_)) && !path_step.fails() && !path_step.unfinished(),
         "{shell:?}: {path_step:?}"
     );
+    assert_eq!(path_step.word(), "by hand", "{shell:?}");
     let said = stand.said().join("\n");
     assert!(
         said.contains("reads no startup file that setup writes"),
+        "{shell:?}: {said}"
+    );
+    assert!(
+        said.contains(&format!("{}: by hand: ", Step::Path.title())),
         "{shell:?}: {said}"
     );
     assert!(

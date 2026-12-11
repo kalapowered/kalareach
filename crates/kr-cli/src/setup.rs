@@ -1214,6 +1214,29 @@ mod closing {
         }
     }
 
+    /// The path by hand says `by hand`, and only an unfinished step says `not done yet`.
+    #[test]
+    fn the_path_by_hand_has_a_word_of_its_own_and_not_done_yet_is_for_an_unfinished_step() {
+        let words = || Words::plain(Shown::said("put it on your path yourself"));
+        let results = vec![
+            (Step::Check, Outcome::Done),
+            (Step::Path, Outcome::ByHand(words())),
+        ];
+        let document = report(&results, &Recorded::Unchanged, &[]).json();
+        assert_eq!(document["steps"][1]["outcome"], "by hand");
+        for outcome in [
+            Outcome::ByHand(words()),
+            Outcome::Pending(words()),
+            Outcome::Blocked(words()),
+        ] {
+            assert_eq!(
+                outcome.word() == "not done yet",
+                outcome.unfinished(),
+                "{outcome:?}"
+            );
+        }
+    }
+
     /// A step that went on in part beside an act that failed fails the run, whatever its word, and
     /// its entry in the document says which act failed.
     #[test]
