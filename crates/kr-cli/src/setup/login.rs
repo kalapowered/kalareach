@@ -116,16 +116,17 @@ impl Boot {
     }
 
     /// Whether the boot start is chosen and enabled, and its file needs the install and nothing else
-    /// (the writer's remedy for `outdated` and `earlier`). An `unrecorded` file is not one: the
-    /// install reads it as foreign and refuses, so it is the person's to put right.
+    /// (the writer's remedy for `outdated`). The words `earlier` and `unrecorded` are printed only
+    /// where the record has no boot section, so no boot start is chosen beside them: an `earlier`
+    /// file is cured by the boot install that the step makes where the keys allow it, and an
+    /// `unrecorded` one is not cured by it (the install reads it as foreign and refuses), so it is
+    /// the person's to put right.
     ///
     /// A boot start that is off, where the record says that setup set it up before, is 'left off'
     /// whatever the definition's word is: a person's choice is not undone, and the install that
     /// this would run is not made.
     fn to_cure(&self) -> bool {
-        self.chosen
-            && self.enabled
-            && matches!(self.definition, Some(State::Outdated | State::Earlier))
+        self.chosen && self.enabled && self.definition == Some(State::Outdated)
     }
 
     /// Whether the work of the boot start is absent: the record's choice is gone, the manager does

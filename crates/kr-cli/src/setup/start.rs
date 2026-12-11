@@ -81,14 +81,21 @@ fn battery_present() -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        // A probe that failed counts as a battery: the opening's line then says 'mains power only',
-        // which is true on every computer.
-        pmset_batt().is_none_or(|text| text.contains("InternalBattery"))
+        battery_from(pmset_batt().as_deref())
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         false
     }
+}
+
+/// Whether a Mac counts as a computer with a battery, from what `pmset -g batt` printed, or from no
+/// text where the probe failed (it could not start, did not end in time or ended with a failure). A
+/// probe that failed counts as a battery: the opening's line then says 'mains power only', which is
+/// true on every computer.
+#[must_use]
+pub fn battery_from(probe: Option<&str>) -> bool {
+    probe.is_none_or(|text| text.contains("InternalBattery"))
 }
 
 /// What `pmset -g batt` prints, read within five seconds. It is the one place setup starts an

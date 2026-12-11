@@ -22,7 +22,7 @@ use kr_cli::setup::OPENING_PROMPT;
 use kr_cli::setup::course::{Course, Go};
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, acted, next_commands};
-use kr_cli::setup::start::{Machine, battery_in, desktop_named};
+use kr_cli::setup::start::{Machine, battery_from, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface};
 use kr_cli::setup::{first_run, run_course, run_steps};
 use kr_client::shown::Shown;
@@ -7300,11 +7300,14 @@ fn a_start_that_the_person_chose_while_the_prompt_waited_is_not_replaced() {
 }
 
 /// `kr host startup --json` of a host whose boot start is recorded and enabled, with the keys in
-/// the owner-only directory, and the definition's file in the writer's word `state`.
+/// the owner-only directory, and the definition's file in the writer's word `state`. The writer
+/// prints the words `earlier` and `unrecorded` only where the record has no boot section, so no
+/// `boot: true` stands beside them.
 fn startup_with_the_definition_in(state: &str) -> &'static str {
+    let boot = !matches!(state, "earlier" | "unrecorded");
     Box::leak(
         format!(
-            r#"{{"ok":true,"environment_id":"x","startup":{{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{{"keys":"directory"}},"definition":{{"state":"{state}","boot":true,"boot_enabled":true}}}}}}"#
+            r#"{{"ok":true,"environment_id":"x","startup":{{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{{"keys":"directory"}},"definition":{{"state":"{state}","boot":{boot},"boot_enabled":true}}}}}}"#
         )
         .into_boxed_str(),
     )
@@ -7337,6 +7340,61 @@ fn a_failed_read_of_lingering_after_the_boot_start_was_made_says_nothing_further
     assert!(words.contains("nothing further was changed"), "{words}");
     assert!(!words.contains("nothing was changed"), "{words}");
     assert!(!stand.calls().contains(&Call::LingerEnable));
+    // ONE line says that this run installed the boot start, before lingering's own line.
+    let said = stand.said();
+    let installed = said
+        .iter()
+        .position(|line| line == "The boot start is installed.")
+        .unwrap_or_else(|| panic!("the boot start's line: {said:?}"));
+    let own = said
+        .iter()
+        .position(|line| line.starts_with(Step::Linger.title()))
+        .unwrap_or_else(|| panic!("lingering's own line: {said:?}"));
+    assert!(installed < own, "{said:?}");
+    assert_eq!(
+        said.iter()
+            .filter(|line| *line == "The boot start is installed.")
+            .count(),
+        1,
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_battery_probe_that_failed_counts_as_a_battery_and_a_probe_without_one_does_not() {
+    // No text: the probe could not start, did not end in time or ended with a failure.
+    assert!(battery_from(None));
+    assert!(battery_from(Some(
+        "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1234)\t87%; discharging"
+    )));
+    assert!(!battery_from(Some("Now drawing from 'AC Power'\n")));
+    assert!(!battery_from(Some("")));
+}
+
+#[test]
+fn a_pair_that_is_off_in_both_halves_names_each_half_s_command_in_order() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    // An earlier setup made the boot start and lingering; the person turned both off.
+    let stand = Stand::new().holding("keys-directory");
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut record_of(&["boot", "linger"]),
+    );
+    let Outcome::LeftOff(words) = outcome(&results, Step::Boot) else {
+        panic!("{:?}", outcome(&results, Step::Boot));
+    };
+    let words = words.to_string();
+    let boot = words
+        .find("kr host startup --set service --boot")
+        .unwrap_or_else(|| panic!("{words}"));
+    let linger = words
+        .find("kr host linger --enable")
+        .unwrap_or_else(|| panic!("{words}"));
+    assert!(boot < linger, "the boot command first: {words}");
+    assert!(!stand.calls().contains(&Call::StartupBoot));
 }
 
 #[test]
@@ -7365,7 +7423,7 @@ fn the_boot_start_reader_does_what_the_writers_remedy_says_for_each_of_its_seven
     assert!(!stand.calls().contains(&Call::StartupBoot));
     // The remedy is the install alone: setup runs it, whether or not an earlier setup made the
     // boot start, except for a file that is missing where an earlier setup made it.
-    for state in ["missing", "outdated", "earlier", "unrecorded"] {
+    for state in ["missing", "outdated", "earlier"] {
         let (results, stand) = run(state, &[]);
         assert!(
             matches!(outcome(&results, Step::Boot), Outcome::Done),
@@ -7374,25 +7432,27 @@ fn the_boot_start_reader_does_what_the_writers_remedy_says_for_each_of_its_seven
         );
         assert!(stand.calls().contains(&Call::StartupBoot), "{state}");
     }
-    for state in ["outdated", "earlier", "unrecorded"] {
-        let (results, stand) = run(state, &["boot"]);
-        assert!(
-            matches!(outcome(&results, Step::Boot), Outcome::Done),
-            "{state} after an earlier setup: {:?}",
-            outcome(&results, Step::Boot)
-        );
-        assert!(stand.calls().contains(&Call::StartupBoot), "{state}");
-    }
-    let (results, stand) = run("missing", &["boot"]);
+    let (results, stand) = run("outdated", &["boot"]);
     assert!(
-        matches!(outcome(&results, Step::Boot), Outcome::LeftOff(_)),
-        "{:?}",
+        matches!(outcome(&results, Step::Boot), Outcome::Done),
+        "outdated after an earlier setup: {:?}",
         outcome(&results, Step::Boot)
     );
-    assert!(!stand.calls().contains(&Call::StartupBoot));
+    assert!(stand.calls().contains(&Call::StartupBoot));
+    // A boot start that is off, where the record says that setup set it up before, is left off
+    // whatever the definition's word is: a person's choice is not undone.
+    for state in ["missing", "earlier"] {
+        let (results, stand) = run(state, &["boot"]);
+        assert!(
+            matches!(outcome(&results, Step::Boot), Outcome::LeftOff(_)),
+            "{state}: {:?}",
+            outcome(&results, Step::Boot)
+        );
+        assert!(!stand.calls().contains(&Call::StartupBoot), "{state}");
+    }
     // The remedy needs the person's hand first: not done yet, with `kr host startup`, and no
-    // install that cannot cure it.
-    for state in ["changed", "foreign"] {
+    // install that cannot cure it (the install reads a file with no record as foreign and refuses).
+    for state in ["changed", "foreign", "unrecorded"] {
         for earlier in [&[][..], &["boot"][..]] {
             let (results, stand) = run(state, earlier);
             let Outcome::Pending(words) = outcome(&results, Step::Boot) else {
@@ -7525,6 +7585,41 @@ fn a_path_of_two_files_where_the_second_cannot_be_written_keeps_the_first_in_the
         said.iter()
             .any(|line| line.starts_with("kr is on your search path in ")),
         "the line says what was written: {said:?}"
+    );
+}
+
+#[test]
+fn two_written_files_say_to_open_a_new_terminal_once_after_the_file_lines() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.shell = Some("bash".to_owned());
+    let stand = Stand::new();
+    let results = execute(
+        &host,
+        &only(&[Step::Path], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(
+        matches!(outcome(&results, Step::Path), Outcome::Done),
+        "{:?}",
+        outcome(&results, Step::Path)
+    );
+    let said = stand.said();
+    let files = said
+        .iter()
+        .filter(|line| line.starts_with("kr is on your search path in "))
+        .count();
+    assert_eq!(files, 2, "{said:?}");
+    let once = said
+        .iter()
+        .filter(|line| *line == "Open a new terminal to use it.")
+        .count();
+    assert_eq!(once, 1, "{said:?}");
+    assert_eq!(
+        said.last().map(String::as_str),
+        Some("Open a new terminal to use it."),
+        "{said:?}"
     );
 }
 
