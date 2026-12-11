@@ -1355,11 +1355,17 @@ const NO_TERMINAL_REFUSAL: &str = "kr pair guides the whole pairing at a termina
 /// How long a case gives the pairing that setup started to end on its own before it stops it.
 const PAIRING_SETTLES: Duration = Duration::from_secs(15);
 
+/// The words that setup says where the pairing's program could not be started.
+const PAIRING_NOT_STARTED: &str = "could not start `kr pair`";
+
 /// A run of `kr setup` whose standard input is a pipe and that has a controlling terminal accepts
 /// the opening's Enter from that terminal, and the pairing that it starts reads the same terminal:
 /// the pairing is not refused for a standard input that is no terminal. This host selects no
 /// rendezvous service, so the pairing that setup asks for ends at the host's refusal or waits for a
-/// device; either way it got past the terminal check, which a refusal for the standard input would not.
+/// device; either way it got past the terminal check, which a refusal for the standard input would
+/// not, and either way the program wrote words of its own after setup's line: an error of its own
+/// (`kr: `) or the invitation it made. A program that never started writes neither, and setup says
+/// that it could not start it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_pairing_that_setup_starts_reads_the_controlling_terminal_when_standard_input_is_a_pipe()
  {
@@ -1385,5 +1391,16 @@ async fn the_pairing_that_setup_starts_reads_the_controlling_terminal_when_stand
     assert!(
         !printed.contains(NO_TERMINAL_REFUSAL),
         "the pairing refused the standard input of a run that has a controlling terminal: {printed}"
+    );
+    let after = printed
+        .split_once(PAIRING_STARTS)
+        .map_or("", |(_, after)| after);
+    assert!(
+        !after.contains(PAIRING_NOT_STARTED),
+        "the pairing's program could not be started: {printed}"
+    );
+    assert!(
+        after.contains("kr: ") || after.contains("Invitation "),
+        "the pairing's program wrote no words of its own, so it may never have started: {printed}"
     );
 }
