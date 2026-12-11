@@ -101,9 +101,19 @@ export function MobileHosts({
   // because the last computer was forgotten.
   const [flow, setFlow] = useState<HTMLDivElement | null>(null)
   const focusFlow = useRef(false)
-  // The question stands in the stack while the cards show it. The platform's Back answers it as Keep it
-  // does: nothing is forgotten, and the focus goes back to the computer's own control.
-  useBackItem(BACK_LAYER.page, asking !== null && !pairing, () => {
+  // The computer whose question the cards show: they are drawn, its card is open, the list still names
+  // it and its forget is not working. The question and its Back item stand on this alone.
+  const asked =
+    asking !== null &&
+    !pairing &&
+    open === asking &&
+    forgets.get(asking)?.state !== 'working' &&
+    computers !== null &&
+    computers !== 'unavailable' &&
+    computers.some((each) => each.reference === asking)
+  // The platform's Back answers the question as Keep it does: nothing is forgotten, and the focus goes
+  // back to the computer's own control.
+  useBackItem(BACK_LAYER.page, asked, () => {
     restore.current = asking
     setAsking(null)
   })
@@ -387,7 +397,7 @@ export function MobileHosts({
                 {host.refusal}
               </p>
             )}
-            {forget?.state === 'working' ? null : asking === host.reference ? (
+            {forget?.state === 'working' ? null : asked && asking === host.reference ? (
               <div
                 className="pl-ask"
                 role="group"

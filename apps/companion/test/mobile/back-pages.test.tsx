@@ -350,6 +350,34 @@ describe('the Computers place’s question about forgetting a computer', () => {
     expect(screen.getByTestId('forget-host')).toHaveFocus()
     expect(controls.appLeft.count).toBe(0)
   })
+
+  it('stands only while the question shows: a computer that leaves the list takes the question’s Back with it', async () => {
+    const { port, controls } = fakeHost()
+    render(
+      <AppProvider port={port}>
+        <BackStackProvider source={port}>
+          <MobileApp surface="android" storage={null} />
+        </BackStackProvider>
+      </AppProvider>
+    )
+    const GARDEN: HostRow = { ...STUDIO, reference: 'garden-reference', name: 'garden', mark: '9b2e-77d1-0a4c-5f10' }
+    attempt(controls, { hosts: [STUDIO, GARDEN] })
+    await userEvent.click(await screen.findByRole('button', { name: 'Computers' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Details of studio' }))
+    await userEvent.click(await screen.findByTestId('forget-host'))
+    expect(await screen.findByTestId('forget-host-ask')).toBeInTheDocument()
+
+    // The list loses the computer that is asked about: the question goes, and so does its item.
+    attempt(controls, { hosts: [GARDEN] })
+    await waitFor(() => {
+      expect(screen.queryByTestId('forget-host-ask')).toBeNull()
+    })
+    expect(screen.getByTestId('computer-cards')).toBeInTheDocument()
+
+    // With no question and no page open, the Back is the place's own and leaves the application.
+    pressBack(controls)
+    expect(controls.appLeft.count).toBe(1)
+  })
 })
 
 describe('the account’s deletion flow', () => {
