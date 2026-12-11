@@ -180,6 +180,15 @@ export function AccountComputers({
     </Button>
   )
 
+  // What a sign-in or a sign-out that did not work says, once, above the account's line: the busy
+  // screen says it where the settled one does.
+  const outcomeLine =
+    note !== null && FAILED.has(note) ? (
+      <p className="first-run-note" role="status" data-testid="account-note">
+        {describeOutcome(note, 'phone')}
+      </p>
+    ) : null
+
   // A view that has not been read, and a list that has not come back, draw nothing and say they are
   // busy. A sign-in that stands still names the account and offers Sign out while the list waits.
   if (shown === null) {
@@ -187,6 +196,7 @@ export function AccountComputers({
     return (
       <main className="first-run-page" data-quiet="true" aria-busy="true" data-testid="account-computers-loading">
         <div className="first-run-body">
+          {waiting === null ? null : outcomeLine}
           {waiting === null ? null : (
             <p className="first-run-note" data-testid="account-who">
               {waiting}
@@ -224,11 +234,7 @@ export function AccountComputers({
       }
     >
       {shown.under}
-      {note !== null && FAILED.has(note) ? (
-        <p className="first-run-note" role="status" data-testid="account-note">
-          {describeOutcome(note, 'phone')}
-        </p>
-      ) : null}
+      {outcomeLine}
       {who !== null ? (
         <p className="first-run-note" data-testid="account-who">
           {who}
