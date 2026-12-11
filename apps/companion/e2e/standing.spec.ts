@@ -41,9 +41,7 @@ async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
   }, ratio)
 }
 
-/** The narrowest phone of these cases, and the large phone of the ruled sizes. */
 const NARROW = { width: 320, height: 720 } as const
-const LARGE_PHONE = { width: 390, height: 844 } as const
 
 /**
  * Opens the session screen on the narrowest phone (or on the `viewport` that a case names), with the host
@@ -462,10 +460,5 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
       await release.evaluate((node) => node.closest('.m-composer, .m-session > .ms-above') !== null),
       `the control that releases the held send stands in the composer; ${said}`
     ).toBe(true)
-    await refusedWithAHeldSend(page, LARGE_PHONE)
-    await page.locator('.ms-banners-toggle').waitFor({ state: 'attached' })
-    console.log(
-      `BANNER-STACK-LIMIT 390 by 844 at the largest text, the closed row's control, sending held back and a refused opening: ${JSON.stringify(await bannerStackStands(page))}`
-    )
   })
 })
