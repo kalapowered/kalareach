@@ -162,7 +162,8 @@ pub enum LinkRefusalKind {
     NotAnItem,
     /// The line the page sent is not the one native code draws for the item.
     Mismatch,
-    /// An open of the item is already running, or has been taken.
+    /// An open of the item is already running, or has been taken. A new item meets it too where the
+    /// desk holds only opens of that kind and has no room.
     Busy,
     /// The phone has no default browser: none, the system's chooser, or a forward to another
     /// profile. The person can act on it, so the item stays and nothing is ended.
@@ -236,7 +237,8 @@ pub enum LinkItemDismissed {
 }
 
 /// How many items the desk keeps at most. An item lives for as long as the computer says, and a
-/// session holds few, so the bound is never met by a working computer.
+/// session holds few, so the bound is never met by a working computer. Where it is met, only an idle
+/// entry makes room: the desk never forgets an open that runs or that was taken.
 const MAX_KEPT: usize = 64;
 
 /// How long after its end an item's parsed value stays kept, so that a clock that runs ahead of the
@@ -318,21 +320,31 @@ impl LinkDesk {
 
     /// Keeps the parsed value of an item the person is shown, in place of an earlier one for the
     /// same question. Where an open of it has run, that stands: a lost end never opens it again.
-    fn keep(&self, question_id: QuestionId, mut entry: Kept) {
+    ///
+    /// At the bound, the idle entry that ends soonest makes room. An entry whose open runs or was
+    /// taken is never given up for room: where every entry is one of those, the new item is refused
+    /// as busy and nothing is dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`LinkRefusalKind::Busy`] where the desk is full and no entry is idle.
+    fn keep(&self, question_id: QuestionId, mut entry: Kept) -> Result<(), LinkRefusalKind> {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let now = now_ms();
         kept.retain(|_, held| held.expires_at_ms.get().saturating_add(KEPT_AFTER_END_MS) > now);
         if let Some(held) = kept.get(&question_id) {
             entry.taken = held.taken;
-        } else if kept.len() >= MAX_KEPT
-            && let Some(oldest) = kept
+        } else if kept.len() >= MAX_KEPT {
+            let room = kept
                 .iter()
+                .filter(|(_, held)| held.taken == Taken::Idle)
                 .min_by_key(|(_, held)| held.expires_at_ms.get())
                 .map(|(held_id, _)| *held_id)
-        {
-            kept.remove(&oldest);
+                .ok_or(LinkRefusalKind::Busy)?;
+            kept.remove(&room);
         }
         kept.insert(question_id, entry);
+        Ok(())
     }
 
     /// Takes the one open of an item, for the line the person was shown.
@@ -504,7 +516,7 @@ pub async fn view(
         path: parsed.path().to_owned(),
         drawn: parsed.drawn(),
     };
-    state.link_items().keep(
+    let kept = state.link_items().keep(
         question.question_id,
         Kept {
             session_id: question.session_id,
@@ -515,7 +527,10 @@ pub async fn view(
             taken: Taken::Idle,
         },
     );
-    LinkItemView::Facts { facts }
+    match kept {
+        Ok(()) => LinkItemView::Facts { facts },
+        Err(kind) => refused(kind),
+    }
 }
 
 /// Opens the address of one item on the platform, once. The item is read again on the computer
@@ -683,7 +698,8 @@ mod tests {
             drawn: "sentinelhost.example.com/sentinelpath".to_owned(),
         };
         let desk = LinkDesk::default();
-        desk.keep(QuestionId::new(Uuid::from_bytes([3; 16])), kept_entry());
+        desk.keep(QuestionId::new(Uuid::from_bytes([3; 16])), kept_entry())
+            .expect("the desk keeps the entry");
         assert_eq!(
             desk.kept.lock().expect("the desk").len(),
             1,
@@ -705,5 +721,105 @@ mod tests {
                 "a printed form holds a word of the address: {text}"
             );
         }
+    }
+
+    /// The latest an entry ends in the cases of the desk's bound: far enough ahead that the clock
+    /// never drops one.
+    const FAR: u64 = 4_000_000_000_000;
+
+    fn id_of(number: u8) -> QuestionId {
+        QuestionId::new(Uuid::from_bytes([number; 16]))
+    }
+
+    /// An entry whose open stands in `taken` and which ends `ends` milliseconds after `FAR`.
+    fn entry_in(taken: Taken, ends: u64) -> Kept {
+        Kept {
+            expires_at_ms: TimestampMs::new(FAR + ends),
+            taken,
+            ..kept_entry()
+        }
+    }
+
+    fn taken_of(desk: &LinkDesk, number: u8) -> Option<Taken> {
+        desk.kept
+            .lock()
+            .expect("the desk")
+            .get(&id_of(number))
+            .map(|held| held.taken)
+    }
+
+    fn held_by(desk: &LinkDesk) -> usize {
+        desk.kept.lock().expect("the desk").len()
+    }
+
+    /// More items are viewed than the desk holds, and the two that end soonest are an open that was
+    /// taken and an open that runs: each is still what it was after every view, and the idle entry
+    /// that ends soonest is the one that makes room.
+    #[test]
+    fn the_desk_gives_up_an_idle_entry_at_its_bound_and_never_an_open_that_runs_or_was_taken() {
+        let desk = LinkDesk::default();
+        desk.keep(id_of(0), entry_in(Taken::Consumed, 0))
+            .expect("the first item is kept");
+        desk.keep(id_of(1), entry_in(Taken::Running, 1))
+            .expect("the second item is kept");
+        let viewed = u8::try_from(MAX_KEPT * 2).expect("the bound is small");
+        for number in 2..viewed {
+            desk.keep(id_of(number), entry_in(Taken::Idle, u64::from(number)))
+                .expect("an idle entry makes room");
+            assert!(
+                held_by(&desk) <= MAX_KEPT,
+                "the desk holds more than its bound after item {number}"
+            );
+        }
+        assert_eq!(held_by(&desk), MAX_KEPT);
+        assert_eq!(taken_of(&desk, 0), Some(Taken::Consumed));
+        assert_eq!(taken_of(&desk, 1), Some(Taken::Running));
+        assert_eq!(
+            taken_of(&desk, 2),
+            None,
+            "the idle entry that ends soonest made room"
+        );
+        assert_eq!(
+            taken_of(&desk, viewed - 1),
+            Some(Taken::Idle),
+            "the item viewed last is kept"
+        );
+    }
+
+    /// Where every entry runs or was taken the desk has no room to give: the new item is refused by
+    /// its kind, and nothing that the desk holds changes. A place that is let go admits it.
+    #[test]
+    fn a_desk_that_holds_only_opens_that_run_or_were_taken_refuses_a_new_item_by_its_kind() {
+        let desk = LinkDesk::default();
+        let bound = u8::try_from(MAX_KEPT).expect("the bound is small");
+        for number in 0..bound {
+            let taken = if number < bound / 2 {
+                Taken::Consumed
+            } else {
+                Taken::Running
+            };
+            desk.keep(id_of(number), entry_in(taken, u64::from(number)))
+                .expect("the desk has room");
+        }
+        assert_eq!(held_by(&desk), MAX_KEPT);
+        assert_eq!(
+            desk.keep(id_of(200), entry_in(Taken::Idle, 0)),
+            Err(LinkRefusalKind::Busy)
+        );
+        assert_eq!(held_by(&desk), MAX_KEPT, "the refusal drops no entry");
+        assert_eq!(taken_of(&desk, 200), None, "the refused item is not kept");
+        assert_eq!(taken_of(&desk, 0), Some(Taken::Consumed));
+        assert_eq!(taken_of(&desk, bound - 1), Some(Taken::Running));
+        desk.keep(id_of(0), entry_in(Taken::Idle, 0))
+            .expect("an item that the desk holds is kept again at the bound");
+        assert_eq!(
+            taken_of(&desk, 0),
+            Some(Taken::Consumed),
+            "kept again, an open that was taken is still taken"
+        );
+        desk.forget(id_of(1));
+        desk.keep(id_of(200), entry_in(Taken::Idle, 0))
+            .expect("a place that was let go admits the new item");
+        assert_eq!(taken_of(&desk, 200), Some(Taken::Idle));
     }
 }
