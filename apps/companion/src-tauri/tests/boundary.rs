@@ -1693,15 +1693,19 @@ fn the_android_activity_is_restarted_by_a_font_scale_change_so_the_page_follows_
 
 /// An XML document's text with its comments taken out, so a name in a comment that explains an
 /// entry is not read as the entry.
+///
+/// A comment ends at the first `-->` that comes after its opening `<!--`, so `<!-->` and `<!--->`
+/// are openings that run on to the next end and not comments that close at once.
 fn without_comments(document: &str) -> String {
     let mut declared = String::new();
     let mut rest = document;
     while let Some(start) = rest.find("<!--") {
         declared.push_str(&rest[..start]);
-        let end = rest[start..]
+        let inside = start + "<!--".len();
+        let end = rest[inside..]
             .find("-->")
             .expect("every comment in the document is closed");
-        rest = &rest[start + end + "-->".len()..];
+        rest = &rest[inside + end + "-->".len()..];
     }
     declared.push_str(rest);
     declared
@@ -1987,15 +1991,74 @@ fn each_section_of_the_android_rules_excludes_every_domain_whole() {
             body.is_some(),
             "the {file} do not hold the <{section}> section exactly once, so what a copy of that kind takes is not read"
         );
-        let body = body.unwrap_or_default();
-        for domain in ANDROID_BACKUP_DOMAINS {
-            assert!(
-                excludes(body).any(|element| attribute(element, "domain") == Some(domain)
-                    && attribute(element, "path") == Some(".")),
-                "the {file} do not exclude the {domain} domain whole from {section}, so what the application keeps there can be copied off the phone"
-            );
+        let left = domains_not_excluded(body.unwrap_or_default());
+        assert!(
+            left.is_empty(),
+            "the {file} do not exclude these domains whole from {section}, so what the application keeps there can be copied off the phone: {left:?}"
+        );
+    }
+}
+
+/// The domains that a section's body does not exclude whole.
+fn domains_not_excluded(body: &str) -> Vec<&'static str> {
+    ANDROID_BACKUP_DOMAINS
+        .into_iter()
+        .filter(|domain| {
+            !excludes(body).any(|element| {
+                attribute(element, "domain") == Some(*domain)
+                    && attribute(element, "path") == Some(".")
+            })
+        })
+        .collect()
+}
+
+/// A rules file that excludes every domain whole except the data directory's, which it writes
+/// inside a comment that opens as `opening`, followed by the rest of the comment.
+fn rules_hiding_the_root_exclusion(opening: &str) -> String {
+    let mut rules = String::from("<data-extraction-rules>\n  <cloud-backup>\n");
+    for domain in ANDROID_BACKUP_DOMAINS {
+        if domain == "root" {
+            rules.push_str(&format!(
+                "    {opening}\n    <exclude domain=\"root\" path=\".\" />\n    -->\n"
+            ));
+        } else {
+            rules.push_str(&format!("    <exclude domain=\"{domain}\" path=\".\" />\n"));
         }
     }
+    rules.push_str("  </cloud-backup>\n</data-extraction-rules>\n");
+    rules
+}
+
+/// The domains that the cases find unexcluded in a file's cloud backup section once its comments
+/// are taken out.
+fn domains_left_in_cloud_backup(file: &str) -> Vec<&'static str> {
+    let document = without_comments(file);
+    let body = rules_section(&document, "cloud-backup")
+        .expect("the file holds its cloud backup section exactly once");
+    domains_not_excluded(body)
+}
+
+/// A comment that opens as `<!-->` does not close at its opening: it runs to the next `-->`, so an
+/// exclusion written after it is inside the comment and the platform reads no rule from it. A
+/// file that excludes a domain only so leaves it unexcluded, and the case that holds every domain
+/// excluded fails on it.
+#[test]
+fn a_domain_excluded_inside_a_comment_that_opens_as_an_end_is_not_excluded() {
+    assert_eq!(
+        domains_left_in_cloud_backup(&rules_hiding_the_root_exclusion("<!-->")),
+        ["root"],
+        "an exclusion after a comment's opening <!--> is read as a rule, though the comment runs on to its end"
+    );
+}
+
+/// A comment that opens as `<!--->` does not close at its opening either.
+#[test]
+fn a_domain_excluded_inside_a_comment_that_opens_as_a_dash_and_an_end_is_not_excluded() {
+    assert_eq!(
+        domains_left_in_cloud_backup(&rules_hiding_the_root_exclusion("<!--->")),
+        ["root"],
+        "an exclusion after a comment's opening <!---> is read as a rule, though the comment runs on to its end"
+    );
 }
 
 /// The cases read the rules files as text, so a file is held to the forms that reading takes for
