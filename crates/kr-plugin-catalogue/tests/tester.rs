@@ -18,7 +18,7 @@ use kr_plugin_catalogue::{
     SeedTrust, this_host,
 };
 use kr_plugin_sdk::capability::PluginCapability;
-use kr_plugin_sdk::catalogue::QualifiedBuild;
+use kr_plugin_sdk::catalogue::{CatalogueIndex, QualifiedBuild};
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::ids::PluginId;
 use kr_plugin_sdk::limits::RepositoryBudgets;
@@ -1622,4 +1622,58 @@ async fn the_pin_compares_the_builds_as_a_set_and_refuses_what_differs() {
         ),
         Err(tester::PinRefusal::Version { .. })
     ));
+}
+
+/// A pin made from an index names the package of it whole: the identifier, the version, the
+/// digest of the manifest and every build record of the entry. The pin so made equals the one
+/// written out by hand from the entry, accepts the entry itself, refuses an entry with one record
+/// dropped as lacking it, and refuses an entry with one record added as holding what it does not
+/// pin.
+#[tokio::test]
+async fn a_pin_from_an_index_names_every_build() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let generation = adapter(home.path()).await;
+    let bytes = std::fs::read(generation.directory().join("targets").join("index.json"))
+        .expect("a written index");
+    let mut index: CatalogueIndex = serde_json::from_slice(&bytes).expect("a readable index");
+    assert_eq!(
+        index.entries.len(),
+        1,
+        "the generation publishes one package"
+    );
+    let (a, b) = (build("a"), build("b"));
+    index.entries[0].builds = vec![a.clone(), b.clone()];
+    let entry = index.entries[0].clone();
+
+    let pin = TesterPin::from_index(&index);
+    let by_hand = TesterPin::new(vec![tester::PinnedPackage {
+        plugin_id: entry.plugin_id.clone(),
+        version: entry.version.clone(),
+        manifest_digest: entry.manifest_digest,
+        builds: vec![a.clone(), b],
+    }]);
+    assert_eq!(
+        pin, by_hand,
+        "the pin holds the identity of the entry and both of its records"
+    );
+    assert_eq!(pin.check(&entry), Ok(()), "the control: the entry itself");
+
+    let mut dropped = entry.clone();
+    dropped.builds = vec![a];
+    assert!(
+        matches!(
+            pin.check(&dropped),
+            Err(tester::PinRefusal::BuildAbsent { .. })
+        ),
+        "an entry without one of the pinned records is refused as lacking it"
+    );
+    let mut added = entry;
+    added.builds.push(build("c"));
+    assert!(
+        matches!(
+            pin.check(&added),
+            Err(tester::PinRefusal::BuildUnpinned { .. })
+        ),
+        "an entry with a record the pin does not hold is refused"
+    );
 }

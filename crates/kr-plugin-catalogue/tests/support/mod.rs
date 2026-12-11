@@ -1415,21 +1415,12 @@ pub fn tester_trust_of_files(
     ids: &[&str],
 ) -> kr_plugin_catalogue::SeedTrust {
     let keys = root_keys(&files["metadata/root.json"]);
-    let index: CatalogueIndex =
+    let mut index: CatalogueIndex =
         serde_json::from_slice(&files["targets/index.json"]).expect("a readable index");
-    let pin = kr_plugin_catalogue::tester::TesterPin::new(
-        index
-            .entries
-            .iter()
-            .filter(|entry| ids.contains(&entry.plugin_id.to_string().as_str()))
-            .map(|entry| kr_plugin_catalogue::tester::PinnedPackage {
-                plugin_id: entry.plugin_id.clone(),
-                version: entry.version.clone(),
-                manifest_digest: entry.manifest_digest,
-                builds: entry.builds.clone(),
-            })
-            .collect(),
-    );
+    index
+        .entries
+        .retain(|entry| ids.contains(&entry.plugin_id.to_string().as_str()));
+    let pin = kr_plugin_catalogue::tester::TesterPin::from_index(&index);
     kr_plugin_catalogue::SeedTrust::named(Vec::new(), 1, None)
         .with_tester(kr_plugin_catalogue::tester::TesterSet::new(keys, 1, pin))
 }
@@ -1441,18 +1432,7 @@ impl Generation {
         let bytes = std::fs::read(self.directory().join("targets").join("index.json"))
             .expect("a written index");
         let index: CatalogueIndex = serde_json::from_slice(&bytes).expect("a readable index");
-        kr_plugin_catalogue::tester::TesterPin::new(
-            index
-                .entries
-                .iter()
-                .map(|entry| kr_plugin_catalogue::tester::PinnedPackage {
-                    plugin_id: entry.plugin_id.clone(),
-                    version: entry.version.clone(),
-                    manifest_digest: entry.manifest_digest,
-                    builds: entry.builds.clone(),
-                })
-                .collect(),
-        )
+        kr_plugin_catalogue::tester::TesterPin::from_index(&index)
     }
 
     /// The pin that names the package this generation publishes, with the version, the manifest
