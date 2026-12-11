@@ -340,9 +340,15 @@ describe('the stack with no height shows nothing and is inert, and it is a regio
 
   it('is no region where it is open and has no height', async () => {
     const person = userEvent.setup()
-    lay(0, 120)
+    // A person opens the stack where it has room: where it has none its control is not drawn. The stack then loses its room.
+    lay(40, 120)
     render(<Notices />)
     await person.click(await screen.findByRole('button', { name: '1 more, notices' }))
+    await screen.findByRole('button', { name: 'Less, notices' })
+    lay(0, 120)
+    fireEvent.scroll(stack())
+    // The no-room form draws none of the notices, the control among them.
+    expect(screen.queryByRole('button', { name: 'Less, notices' })).toBeNull()
     expect(stack().hasAttribute('role')).toBe(false)
     expect(stack().hasAttribute('tabindex')).toBe(false)
   })
