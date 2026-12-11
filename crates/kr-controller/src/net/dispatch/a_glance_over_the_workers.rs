@@ -636,6 +636,16 @@ async fn a_list_that_names_none_too_many_or_one_twice_is_refused() {
     .expect("the case ends in time");
 }
 
+/// One plain read of the world's session over the daemon's read link, with the long patience, so
+/// that the link is open and in its slot when a glance with a short bound reads it.
+async fn a_plain_read_first(world: &Silent) {
+    world
+        .controller
+        .read_over_the_read_link(&world.worker, LONG)
+        .await
+        .expect("the worker answers a plain read");
+}
+
 /// A worker that answers after the bound, one that names another session and a session with no
 /// worker are three different failures of a session the grant admits: the first two are told as
 /// not available under the worker's own bound, and the third has no entry. Neither refuses the
@@ -651,6 +661,7 @@ async fn a_worker_that_fails_is_told_as_not_available_and_a_session_with_no_work
         let device = paired(&world.controller, 13, |_| {});
         let connection = super::RemoteConnection::for_test(&world.controller, device);
         let without = SessionId::new(kr_ipc::new_uuid());
+        a_plain_read_first(&world).await;
         let ended = tokio::time::timeout(
             TEN_SECONDS,
             glance_within(
@@ -712,6 +723,7 @@ async fn the_batch_bound_ends_a_stalled_worker_and_a_stalled_lookup_alone() {
         let device = paired(&world.controller, 14, |_| {});
         let connection = super::RemoteConnection::for_test(&world.controller, device);
         let request = glance_request(1, &[world.session_id]);
+        a_plain_read_first(&world).await;
         let ended = tokio::time::timeout(
             TEN_SECONDS,
             glance_within(&connection, &request, bounds(NEVER, SHORT)),
