@@ -275,8 +275,7 @@ print `Get the app on your phone: reach.kala.to/tester` and then run `kr pair` a
 after the sign-in's wait. The wait ends as soon as the sign-in is no longer open: you are signed in,
 it ended without you, or setup cannot tell where it stands. It ends after ten minutes too, when the
 sign-in may still be open. The pairing follows each of them. `kr pair` will read from the same
-terminal that setup would have read enter from (falling back to standard input if it cannot open the
-terminal). `kr pair`'s output and errors will go to setup's own output and error streams. Setup reads only the code
+terminal that setup would have read enter from. `kr pair`'s output and errors will go to setup's own output and error streams. Setup reads only the code
 that `kr pair` exited with: 0 means `kr pair` completed successfully and you're done. 10 means you
 cancelled `kr pair`, or 11 means the pairing invitation ended and you chose not to create a new one;
 in either case, you don't have a device paired yet, so you're not done with this step of setup. You
