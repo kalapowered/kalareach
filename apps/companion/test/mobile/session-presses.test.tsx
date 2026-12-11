@@ -774,6 +774,136 @@ describe("the phone's record of a press on Send or Stop", () => {
   })
 })
 
+// One tap of a finger as WebKit delivers it: the finger is pointer 2 (type touch), and the click that follows names the
+// mouse pointer (type mouse, id 1), the engine's compatibility click. Chromium names the touch pointer in that click.
+const WEBKIT_FINGER = { ...ON, pointerId: 2 } as const
+const MOUSE_CLICK = (): MouseEvent => clickBy('mouse', 1)
+
+describe("the phone's click that an engine makes in the name of the mouse for a finger's tap", () => {
+  /** Send (field filled) or Stop (field empty) as a control that has stood past its settle time on its own clock. */
+  function stood(empty: boolean, off = false): { log: Log; view: ReturnType<typeof render> } {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const log = logged()
+    const view = render(<Bare empty={empty} log={log} sendOff={!empty && off} stopOff={empty && off} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    return { log, view }
+  }
+
+  it('is the click of the touch press that ended on Send: it sends once, and the record goes with that click', () => {
+    const { log } = stood(false)
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerDown(send, WEBKIT_FINGER)
+    fireEvent.pointerUp(send, WEBKIT_FINGER)
+    fireEvent(send, MOUSE_CLICK())
+    expect(log.sent).toEqual(['send'])
+    // No press stands any more: a second click in the name of the mouse has nothing behind it.
+    fireEvent(send, MOUSE_CLICK())
+    expect(log.sent).toEqual(['send'])
+  })
+
+  it('is the click of the touch press that ended on Stop: it interrupts once, and the record goes with that click', () => {
+    const { log } = stood(true)
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    fireEvent.pointerDown(stop, WEBKIT_FINGER)
+    fireEvent.pointerUp(stop, WEBKIT_FINGER)
+    fireEvent(stop, MOUSE_CLICK())
+    expect(log.stopped).toEqual(['stop'])
+    fireEvent(stop, MOUSE_CLICK())
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  it('commits nothing where no press of a finger stands before it, on Send and on Stop', () => {
+    const { log, view } = stood(false)
+    fireEvent(screen.getByRole('button', { name: 'Send' }), MOUSE_CLICK())
+    expect(log.sent).toEqual([])
+    view.rerender(<Bare empty log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    fireEvent(screen.getByRole('button', { name: 'Stop' }), MOUSE_CLICK())
+    expect(log.stopped).toEqual([])
+  })
+
+  it('commits nothing for a touch press that began while Send was off: no record was written, so the click has no press', () => {
+    const { log, view } = stood(false, true)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), WEBKIT_FINGER)
+    view.rerender(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    fireEvent.pointerUp(screen.getByRole('button', { name: 'Send' }), WEBKIT_FINGER)
+    fireEvent(screen.getByRole('button', { name: 'Send' }), MOUSE_CLICK())
+    expect(log.sent).toEqual([])
+    // An activation with no pointer is the person's own, and acts.
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }), { detail: 0 })
+    expect(log.sent).toEqual(['send'])
+  })
+
+  it('commits nothing for a touch press that began while Stop was off: no record was written, so the click has no press', () => {
+    const { log, view } = stood(true, true)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Stop' }), WEBKIT_FINGER)
+    view.rerender(<Bare empty log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    fireEvent.pointerUp(screen.getByRole('button', { name: 'Stop' }), WEBKIT_FINGER)
+    fireEvent(screen.getByRole('button', { name: 'Stop' }), MOUSE_CLICK())
+    expect(log.stopped).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }), { detail: 0 })
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  it('drops the press of Send with its words where Stop took the place before the click, and commits nothing', () => {
+    const { log, view } = stood(false)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), WEBKIT_FINGER)
+    view.rerender(<Bare empty log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    fireEvent.pointerUp(stop, WEBKIT_FINGER)
+    fireEvent(stop, MOUSE_CLICK())
+    expect(log.stopped).toEqual([])
+    expect(log.sent).toEqual([])
+    expect(log.dropped[log.dropped.length - 1]).toBe('send')
+    // The press and its record are over: an activation with no pointer acts.
+    fireEvent.click(stop, { detail: 0 })
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  it('stays the click of its own press only: another touch pointer or a pen that clicks commits nothing, whatever id it has', () => {
+    const { log } = stood(false)
+    const send = screen.getByRole('button', { name: 'Send' })
+    for (const [type, id] of [
+      ['touch', 3],
+      ['pen', 3],
+      ['pen', 1]
+    ] as const) {
+      fireEvent.pointerDown(send, WEBKIT_FINGER)
+      fireEvent.pointerUp(send, WEBKIT_FINGER)
+      fireEvent(send, clickBy(type, id))
+      expect(log.sent).toEqual([])
+    }
+    // The same press, with the click in the name of the mouse, sends: the control was ready all along.
+    fireEvent.pointerDown(send, WEBKIT_FINGER)
+    fireEvent.pointerUp(send, WEBKIT_FINGER)
+    fireEvent(send, MOUSE_CLICK())
+    expect(log.sent).toEqual(['send'])
+  })
+
+  it('is no change for a mouse: its own press and its own click send once', () => {
+    const { log } = stood(false)
+    const send = screen.getByRole('button', { name: 'Send' })
+    const mouse = { pointerId: 1, isPrimary: true, pointerType: 'mouse', button: 0, clientX: 0, clientY: 0 } as const
+    fireEvent.pointerDown(send, mouse)
+    fireEvent.pointerUp(send, mouse)
+    fireEvent(send, MOUSE_CLICK())
+    expect(log.sent).toEqual(['send'])
+  })
+})
+
 describe("the phone's long press on Send", () => {
   it('owns its whole press: a pointer that left and came back sends nothing at its release', async () => {
     const { seen, person } = await open()
@@ -993,6 +1123,22 @@ describe("the phone's long press on Send", () => {
     expect(log.sent).toEqual(['send'])
     fireEvent.click(send)
     expect(log.sent).toEqual(['send', 'send'])
+  })
+
+  it('takes the click that an engine makes in the name of the mouse after a finger\'s long press, so nothing is sent where the sheet opened', () => {
+    fakeClocks()
+    const log = logged()
+    render(<Bare empty={false} log={log} />)
+    // The control has settled by the time the finger goes down, so a click that was counted would send.
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    holdLong(send, WEBKIT_FINGER)
+    fireEvent.pointerUp(send, WEBKIT_FINGER)
+    expect(screen.getByRole('dialog', MORE)).toBeInTheDocument()
+    fireEvent(send, MOUSE_CLICK())
+    expect(log.sent).toEqual([])
   })
 
   it('ends the mark of a click that never came at the next pointer start, and a click with no press then acts', () => {
