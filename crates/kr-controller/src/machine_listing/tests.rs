@@ -558,6 +558,9 @@ async fn a_cancelled_try_leaves_what_the_last_answer_was() {
 
     rig.account
         .refuses_the_next_token(refused(ErrorCode::ResourceUnavailable, None));
+    // A sign-in that another replaces leaves its ending owed until the service acknowledges it, so
+    // the keeper holds its row.
+    rig.account.owes_an_ending_for("one");
     rig.account.signs_in_as("two");
     // The gap passes, the try meets the refusal and is cancelled, and it asks again after a gap.
     rig.lets_the_wait_end(MIN_ASK_GAP).await;
