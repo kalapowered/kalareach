@@ -451,6 +451,8 @@ impl Surface for Stand {
                 | Call::NetworkShow
                 | Call::DeviceList
                 | Call::LoginItemStatus
+                | Call::PowerShow
+                | Call::LingerStatus
         );
         if status && let Some(errors) = self.unreadable.get(call.retry()) {
             return Ran {
@@ -6854,6 +6856,472 @@ fn a_second_run_with_the_real_shape_of_the_shell_status_changes_nothing() {
     assert!(
         stand.reads().contains(&Call::ShellStatus),
         "the second run reads the status and does no more"
+    );
+}
+
+/// The lines that the stand-in was shown before its first prompt.
+fn said_up_to_the_first_prompt(stand: &Stand) -> Vec<String> {
+    let events = stand.events.borrow();
+    let prompt = events
+        .iter()
+        .position(|event| matches!(event, Event::Asked(_)))
+        .expect("the opening asks");
+    events[..prompt]
+        .iter()
+        .filter_map(|event| match event {
+            Event::Said(line) => Some(line.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A record that holds the work of these steps, as the record of an earlier run does.
+fn record_of(steps: &[&str]) -> Record {
+    Record {
+        version: Record::VERSION,
+        steps: steps
+            .iter()
+            .map(|step| ((*step).to_owned(), "done".to_owned()))
+            .collect(),
+        path_files: Vec::new(),
+    }
+}
+
+#[test]
+fn the_opening_runs_no_command_and_reads_no_record() {
+    let world = World::new();
+    let host = world.with_everything();
+    // A record that cannot be used is told at once where the opening reads it.
+    fs::write(world.state().join("setup.json"), "this is not a record").expect("a record");
+    let stand = Stand::new().at_the_end_of_input();
+    let completion = run_steps(&host, &asking(), &stand, false);
+    assert!(matches!(completion, Completion::Done));
+    assert_eq!(stand.asks(), 1, "the opening asks once");
+    assert!(
+        stand.calls().is_empty(),
+        "the opening runs no command of kr: {:?}",
+        typed(&stand.calls())
+    );
+    let said = said_up_to_the_first_prompt(&stand);
+    assert!(
+        !said.is_empty()
+            && said.iter().all(|line| line.starts_with("  - ")
+                || line.ends_with(':')
+                || line.starts_with("It skips")),
+        "the opening holds the list alone, with no note of a record: {said:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(world.state().join("setup.json")).expect("the record"),
+        "this is not a record",
+        "a stop at the opening leaves the record as it was"
+    );
+}
+
+#[test]
+fn the_opening_names_the_stay_awake_for_a_computer_with_a_battery_and_for_one_without() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.macos = true;
+    host.machine = Machine {
+        battery: true,
+        desktop: true,
+        remote: false,
+        uid: 1000,
+    };
+    let stand = Stand::new().at_the_end_of_input();
+    let _completion = run_steps(&host, &asking(), &stand, false);
+    let said = said_up_to_the_first_prompt(&stand);
+    assert!(
+        said.contains(
+            &"  - keep this computer awake while an agent works (mains power only)".to_owned()
+        ),
+        "{said:?}"
+    );
+    let world = World::new();
+    let host = linux(&world, true, false);
+    let stand = Stand::new().at_the_end_of_input();
+    let _completion = run_steps(&host, &asking(), &stand, false);
+    let said = said_up_to_the_first_prompt(&stand);
+    assert!(
+        said.contains(&"  - keep this computer awake while an agent works".to_owned()),
+        "a computer with no battery is kept awake too: {said:?}"
+    );
+}
+
+#[test]
+fn a_computer_with_no_battery_is_kept_awake_where_no_power_setting_is_declared() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    let stand = Stand::new().holding("daemon");
+    let results = execute(
+        &host,
+        &only(&[Step::Power], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert_eq!(
+        outcome(&results, Step::Power).word(),
+        "done",
+        "{:?}",
+        outcome(&results, Step::Power)
+    );
+    assert_eq!(stand.actions(), [Call::PowerMains]);
+}
+
+#[test]
+fn a_power_value_that_the_person_declared_is_kept_and_only_mains_only_is_done_already() {
+    for (fact, word) in [
+        ("power", "already done"),
+        ("power-battery", "kept"),
+        ("power-off", "kept"),
+    ] {
+        for battery in [true, false] {
+            let world = World::new();
+            let host = linux(&world, true, battery);
+            let stand = Stand::new().holding("daemon").holding(fact);
+            let results = execute(
+                &host,
+                &only(&[Step::Power], false),
+                &stand,
+                &mut Record::default(),
+            );
+            assert_eq!(
+                outcome(&results, Step::Power).word(),
+                word,
+                "{fact}, battery {battery}"
+            );
+            assert!(!stand.calls().contains(&Call::PowerMains), "{fact}");
+        }
+    }
+}
+
+#[test]
+fn lingering_unknown_and_a_null_boot_definition_are_unread_and_never_left_off() {
+    // Lingering reads `unknown` where the system does not say: the earlier run's record of it is no
+    // evidence that the person turned it off.
+    let world = World::new();
+    let host = linux(&world, false, false);
+    let stand = Stand::new()
+        .holding("keys-directory")
+        .holding("boot")
+        .replying(
+            "kr host linger --enable",
+            r#"{"ok":true,"linger":"unknown","recorded":false}"#,
+        );
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut record_of(&["boot", "linger"]),
+    );
+    assert_eq!(
+        outcome(&results, Step::Linger).word(),
+        "could not read",
+        "{:?}",
+        outcome(&results, Step::Linger)
+    );
+    assert_ne!(outcome(&results, Step::Boot).word(), "left off");
+    assert!(
+        !stand.calls().contains(&Call::LingerEnable) && !stand.calls().contains(&Call::StartupBoot),
+        "{:?}",
+        typed(&stand.calls())
+    );
+    // A boot definition that is null, with the reason that it could not be established.
+    let world = World::new();
+    let host = linux(&world, false, false);
+    let stand = Stand::new().holding("keys-directory").replying(
+        "kr host startup --set standalone",
+        r#"{"ok":true,"environment_id":"x","startup":{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{"keys":"directory"},"definition":null,"definition_unestablished":"the unit could not be established"}}"#,
+    );
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut record_of(&["boot"]),
+    );
+    assert_eq!(
+        outcome(&results, Step::Boot).word(),
+        "could not read",
+        "{:?}",
+        outcome(&results, Step::Boot)
+    );
+    assert!(
+        !stand.calls().contains(&Call::StartupBoot) && !stand.calls().contains(&Call::LingerEnable),
+        "{:?}",
+        typed(&stand.calls())
+    );
+}
+
+#[test]
+fn a_boot_start_that_the_manager_was_not_asked_about_or_whose_keys_moved_is_not_done() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    // The service manager did not answer: `boot_enabled` is null, and the reason stands beside it.
+    let stand = Stand::new().holding("keys-directory").replying(
+        "kr host startup --set standalone",
+        r#"{"ok":true,"environment_id":"x","startup":{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{"keys":"directory"},"definition":{"boot":true,"boot_enabled":null,"boot_enabled_unread":"systemctl did not answer"}}}"#,
+    );
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert_eq!(
+        outcome(&results, Step::Boot).word(),
+        "could not read",
+        "{:?}",
+        outcome(&results, Step::Boot)
+    );
+    assert!(!stand.calls().contains(&Call::StartupBoot));
+    // The record of the host's keys no longer names the owner-only directory.
+    let stand = Stand::new().holding("keys-directory").replying(
+        "kr host startup --set standalone",
+        r#"{"ok":true,"environment_id":"x","startup":{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{"keys":"keyring"},"definition":{"boot":true,"boot_enabled":true,"boot_keys_moved":true}}}"#,
+    );
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert_eq!(
+        outcome(&results, Step::Boot).word(),
+        "not done yet",
+        "{:?}",
+        outcome(&results, Step::Boot)
+    );
+    assert!(
+        !stand.calls().contains(&Call::StartupBoot),
+        "no boot start is made that cannot cure it"
+    );
+}
+
+#[test]
+fn a_failed_power_read_after_a_start_changes_nothing_and_says_that_it_could_not_read() {
+    let world = World::new();
+    let mut host = linux(&world, false, true);
+    host.environment = Environment::Absent;
+    let stand = Stand::new().unreadable_saying("kr host power", "no access to the daemon");
+    let results = execute(
+        &host,
+        &only(&[Step::Start, Step::Power], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert_eq!(outcome(&results, Step::Start).word(), "done");
+    assert_eq!(
+        outcome(&results, Step::Power).word(),
+        "could not read",
+        "{:?}",
+        outcome(&results, Step::Power)
+    );
+    assert!(!stand.calls().contains(&Call::PowerMains));
+    assert!(
+        stand
+            .said()
+            .iter()
+            .any(|line| line.contains("no access to the daemon")),
+        "{:?}",
+        stand.said()
+    );
+}
+
+#[test]
+fn a_left_off_step_prints_its_line_and_the_run_is_still_ready() {
+    let world = World::new();
+    let host = linux(&world, true, false);
+    an_earlier_run_did(&world, &["login"]);
+    let stand = Stand::new();
+    let completion = run_steps(&host, &only(&[Step::Login], false), &stand, false);
+    assert!(matches!(completion, Completion::Done));
+    let said = stand.said();
+    assert!(
+        said.contains(
+            &"Start the host when you sign in: left off: an earlier setup made it, and it is off now. Run `kr host login-item install` to make it again"
+                .to_owned()
+        ),
+        "{said:?}"
+    );
+    assert!(
+        !stand.calls().contains(&Call::LoginItemInstall),
+        "a step that was left off is not made again"
+    );
+    assert!(
+        said.iter()
+            .any(|line| line == "KalaReach is ready. Type kr to start a session."),
+        "a left-off step never counts against ready: {said:?}"
+    );
+}
+
+#[test]
+fn the_login_item_follows_the_words_of_its_writer_state_by_state() {
+    // Where an install cures the state, the step runs it; where the writer says that it changes
+    // nothing, the step ends not done and names the status command.
+    for (state, installs) in [
+        ("unrecorded", true),
+        ("changed", false),
+        ("foreign", false),
+        ("outdated", false),
+        ("elsewhere", false),
+    ] {
+        let world = World::new();
+        let host = linux(&world, true, false);
+        let document: &'static str =
+            Box::leak(format!(r#"{{"state":"{state}"}}"#).into_boxed_str());
+        let stand = Stand::new().replying("kr host login-item install", document);
+        let results = execute(
+            &host,
+            &only(&[Step::Login], false),
+            &stand,
+            &mut Record::default(),
+        );
+        assert_eq!(
+            stand.calls().contains(&Call::LoginItemInstall),
+            installs,
+            "{state}: {:?}",
+            typed(&stand.calls())
+        );
+        if !installs {
+            let Outcome::Pending(words) = outcome(&results, Step::Login) else {
+                panic!("{state}: {:?}", outcome(&results, Step::Login));
+            };
+            assert!(
+                words.to_string().contains("kr host login-item status"),
+                "{state}: {words}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_agents_step_with_no_host_says_that_the_host_has_not_started_and_runs_no_status() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.environment = Environment::Absent;
+    let stand = Stand::new();
+    let results = execute(
+        &host,
+        &only(&[Step::Agents], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let Outcome::Pending(words) = outcome(&results, Step::Agents) else {
+        panic!("{:?}", outcome(&results, Step::Agents));
+    };
+    let words = words.to_string();
+    assert!(words.contains("the host has not started"), "{words}");
+    assert!(words.contains("kr host restart"), "{words}");
+    assert!(
+        stand.calls().is_empty(),
+        "no command runs where no host has started: {:?}",
+        typed(&stand.calls())
+    );
+}
+
+#[test]
+fn a_paired_phone_whose_access_has_ended_is_not_paired_and_starts_no_pairing() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new().holding("daemon").replying(
+        "kr device list",
+        r#"{"ok":true,"devices":[{"revoked":false,"grant_expired":true}]}"#,
+    );
+    let results = execute(
+        &host,
+        &only(&[Step::Pair], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let Outcome::Pending(words) = outcome(&results, Step::Pair) else {
+        panic!("{:?}", outcome(&results, Step::Pair));
+    };
+    let words = words.to_string();
+    assert!(
+        words.contains("a paired phone's access has ended") && words.contains("kr pair"),
+        "{words}"
+    );
+    assert!(stand.attached().is_empty(), "no pairing starts by itself");
+}
+
+#[test]
+fn the_path_after_a_change_of_shell_is_new_work_and_a_file_that_the_record_names_is_left_off() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.shell = Some("bash".to_owned());
+    // The record names the file of the earlier shell: the files of this shell are new work.
+    let mut record = record_of(&["path"]);
+    record.path_files = vec![world.zshrc()];
+    let stand = Stand::new();
+    let results = execute(&host, &only(&[Step::Path], false), &stand, &mut record);
+    assert_eq!(
+        outcome(&results, Step::Path).word(),
+        "done",
+        "{:?}",
+        outcome(&results, Step::Path)
+    );
+    // The record names the files of this shell, and the block is gone from them now: left off.
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.shell = Some("bash".to_owned());
+    let Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos) else {
+        panic!("a shell with files");
+    };
+    let mut record = record_of(&["path"]);
+    record.path_files = files.iter().map(|profile| profile.file.clone()).collect();
+    let results = execute(
+        &host,
+        &only(&[Step::Path], false),
+        &Stand::new(),
+        &mut record,
+    );
+    assert_eq!(
+        outcome(&results, Step::Path).word(),
+        "left off",
+        "{:?}",
+        outcome(&results, Step::Path)
+    );
+    for profile in &files {
+        assert!(
+            !profile.file.exists(),
+            "nothing is written over a left-off path"
+        );
+    }
+}
+
+#[test]
+fn a_run_that_found_everything_done_asks_once_writes_nothing_and_starts_no_notice() {
+    let world = World::new();
+    let host = world.with_everything();
+    let profile = zshrc_profile(&world);
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
+    an_earlier_run_did(&world, &["network"]);
+    let before = fs::read(world.state().join("setup.json")).expect("the record");
+    let stand = Stand::new()
+        .already(&[
+            "shell",
+            "startup",
+            "claude-code",
+            "codex",
+            "daemon",
+            "signed-in",
+            "keys-keyring",
+            "power",
+        ])
+        .holding("paired");
+    let run = run_course(&host, &asking(), &stand, false);
+    assert_eq!(stand.asks(), 1, "the list is fixed, so the run asks once");
+    assert!(
+        stand.actions().is_empty() && stand.attached().is_empty(),
+        "{:?} {:?}",
+        stand.actions(),
+        stand.attached()
+    );
+    assert!(!run.took_a_step, "every step found its work done");
+    assert_eq!(
+        fs::read(world.state().join("setup.json")).expect("the record"),
+        before,
+        "a run that found everything done writes nothing"
     );
 }
 
