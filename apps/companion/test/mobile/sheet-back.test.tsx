@@ -15,6 +15,7 @@ import { createRef, useEffect, useState, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider, useApp } from '../../src/app/state'
+import { takeSheetPop } from '../../src/components/sheet-back'
 import { Sheet } from '../../src/components/ui'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
@@ -619,6 +620,52 @@ describe('the sheet that starts a session, where the person leaves by Back befor
     })
     await toldExactly(() => told, ['Not started.'])
     expect(controls.sessionCreates, 'the request did not leave').toHaveLength(0)
+  })
+
+  it('sends nothing where the first read answers after the Back and before anything is drawn, and says once that it was not started', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    const wait = gate()
+    let read = false
+    let answered = false
+    const slow: HostPort = {
+      ...port,
+      hostInfo: () => {
+        read = true
+        return wait.promise
+          .then(() => port.hostInfo())
+          .then((info) => {
+            answered = true
+            return info
+          })
+      }
+    }
+    const told: string[] = []
+    render(<Closable port={slow} told={told} />)
+    const sheet = await screen.findByRole('dialog', { name: 'New session' })
+    await arrived(sheet)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
+    await within(sheet).findByRole('button', { name: 'Starting…' })
+    await waitFor(() => {
+      expect(read, 'the first read is out').toBe(true)
+    })
+    // Nothing is drawn inside one act scope until it ends, so the sheet's own cleanup has not run when the
+    // answer arrives: only the Back itself can have ended the sitting. The Back is given to the sheets as the
+    // application gives it, by the event; the entry it takes is then put away by a Back of the history.
+    await act(async () => {
+      expect(takeSheetPop(new PopStateEvent('popstate')), 'the Back took the sheet’s entry').toBe(true)
+      wait.open()
+      await vi.waitFor(() => {
+        expect(answered, 'the first read was answered').toBe(true)
+      })
+      // The rest of the answer's way is microtasks, which all run before this timer does.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(controls.sessionCreates, 'nothing was sent before anything was drawn').toHaveLength(0)
+    })
+    await toldExactly(() => told, ['Not started.'])
+    expect(sheet).toHaveAttribute('data-open', 'false')
+    expect(controls.sessionCreates, 'the request did not leave').toHaveLength(0)
+    pressBack()
   })
 
   it('says nothing where Start was never pressed', async () => {
