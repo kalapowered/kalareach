@@ -1029,11 +1029,13 @@ for (const phone of PHONES) {
   })
 
   // A second notice that arrives over the whole one closes the stack to its row, and the whole notice is there again
-  // when the second notice leaves.
+  // when the second notice leaves. The scene is in the conversation: in the terminal view the loss of contact is said
+  // by the status line under the screen and is no notice of the stack (a refused opening leaves the view at the
+  // terminal), so the notice of an opening that is over stands alone there, with the conversation in front.
   test(`a second notice closes the whole notice to its row, and the whole notice comes back when it leaves, on ${phone.label}`, async ({
     page
   }) => {
-    await openWithRefusedOpening(page, phone, '100%')
+    await openWithEndedShare(page, phone)
     const stack = page.locator('.ms-banners')
     const banner = page.getByTestId('standing-banner')
     await expect(stack).toHaveAttribute('data-open', '')
@@ -1051,7 +1053,7 @@ for (const phone of PHONES) {
     await expect(page.locator('.ms-banners-lead')).toHaveCount(0)
     await expect(stack, 'one notice is whole again').toHaveAttribute('data-open', '')
     await expect(page.locator('.ms-banners-toggle')).toHaveCount(0)
-    await expect(banner.getByRole('button', { name: 'Try again' })).toBeVisible()
+    await expect(banner.getByRole('button', { name: 'Back' })).toBeVisible()
   })
 }
 
