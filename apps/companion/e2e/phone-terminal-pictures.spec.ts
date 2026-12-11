@@ -25,26 +25,53 @@ async function open(page: Page, width: number, height: number, ratio: number): P
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
   await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
-  // The foot's row of agent starts is drawn once the view's own read of the launch surface has answered, and it takes
-  // room from the terminal: at the largest text that is lines of the grid, which is then told again and drawn again by
-  // the host. The lines are counted after the row stands, within a bound of its own.
-  await expect(page.getByTestId('launch-chips'), 'the foot draws its row of agent starts').toBeVisible({ timeout: 10_000 })
-  // Then the sizes told to the host and the lines drawn stand still for ten frames, within 120 frames.
-  const stood = await page.evaluate(async (bound) => {
-    const read = (): string =>
-      `${String(window.krTestHost?.terminalViews.at(-1)?.grids.length ?? 0)},${String(document.querySelectorAll('[data-testid="mobile-terminal-line"]').length)}`
-    let last = read()
-    let still = 0
-    for (let frame = 0; frame < bound; frame += 1) {
-      await new Promise((resolve) => requestAnimationFrame(resolve))
-      const now = read()
-      still = now === last ? still + 1 : 0
-      last = now
-      if (still >= 10) return true
-    }
-    return false
-  }, 120)
-  expect(stood, 'the sizes told to the host and the lines drawn stood still within 120 frames of the foot row').toBe(true)
+  // The foot decides its room once the view's own read of the launch surface has answered: it draws its row of agent
+  // starts, which takes room from the terminal (the grid is then told again and drawn again by the host), or it gives
+  // the row way where the room is short (the largest text, a short window), which takes none. No wait asks for the row
+  // itself: the page does not draw it at those sizes. What the page shows in both engines is the view's read, and then the
+  // sizes told to the host, the lines drawn and the row (drawn or not) standing still for ten frames, within 120 frames
+  // and 10 s of real time. A tick of the timer is no frame: it only gives up.
+  const stood = await page.evaluate(
+    async (bound) => {
+      const view = () => window.krTestHost?.terminalViews.at(-1)
+      const read = (): string =>
+        [
+          String(view()?.grids.length ?? 0),
+          String(document.querySelectorAll('[data-testid="mobile-terminal-line"]').length),
+          document.querySelector('[data-testid="launch-chips"]') === null ? 'no row' : 'row'
+        ].join(',')
+      const until = performance.now() + bound.ms
+      const frameDrawn = (): Promise<boolean> =>
+        new Promise<boolean>((resolve) => {
+          const giveUp = setTimeout(
+            () => {
+              resolve(false)
+            },
+            Math.max(0, until - performance.now())
+          )
+          requestAnimationFrame(() => {
+            clearTimeout(giveUp)
+            resolve(true)
+          })
+        })
+      let last = read()
+      let still = 0
+      for (let frame = 0; frame < bound.frames && performance.now() < until; frame += 1) {
+        if (!(await frameDrawn())) return false
+        const now = read()
+        // Frames count only once the view has read the launch surface: before that the foot has decided nothing.
+        still = now === last && (view()?.launchReads ?? 0) > 0 ? still + 1 : 0
+        last = now
+        if (still >= bound.still) return true
+      }
+      return false
+    },
+    { frames: 120, still: 10, ms: 10_000 }
+  )
+  expect(
+    stood,
+    'the view read the launch surface, and the sizes told to the host, the lines drawn and the foot’s row stood still for ten frames within 120 frames and 10 s'
+  ).toBe(true)
 }
 
 /** Opens the session as a share that has no live screen, and shows its terminal view. */
