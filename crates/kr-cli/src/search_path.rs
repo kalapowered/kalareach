@@ -31,6 +31,15 @@ pub async fn report(paths: &HostPaths) {
 }
 
 async fn send(paths: &HostPaths) -> Result<()> {
+    // The daemon drops every entry that is not absolute, so a `PATH` with none would replace the
+    // record with an empty one, and every package would read as not found until the next report.
+    let directories = directories();
+    if !directories
+        .iter()
+        .any(|directory| std::path::Path::new(directory).is_absolute())
+    {
+        return Ok(());
+    }
     // Only an identity that is already recorded is read. A host with none has no daemon to tell, and
     // this command must not make the identity or its folders before `kr setup` reads them.
     let Some(environment_id) = paths.recorded_environment_id()? else {
@@ -42,9 +51,7 @@ async fn send(paths: &HostPaths) -> Result<()> {
         &mut client,
         Method::HostSearchPathReport,
         ActionTarget::environment(environment_id),
-        &HostSearchPathReportParams {
-            directories: directories(),
-        },
+        &HostSearchPathReportParams { directories },
     )
     .await?;
     Ok(())

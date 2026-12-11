@@ -307,6 +307,30 @@ async fn a_feed_that_fails_changes_nothing_and_says_nothing() {
     );
 }
 
+/// A `PATH` with no absolute entry is not reported: the daemon would drop every entry and keep an
+/// empty record, and every package would read as not found until the next report. The record that
+/// stands is kept, and the command says nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_path_with_no_absolute_entry_sends_nothing_and_the_record_stands() {
+    let host = Host::start().await;
+    let (path, directories) = path_of("kept");
+    host.kr(&path, &["setup"]);
+    assert_eq!(host.reports(), 1, "the first report was sent");
+    assert_eq!(host.directories(), directories, "the first report is kept");
+
+    host.kr("bin:./tools::tools/bin", &["setup"]);
+    assert_eq!(
+        host.reports(),
+        1,
+        "a `PATH` with no absolute entry was sent"
+    );
+    assert_eq!(
+        host.directories(),
+        directories,
+        "a `PATH` with no absolute entry changed the record"
+    );
+}
+
 /// `kr setup` on a host that was never set up, stopped where it stops for no terminal, leaves the
 /// host as it found it: the report finds no recorded identity, so it sends nothing and makes no
 /// identity file, no state folder and no runtime folder before `kr setup` reads them.
