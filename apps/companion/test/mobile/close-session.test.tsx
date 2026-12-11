@@ -988,9 +988,9 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
     await waitFor(() => {
       expect(closes).toHaveLength(1)
     })
-    // Nothing is drawn inside one act scope until it ends, so the sheet's own cleanup has not run when the
-    // answer arrives: only the Back itself can have ended the sitting. The Back is given to the page as
-    // the host gives it, and the stack asks the sheet to close at once.
+    // The Back and the answer come in one act scope, which draws nothing of its own until it ends. The
+    // stack commits the change that a Back makes before it returns, so the sheet is drawn closed, and its
+    // sitting is over, before the answer arrives. The Back is given to the page as the host gives it.
     await act(async () => {
       host.controls.pressBack()
       expect(host.controls.appLeft.count, 'the sheet took the Back, and the application did not leave').toBe(0)

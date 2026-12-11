@@ -658,7 +658,7 @@ describe('the sheet that starts a session, where the person leaves by Back befor
       }
     }
     const told: string[] = []
-    render(<Closable port={slow} told={told} />)
+    render(backed(<Closable port={slow} told={told} />))
     const sheet = await screen.findByRole('dialog', { name: 'New session' })
     await arrived(sheet)
     fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
@@ -697,7 +697,7 @@ describe('the sheet that starts a session, where the person leaves by Back befor
       }
     }
     const told: string[] = []
-    render(<Closable port={slow} told={told} />)
+    render(backed(<Closable port={slow} told={told} />))
     const sheet = await screen.findByRole('dialog', { name: 'New session' })
     await arrived(sheet)
     fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
@@ -705,11 +705,11 @@ describe('the sheet that starts a session, where the person leaves by Back befor
     await waitFor(() => {
       expect(read, 'the first read is out').toBe(true)
     })
-    // Nothing is drawn inside one act scope until it ends, so the sheet's own cleanup has not run when the
-    // answer arrives: only the Back itself can have ended the sitting. The Back is given to the sheets as the
-    // application gives it, by the event; the entry it takes is then put away by a Back of the history.
+    // The Back and the answer come in one act scope, which draws nothing of its own until it ends. The
+    // stack commits the change that a Back makes before it returns, so the sheet is drawn closed, and its
+    // sitting is over, before the answer arrives.
     await act(async () => {
-      expect(takeSheetPop(new PopStateEvent('popstate')), 'the Back took the sheet’s entry').toBe(true)
+      press()
       wait.open()
       await vi.waitFor(() => {
         expect(answered, 'the first read was answered').toBe(true)
@@ -721,14 +721,13 @@ describe('the sheet that starts a session, where the person leaves by Back befor
     await toldExactly(() => told, ['Not started.'])
     expect(sheet).toHaveAttribute('data-open', 'false')
     expect(controls.sessionCreates, 'the request did not leave').toHaveLength(0)
-    pressBack()
   })
 
   it('says nothing where Start was never pressed', async () => {
     const { port, controls } = fakeHost()
     controls.withDefaultShell('managed', 'default')
     const told: string[] = []
-    render(<Closable port={port} told={told} />)
+    render(backed(<Closable port={port} told={told} />))
     const sheet = await screen.findByRole('dialog', { name: 'New session' })
     await arrived(sheet)
     pressBack()
