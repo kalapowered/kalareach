@@ -485,7 +485,7 @@
         "version": 1,
         "migrates_from": 1
       },
-      "digest": "the-digest-follows-from-the-jobs-print",
+      "digest": "4df5d2de1c5610c49cfece856293f2ade72305696e5b62c48ec584438be0216e",
       "kept": [
         "words of the results a listing is stored with"
       ]
