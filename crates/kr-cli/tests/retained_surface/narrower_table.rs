@@ -1278,7 +1278,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "revoke",
                 kinds: &[SightKind::Target],
-                now: "c7f499b71ffcfbe927c9f5cf7957fd8e6205e7708e428371d5287148c5460169",
+                now: "0906585f4124b55148503e211c61e049e12ce4d2f58be4506a96552c25daaffa",
                 why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
             },
             Account {
