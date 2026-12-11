@@ -58,11 +58,21 @@ struct Service {
     /// A record to read at each request, and what it held of `SIGN_IN` then.
     watching: Mutex<Option<Arc<Record>>>,
     row_at_the_request: Mutex<Vec<Option<record::Row>>>,
+    /// Where the next request waits, once it has left, until the case lets it go.
+    gate: Mutex<Option<Arc<TokenGate>>>,
 }
 
 impl Service {
     fn publishes(&self) -> usize {
         self.publishes.load(Ordering::SeqCst)
+    }
+
+    /// The next request waits for the case before the service answers it. The receiver says that
+    /// the request has reached the wait, and the gate lets it go.
+    fn holds_the_next_request(&self) -> (watch::Receiver<bool>, Arc<TokenGate>) {
+        let gate = TokenGate::new();
+        *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&gate));
+        (gate.reached.subscribe(), gate)
     }
 
     /// Reads what `record` holds for the sign-in "one" at each request from now on.
@@ -90,6 +100,15 @@ impl MachineService for Service {
     ) -> ServiceFuture<'a, PublishState> {
         Box::pin(async move {
             self.publishes.fetch_add(1, Ordering::SeqCst);
+            let gate = self
+                .gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(gate) = gate {
+                gate.reached.send_replace(true);
+                within("the held request", gate.release.notified()).await;
+            }
             let record = self
                 .watching
                 .lock()
@@ -137,7 +156,8 @@ struct Account {
     statuses: watch::Sender<AccountStatus>,
 }
 
-/// Where a token waits until the case lets it go.
+/// Where a token, a request or a read waits until the case lets it go.
+#[derive(Debug)]
 struct TokenGate {
     reached: watch::Sender<bool>,
     release: Notify,
@@ -740,20 +760,36 @@ async fn a_host_that_is_signed_out_asks_for_no_token_and_lists_nothing() {
 #[tokio::test]
 async fn dropping_the_keeper_ends_the_task_at_its_next_wait_and_never_aborts_it() {
     let rig = rig(vec![Ok(PublishState::Listed)]);
+    let (mut reached, request) = rig.service.holds_the_next_request();
     rig.run();
-    rig.waits(1).await;
+    within("the request's wait", reached.wait_for(|reached| *reached))
+        .await
+        .expect("the gate lives");
     let shared = Arc::clone(&rig.keeper.shared);
     assert!(
         Arc::strong_count(&shared) >= 2,
         "the task holds the keeper's state"
     );
+
+    // The keeper is dropped while the request is out, and the request is let go afterwards: a
+    // task that the drop aborted never reads the answer.
     drop(rig.keeper);
+    request.release.notify_one();
     within("the task's end", async {
         while Arc::strong_count(&shared) > 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await;
+    assert_eq!(shared.observed().last, Some(Answer::Listed));
+    let row = rig
+        .record
+        .row_of("one")
+        .expect("the record reads")
+        .expect("the row stands");
+    assert_eq!(row.last_result, Some(Confirmed::Listed));
+    assert!(row.last_accepted_ms.is_some());
+    assert_eq!(rig.service.publishes(), 1);
 }
 
 #[tokio::test]
