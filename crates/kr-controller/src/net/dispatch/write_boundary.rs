@@ -547,30 +547,43 @@ async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_offlin
     drop(controller);
 }
 
-/// A grant that has run out stops a batch of rows above the live screen as it stops any other: the
-/// decision the batch rides on ends at the grant's own moment, whatever the privacy generation says.
-/// Nothing of the batch went, so the stream is whole.
+/// A grant that runs out while a batch of rows above the live screen waits for the writer stops the
+/// batch as it stops any other: the decision the batch rides on ends at the grant's own moment,
+/// whatever the privacy generation says. Nothing of the batch went, so the stream is whole.
+///
+/// The grant has time left when the batch is decided, so the batch reaches the writer and waits
+/// there; a grant that had run out by then is refused before the writer is reached, and is no
+/// case of a batch held at it. The wall clock is the test's own, so the grant runs out only when
+/// the test moves it past the grant's moment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_grant_runs_out() {
     let temp = kr_ipc::testing::TempHost::create();
-    let controller = super::super::tests::daemon(&temp).await;
+    let (_continuous, wall, clocks) = super::super::tests::manual_clocks();
+    let controller = super::super::tests::daemon_on(&temp, clocks).await;
     let stream = HeldStream::new(false);
     let output = output(&controller, &stream);
     let frame = batch();
+    let lapses_at_ms = wall.load(Ordering::SeqCst) + 200;
     let redecide = || true;
     let relaying = Relaying {
         grant: RelayGrant {
-            lapses_at_ms: Some(1),
+            lapses_at_ms: Some(lapses_at_ms),
             ..decided_for_rows_above(&controller)
         },
         redecide: &redecide,
     };
     let (written, ()) = tokio::join!(ends(output.write(&frame, &[], Some(relaying))), async {
         stream.waited(1).await;
+        // The grant runs out while the batch waits, and the writer comes free after it.
+        wall.store(lapses_at_ms + 200, Ordering::SeqCst);
         stream.writer.add_permits(1);
     });
     assert_eq!(written, Written::Undecided);
     assert!(stream.reached().is_empty(), "nothing reached the peer");
+    assert!(
+        stream.frames().is_empty(),
+        "no row above was received once the grant had run out"
+    );
     assert!(!stream.closed(), "the stream was whole");
     drop(controller);
 }
