@@ -2528,7 +2528,9 @@ mod written {
         let setup = Setup::new();
         let directory = setup.root.join("layout").join("administrators");
         setup.layout(&directory);
-        if std::os::unix::fs::chown(&directory, None, Some(kr_cli::writers::ADMIN_GROUP)).is_err() {
+        if std::os::unix::fs::chown(&directory, None, Some(kr_client::writers::ADMIN_GROUP))
+            .is_err()
+        {
             kr_ipc::testing::stand_down(
                 "this account is not a member of the administrators' group",
             );
@@ -2566,7 +2568,7 @@ mod written {
 
     #[test]
     fn the_rule_of_the_check_takes_the_trusted_group_as_an_argument_of_the_platform() {
-        use kr_cli::writers::{ADMIN_GROUP, Seen, Trouble, trouble};
+        use kr_client::writers::{ADMIN_GROUP, Seen, Trouble, trouble};
 
         assert_eq!(ADMIN_GROUP, 80, "the administrators' group of a Mac");
         let me = kr_ipc::paths::current_uid();

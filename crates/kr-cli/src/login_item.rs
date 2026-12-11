@@ -252,7 +252,7 @@ mod writer {
             .map(PathBuf::from)
             .filter(|home| home.is_absolute());
         let administrators =
-            matches!(kind, Kind::LaunchAgent).then_some(crate::writers::ADMIN_GROUP);
+            matches!(kind, Kind::LaunchAgent).then_some(kr_client::writers::ADMIN_GROUP);
         crate::writers::refuse_entry(
             program,
             &directory(kind)?,

@@ -78,6 +78,8 @@ pub mod transport;
 pub mod tunnel;
 pub mod uploads;
 pub mod viewport;
+#[cfg(unix)]
+pub mod writers;
 mod wss;
 
 pub use error::{ClientError, Result};
