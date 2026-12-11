@@ -615,12 +615,13 @@ whether the service offers the scope. Where the service does not offer the scope
 for no such scope, the daemon asks the service for nothing more, and the sign-in is whole.
 
 The daemon asks when a sign-in finishes, when it starts signed in, and whenever the sign-in it holds
-is another one or has other scopes, and never twice within a minute. After an answer that lists or removes the computer it asks
-no more until the sign-in changes. When the account already lists 32 computers, when a request
-failed or was cut, and when the service says the person must sign in again, it asks again every
-five minutes, so that removing a computer in an app takes effect without a restart. A sign-out does
-not wait for a request. It refuses a token that would start a refresh, and a refresh that has begun
-runs on; the daemon then asks again after a minute, if a sign-in is still held.
+is another one or has other scopes, and never twice within a minute. After an answer that lists or
+removes the computer it asks no more until the sign-in changes. When the account already lists 32
+computers, when a request failed or was cut, and when the service says the person must sign in
+again, it asks again every five minutes, so that removing a computer in an app takes effect without
+a restart. A sign-out does not wait for a request. It refuses a token that would start a refresh,
+and a refresh that has begun runs on; the daemon then asks again after a minute, if a sign-in is
+still held.
 
 The daemon looks at the sign-ins it holds or owes an ending for at its start; when the sign-in it
 holds changes, which is which one it is or its scopes; when the person's own sign-in or sign-out
@@ -637,29 +638,31 @@ count the time that the daemon runs. While the recovery that the daemon makes wh
 not succeeded, each look runs it once, and the recovery sends the owed revocations again when it
 reaches the send, which it may fail to do; so they can go to the service again every five minutes
 and at a change of the sign-in. A look has no time limit of its own, because it waits for the
-account's lock and for that recovery, and a request has none either.
+account's lock and for that recovery. A request goes through the relay's deadlines, which give the
+whole exchange 30 seconds; only the wait for its token has no limit.
 
 The daemon writes down each request in a file called `machine-listing.sqlite3` in its state
 directory, before the request leaves. For each sign-in the file holds the service, when the first
 and the latest request were about to leave, what the service last confirmed (`listed`, `removed`,
-`full` or `sign-in-refused`) and when it last accepted the listing. It names a sign-in by a digest and holds no token. A
-request whose row cannot be written is not sent. A row stays while the host holds its sign-in or
-owes the service an ending for it, and goes at the next look of the daemon after the service has
-acknowledged that ending or the queue let it go, after 30 days. The queue of endings keeps sixteen
-and drops the oldest one that the service has not been told when a seventeenth comes, so the row of
-that sign-in then goes while the service may still hold its listing; that needs seventeen untold
-endings on one computer within 30 days, and the service ends such a listing with the sign-in's own
-end. `kr privacy status` lists the listing as "account list" from the moment the first request was
-about to leave, and `kr account sign-out` ends it.
+`full` or `sign-in-refused`) and when it last accepted the listing. It names a sign-in by a digest
+and holds no token. A request whose row cannot be written is not sent. A row stays while the host
+holds its sign-in or owes the service an ending for it, and goes at the next look of the daemon
+after the service has acknowledged that ending or the queue let it go, after 30 days. The queue of
+endings keeps sixteen and drops the oldest one that the service has not been told when a
+seventeenth comes, so the row of that sign-in then goes while the service may still hold its
+listing; that needs seventeen untold endings on one computer within 30 days, and the service ends
+such a listing with the sign-in's own end. `kr privacy status` lists the listing as "account list"
+from the moment the first request was about to leave, and `kr account sign-out` ends it.
 
 The `machine-listing` check in `kr doctor` says what the service last confirmed for the sign-in the
 host holds now, and no more. It is not applicable before the first answer of that sign-in, whatever
 an earlier sign-in left in the file, on a host with no sign-in, and where the service lists no
 computers. While the store of the sign-in cannot be read it says only that the computer's sign-in
-could not be read, and judges nothing else. `listed` is the service's word. It does not prove that this sign-in's entry stands in the
-list, because a request that a later sign-in superseded is answered `listed` with nothing changed.
-A removal of this computer in an application shows in the check at the computer's next request,
-which comes with a restart of the host or a change of the sign-in.
+could not be read, and judges nothing else. `listed` is the service's word. It does not prove that
+this sign-in's entry stands in the list, because a request that a later sign-in superseded is
+answered `listed` with nothing changed. A removal of this computer in an application shows in the
+check at the computer's next request, which comes with a restart of the host or a change of the
+sign-in.
 
 A token that may list the account's computers may also take every entry off the account's list. That
 ends no pairing and no session, and the next sign-in of a computer lists it again.
