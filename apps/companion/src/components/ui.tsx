@@ -1817,8 +1817,8 @@ export function Sheet({
         from: presented.current.offset,
         velocity,
         to: 0,
-        onFrame: (value) => {
-          presented.current.velocity = (value - presented.current.offset) * 60
+        onFrame: (value, speed) => {
+          presented.current.velocity = speed
           place(value)
         },
         onDone: () => {
@@ -1904,8 +1904,8 @@ export function Sheet({
       from,
       velocity,
       to: open ? 0 : height,
-      onFrame: (value) => {
-        presented.current.velocity = (value - presented.current.offset) * 60
+      onFrame: (value, speed) => {
+        presented.current.velocity = speed
         place(value)
       },
       onDone: () => {
@@ -1947,8 +1947,8 @@ export function Sheet({
       from,
       velocity,
       to: height,
-      onFrame: (value) => {
-        presented.current.velocity = (value - presented.current.offset) * 60
+      onFrame: (value, speed) => {
+        presented.current.velocity = speed
         place(value)
       },
       onDone: () => {
