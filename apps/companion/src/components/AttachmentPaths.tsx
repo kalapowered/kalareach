@@ -101,12 +101,11 @@ function FilePath({
           {ask('Try again')}
         </>
       ) : state.kind === 'unconfirmed' ? (
-        <>
-          <p className="small" data-testid="attachment-path-refusal">
-            The host did not say whether it gave this file a path, and nothing was assumed.
-          </p>
-          {ask('Try again')}
-        </>
+        // Nothing is known of what the host did, so this file is not asked for again from here: the
+        // one way on is the draft's own, which reads its files anew.
+        <p className="small" data-testid="attachment-path-refusal">
+          Not known if the host gave this file a path. Take it off the draft and attach it again.
+        </p>
       ) : expired ? (
         <>
           <p className="small" data-testid="attachment-path-refusal">

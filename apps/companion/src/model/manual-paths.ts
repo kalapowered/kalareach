@@ -19,6 +19,7 @@
 import type { AttachmentHandle } from '@kalareach/protocol'
 
 import { failureCode, failureMessage, type HostPort, type SessionSubject } from '../host/port'
+import { outcomeOf } from './receipts'
 
 /** Where a file's path stands. */
 export type PathState =
@@ -28,7 +29,7 @@ export type PathState =
   | { readonly kind: 'ready'; readonly hostPath: string; readonly expiresAtMs: number }
   /** The host, or this window, would not give one, and says why in words. */
   | { readonly kind: 'refused'; readonly words: string }
-  /** The host may have bound the file, and the window was not told. */
+  /** The host may have bound the file, and nothing is known: it is not asked again from here. */
   | { readonly kind: 'unconfirmed' }
 
 /** The draft the host holds for a session's files, as far as this window has seen it. */
@@ -152,6 +153,9 @@ export class ManualPaths {
    * the request is in progress from the moment it is made: the person sees the host being asked and
    * cannot ask twice while the session is read. A file already being asked for is not asked for
    * again. A path that has been given, or a refusal, is asked for again, which is a new attempt.
+   * A file of which nothing is known (`unconfirmed`) is not asked for again: the host may have made
+   * a draft and bound the file, and a second request would stand beside the first. A new read of
+   * the draft's attachments, which is the file put on the draft again, has a transfer of its own.
    */
   attach(
     sessionId: string,
@@ -159,7 +163,9 @@ export class ManualPaths {
     handle: AttachmentHandle
   ): Promise<void> {
     const id = handle.transfer_id
-    if (this.#states.get(id)?.kind === 'binding') return this.#chain.then(() => undefined)
+    const held = this.#states.get(id)?.kind
+    if (held === 'binding') return this.#chain.then(() => undefined)
+    if (held === 'unconfirmed') return Promise.resolve()
     this.#set(id, { kind: 'binding' })
     const run = this.#chain.then(() => this.#bind(sessionId, subject, handle))
     this.#chain = run
@@ -172,6 +178,9 @@ export class ManualPaths {
     handle: AttachmentHandle
   ): Promise<void> {
     const id = handle.transfer_id
+    // Whether a call on the host's drafts is on its way: only those calls are the act. A read before
+    // them, of the connection or of the session, sent nothing whatever it said (`outcomeOf`).
+    let sent = false
     try {
       const connection = await this.#port.connectionState()
       if (!connection.connected || connection.environment_id === null) {
@@ -193,6 +202,7 @@ export class ManualPaths {
         anchor = undefined
       }
       if (anchor === undefined) {
+        sent = true
         const made = await this.#port.draftCreate(
           {
             environment_id: connection.environment_id,
@@ -203,6 +213,7 @@ export class ManualPaths {
           },
           subject
         )
+        sent = false
         const draft = readDraft(made.value)
         if (draft === null) {
           // The host may have made a draft that this window will never name.
@@ -213,6 +224,7 @@ export class ManualPaths {
         this.#anchors.set(sessionId, anchor)
       }
       try {
+        sent = true
         const answer = await this.#port.draftAddAttachment(
           {
             draft_id: anchor.draftId,
@@ -222,6 +234,7 @@ export class ManualPaths {
           },
           subject
         )
+        sent = false
         const draft = readDraft(answer.value)
         const grant = readGrant(answer.value, id)
         if (draft === null) {
@@ -243,7 +256,15 @@ export class ManualPaths {
         throw failure
       }
     } catch (failure) {
-      this.#set(id, { kind: 'refused', words: refusalWords(failure) })
+      // A call of which nothing is known may have made a draft or bound the file: no path is said,
+      // and none is asked for again from here. What the computer refused, or what never left, is
+      // asked for again.
+      this.#set(
+        id,
+        outcomeOf(failure, sent) === 'unknown'
+          ? { kind: 'unconfirmed' }
+          : { kind: 'refused', words: refusalWords(failure) }
+      )
     }
   }
 

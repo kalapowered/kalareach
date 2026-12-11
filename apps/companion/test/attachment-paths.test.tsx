@@ -17,7 +17,7 @@ import { App } from '../src/App'
 import { AppProvider, useApp } from '../src/app/state'
 import { AttachmentPaths } from '../src/components/AttachmentPaths'
 import { AttachmentThumb } from '../src/components/AttachmentThumb'
-import { fakeHost } from '../src/host/fake'
+import { FakeHostError, fakeHost } from '../src/host/fake'
 import type { AttachmentHandle } from '../src/host/port'
 import { ManualPaths } from '../src/model/manual-paths'
 import { base64url, cut, flip, png, where } from './fixtures/png'
@@ -179,23 +179,74 @@ describe('the path a dropped file can be read at', () => {
     expect(within(screen.getByTestId('draft-attachments')).getByText('Uploaded')).toBeInTheDocument()
   })
 
-  it('says it was not told when the host did not confirm, and tries again from a new host draft', async () => {
-    const person = userEvent.setup()
+  it('says it is not known when the host did not confirm, and offers nothing again until the file is attached anew', async () => {
     const { controls } = openSession()
     await screen.findByTestId('composer-queue')
     controls.hostDrafts.leaveNextUnconfirmed('bind')
 
     drop(controls)
 
-    expect(await screen.findByText(/did not say whether it gave this file a path/)).toBeInTheDocument()
+    expect(await screen.findByText(/Not known if the host gave this file a path/)).toBeInTheDocument()
     expect(screen.queryByTestId('attachment-path')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByTestId('attachment-path-ask')).toBeNull()
+    expect(controls.hostDrafts.bound).toHaveLength(1)
 
-    await person.click(screen.getByRole('button', { name: 'Try again' }))
-    expect(await screen.findByTestId('attachment-path')).toBeInTheDocument()
-    // The first draft's revision is not known to the window, so the second attempt made another.
-    expect(controls.hostDrafts.made).toHaveLength(2)
-    expect(controls.hostDrafts.bound[1]?.draft_id).toBe(controls.hostDrafts.made[1]?.draft_id)
-    expect(controls.hostDrafts.bound[1]?.expected_revision).toBe('1')
+    // The file is put on the draft again: it is a transfer of its own, and its path is asked for.
+    drop(controls, 'again.png')
+    await waitFor(() => {
+      expect(screen.getByTestId('attachment-path')).toHaveTextContent('again.png')
+    })
+  })
+})
+
+describe('a failure of the host’s draft call, by what is known of the request', () => {
+  const values = ['refused', 'not_sent', 'unknown'] as const
+  const FAILURE = { code: 'UPSTREAM_UNAVAILABLE', message: 'the host did not answer' }
+
+  /** A file the host published, and a book that asks for its path. */
+  async function oneFile() {
+    const host = fakeHost()
+    const file = await host.port.attachmentUpload('/tmp/one.png', SUBJECT)
+    return { ...host, file, paths: new ManualPaths(host.port) }
+  }
+
+  it.each(values)('draws the same words for a binding that failed as %s, and offers a retry unless unknown', async (outcome) => {
+    const { controls } = openSession()
+    await screen.findByTestId('composer-queue')
+    controls.hostDrafts.refuseBinds({ ...FAILURE, outcome })
+
+    drop(controls)
+
+    expect(await screen.findByTestId('attachment-path-refusal')).toBeInTheDocument()
+    expect(screen.queryByTestId('attachment-path')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' }) === null).toBe(outcome === 'unknown')
+  })
+
+  it.each(values)('asks again after a binding that failed as %s only where it is known to have sent nothing or been refused', async (outcome) => {
+    const { controls, file, paths } = await oneFile()
+    controls.hostDrafts.refuseBinds({ ...FAILURE, outcome })
+    await paths.attach(SESSION_MAIN, SUBJECT, file)
+    expect(paths.snapshot().get(file.transfer_id)?.kind).toBe(outcome === 'unknown' ? 'unconfirmed' : 'refused')
+    expect(controls.hostDrafts.bound).toHaveLength(1)
+
+    // The next press is tried: the host is mended, and the press goes out unless it is held.
+    controls.hostDrafts.refuseBinds(null)
+    await paths.attach(SESSION_MAIN, SUBJECT, file)
+    expect(controls.hostDrafts.bound).toHaveLength(outcome === 'unknown' ? 1 : 2)
+    expect(paths.snapshot().get(file.transfer_id)?.kind).toBe(outcome === 'unknown' ? 'unconfirmed' : 'ready')
+  })
+
+  it.each(values)('asks again after a draft that failed to be made as %s only where nothing is unknown', async (outcome) => {
+    const { controls, file, paths } = await oneFile()
+    controls.hostDrafts.refuseCreates({ ...FAILURE, outcome })
+    await paths.attach(SESSION_MAIN, SUBJECT, file)
+    expect(paths.snapshot().get(file.transfer_id)?.kind).toBe(outcome === 'unknown' ? 'unconfirmed' : 'refused')
+
+    controls.hostDrafts.refuseCreates(null)
+    await paths.attach(SESSION_MAIN, SUBJECT, file)
+    expect(paths.snapshot().get(file.transfer_id)?.kind).toBe(outcome === 'unknown' ? 'unconfirmed' : 'ready')
+    expect(controls.hostDrafts.made).toHaveLength(outcome === 'unknown' ? 0 : 1)
   })
 })
 
@@ -377,9 +428,11 @@ describe('a request for a path on a screen that has to read its session first', 
     expect(reads).toBe(1)
   })
 
+  // A read comes before the act and sends nothing, so what it says of an outcome is not the act's:
+  // the file can be asked for again.
   it('says in its own words that the session could not be read, and can be tried again', async () => {
     const { person } = await pending(() =>
-      Promise.reject({ code: 'UPSTREAM_UNAVAILABLE', message: 'the host did not answer', outcome: 'unknown' })
+      Promise.reject(new FakeHostError('UPSTREAM_UNAVAILABLE', 'the host did not answer', 'unknown').toPayload())
     )
 
     await person.click(screen.getByRole('button', { name: 'Get its path' }))
@@ -468,23 +521,27 @@ describe('the host’s draft for a session’s files', () => {
     expect(paths.snapshot().get(one.transfer_id)).toEqual({ kind: 'unconfirmed' })
     expect(controls.hostDrafts.bound).toEqual([])
 
-    // The retry makes a draft of its own and binds at its first revision.
+    // Nothing is known of that draft, so the file is not asked for again from here.
     await paths.attach(SESSION_MAIN, SUBJECT, one)
+    expect(controls.hostDrafts.made).toHaveLength(1)
+    expect(controls.hostDrafts.bound).toEqual([])
+    expect(paths.snapshot().get(one.transfer_id)).toEqual({ kind: 'unconfirmed' })
+
+    // The next file makes a draft of its own and binds at its first revision.
+    controls.hostDrafts.leaveNextGrantless()
+    await paths.attach(SESSION_MAIN, SUBJECT, two)
+    expect(paths.snapshot().get(two.transfer_id)).toMatchObject({ kind: 'refused' })
     expect(controls.hostDrafts.made).toHaveLength(2)
     expect(controls.hostDrafts.bound[0]).toMatchObject({
       draft_id: controls.hostDrafts.made[1]?.draft_id,
       expected_revision: '1'
     })
-
-    controls.hostDrafts.leaveNextGrantless()
-    await paths.attach(SESSION_MAIN, SUBJECT, two)
-    expect(paths.snapshot().get(two.transfer_id)).toMatchObject({ kind: 'refused' })
     // The host did confirm the bind, so the retry names the same draft at its next revision.
     await paths.attach(SESSION_MAIN, SUBJECT, two)
     expect(paths.snapshot().get(two.transfer_id)).toMatchObject({ kind: 'ready' })
     expect(controls.hostDrafts.bound.at(-1)).toMatchObject({
       draft_id: controls.hostDrafts.made[1]?.draft_id,
-      expected_revision: '3'
+      expected_revision: '2'
     })
     expect(controls.hostDrafts.made).toHaveLength(2)
   })

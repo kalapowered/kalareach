@@ -13,11 +13,14 @@ import type { AttachmentHandle } from '@kalareach/protocol'
 import { fakeRetryOf } from './fake-retry'
 import { receivedFailure } from './tauri'
 import type { Settled } from './port'
+import type { Known } from '../model/receipts'
 
-/** A refusal in the shape native code rejects with. */
+/** A failure in the shape native code rejects with. */
 export interface FakeRefusal {
   readonly code: string
   readonly message: string
+  /** What the failure models of the request; the computer's refusal when it is not given. */
+  readonly outcome?: Known
 }
 
 /** What a test can read of, and do to, the host's drafts for files. */
@@ -74,16 +77,24 @@ export interface ScriptedHostDrafts {
 const ENVIRONMENT = '3f1a2c40-11aa-4b2c-9d3e-000000000001'
 const FIRST_MS = 1_763_000_000_000
 
+/**
+ * A failure a test scripts for a draft's file: the computer's refusal (`refused`) unless the test
+ * names another value, as `not_sent` or `unknown`.
+ */
+function fails(failure: FakeRefusal): never {
+  // eslint-disable-next-line @typescript-eslint/only-throw-error -- a failure is data, as native code's is
+  throw receivedFailure({
+    code: failure.code,
+    message: failure.message,
+    user_action: 'nothing',
+    retry: fakeRetryOf(failure.code),
+    outcome: failure.outcome ?? 'refused'
+  })
+}
+
 /** The computer's refusal of a draft's file: it answered, and refused (`refused`). */
 function refused(refusal: FakeRefusal): never {
-  // eslint-disable-next-line @typescript-eslint/only-throw-error -- a refusal is data, as native code's is
-  throw receivedFailure({
-    code: refusal.code,
-    message: refusal.message,
-    user_action: 'nothing',
-    retry: fakeRetryOf(refusal.code),
-    outcome: 'refused'
-  })
+  return fails({ ...refusal, outcome: 'refused' })
 }
 
 /** The host's drafts for files. */
@@ -154,7 +165,7 @@ export function scriptedHostDrafts(): ScriptedHostDrafts {
       handles.set(handle.transfer_id, handle)
     },
     create(sessionId, instanceId) {
-      if (creates) refused(creates)
+      if (creates) fails(creates)
       counter += 1
       const held: Held = {
         draftId: `dddddddd-dddd-4ddd-8ddd-${String(counter).padStart(12, '0')}`,
@@ -182,7 +193,7 @@ export function scriptedHostDrafts(): ScriptedHostDrafts {
         expected_revision: params.expected_revision,
         insertion_method: params.contribution.insertion_method
       })
-      if (binds) refused(binds)
+      if (binds) fails(binds)
       // The host binds the manual path with no declaration. This fake host has no installed
       // integration, so it declares no other path.
       if (params.contribution.insertion_method !== 'manual_terminal_workflow') {
