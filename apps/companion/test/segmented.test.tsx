@@ -105,6 +105,21 @@ describe('a press on a tab', () => {
     expect(onChange).toHaveBeenCalledTimes(2)
   })
 
+  it('chooses again at a second click with a detail, as the first click ended the press’s record', () => {
+    const onChange = vi.fn()
+    const { tab } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    // The first click after the lift is the press’s own and chooses nothing.
+    fireEvent.click(tab, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    // The second click is its own act, soon after the lift as it is: a person who taps the tab again.
+    fireEvent.click(tab, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(2)
+    expect(onChange).toHaveBeenLastCalledWith('terminal')
+  })
+
   it('chooses at a click with no detail after a press whose own click went to the frame', () => {
     const onChange = vi.fn()
     const { tab, frame } = drawn(onChange)
