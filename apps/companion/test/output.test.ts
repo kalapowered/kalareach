@@ -100,6 +100,14 @@ describe('a carriage return that follows a carriage return starts no line (KR-RE
     expect(read('a\rb\rc')).toBe('a\nb\nc')
   })
 
+  it('keeps each version of a prompt that a shell paints again with a new clock', () => {
+    // The prompt is printed, then each second the shell returns, erases the line and prints it again.
+    const painted = (clock: string) => `\r\u001b[K\u001b[1muser@host\u001b[0m ~ % ${clock}`
+    expect(read(`user@host ~ % 10:00:00${painted('10:00:01')}${painted('10:00:02')}${painted('10:00:03')}`)).toBe(
+      'user@host ~ % 10:00:00\nuser@host ~ % 10:00:01\nuser@host ~ % 10:00:02\nuser@host ~ % 10:00:03'
+    )
+  })
+
   it('keeps repeated line feeds, and what is printed between returns', () => {
     expect(read('a\n\n\nb')).toBe('a\n\n\nb')
     expect(read('a\r\n\r\n\r\nb')).toBe('a\n\n\nb')
@@ -114,7 +122,7 @@ describe('a carriage return that follows a carriage return starts no line (KR-RE
   })
 
   it('keeps a pending return across a sequence that a page edge cuts in two', () => {
-    const texts = textOfPages([page(0, 'a\r\u001b['), page(3, 'K\r\u001b]0;ti'), page(12, 'tle\u0007\r\nb')])
+    const texts = textOfPages([page(0, 'a\r\u001b['), page(4, 'K\r\u001b]0;ti'), page(12, 'tle\u0007\r\nb')])
     expect(texts.join('')).toBe('a\nb')
   })
 
