@@ -1139,6 +1139,81 @@ async fn a_call_the_decision_refuses_after_the_batch_is_refused_whole_and_the_wo
     .expect("the case ends in time");
 }
 
+/// A paired device whose registration is withdrawn while its worker answers is refused the whole
+/// call, and nothing the worker said is in the answer: the decision after the batch does not read a
+/// pairing grant's registration, so only the check made when the answer is made finds it. The
+/// control is the same call before the withdrawal, which is answered with the worker's entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_devices_registration_withdrawn_while_its_worker_answers_refuses_the_whole_call() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (world, _seen) = world(Mode::Stalled).await;
+        let controller = &world.controller;
+        let device = paired(controller, 24, |_| {});
+        let connection = super::RemoteConnection::for_test(controller, device);
+        let connection_id = connection.connection_id;
+        let withdrawing = Arc::new(AtomicBool::new(false));
+        let step: Step = {
+            let (withdrawing, controller) = (Arc::clone(&withdrawing), Arc::clone(controller));
+            a_step(move || {
+                let (withdrawing, controller) = (Arc::clone(&withdrawing), Arc::clone(&controller));
+                async move {
+                    if withdrawing.load(Ordering::SeqCst) {
+                        let _ = controller.admitted_write().remove(&connection_id);
+                    }
+                }
+            })
+        };
+        let other = SessionId::new(kr_ipc::new_uuid());
+        let (other, other_seen, other_serving) =
+            another_worker_stepping(&world, other, 2, Mode::Working, Level::this(), Some(step))
+                .await;
+
+        let control = glance_within(
+            &connection,
+            &glance_request(1, &[other]),
+            bounds(LONG, LONG),
+        )
+        .await;
+        assert_eq!(
+            told(&control)
+                .expect("the registration stands, and the call is answered")
+                .len(),
+            1
+        );
+        assert_eq!(
+            reads(&other_seen).len(),
+            1,
+            "the control's worker was asked"
+        );
+
+        withdrawing.store(true, Ordering::SeqCst);
+        let refused = glance_within(
+            &connection,
+            &glance_request(2, &[other]),
+            bounds(LONG, LONG),
+        )
+        .await;
+        assert_eq!(
+            reads(&other_seen).len(),
+            2,
+            "the worker was asked, and the registration was withdrawn before it answered"
+        );
+        assert_refused_naming_none(
+            &refused,
+            ErrorCode::PermissionDenied,
+            "the authority this connection was admitted under has been withdrawn; open a new \
+             connection",
+            &[other],
+        );
+        other_serving.abort();
+        world.serving.abort();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
 /// The moment [`a_share_of`] records its share as redeemed. The grant store reads a share that has
 /// no history cursor as reaching from this moment, so the scope the host holds for it is the one it
 /// was issued with and this moment as its lower bound.
