@@ -554,8 +554,12 @@ interface ChoicePress<T extends string> {
  *
  * A record that has no lift ends at the next primary press anywhere in the page and at a lift of its
  * pointer that no tab hears (the capture failed and the lift fell off the row), so that a later release
- * of the same pointer number inside a tab is not taken for the press's lift. The document hears both
- * only while a record stands.
+ * of the same pointer number inside a tab is not taken for the press's lift. The first click anywhere
+ * in the page after a lift ends the record too: where it lands on a tab it is the press's own click,
+ * and where the engine sent it elsewhere it ends the record and nothing else, so that a click on a tab
+ * after it is an act of its own. The bound of `CLICK_WITHIN` stays for a click that comes late: it is
+ * an act of its own, and the record of a lift whose click never comes ends at the next click anywhere.
+ * The document hears all of this only while a record stands.
  */
 export function Segmented<T extends string>({
   value,
@@ -569,10 +573,13 @@ export function Segmented<T extends string>({
   readonly onChange: (next: T) => void
 }): ReactNode {
   const press = useRef<ChoicePress<T> | null>(null)
+  // The click that the document took as the press's own: the tab that it reaches chooses nothing more.
+  const owed = useRef<Event | null>(null)
   // Takes the document's listener off: set only while a record stands.
   const unwatch = useRef<(() => void) | null>(null)
   const endRecord = (): void => {
     press.current = null
+    owed.current = null
     unwatch.current?.()
     unwatch.current = null
   }
@@ -584,22 +591,33 @@ export function Segmented<T extends string>({
     }
   }, [])
   // The one listener of the document, taken on with a record and off with it. It hears what no tab
-  // does: the next primary press anywhere ends a record that has no lift (it runs in the capture
+  // does. The next primary press anywhere ends a record that has no lift (it runs in the capture
   // phase, before the tab that is pressed makes the new record), and so does a lift of the record's
   // pointer that no tab heard (it runs after the tabs had their turn, and finds the record still
-  // without a lift).
+  // without a lift). The first click anywhere after a lift ends the record, in the capture phase and
+  // before the tab that it reaches: where that click is the press's own (a pointer's, soon enough) the
+  // tab chooses nothing more, and where the engine sent it elsewhere nothing else happens.
   const watch = (): void => {
     const heard = (event: MouseEvent): void => {
       const held = press.current
-      if (held === null || held.liftedAt !== null) return
+      if (held === null) return
+      if (event.type === 'click') {
+        if (held.liftedAt === null) return
+        endRecord()
+        if (event.detail > 0 && performance.now() - held.liftedAt <= CLICK_WITHIN) owed.current = event
+        return
+      }
+      if (held.liftedAt !== null) return
       const pointer = event as PointerEvent
       if (event.type === 'pointerdown' ? pointer.isPrimary : pointer.pointerId === held.pointer) endRecord()
     }
     document.addEventListener('pointerdown', heard, true)
     document.addEventListener('pointerup', heard)
+    document.addEventListener('click', heard, true)
     unwatch.current = () => {
       document.removeEventListener('pointerdown', heard, true)
       document.removeEventListener('pointerup', heard)
+      document.removeEventListener('click', heard, true)
     }
   }
   // A cancel of the pointer that pressed, or the loss of its capture, before its lift. After the lift the
@@ -682,15 +700,10 @@ export function Segmented<T extends string>({
             buttons?.[target]?.focus()
           }}
           onClick={(event) => {
-            const held = press.current
-            let own = false
-            if (held !== null && held.liftedAt !== null) {
-              // The first click after a lift ends the record, and is the press's own where it comes soon
-              // enough and is a pointer's (a click of the keyboard or of an assistive tool has no detail).
-              endRecord()
-              own = event.detail > 0 && performance.now() - held.liftedAt <= CLICK_WITHIN
-            }
-            if (!own) onChange(option.value)
+            // The document ended the record at the first click after a lift, and took that click as the
+            // press's own where it comes soon enough and is a pointer's (a click of the keyboard or of an
+            // assistive tool has no detail). That click chooses nothing more; every other click does.
+            if (owed.current !== event.nativeEvent) onChange(option.value)
           }}
         >
           {option.label}

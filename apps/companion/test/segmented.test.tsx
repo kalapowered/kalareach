@@ -126,7 +126,7 @@ describe('a press on a tab', () => {
     fireEvent.pointerDown(tab, AT)
     fireEvent.pointerUp(tab, AT)
     fireEvent.click(frame, { detail: 1 })
-    // The press left its record for the click that went elsewhere: a click of the keyboard is no such click.
+    // A click of the keyboard is a click of its own, which no press owns.
     fireEvent.click(tab, { detail: 0 })
     expect(onChange).toHaveBeenCalledTimes(2)
   })
@@ -135,14 +135,51 @@ describe('a press on a tab', () => {
     let now = 1_000
     vi.spyOn(performance, 'now').mockImplementation(() => now)
     const onChange = vi.fn()
-    const { tab, frame } = drawn(onChange)
+    const { tab } = drawn(onChange)
     fireEvent.pointerDown(tab, AT)
     fireEvent.pointerUp(tab, AT)
-    fireEvent.click(frame, { detail: 1 })
-    // The press's own click comes late: a person who taps the tab again, or a script, is a new act.
+    // The press's own click never came: a click that comes late is a person who taps the tab again, or
+    // a script, and is a new act.
     now += CLICK_WITHIN + 1
     fireEvent.click(tab, { detail: 1 })
     expect(onChange).toHaveBeenCalledTimes(2)
+  })
+
+  it('ends the record at the first click anywhere after the lift, and the click on a tab at once after it chooses', () => {
+    const onChange = vi.fn()
+    const { tab, frame } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    // The engine sent the press's click to an element outside the row.
+    fireEvent.click(frame, { detail: 1 })
+    expect(onChange, 'that click chooses nothing').toHaveBeenCalledTimes(1)
+    // A click with a detail on a tab, at once after it, is a person's act and is not swallowed.
+    fireEvent.click(tab, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(2)
+    expect(onChange).toHaveBeenLastCalledWith('terminal')
+  })
+
+  it('ends the record at a click anywhere that has no detail too, and a click on a tab after it chooses', () => {
+    const onChange = vi.fn()
+    const { tab, frame } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    fireEvent.click(frame, { detail: 0 })
+    fireEvent.click(tab, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(2)
+  })
+
+  it('chooses at the next click on a tab where the first click of the lift went to another tab', () => {
+    const onChange = vi.fn()
+    const { tab, other } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    fireEvent.click(other, { detail: 1 })
+    expect(onChange, 'the click of the press, on another tab').toHaveBeenCalledTimes(1)
+    fireEvent.click(other, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(2)
+    expect(onChange).toHaveBeenLastCalledWith('conversation')
   })
 
   it('still takes the click of a lift as the press’s own at the end of the time for it', () => {
