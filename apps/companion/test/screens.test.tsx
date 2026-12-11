@@ -722,7 +722,9 @@ describe('closing a session', () => {
       await person.pointer({ keys: '[/MouseLeft]', target: confirm })
 
       if (known === 'unknown') {
-        expect(await screen.findByText(CLOSE_UNKNOWN_WORDS)).toBeInTheDocument()
+        expect(
+          await screen.findByText('Not known if the session closed. The list of sessions shows it.')
+        ).toBeInTheDocument()
         expect(screen.queryByText(/This device may not close that session\./)).toBeNull()
       } else {
         expect(await screen.findByText(/This device may not close that session\./)).toBeInTheDocument()
@@ -730,6 +732,7 @@ describe('closing a session', () => {
       }
       expect(screen.queryByText(/The session is closed/)).toBeNull()
       expect(UNKNOWN_OUTCOME_WORDS).not.toMatch(/try again/i)
+      expect(CLOSE_UNKNOWN_WORDS).not.toMatch(/again/i)
       expect(closes).toBe(1)
 
       // The next press: the button is there, and the request goes out. The computer's refusal of it
@@ -769,7 +772,9 @@ describe('closing a session', () => {
     const confirm = await screen.findByTestId('confirm-close')
     await person.pointer({ keys: '[MouseLeft>]', target: confirm })
     await person.pointer({ keys: '[/MouseLeft]', target: confirm })
-    expect(await screen.findByText(CLOSE_UNKNOWN_WORDS)).toBeInTheDocument()
+    expect(
+      await screen.findByText('Not known if the session closed. The list of sessions shows it.')
+    ).toBeInTheDocument()
     expect(screen.queryByText(/The session is closed/)).toBeNull()
     expect(closes).toBe(1)
 

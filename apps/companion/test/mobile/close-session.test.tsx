@@ -567,7 +567,7 @@ describe('a close that is never answered', () => {
       { timeout: 3000 }
     )
     expect(screen.getByTestId('said').textContent).toBe(
-      'Not known if the session closed. Close it again.'
+      'Not known if the session closed. The list of sessions shows it.'
     )
     expect(closes).toHaveLength(1)
     // An answer that comes late changes nothing: it is not said again, and it leads nowhere.
@@ -576,9 +576,9 @@ describe('a close that is never answered', () => {
       await new Promise((resolve) => setTimeout(resolve, 100))
     })
     expect(screen.getByTestId('said').textContent).toBe(
-      'Not known if the session closed. Close it again.'
+      'Not known if the session closed. The list of sessions shows it.'
     )
-    expect(spoken).toEqual(['Not known if the session closed. Close it again.'])
+    expect(spoken).toEqual(['Not known if the session closed. The list of sessions shows it.'])
     expect(onClosed).not.toHaveBeenCalled()
     expect(closes).toHaveLength(1)
   })
@@ -787,7 +787,7 @@ describe('the question, while its sheet leaves', () => {
 })
 
 describe('a close that left and of which nobody knows what became', () => {
-  const UNKNOWN = 'Not known if the session closed. Close it again.'
+  const UNKNOWN = 'Not known if the session closed. The list of sessions shows it.'
 
   it('goes the one way where the answer settles nothing: the sheet goes, one message, nothing sent again', async () => {
     const { closes, onClosed } = draw({
@@ -925,7 +925,7 @@ describe('a second close, after a first that ended as each of the three values',
 
   // One code and three values: only the member of the first failure changes. The sheet stays with
   // its reason after a refusal and after a request that never left, and goes after one of unknown
-  // outcome, which says the way on; every case then presses the close again.
+  // outcome, which says where the outcome shows; every case then presses the close again.
   it.each([
     ['refused', 'stays'],
     ['not_sent', 'stays'],
@@ -953,8 +953,9 @@ describe('a second close, after a first that ended as each of the three values',
           },
           { timeout: 3000 }
         )
-        expect(spoken).toEqual(['Not known if the session closed. Close it again.'])
-        // The way on the words name: the actions are opened and the close is asked for again.
+        expect(spoken).toEqual(['Not known if the session closed. The list of sessions shows it.'])
+        // The words never ask for the close again; the control stays, and the actions open to it.
+        expect(spoken.join(' ')).not.toMatch(/again/i)
         await ask()
       } else {
         await screen.findByTestId('close-session-refusal')
@@ -1001,7 +1002,8 @@ describe('a second close, after a first that ended as each of the three values',
       },
       { timeout: 3000 }
     )
-    expect(spoken).toEqual(['Not known if the session closed. Close it again.'])
+    expect(spoken).toEqual(['Not known if the session closed. The list of sessions shows it.'])
+    expect(spoken.join(' ')).not.toMatch(/again/i)
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
     await waitFor(() => {

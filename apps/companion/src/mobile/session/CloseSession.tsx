@@ -221,7 +221,7 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
     // was refused or never sent all end here.
     //
     // A close is one of two named exceptions to "not offered again after unknown": it stays possible,
-    // and the words give the way on (`CLOSE_UNKNOWN_WORDS` holds the evidence). The second press makes
+    // and the words say where the outcome shows (`CLOSE_UNKNOWN_WORDS` holds the evidence). The second press makes
     // a request of its own, and the computer refuses it as a refusal where the session is closed.
     const leftUnknown = (): void => {
       if (stillHere()) setOpen(false)

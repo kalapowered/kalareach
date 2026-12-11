@@ -319,9 +319,10 @@ export const UNKNOWN_OUTCOME_WORDS = 'Not known what became of that.'
  * `SESSION_CLOSED`, otherwise `UNKNOWN_SESSION` (`closed_or` in `service/close.rs`). A close that was
  * accepted and is still closing is accepted again the same way (`kr-worker` `service.rs`, the
  * `closing` state). So a second close is never a second effect, and the computer's refusal of it is
- * told as a refusal. The words give that one way on.
+ * told as a refusal. The words say where the outcome shows (the list of sessions) and never ask for
+ * the act again: the control stays, and the words do not point at it.
  */
-export const CLOSE_UNKNOWN_WORDS = 'Not known if the session closed. Close it again.'
+export const CLOSE_UNKNOWN_WORDS = 'Not known if the session closed. The list of sessions shows it.'
 
 /**
  * What is known of a request whose call failed with `failure`: the ONE reader of it.

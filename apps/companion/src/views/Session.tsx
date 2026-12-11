@@ -289,7 +289,7 @@ export function Session({
             .then((result) => {
               setClosing(false)
               // A close is one of two named exceptions to "not offered again after unknown" (see
-              // `CLOSE_UNKNOWN_WORDS`): the button stays, and the words give the way on.
+              // `CLOSE_UNKNOWN_WORDS`): the button stays, and the words say where the outcome shows.
               const state = answeredState(result)
               say(
                 state === 'unknown'
