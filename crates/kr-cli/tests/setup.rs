@@ -4683,6 +4683,32 @@ fn the_opening_of_a_run_with_nothing_left_but_the_sign_in_and_the_pairing_shows_
 }
 
 #[test]
+fn the_path_line_says_only_the_half_that_the_run_does() {
+    let world = World::new();
+    let host = world.with_everything();
+    let line_of = |said: &[String]| -> Vec<String> {
+        said.iter()
+            .filter(|line| line.contains("search path") || line.contains("your shell"))
+            .cloned()
+            .collect()
+    };
+    // The search path is done and the shell's entry is not: the line names the shell alone.
+    let profile = zshrc_profile(&world);
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
+    let said = said_before_the_first_prompt(&host, &asking(), &Stand::new());
+    assert_eq!(line_of(&said), ["  - put kr into your shell"], "{said:?}");
+    // The shell's entry is done and the search path is not: the line names the path alone.
+    let world = World::new();
+    let host = world.with_everything();
+    let said = said_before_the_first_prompt(&host, &asking(), &Stand::new().holding("shell"));
+    assert_eq!(
+        line_of(&said),
+        ["  - put kr on your search path"],
+        "{said:?}"
+    );
+}
+
+#[test]
 fn a_step_that_is_skipped_has_no_line_in_the_opening() {
     let world = World::new();
     let host = world.with_everything();

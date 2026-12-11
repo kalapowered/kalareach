@@ -94,7 +94,8 @@ fn lines(course: &Course) -> Vec<&'static str> {
         match step {
             // The check reads and changes nothing, and is never taken.
             Step::Check => {}
-            Step::Path | Step::Shell => said.path = true,
+            Step::Path => said.path = true,
+            Step::Shell => said.shell = true,
             Step::Startup => said.startup = true,
             Step::Network => said.network = true,
             Step::Start => said.now = true,
@@ -110,8 +111,12 @@ fn lines(course: &Course) -> Vec<&'static str> {
     }
     let start = start_line(said.now, said.at_sign_in, said.at_boot);
     let mut lines = Vec::new();
-    if said.path {
-        lines.push("put kr on your search path and into your shell");
+    // The line says only what the run does: the search path, the shell's entry, or both.
+    match (said.path, said.shell) {
+        (true, true) => lines.push("put kr on your search path and into your shell"),
+        (true, false) => lines.push("put kr on your search path"),
+        (false, true) => lines.push("put kr into your shell"),
+        (false, false) => {}
     }
     if said.startup && start.is_none() {
         lines.push("let KalaReach start on its own (not as a system service)");
@@ -134,6 +139,7 @@ fn lines(course: &Course) -> Vec<&'static str> {
 #[derive(Default)]
 struct Said {
     path: bool,
+    shell: bool,
     startup: bool,
     network: bool,
     now: bool,
