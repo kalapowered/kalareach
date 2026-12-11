@@ -768,6 +768,7 @@ describe('the commercial surface (KR-REQ-17.32)', () => {
       email: 'sam@example.com',
       name: null,
       usage_readable: true,
+      machines_readable: false,
       generation: 'aaaa', mark: 'ab'.repeat(32),
       outcome: null
     })

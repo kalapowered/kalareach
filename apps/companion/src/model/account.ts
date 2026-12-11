@@ -49,6 +49,8 @@ export type AccountView =
       readonly email: string | null
       readonly name: string | null
       readonly usage_readable: boolean
+      /** Whether this sign-in may read the account's list of computers: one made before it was offered may not. */
+      readonly machines_readable: boolean
       /** Which grant this is: usage read for another grant is never shown for it. */
       readonly generation: string
       /**

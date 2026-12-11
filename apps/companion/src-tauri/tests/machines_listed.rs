@@ -24,7 +24,7 @@ use kr_client::pairing::paired::PairedHost;
 use kr_client::pairing::room::{RoomError, RoomSocket};
 use kr_client::services::account::{
     AccountService, AccountToken, Client, IssuedGrant, MACHINE_LIST_SCOPE, PendingAuthorisation,
-    RefreshToken, SignedInAccount,
+    RefreshToken, SignedInAccount, USAGE_SCOPE,
 };
 use kr_client::services::machines::OfferedScopes;
 use kr_client::services::{
@@ -182,8 +182,8 @@ fn row(n: u8, host_key: &[u8], endpoint: &[u8]) -> String {
     )
 }
 
-/// An account signed in with the right to read the list, at a service that offers it.
-async fn signed_in(origin: &GatewayOrigin) -> Arc<Account> {
+/// An account signed in with the scopes given, at a service that offers the list.
+async fn signed_in(origin: &GatewayOrigin, scopes: &[&str]) -> Arc<Account> {
     let service: Arc<dyn AccountService> = Arc::new(NullService);
     let tokens = Arc::new(SignedInAccount::new(
         Arc::clone(&service),
@@ -196,7 +196,7 @@ async fn signed_in(origin: &GatewayOrigin) -> Arc<Account> {
                 access_token: AccountToken::new("an-access-token").expect("a token"),
                 expires_in_seconds: 600,
                 refresh_token: RefreshToken::new("a-refresh-token").expect("a token"),
-                scopes: vec!["openid".to_owned(), MACHINE_LIST_SCOPE.to_owned()],
+                scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
                 subject: "account-1".to_owned(),
                 client: Client::Desktop,
             },
@@ -267,7 +267,7 @@ async fn scene() -> Scene {
         support::StubIntake::holding("", false)
             as Arc<dyn companion_tauri::pairing::IntakePlatform>,
         companion_tauri::voice::Calls::absent(),
-        AccountSlot::ready(signed_in(&origin).await),
+        AccountSlot::ready(signed_in(&origin, &["openid", MACHINE_LIST_SCOPE]).await),
     );
     companion
         .device()
@@ -411,4 +411,23 @@ async fn a_remove_goes_by_a_reference_of_the_latest_read_and_touches_no_pairing(
         .call("pairing_view", json!({}))
         .expect("the pairing view");
     assert_eq!(after["hosts"], before["hosts"], "{after}");
+}
+
+/// The account view says whether the sign-in holds the right to read the list, apart from the right
+/// to read usage: a sign-in made before the list was offered says no, and the page asks for a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_account_view_says_whether_the_sign_in_may_read_the_list() {
+    let origin = GatewayOrigin::new("https://reach.kala.to").expect("an origin");
+    for (scopes, usage, machines) in [
+        (vec!["openid", MACHINE_LIST_SCOPE], false, true),
+        (vec!["openid", USAGE_SCOPE], true, false),
+        (vec!["openid"], false, false),
+    ] {
+        let account = signed_in(&origin, &scopes).await;
+        let view =
+            serde_json::to_value(account.view().await).expect("the view as the page reads it");
+        assert_eq!(view["state"], "signed_in", "{view}");
+        assert_eq!(view["usage_readable"], usage, "{scopes:?} {view}");
+        assert_eq!(view["machines_readable"], machines, "{scopes:?} {view}");
+    }
 }

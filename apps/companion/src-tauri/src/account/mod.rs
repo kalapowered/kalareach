@@ -106,6 +106,9 @@ pub enum AccountView {
         name: Option<String>,
         /// Whether this sign-in may read usage.
         usage_readable: bool,
+        /// Whether this sign-in may read the account's list of computers. A sign-in from before the
+        /// list was offered does not, and the page says so instead of showing an empty list.
+        machines_readable: bool,
         /// Which grant this is, so usage read for another is never shown for it.
         generation: String,
         /// The account, as the hex digest the records of an account are kept under. It says nothing
@@ -355,6 +358,7 @@ impl Account {
                 email,
                 name,
                 usage_readable: scopes.iter().any(|scope| scope == USAGE_SCOPE),
+                machines_readable: scopes.iter().any(|scope| scope == MACHINE_LIST_SCOPE),
                 generation,
                 mark: mark.to_hex(),
                 // Only a sign-out that failed leaves an outcome beside a signed-in account.

@@ -16,6 +16,7 @@ const signedIn = (mark: string): AccountView => ({
   email: null,
   name: null,
   usage_readable: false,
+  machines_readable: false,
   generation: 'g',
   mark,
   outcome: null

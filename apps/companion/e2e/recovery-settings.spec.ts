@@ -16,6 +16,7 @@ const SIGNED_IN = {
   email: 'sam@example.com',
   name: null,
   usage_readable: false,
+  machines_readable: false,
   generation: 'aaaa',
   mark: 'ab'.repeat(32),
   outcome: null

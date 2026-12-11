@@ -36,6 +36,7 @@ const SIGNED_IN: AccountView = {
   email: 'sam@example.com',
   name: null,
   usage_readable: true,
+  machines_readable: true,
   generation: 'grant-1',
   mark: 'an-account-mark',
   outcome: null
