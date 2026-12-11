@@ -51,6 +51,11 @@ const ATTACHED_BOUND: Duration = Duration::from_secs(30 * 60);
 /// the rest is dropped.
 const OUTPUT_LIMIT: usize = 1 << 20;
 
+/// How much of a read's errors setup keeps to find the one line that says why the read failed, and
+/// how much of that line it gives back.
+const READ_ERRORS_LIMIT: usize = 4096;
+const ERROR_LINE_LIMIT: usize = 200;
+
 /// How long a child that was asked to end has before it is ended without being asked.
 const POLITE_WAIT: Duration = Duration::from_secs(1);
 
@@ -547,14 +552,17 @@ impl Surface for Console {
     }
 
     fn attach(&self, call: &Call, _go: Go) -> Option<i32> {
-        run_own_program(
+        let (ran, code) = run_own_program(
             &self.program,
             call,
             Streams::Attached,
             false,
             ATTACHED_BOUND,
-        )
-        .1
+        );
+        // An attached command writes on the terminal itself, so what is left to say is why it did
+        // not start.
+        self.show(&ran.errors);
+        code
     }
 }
 
@@ -578,7 +586,8 @@ fn whole_line(input: &mut impl std::io::BufRead) -> Option<String> {
 /// How the streams of a child are set.
 #[derive(Clone, Copy)]
 enum Streams {
-    /// Input closed, output piped and kept up to a bound, errors dropped.
+    /// Input closed, output piped and kept up to a bound, errors piped and read for their first
+    /// line, which is given back only where the command did not succeed.
     Captured,
     /// Input closed, output and errors on the terminal, where the person reads the command's own
     /// summary lines (and nowhere, for a script that reads a document).
@@ -606,6 +615,13 @@ fn attached_input() -> Stdio {
 /// came to, and the code it exited with where it ended on its own. `bound` is one deadline for the
 /// whole run: the wait for the child, its end and the wait for its output are all over by `bound`
 /// and [`OVERRUN`] after the start.
+///
+/// A command that comes to no success says why in `errors`: the system's own reason where it could
+/// not start, and where a reader of its streams could not be made, and what the command wrote on
+/// its errors (all of it for a held command, its first line for a read). A reader thread that
+/// started stays until its pipe closes, and a program that the command started can hold the pipe
+/// open: the run does not wait for such a thread past its deadline and [`OVERRUN`], and the thread
+/// goes with the process at the latest.
 fn run_own_program(
     program: &Path,
     call: &Call,
@@ -628,7 +644,7 @@ fn run_own_program(
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null());
+                .stderr(Stdio::piped());
         }
         Streams::Summary => {
             command
@@ -653,23 +669,21 @@ fn run_own_program(
     let spawned = command.spawn();
     // The command holds the pipe's write ends: they close here, so that the pipe ends with the child.
     drop(command);
-    let Ok(mut child) = spawned else {
-        return (Ran::default(), None);
-    };
-    let collected = |pipe: Box<dyn std::io::Read + Send>| {
-        crate::child_output::collect(pipe, OUTPUT_LIMIT, "setup answer").ok()
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(reason) => return (failed_to_start(call, &reason), None),
     };
     // A stream that was not piped has no reader: a held command's errors are the one that is piped
-    // beside the output.
-    let reader = child
-        .stdout
-        .take()
-        .and_then(|pipe| collected(Box::new(pipe)));
-    let error_reader = child
-        .stderr
-        .take()
-        .and_then(|pipe| collected(Box::new(pipe)));
-    let status = wait_within(&mut child, deadline, POLITE_WAIT, quiet, call);
+    // beside the output. A reader that cannot be made is no stream that was not piped: it is a
+    // failure of the run.
+    let errors_limit = if matches!(streams, Streams::Captured) {
+        READ_ERRORS_LIMIT
+    } else {
+        OUTPUT_LIMIT
+    };
+    let output = Reader::of(child.stdout.take(), OUTPUT_LIMIT, "setup answer");
+    let errors = Reader::of(child.stderr.take(), errors_limit, "setup errors");
+    let status = settle(child, deadline, POLITE_WAIT, quiet, call);
     // A program that the child started can hold its pipe open: the readers are not waited for after
     // the child was ended at its limit, and only for a short time, both together, after it ended on
     // its own, and never past the deadline and [`OVERRUN`]. An answer whose pipe did not end in that
@@ -679,28 +693,129 @@ fn run_own_program(
     } else {
         Duration::ZERO
     };
-    let until = Instant::now() + wait;
-    let (output, complete) = match reader {
-        None => (Vec::new(), true),
-        Some(reader) => {
-            let answer = reader.finish(until.saturating_duration_since(Instant::now()));
-            (answer.bytes, answer.complete)
-        }
-    };
-    // What a command wrote on its errors says why it failed; it is shown, never read as an answer,
-    // so a pipe that did not end only leaves the front of it.
-    let errors = error_reader.map_or_else(Vec::new, |reader| {
-        reader
-            .finish(until.saturating_duration_since(Instant::now()))
-            .bytes
-    });
-    let code = status.and_then(|status| status.code());
-    let ran = Ran {
-        ok: status.is_some_and(|status| status.success()) && complete,
+    let ran = gathered(
+        status,
         output,
         errors,
-    };
-    (ran, code)
+        wait,
+        matches!(streams, Streams::Captured),
+        call,
+    );
+    (ran, status.and_then(|status| status.code()))
+}
+
+/// What a command that could not be started came to: a failure that says the system's reason.
+fn failed_to_start(call: &Call, reason: &std::io::Error) -> Ran {
+    Ran {
+        ok: false,
+        output: Vec::new(),
+        errors: format!("could not start `{}`: {reason}", call.retry()).into_bytes(),
+    }
+}
+
+/// The reader of one stream of a child.
+enum Reader {
+    /// The stream was not piped: there is nothing to read.
+    Absent,
+    /// The thread that reads the stream could not be started, and the system says why. The pipe
+    /// closed with the thread that was to read it.
+    Failed(std::io::Error),
+    /// The stream is read on a thread of its own.
+    Running(crate::child_output::Collected),
+}
+
+/// What a reader gave.
+struct Taken {
+    bytes: Vec<u8>,
+    /// Whether the pipe ended within the wait: where it did not, `bytes` may be the front only.
+    complete: bool,
+    /// The sentence that says why the stream could not be read, where it could not.
+    reason: Option<String>,
+}
+
+impl Reader {
+    /// Starts reading `pipe`, where there is one, keeping at most `limit` bytes.
+    fn of<P: std::io::Read + Send + 'static>(pipe: Option<P>, limit: usize, name: &str) -> Self {
+        match pipe {
+            None => Self::Absent,
+            Some(pipe) => match crate::child_output::collect(pipe, limit, name) {
+                Ok(reader) => Self::Running(reader),
+                Err(reason) => Self::Failed(reason),
+            },
+        }
+    }
+
+    /// What the reader gave: at the latest at `until`.
+    fn take(self, until: Instant, call: &Call) -> Taken {
+        match self {
+            Self::Absent => Taken {
+                bytes: Vec::new(),
+                complete: true,
+                reason: None,
+            },
+            Self::Failed(reason) => Taken {
+                bytes: Vec::new(),
+                complete: false,
+                reason: Some(format!(
+                    "could not read what `{}` printed: {reason}",
+                    call.retry()
+                )),
+            },
+            Self::Running(reader) => {
+                let answer = reader.finish(until.saturating_duration_since(Instant::now()));
+                Taken {
+                    bytes: answer.bytes,
+                    complete: answer.complete,
+                    reason: None,
+                }
+            }
+        }
+    }
+}
+
+/// The first line of `bytes` that has text in it, at most [`ERROR_LINE_LIMIT`] characters of it.
+fn first_line(bytes: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(ERROR_LINE_LIMIT).collect())
+}
+
+/// What a command came to, from how it ended and what its two readers give within `wait` (both
+/// together). A command is a success only where it ended with success, its output ended within the
+/// wait, and both readers could be made. What a command wrote on its errors says why it failed; it
+/// is shown, never read as an answer, so a pipe that did not end only leaves the front of it. A
+/// read (`read`) gives the first line of its errors, and only where it did not succeed; any other
+/// command gives all that it kept. The sentences of a reader that could not be made come first.
+fn gathered(
+    status: Option<std::process::ExitStatus>,
+    output: Reader,
+    errors: Reader,
+    wait: Duration,
+    read: bool,
+    call: &Call,
+) -> Ran {
+    let until = Instant::now() + wait;
+    let output = output.take(until, call);
+    let errors = errors.take(until, call);
+    let readable = output.reason.is_none() && errors.reason.is_none();
+    let ok = status.is_some_and(|status| status.success()) && output.complete && readable;
+    let mut said = Vec::new();
+    for reason in [&output.reason, &errors.reason].into_iter().flatten() {
+        said.extend_from_slice(reason.as_bytes());
+        said.push(b'\n');
+    }
+    if !read {
+        said.extend_from_slice(&errors.bytes);
+    } else if !ok && let Some(line) = first_line(&errors.bytes) {
+        said.extend_from_slice(line.as_bytes());
+    }
+    Ran {
+        ok,
+        output: output.bytes,
+        errors: said,
+    }
 }
 
 /// The last moment of a command whose deadline is `deadline`: the deadline and [`OVERRUN`] after it.
@@ -712,10 +827,11 @@ fn stop_of(deadline: Instant) -> Instant {
 /// [`POLITE_WAIT`]) and never past `stop`, and then ends it, waiting for that end no longer than
 /// `stop` either. It acts on that one child, by its own handle and number, and only one that
 /// nothing has waited for yet. Where a wait fails, the child may be collected already and its number
-/// may be another process's, so nothing more is sent to it.
-fn end_child(child: &mut impl Outlasting, polite: Duration, stop: Instant) {
+/// may be another process's, so nothing more is sent to it. It says whether the child is still
+/// there, and not collected, after all of that.
+fn end_child(child: &mut impl Outlasting, polite: Duration, stop: Instant) -> bool {
     if !still_ours(&child.look()) {
-        return;
+        return false;
     }
     child.ask_to_end();
     let until = (Instant::now() + polite).min(stop);
@@ -724,35 +840,46 @@ fn end_child(child: &mut impl Outlasting, polite: Duration, stop: Instant) {
             Ok(None) => {
                 std::thread::sleep(LOOK.min(until.saturating_duration_since(Instant::now())))
             }
-            _ => return,
+            _ => return false,
         }
     }
     // The last look shows whether the child ended in the meantime: only a child that this look
     // finds not collected and still running is sent the hard end.
-    if still_ours(&child.look()) {
-        child.end_by_force(stop);
-    }
+    still_ours(&child.look()) && child.end_by_force(stop)
+}
+
+/// How the wait for a child came to its end.
+enum Waited {
+    /// The child ended on its own, with this status.
+    Ended(std::process::ExitStatus),
+    /// The child was ended by the run and is collected, or the wait failed, so that the child counts
+    /// as ended and nothing more is done to it.
+    Over,
+    /// The child is still there after the end by force, and not collected.
+    Left,
 }
 
 /// Waits for `child` until `deadline`, and ends it then (see [`end_child`]), all of it over by
-/// [`OVERRUN`] after the deadline. It gives the status where the child ended on its own, and nothing
-/// where it was ended or the wait failed.
+/// [`OVERRUN`] after the deadline.
 fn wait_within(
     child: &mut impl Outlasting,
     deadline: Instant,
     polite: Duration,
     quiet: bool,
     call: &Call,
-) -> Option<std::process::ExitStatus> {
+) -> Waited {
     loop {
         match child.look() {
-            Ok(Some(status)) => return Some(status),
+            Ok(Some(status)) => return Waited::Ended(status),
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(LOOK.min(deadline.saturating_duration_since(Instant::now())));
             }
             Ok(None) => {
-                end_child(child, polite, stop_of(deadline));
-                return None;
+                return if end_child(child, polite, stop_of(deadline)) {
+                    Waited::Left
+                } else {
+                    Waited::Over
+                };
             }
             // The wait failed, so the child may be collected already, and its number may belong to
             // another process now: it counts as ended, and nothing is sent to it.
@@ -763,23 +890,57 @@ fn wait_within(
                         call.retry()
                     ));
                 }
-                return None;
+                return Waited::Over;
             }
         }
     }
 }
 
+/// Waits for `child` as [`wait_within`] does, and gives the status where it ended on its own, and
+/// nothing where it was ended or the wait failed. A child that is still there after the end by force
+/// goes to a thread of its own (see [`collect_later`]): setup does not wait for it.
+fn settle<C: Outlasting + Send + 'static>(
+    mut child: C,
+    deadline: Instant,
+    polite: Duration,
+    quiet: bool,
+    call: &Call,
+) -> Option<std::process::ExitStatus> {
+    match wait_within(&mut child, deadline, polite, quiet, call) {
+        Waited::Ended(status) => Some(status),
+        Waited::Over => None,
+        Waited::Left => {
+            collect_later(child);
+            None
+        }
+    }
+}
+
+/// Gives a child that outlived the end by force to a thread of its own, which waits for it and so
+/// collects it whenever it ends. Nothing waits for that thread: setup goes on, and the thread goes
+/// with the process at the latest. Where the thread cannot be started the child is left as it is,
+/// and the system collects it when this process ends.
+fn collect_later(mut child: impl Outlasting + Send + 'static) {
+    let _ = std::thread::Builder::new()
+        .name("setup child collector".to_owned())
+        .spawn(move || child.collect_when_ended());
+}
+
 /// What setup does to a child that outlasts its bound: look at it without waiting, ask it to end,
-/// and end it. Everything setup sends to a child goes through the last two, so that a case can
-/// record what is sent. The real child is a [`std::process::Child`]; a case passes a recorder that
-/// sends nothing.
+/// end it, and, where it is still there after that, wait for it on a thread that nobody waits for.
+/// Everything setup sends to a child goes through the first three, so that a case can record what is
+/// sent. The real child is a [`std::process::Child`]; a case passes a recorder that sends nothing.
 trait Outlasting {
     /// What a wait that does not block says: the child still runs, it ended, or the wait failed.
     fn look(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
     /// The polite request to end, sent to the child's own process number only.
     fn ask_to_end(&mut self);
-    /// The end by force, and the wait until the child is gone: no longer than until `stop`.
-    fn end_by_force(&mut self, stop: Instant);
+    /// The end by force, and the wait until the child is gone: no longer than until `stop`. It says
+    /// whether the child is still there, and not collected, at `stop`.
+    fn end_by_force(&mut self, stop: Instant) -> bool;
+    /// Waits for the child with no bound, and so collects it. Only a thread that nobody waits for
+    /// calls it.
+    fn collect_when_ended(&mut self);
 }
 
 impl Outlasting for std::process::Child {
@@ -802,13 +963,18 @@ impl Outlasting for std::process::Child {
     #[cfg(not(unix))]
     fn ask_to_end(&mut self) {}
 
-    fn end_by_force(&mut self, stop: Instant) {
+    fn end_by_force(&mut self, stop: Instant) -> bool {
         let _ = self.kill();
         // The end of a killed child is looked for until `stop` and no longer. A child that is still
-        // there then is left: this process collects it when it ends.
+        // there then is collected later, by a thread of its own (see [`collect_later`]).
         while matches!(self.try_wait(), Ok(None)) && Instant::now() < stop {
             std::thread::sleep(LOOK);
         }
+        matches!(self.try_wait(), Ok(None))
+    }
+
+    fn collect_when_ended(&mut self) {
+        let _ = self.wait();
     }
 }
 
@@ -972,8 +1138,9 @@ mod tests {
     use std::process::{Child, Command, ExitStatus, Stdio};
 
     use super::{
-        Call, Duration, Instant, Outlasting, POLITE_WAIT, Streams, end_child, run_own_program,
-        signalled_number, still_ours, wait_within,
+        Call, Duration, ERROR_LINE_LIMIT, Instant, Outlasting, POLITE_WAIT, Reader, Streams,
+        Waited, end_child, gathered, run_own_program, settle, signalled_number, still_ours,
+        wait_within,
     };
 
     /// How long a case waits for its child to say `ready`.
@@ -1177,6 +1344,8 @@ mod tests {
         sent: Vec<(Sent, Instant)>,
         /// The stop that the end by force was given.
         forced_until: Option<Instant>,
+        /// What the end by force says: the child is still there at the stop.
+        left: bool,
     }
 
     impl Recorder {
@@ -1188,6 +1357,7 @@ mod tests {
                 looks: 0,
                 sent: Vec::new(),
                 forced_until: None,
+                left: false,
             }
         }
 
@@ -1210,10 +1380,13 @@ mod tests {
             self.sent.push((Sent::Request, Instant::now()));
         }
 
-        fn end_by_force(&mut self, stop: Instant) {
+        fn end_by_force(&mut self, stop: Instant) -> bool {
             self.sent.push((Sent::End, Instant::now()));
             self.forced_until = Some(stop);
+            self.left
         }
+
+        fn collect_when_ended(&mut self) {}
     }
 
     fn failed_wait() -> std::io::Result<Option<ExitStatus>> {
@@ -1310,7 +1483,7 @@ mod tests {
             true,
             &Call::ShellStatus,
         );
-        assert!(status.is_none());
+        assert!(matches!(status, Waited::Over));
         assert_eq!(child.calls(), Vec::<Sent>::new());
     }
 
@@ -1324,7 +1497,10 @@ mod tests {
             true,
             &Call::ShellStatus,
         );
-        assert!(status.is_none());
+        assert!(
+            matches!(status, Waited::Over),
+            "the end by force collected it"
+        );
         assert_eq!(child.calls(), vec![Sent::Request, Sent::End]);
     }
 
@@ -1401,5 +1577,254 @@ mod tests {
             "{:?}",
             ran.output
         );
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_a_failure_that_says_the_systems_reason() {
+        let directory = tempfile::tempdir().expect("a folder");
+        let missing = directory.path().join("not-here");
+        let plain = directory.path().join("plain");
+        std::fs::write(&plain, "text").expect("a file that is no program");
+        for (program, reason) in [
+            (&missing, "No such file or directory"),
+            (&plain, "Permission denied"),
+        ] {
+            for streams in [Streams::Captured, Streams::Held, Streams::Summary] {
+                let (ran, exit) = run_own_program(
+                    program,
+                    &Call::PowerMains,
+                    streams,
+                    true,
+                    Duration::from_secs(20),
+                );
+                let said = String::from_utf8_lossy(&ran.errors).into_owned();
+                assert!(!ran.ok, "a program that did not start is no success");
+                assert_eq!(exit, None);
+                assert!(said.contains(reason), "{said}");
+                assert!(said.contains("kr host power --set mains_only"), "{said}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_that_could_not_be_made_is_a_failure_with_its_reason_and_a_stream_with_none_is_not()
+    {
+        let call = Call::PowerMains;
+        let success = || Some(ExitStatus::from_raw(0));
+        // No stream was piped: there is nothing to read, and the command's own success stands.
+        let ran = gathered(
+            success(),
+            Reader::Absent,
+            Reader::Absent,
+            Duration::ZERO,
+            false,
+            &call,
+        );
+        assert!(ran.ok && ran.errors.is_empty(), "{:?}", ran.errors);
+        // A reader that could not be made, of either stream and for a held command and a read
+        // alike, is a failure that says what the system said.
+        for read in [false, true] {
+            for output_fails in [false, true] {
+                let failed = || Reader::Failed(std::io::Error::other("no thread to read with"));
+                let (output, errors) = if output_fails {
+                    (failed(), Reader::Absent)
+                } else {
+                    (Reader::Absent, failed())
+                };
+                let ran = gathered(success(), output, errors, Duration::ZERO, read, &call);
+                let said = String::from_utf8_lossy(&ran.errors).into_owned();
+                assert!(!ran.ok, "a stream that was not read is no complete answer");
+                assert!(said.contains("no thread to read with"), "{said}");
+                assert!(said.contains("kr host power --set mains_only"), "{said}");
+            }
+        }
+    }
+
+    /// A program of the case that writes `words` on its errors and ends with code 3.
+    fn failing_with_words(
+        directory: &std::path::Path,
+        name: &str,
+        words: &str,
+    ) -> std::path::PathBuf {
+        script_program(directory, name, &format!("{words}\nexit 3"))
+    }
+
+    #[test]
+    fn a_read_that_fails_says_the_first_line_of_its_errors_and_no_more_than_the_bound() {
+        let directory = tempfile::tempdir().expect("a folder");
+        let read = |program: &std::path::Path| {
+            run_own_program(
+                program,
+                &Call::PowerShow,
+                Streams::Captured,
+                true,
+                Duration::from_secs(20),
+            )
+        };
+        let two = failing_with_words(
+            directory.path(),
+            "fails-with-two-lines",
+            "echo 'the first line' >&2\necho 'the second line' >&2",
+        );
+        let (ran, exit) = read(&two);
+        assert_eq!(exit, Some(3));
+        assert!(!ran.ok);
+        assert_eq!(
+            ran.errors, b"the first line",
+            "one line, and not the second"
+        );
+        let after_blanks = failing_with_words(
+            directory.path(),
+            "fails-after-blank-lines",
+            "echo >&2\necho '   ' >&2\necho 'the line with words' >&2",
+        );
+        assert_eq!(read(&after_blanks).0.errors, b"the line with words");
+        let long = failing_with_words(
+            directory.path(),
+            "fails-with-a-long-line",
+            "i=0\nwhile [ $i -lt 500 ]; do printf 'xxxxxxxxxx' >&2; i=$((i+1)); done\necho >&2",
+        );
+        let said = read(&long).0.errors;
+        assert_eq!(said.len(), ERROR_LINE_LIMIT, "the line is cut at its bound");
+    }
+
+    #[test]
+    fn a_read_that_succeeds_gives_none_of_its_errors() {
+        let directory = tempfile::tempdir().expect("a folder");
+        let program = script_program(
+            directory.path(),
+            "succeeds-with-words",
+            "echo 'on the output'\necho 'a note on the errors' >&2",
+        );
+        let (ran, _) = run_own_program(
+            &program,
+            &Call::PowerShow,
+            Streams::Captured,
+            true,
+            Duration::from_secs(20),
+        );
+        assert!(ran.ok);
+        assert!(ran.errors.is_empty(), "{:?}", ran.errors);
+    }
+
+    #[test]
+    fn a_command_that_ends_and_leaves_its_errors_held_returns_within_the_margin() {
+        // The command ends and a program that it started holds the errors open (and not the
+        // output) for eight seconds: the run waits for the errors a short time only. What the
+        // command wrote on them is the front of its errors and is given; the end of the command
+        // alone decides the success.
+        let directory = tempfile::tempdir().expect("a folder");
+        for (code, ok) in [(3, false), (0, true)] {
+            let program = script_program(
+                directory.path(),
+                &format!("ended-and-holding-its-errors-{code}"),
+                &format!("echo 'why it ended' >&2\nsleep 8 >/dev/null &\nexit {code}"),
+            );
+            let started = Instant::now();
+            let (ran, exit) = run_own_program(
+                &program,
+                &Call::PowerShow,
+                Streams::Captured,
+                true,
+                Duration::from_secs(20),
+            );
+            let took = started.elapsed();
+            assert!(
+                took < MARGIN + Duration::from_secs(1),
+                "the run waited for the errors that another program held: {took:?}"
+            );
+            assert_eq!(exit, Some(code));
+            assert_eq!(ran.ok, ok);
+            let expected: &[u8] = if ok { b"" } else { b"why it ended" };
+            assert_eq!(ran.errors, expected);
+        }
+    }
+
+    /// A child that never ends and ignores everything. It says when a thread waits for it with no
+    /// bound, and whether it is still there after the end by force is a choice of the case.
+    struct Stuck {
+        left: bool,
+        collected: std::sync::mpsc::Sender<()>,
+    }
+
+    impl Outlasting for Stuck {
+        fn look(&mut self) -> std::io::Result<Option<ExitStatus>> {
+            Ok(None)
+        }
+
+        fn ask_to_end(&mut self) {}
+
+        fn end_by_force(&mut self, _stop: Instant) -> bool {
+            self.left
+        }
+
+        fn collect_when_ended(&mut self) {
+            let _ = self.collected.send(());
+        }
+    }
+
+    #[test]
+    fn a_child_that_outlives_the_end_by_force_is_collected_later_by_a_thread_nobody_waits_for() {
+        let (collected, heard) = std::sync::mpsc::channel();
+        let started = Instant::now();
+        let status = settle(
+            Stuck {
+                left: true,
+                collected,
+            },
+            Instant::now() + Duration::from_millis(100),
+            Duration::from_millis(50),
+            true,
+            &Call::PowerMains,
+        );
+        assert!(status.is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "setup waited for the child that was left: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            heard.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "a thread of its own waits for the child"
+        );
+    }
+
+    #[test]
+    fn a_child_that_is_gone_after_the_end_by_force_is_not_waited_for_again() {
+        let (collected, heard) = std::sync::mpsc::channel();
+        let status = settle(
+            Stuck {
+                left: false,
+                collected,
+            },
+            Instant::now() + Duration::from_millis(100),
+            Duration::from_millis(50),
+            true,
+            &Call::PowerMains,
+        );
+        assert!(status.is_none());
+        // The child went out of `settle` with its sender, and nothing was sent through it.
+        assert!(
+            matches!(
+                heard.recv_timeout(Duration::from_millis(500)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ),
+            "a child that is gone is not waited for"
+        );
+    }
+
+    #[test]
+    fn a_real_child_that_is_waited_for_with_no_bound_is_collected() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .expect("a child of the case");
+        child.collect_when_ended();
+        // The standard library keeps the status of a child that it collected.
+        let status = child
+            .try_wait()
+            .expect("the wait")
+            .expect("it is collected");
+        assert_eq!(status.code(), Some(7));
     }
 }
