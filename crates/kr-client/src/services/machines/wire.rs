@@ -7,7 +7,7 @@
 //! refused whole, and a refusal says which rule it broke, never what the answer held.
 //!
 //! The envelope is read here too, and strictly, not by the reader the other routes share: a success
-//! has exactly the members `ok` and `data` under a success status, a refusal exactly `ok` and
+//! has exactly the members `ok` and `data` under the status 200, a refusal exactly `ok` and
 //! `error`, and an `error` holds a `code`, a `message` and at most a `retryAfterSeconds`. Anything
 //! else, an unknown member, both outcomes, neither, a repeated member, a success under another
 //! status, is this reader's own refusal of the whole answer. A refusal the service makes is shown by
@@ -55,6 +55,9 @@ pub const PUBLISH_DOMAIN: &str = "kr-relay-machine-publish/1";
 
 /// The most entries an account lists.
 pub const MAX_MACHINES: usize = 32;
+
+/// The one status of a success: the service sends 200 and no other, so no other is read as one.
+const SUCCESS_STATUS: u16 = 200;
 
 /// The largest whole number an answer carries (a time in milliseconds, a delay in seconds): 2^53 - 1,
 /// the largest integer a number of the service's own language holds exactly. 2^53 is not safe: it
@@ -186,11 +189,11 @@ fn object_of<'a>(
 
 /// The `data` of the envelope of an answer, read whole.
 ///
-/// A success is exactly `{"ok": true, "data": ..}` under a success status. A refusal is exactly
-/// `{"ok": false, "error": {"code": .., "message": ..}}`, with a `retryAfterSeconds` in the error
-/// when the service names a delay: it comes back as an error of the class its code names and with
-/// this library's own words, and the service's message is never read into it. Every other answer,
-/// whatever its status, is refused as one that is not this reader's: for a request of
+/// A success is exactly `{"ok": true, "data": ..}` under the status 200 and no other. A refusal is
+/// exactly `{"ok": false, "error": {"code": .., "message": ..}}`, with a `retryAfterSeconds` in the
+/// error when the service names a delay: it comes back as an error of the class its code names and
+/// with this library's own words, and the service's message is never read into it. Every other
+/// answer, whatever its status, is refused as one that is not this reader's: for a request of
 /// [`Kind::Read`] the service is not available now, and for a [`Kind::Change`] the outcome is
 /// unknown.
 pub(super) fn read_envelope(answer: &ServiceHttpAnswer, kind: Kind) -> Result<Value> {
@@ -207,9 +210,7 @@ pub(super) fn read_envelope(answer: &ServiceHttpAnswer, kind: Kind) -> Result<Va
         .ok_or_else(|| not_read("its answer is not an envelope"))?;
     let shape = "its answer is not an envelope of this service's two forms";
     match envelope.get("ok").and_then(Value::as_bool) {
-        Some(true)
-            if (200..300).contains(&answer.status) && has_exactly(envelope, &["ok", "data"]) =>
-        {
+        Some(true) if answer.status == SUCCESS_STATUS && has_exactly(envelope, &["ok", "data"]) => {
             Ok(envelope["data"].clone())
         }
         Some(false) if has_exactly(envelope, &["ok", "error"]) => {
