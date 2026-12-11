@@ -53,7 +53,7 @@ import {
 } from '../host/port'
 import type { KeptPlace } from '../app/state'
 import { SLOW_MS } from './modes'
-import { replay, roomLeft, STILL, within, type Cells } from './pan'
+import { aboveAfter, replay, roomLeft, STILL, within, type Cells } from './pan'
 
 /** What the page draws of one view. */
 export interface TerminalViewing {
@@ -578,6 +578,11 @@ export function useTerminalView(
       const open = opening.current
       const take = controlTake()
       if (open?.view == null || take === null) return Promise.resolve()
+      // The program's input is for the live screen: a window above it comes back first, once, behind
+      // the moves already made. Where the window stands never changes who holds the input, so the
+      // return is a move and nothing else.
+      const shown = frameNow.current
+      if (shown !== null && aboveAfter(shown, open.pending)) live()
       const answer = inTurn(open, open.view, { ...input, take })
       counting((counts) => ({ ...counts, submitted: counts.submitted + 1 }))
       const answered = () => {
@@ -609,7 +614,7 @@ export function useTerminalView(
       )
       return answer
     },
-    [controlTake, counting]
+    [controlTake, counting, live]
   )
 
   const refuse = useCallback(

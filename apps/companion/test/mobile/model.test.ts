@@ -577,9 +577,9 @@ describe('the raw terminal on a touch screen (KR-REQ-13.18, 13.17)', () => {
     expect(describeMode(controlling, 'reaches')).toBe(
       'Control: your keys and drags go to the program in this terminal.'
     )
-    expect(describeMode(controlling, 'unreported')).toBe(
-      'Control: your keys go to the program, which is not using the wheel. Turn control off to scroll.'
-    )
+    // A program that reports no mouse leaves the drag to the window: the tip that sent the person
+    // to turn control off is gone.
+    expect(describeMode(controlling, 'unreported')).toBe('Control: your keys go to the program in this terminal.')
     expect(describeMode(controlling, 'unwritable')).toBe(
       'Control: your keys go to the program, which asks for the wheel in a form this view cannot send. Turn control off to scroll.'
     )

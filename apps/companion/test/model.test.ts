@@ -47,12 +47,14 @@ import { type ControlState, evaluate, isRendered, visibilityOf } from '../src/mo
 import { leftBlankOnPhone, stretchesOf, styleOf } from '../src/terminal/cells'
 import { copiedText, drawableText, placedCursor, placedPieces, REPLACEMENT } from '../src/terminal/frame'
 import {
+  aboveLive,
   placeOf,
   describeProvenance,
   PRESENTATION_REASONS,
   presentationOf,
   routeWheel,
   warningsOf,
+  wheelWords,
   zoomBy,
   ZOOM_STEPS
 } from '../src/terminal/modes'
@@ -803,31 +805,69 @@ describe('the raw terminal', () => {
     expect(styleOf({ ...PLAIN, foreground: { indexed: 196 } }, palette).color).toBe('#ff0000')
   })
 
-  it('gives the wheel to the application in control mode, whatever is held', () => {
+  it('gives the wheel to the application in control mode while the program reads a mouse, whatever is held', () => {
     // The view counts the turns, at the cell under the pointer, and the view takes nothing of it.
-    expect(routeWheel('control', { deltaX: 0, deltaY: 48, zoomGesture: false, sideways: false })).toEqual({
-      kind: 'application'
+    for (const program of ['reaches', 'unwritable', null] as const) {
+      expect(routeWheel('control', { deltaX: 0, deltaY: 48, zoomGesture: false, sideways: false }, program)).toEqual({
+        kind: 'application'
+      })
+      expect(routeWheel('control', { deltaX: 0, deltaY: 48, zoomGesture: true, sideways: true }, program)).toEqual({
+        kind: 'application'
+      })
+    }
+  })
+
+  it('moves the window with the wheel in control mode while the program reports no mouse, and leaves the zoom gesture alone', () => {
+    expect(routeWheel('control', { deltaX: 16, deltaY: 32, zoomGesture: false, sideways: false }, 'unreported')).toEqual({
+      kind: 'pan',
+      across: 16,
+      down: 32
     })
-    expect(routeWheel('control', { deltaX: 0, deltaY: 48, zoomGesture: true, sideways: true })).toEqual({
+    expect(routeWheel('control', { deltaX: 0, deltaY: 40, zoomGesture: false, sideways: true }, 'unreported')).toEqual({
+      kind: 'pan',
+      across: 40,
+      down: 0
+    })
+    expect(routeWheel('control', { deltaX: 0, deltaY: -16, zoomGesture: true, sideways: false }, 'unreported')).toEqual({
       kind: 'application'
     })
   })
 
   it('moves the window with the wheel in view mode, sideways with Shift, and zooms with a zoom gesture', () => {
-    expect(routeWheel('view', { deltaX: 16, deltaY: 32, zoomGesture: false, sideways: false })).toEqual({
-      kind: 'pan',
-      across: 16,
-      down: 32
-    })
-    expect(routeWheel('view', { deltaX: 0, deltaY: 40, zoomGesture: false, sideways: true })).toEqual({
+    for (const program of ['reaches', 'unreported', null] as const) {
+      expect(routeWheel('view', { deltaX: 16, deltaY: 32, zoomGesture: false, sideways: false }, program)).toEqual({
+        kind: 'pan',
+        across: 16,
+        down: 32
+      })
+    }
+    expect(routeWheel('view', { deltaX: 0, deltaY: 40, zoomGesture: false, sideways: true }, null)).toEqual({
       kind: 'pan',
       across: 40,
       down: 0
     })
-    expect(routeWheel('view', { deltaX: 0, deltaY: -16, zoomGesture: true, sideways: false })).toEqual({
+    expect(routeWheel('view', { deltaX: 0, deltaY: -16, zoomGesture: true, sideways: false }, null)).toEqual({
       kind: 'zoom',
       steps: 1
     })
+  })
+
+  it('says of the wheel only what is true: it reaches the program, the view cannot write it, or nothing at all', () => {
+    expect(wheelWords('reaches')).toBe('The program gets the wheel.')
+    expect(wheelWords(null)).toBe('The program gets the wheel.')
+    expect(wheelWords('unwritable')).toBe(
+      'The program asks for the wheel in a form this view cannot send. Look around to scroll.'
+    )
+    // A program that reports no mouse leaves the wheel to the window: there is no tip.
+    expect(wheelWords('unreported')).toBeNull()
+  })
+
+  it('knows a window above the live screen, and a screen it has none of', () => {
+    const main = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+    expect(aboveLive(null)).toBe(false)
+    expect(aboveLive(terminalScreen(main, { columns: 80, rows: 4 }))).toBe(false)
+    expect(aboveLive(terminalScreen(main, { columns: 80, rows: 4 }, { column: 0, line: 2, above: 0 }))).toBe(false)
+    expect(aboveLive(terminalScreen(main, { columns: 80, rows: 4 }, { column: 0, line: 0, above: 1 }))).toBe(true)
   })
 
   it('keeps the zoom inside its own range', () => {

@@ -9,7 +9,9 @@
  * the same question in a different shape, and it gets the same answer.
  *
  * In control mode a one-finger drag is the program's wheel, exactly as the wheel is: the view turns
- * it once for each row the finger crosses, at the session's cell under the finger. Zoom is the one
+ * it once for each row the finger crosses, at the session's cell under the finger. A program that
+ * reports no mouse has no wheel to turn, so there the drag moves the window, which is a choice of
+ * presentation and never touches who holds the input. Zoom is the one
  * thing a finger can do that no program has a meaning for: nothing on the wire carries a pinch, so a
  * pinch cannot be taken from anyone. In view mode the person is reading the screen rather than
  * driving the program, so the view owns every gesture: a one-finger drag moves the window across
@@ -34,11 +36,11 @@ export function describeMode(control: TerminalControl, wheel: TerminalWheel | nu
     case 'controlling':
       switch (wheel) {
         case null:
+        case 'unreported':
+          // A program that reports no mouse leaves the drag to the window: nothing to warn of.
           return 'Control: your keys go to the program in this terminal.'
         case 'reaches':
           return 'Control: your keys and drags go to the program in this terminal.'
-        case 'unreported':
-          return 'Control: your keys go to the program, which is not using the wheel. Turn control off to scroll.'
         case 'unwritable':
           return 'Control: your keys go to the program, which asks for the wheel in a form this view cannot send. Turn control off to scroll.'
       }

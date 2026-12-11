@@ -12,7 +12,9 @@
  * history and down its live screen, a zoom gesture makes the text larger or smaller, and the program
  * gets nothing. Control mode is the person's own take of the session's input, labelled as that, and
  * brings a window in the history back to the live screen: the program then gets the wheel, turned at
- * the session's cell under the pointer while it reports the mouse, and nothing otherwise. A drag in
+ * the session's cell under the pointer while it reports the mouse; while it reports none the wheel
+ * moves the window, which never changes who holds the input, and a key typed from a window in the
+ * history brings it back to the live screen first (Live does the same, alone). A drag in
  * view mode moves the window, so text is selected in control mode. Looking around gives control back
  * at once, and a view whose control the session ends says why.
  *
@@ -73,9 +75,12 @@ import { cellUnder, wheelPixels, wheelTurns } from './input'
 import { useProgramKeyboard } from './keyboard'
 import { applePlatform, SENTINEL } from './keys'
 import {
+  aboveLive,
   ASKING,
   ATTACHING,
   describeProvenance,
+  LIVE,
+  LIVE_NAME,
   modeOf,
   MOVES_LATER,
   noteWords,
@@ -84,7 +89,7 @@ import {
   routeWheel,
   WAITING,
   warningsOf,
-  wheelHeldBack,
+  wheelWords,
   zoomBy,
   ZOOM_DEFAULT_INDEX,
   ZOOM_STEPS
@@ -327,6 +332,7 @@ export function RawTerminal({
     movingSlow,
     roomNow,
     pan,
+    live,
     control,
     takeControl,
     lookAround,
@@ -450,10 +456,12 @@ export function RawTerminal({
     const layer = dragLayer.current
     if (layer !== null) layer.style.transform = ''
   }, [cellWidth, cellHeight])
-  // The program starting or stopping to read the wheel takes the part of a row carried towards it.
+  // The program starting or stopping to read the wheel takes the part of a row carried towards it,
+  // and the part of a cell the window had: the wheel has another owner now.
   const programWheel = frame?.wheel ?? null
   useLayoutEffect(() => {
     turnRest.current = 0
+    wheelRest.current = WHEEL_AT_REST
   }, [programWheel])
 
   // A limit the window reaches takes the wheel's part of a cell toward it as the room is drawn,
@@ -496,12 +504,19 @@ export function RawTerminal({
     const element = host.current
     if (!element) return
     const onWheel = (event: WheelEvent) => {
-      const outcome = routeWheel(mode, {
-        deltaX: event.deltaX,
-        deltaY: event.deltaY,
-        zoomGesture: event.ctrlKey,
-        sideways: event.shiftKey
-      })
+      // The program's wheel counts only while this view controls the program: a program that reports
+      // no mouse leaves the wheel to the window, which never changes who holds the input.
+      const { control: holding, frame: drawn } = panning.current
+      const outcome = routeWheel(
+        mode,
+        {
+          deltaX: event.deltaX,
+          deltaY: event.deltaY,
+          zoomGesture: event.ctrlKey,
+          sideways: event.shiftKey
+        },
+        holding?.state === 'controlling' ? (drawn?.wheel ?? null) : null
+      )
       if (outcome.kind === 'application') {
         const { cell: at, frame: shown, control: now, toProgram: send } = panning.current
         if (now?.state !== 'controlling' || shown === null || shown.wheel !== 'reaches') return
@@ -589,9 +604,9 @@ export function RawTerminal({
       : control.state === 'taking'
         ? ASKING
         : (unsent ??
-          `Your keys go to the program; Control-Tab moves on. ${
-            (frame === null ? null : wheelHeldBack(frame.wheel)) ?? 'The program gets the wheel.'
-          }`)
+          ['Your keys go to the program; Control-Tab moves on.', wheelWords(frame?.wheel ?? null)]
+            .filter((words) => words !== null)
+            .join(' '))
   // Where the program's keyboard and what an input method composes sit: at the cursor's cell, as
   // the frame is drawn, or at the first cell while the view has no cursor to show.
   const cursorAt = frame === null ? null : placedCursor(frame)
@@ -809,6 +824,21 @@ export function RawTerminal({
             </span>
           ) : null}
           <span data-testid="terminal-position">{position}</span>
+          {/* The way back: the view's `live()` alone, with no take and no release. The control goes once the
+              window is back, so the focus it held goes to where the person was. */}
+          {aboveLive(frame) ? (
+            <Button
+              data-testid="terminal-live"
+              aria-label={LIVE_NAME}
+              onClick={() => {
+                live()
+                if (controlling) focus()
+                else document.getElementById(modeButtonId)?.focus()
+              }}
+            >
+              {LIVE}
+            </Button>
+          ) : null}
         </span>
         <span className="row">
           <span className="row" role="group" aria-label="Move the window">
