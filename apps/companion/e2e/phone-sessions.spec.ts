@@ -452,6 +452,42 @@ test('reaches both ways on under the words of an ended terminal at the largest t
   await expect.poll(() => view.evaluate((node) => node.scrollTop), { message: 'a wheel back moves it to its top' }).toBe(0)
 })
 
+// The same terminal at zoom 2, the last step of the terminal's zoom: its last screen keeps four rows of its own pitch.
+test('keeps four rows of the last screen under the words of an ended terminal at zoom 2, measured from the rows own pitch', async ({
+  page
+}) => {
+  await withSystemTextScale(page, LARGEST)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+  const pitch = () =>
+    page.evaluate(() => {
+      const lines = Array.from(document.querySelectorAll('[data-testid="mobile-terminal-line"]'))
+      return (lines[1]?.getBoundingClientRect().top ?? 0) - (lines[0]?.getBoundingClientRect().top ?? 0)
+    })
+  const first = await pitch()
+  expect(first, 'the pitch of the rows at the ordinary zoom').toBeGreaterThan(0)
+  // Only a pinch changes the step, and a pinch cannot be sent in every engine: the scene sets the property that the step
+  // sets, on the surface that holds it, and the rows then take twice the pitch.
+  await page.getByTestId('mobile-terminal').evaluate((node) => {
+    node.style.setProperty('--zoom', '2')
+  })
+  await page.evaluate(() => {
+    window.krTestHost?.terminalViews.at(-1)?.end('The session ended.')
+  })
+  await expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
+  await expect
+    .poll(async () => (await pitch()) / first, { message: 'the rows take twice their pitch at zoom 2', timeout: 10_000 })
+    .toBeCloseTo(2, 1)
+  const seen = await page.getByTestId('mobile-terminal').evaluate((node) => ({
+    height: node.getBoundingClientRect().height,
+    zoom: node.style.getPropertyValue('--zoom')
+  }))
+  const room = seen.height - 4 * (await pitch())
+  expect(room, `the last screen keeps at least four rows of its own pitch: ${JSON.stringify(seen)}`).toBeGreaterThanOrEqual(0)
+})
+
 for (const surface of ['ios', 'android'] as const) {
   test(`keeps two computers, open details and the Forget question inside 320 points at the largest text, ${surface}`, async ({
     page
