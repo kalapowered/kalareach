@@ -1,9 +1,9 @@
 //! The search path this daemon looks for programs on.
 //!
 //! The daemon keeps one record of the person's search path in memory: the absolute directories in
-//! their order, where the report came from and when it came. A `kr` command run in the person's
-//! own terminal reports it, and a later report replaces the earlier whole. The record is never
-//! written to disk, so a restart forgets it.
+//! their order, where the report came from and when it came. A `kr` command that the user ran
+//! reports it, and a later report replaces the earlier whole. The record is never written to
+//! disk, so a restart forgets it.
 //!
 //! [`SearchPath::directories`] is the one place a search path comes from. The doctor's report of
 //! command integrations, its launch probes, the native bridge's version check and the look for

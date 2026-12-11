@@ -15,8 +15,9 @@
 //!
 //! The doctor reports the same reading: each integration an admitted release declares and each
 //! package the configuration names, what a session created now gets of it and why, the mode its
-//! command runs in, and the executable the daemon's own search path names for the command, with
-//! the version a signed qualification record gives that executable's digest.
+//! command runs in, and the executable the search path the daemon holds names for the command (a
+//! `kr` command's where one reported it, and otherwise the daemon's own), with the version a signed
+//! qualification record gives that executable's digest.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -221,7 +222,8 @@ pub fn fit_launch_specification(
 /// What the doctor reads of this host beside its admissions.
 #[derive(Clone, Debug, Default)]
 pub struct Host {
-    /// The directories the daemon's own search path names, in order.
+    /// The directories of the search path the daemon holds, in order: a `kr` command's where one
+    /// reported it, and otherwise the daemon's own.
     pub search_path: Vec<PathBuf>,
     /// Whether this platform establishes a command backend at all.
     pub backends: bool,
@@ -307,9 +309,10 @@ fn connector_state(
 }
 
 /// What a session created now gets of the command integration of the installed package
-/// `plugin_id`, whether or not the configuration names it: the state the doctor reports where it
-/// reports the package, and for a package it leaves out, that the package declares none. `reading`
-/// is the admissions in force as a worker reads them, none where they could not be computed.
+/// `plugin_id`, whether or not the configuration names it. It is the state the doctor reports for
+/// the package; a package the admissions leave out is not admitted, and one whose release declares
+/// none says so. `reading` is the admissions in force as a worker reads them, none where they
+/// could not be computed.
 #[must_use]
 pub fn state_of(
     reading: Option<&Reading>,

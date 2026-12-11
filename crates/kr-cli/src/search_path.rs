@@ -1,9 +1,9 @@
 //! The search path a command reports to this host's control daemon.
 //!
-//! The daemon looks for agent programs on the search path of the person's own terminal, which only
-//! a command run there knows. `kr setup`, `kr doctor` and a bare `kr` send their own `PATH` once at
-//! their start. A command that cannot reach the daemon, or whose report the daemon refuses, goes on
-//! and says nothing.
+//! The daemon looks for agent programs on the search path of a `kr` command that the user ran,
+//! which only that command knows. `kr setup`, `kr doctor` and a bare `kr` send their own `PATH`
+//! once at their start. A command that cannot reach the daemon, or whose report the daemon refuses,
+//! goes on and says nothing.
 
 use kr_ipc::paths::HostPaths;
 use kr_protocol::agent_programs::{HostSearchPathReportParams, HostSearchPathReportResult};
@@ -24,8 +24,9 @@ fn directories() -> Vec<String> {
 }
 
 /// Sends this command's `PATH` to the control daemon of this installation's environment, once. A
-/// failure changes nothing and is not told, and a daemon that does not answer within the time a
-/// listening daemon is given holds the command no longer than that.
+/// refused report changes nothing; one whose answer is lost or late can have been applied. No
+/// failure is told, and a daemon that does not answer within the time a listening daemon is given
+/// holds the command no longer than that.
 pub async fn report(paths: &HostPaths) {
     let _ = tokio::time::timeout(crate::startup::ANSWER_BOUND, send(paths)).await;
 }

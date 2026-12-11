@@ -11,7 +11,8 @@
 //! administrators can write the file or a folder on its way. A hit that the walk does not vouch
 //! for, and every hit where this platform has no walk, leaves its package unknown: the host
 //! cannot say, and it gives no reason and no path. A package with no hit is not found in the known
-//! search paths where a search path was reported, and unknown where none was.
+//! search paths where a search path was reported, and unknown where none was. An installed package
+//! is looked for by the rules of its own release, and is unknown where those cannot be read.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

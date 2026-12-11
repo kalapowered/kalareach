@@ -421,9 +421,10 @@ pub struct HostDoctorResult {
     ///
     /// Section 7 has a launch record the mode its application runs in, and a package declares how
     /// that is read: the application's own diagnostic. This host starts no launch that records
-    /// one. The doctor runs the same declaration for the executable this daemon's own search path
-    /// names, in this daemon's own environment, which a launch's may differ from, and says what it
-    /// read, word for word.
+    /// one. The doctor runs the same declaration for the executable the search path this daemon
+    /// holds names (a `kr` command's where one reported it, and otherwise the daemon's own), in
+    /// this daemon's own environment, which a launch's may differ from, and says what it read, word
+    /// for word.
     pub launch_probes: Vec<LaunchProbeReport>,
     /// What this host has measured about itself: how long its paired devices were without a
     /// connection, the faults its terminals' parsers met and the failures of its adapters.
@@ -489,7 +490,8 @@ impl HostDoctorResult {
 /// What a package's launch probe read of its application, as `kr doctor` reports it.
 ///
 /// The executable is this daemon's reading of it: the first its package's match rule names on the
-/// daemon's own search path. The probe runs in the daemon's own environment and directory, so a
+/// search path the daemon holds (a `kr` command's where one reported it, and otherwise the
+/// daemon's own). The probe runs in the daemon's own environment and directory, so a
 /// launch whose environment differs (a `CODEX_HOME` of its own, say) can read another mode. This
 /// host starts no launch that records a mode of its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -663,7 +665,7 @@ pub enum CommandIntegrationState {
     /// The release declares one, and its installation does not hold the owner-confirmed
     /// `command_integration.launch` grant.
     NotGranted,
-    /// The configuration names it, and the admitted release declares none.
+    /// The admitted release declares none.
     NoneDeclared,
     /// Installed and left out of the admissions in force: disabled, revoked, not supported here,
     /// not whole or past a limit.
@@ -672,10 +674,10 @@ pub enum CommandIntegrationState {
     Unreadable,
     /// Another admitted package integrates the same command, so neither does.
     Conflict,
-    /// The configuration names it and it is not installed in this environment.
+    /// It is not installed in this environment.
     NotInstalled,
-    /// The configuration names it, and the admissions in force could not be computed or their
-    /// packages read, so what a new session gets of it is not known.
+    /// The admissions in force could not be computed or their packages read, so what a new
+    /// session gets of it is not known.
     Unknown,
 }
 

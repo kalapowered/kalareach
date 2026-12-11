@@ -1,8 +1,8 @@
 //! Where a host looks for agent programs, and what it found.
 //!
 //! A host looks for the programs of the agent packages it knows on a search path. The path is the
-//! one a `kr` command in the person's own terminal reported to the daemon, or the daemon's own
-//! where none was reported. Two methods serve it: `host.search_path.report` takes the
+//! one a `kr` command that the user ran reported to the daemon, or the daemon's own where none
+//! was reported. Two methods serve it: `host.search_path.report` takes the
 //! directories, at the local socket only, and `host.agent_programs.list` tells a device that may
 //! manage the host what the look found.
 //!
@@ -33,9 +33,9 @@ pub const MAX_SEARCH_PATH_BYTES: usize = 16 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HostSearchPathReportParams {
-    /// The directories of the person's search path in the order they are searched: at most 256, and
-    /// at most 16,384 bytes in all. An empty or relative entry is dropped; a report over either
-    /// bound is refused whole.
+    /// The directories of the reporting command's search path in the order they are searched: at
+    /// most 256, and at most 16,384 bytes in all. An empty or relative entry is dropped; a report
+    /// over either bound is refused whole.
     pub directories: Vec<String>,
 }
 
@@ -53,7 +53,7 @@ pub struct HostSearchPathReportResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchPathSource {
-    /// A `kr` command run in the person's own terminal reported it.
+    /// A `kr` command that the user ran reported it.
     KrCommand,
 }
 
@@ -77,10 +77,11 @@ pub enum ProgramLookup {
     /// A search path was reported, and no program of the package is found in the known search
     /// paths.
     NotFound,
-    /// The host cannot say. Either no search path was reported and the daemon's own has no program
-    /// of the package, or a program of the package stands on the path and the host cannot vouch
-    /// for it: another account can write it or a folder on its way, or this platform has no check.
-    /// The answer gives no reason and no path.
+    /// The host cannot say. This is so in three cases. No search path was reported and the
+    /// daemon's own has no program of the package. A program of the package stands on the path and
+    /// the host cannot vouch for it: another account can write it or a folder on its way, or this
+    /// platform has no check. The rules of an installed package cannot be read. The answer gives no
+    /// reason and no path.
     Unknown,
 }
 
@@ -121,11 +122,10 @@ pub struct AgentProgram {
     pub integration_grant_held: bool,
     /// What a session created now gets of the package's command integration.
     pub integration: CommandIntegrationState,
-    /// Whether the package generation compiled into this build holds the package, so that it can
-    /// be installed here.
+    /// Whether the package generation compiled into this build holds the package.
     pub in_this_build: bool,
-    /// The id of the catalogue the compiled generation is installed from, as `plugin.install`
-    /// takes it; null where the compiled generation does not hold the package.
+    /// The id of the catalogue of this build's compiled generation, as `plugin.install` takes it;
+    /// null where the compiled generation does not hold the package.
     pub build_catalogue_id: Nullable<String>,
     /// The version of the release the compiled generation holds, as `plugin.install` takes it; null
     /// where the compiled generation does not hold the package.

@@ -661,8 +661,8 @@ methods! {
     history: NotApplicable, capability: NO_CAPABILITY, freshness: ActionWindow,
     confirmation: None, idempotency: keyed("the daemon keeps no record of the request; a report \
                                             replaces the one before it whole"),
-    doc: "Tell the daemon the search path of the person's own terminal, at the host itself, so \
-          that it looks for agent programs where the person's shell does. The request holds the \
+    doc: "Tell the daemon the search path of a `kr` command that the user ran, at the host \
+          itself, so that it looks for agent programs where that command does. The request holds the \
           directories and nothing else: at most 256 of them and 16,384 bytes in all, an empty or \
           relative entry is dropped, and a report over either bound is refused whole. The daemon \
           keeps the report in its memory alone, replaces the earlier one with it, and writes \
@@ -675,8 +675,8 @@ methods! {
     doc: "For each agent package this host holds or its build carries, whether a program of the \
           package is found in the known search paths, and what stands of the package: installed, \
           enabled, admitted, the grant its command integration needs, the integration's state \
-          and whether the build's own generation holds it, with the catalogue, version and \
-          package hash of the release it holds, which `plugin.install` takes. The look never \
+          and whether this build's compiled generation holds it, with the catalogue id, version \
+          and package hash of this build's release of it, which `plugin.install` takes. The look never \
           runs a program, and the answer holds no path of any file or directory.";
 
     DescriptionSetup = "description.setup", HostAndEnvironment,

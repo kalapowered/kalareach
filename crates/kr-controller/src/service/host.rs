@@ -1330,7 +1330,8 @@ impl Controller {
     }
 
     /// What each admitted package's launch probe reads of its application, run by this daemon
-    /// against the executable its own search path names.
+    /// against the executable the search path it holds names: a `kr` command's where one reported
+    /// it, and otherwise the daemon's own.
     ///
     /// The probes run on a thread that may block, each under its own deadline, and not inside the
     /// integration reading's time: a slow application must not cost the doctor its other answers.
@@ -1364,8 +1365,9 @@ impl Controller {
     /// names, with the doctor's check of them, read from the admissions in force by a worker's own
     /// rules.
     ///
-    /// The executable is looked for on this daemon's own search path, the one the native bridge
-    /// reads, and read to find the version a signed record names for it. Where the admissions
+    /// The executable is looked for on the search path this daemon holds, the one the native bridge
+    /// reads (a `kr` command's where one reported it, and otherwise the daemon's own), and read to
+    /// find the version a signed record names for it. Where the admissions
     /// cannot be computed or their packages read, each package the configuration names is reported
     /// unknown, and the check says why.
     async fn command_integration_report(

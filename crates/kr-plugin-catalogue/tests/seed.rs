@@ -184,8 +184,6 @@ async fn a_root_marked_production_is_trusted_for_its_keys_and_never_as_productio
     assert!(release.permit(&generation.root_bytes_highest()).is_err());
 }
 
-/// The development lineage's key identifiers this repository commits are the ones the published
-/// phrase derives, and are disjoint from the production set.
 /// A build names a signing root when it holds a production key or a development key, and a build
 /// with neither names none, so installs nothing from the generation it was compiled with.
 #[test]
@@ -198,6 +196,8 @@ fn a_build_names_a_signing_root_only_where_it_holds_a_key() {
     );
 }
 
+/// The development lineage's key identifiers this repository commits are the ones the published
+/// phrase derives, and are disjoint from the production set.
 #[test]
 fn the_committed_development_keys_are_the_ones_the_phrase_derives() {
     use aws_lc_rs::signature::Ed25519KeyPair;

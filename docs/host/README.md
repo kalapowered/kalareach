@@ -1021,9 +1021,9 @@ and `disable` edit the host's list, and the change reaches the sessions created 
 
 `kr doctor` reports each package the list names, with its state, and each integration an admitted
 release declares: what a new session gets of it and, where none could launch through it here, why,
-the mode its command runs in, the flags and variables it adds, and the executable the daemon's own
-search path resolves the command to, with the version the signed index gives that executable's
-digest. The reason the host records for an invocation that runs as typed is printed as its class
+the mode its command runs in, the flags and variables it adds, and the executable the search path
+the daemon holds resolves the command to (a `kr` command's where one reported it, and otherwise the
+daemon's own), with the version the signed index gives that executable's digest. The reason the host records for an invocation that runs as typed is printed as its class
 and its length, not in words. An installed release the
 admissions leave out is reported only where the list names it, and where the admissions cannot be
 computed each listed package is reported as `unknown`. An integration a new session would be
@@ -9403,7 +9403,8 @@ start, does not finish, prints too much or prints nothing the pointer reaches re
 
 Only the diagnostics read, `host.doctor`, runs a probe. `kr doctor` makes that read. So do `kr plugin integration enable` and
 `disable`, and a paired device may. The read runs the same declaration for the executable the
-daemon's own search path names for each granted package. It runs in the daemon's environment, which
+search path the daemon holds names for each granted package (a `kr` command's where one reported
+it, and otherwise the daemon's own). It runs in the daemon's environment, which
 a launch's may differ from, and `kr doctor` prints the word it read and where it read it from, or
 that it read none, with the class and length of the reason. A package whose installation does not
 hold `launch.probe` is reported as not run. A launch through the command route records no mode: the

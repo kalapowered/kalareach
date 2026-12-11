@@ -287,7 +287,8 @@ async fn run(cli: Cli) -> Result<Completion> {
             // The daemon looks for agent programs on the search path of a terminal where a person
             // typed `kr` alone, which only this command knows. A terminal profile's own command is a
             // `kr new` with options, started with no shell, and its search path is poorer than the
-            // person's, so it reports nothing.
+            // person's, so it reports nothing. The report goes to the daemon of a host that has a
+            // recorded identity, and to none where there is none.
             if std::env::args_os().len() == 1 {
                 kr_cli::search_path::report(&paths).await;
             }
@@ -935,8 +936,9 @@ async fn run(cli: Cli) -> Result<Completion> {
         }
         Command::Export(arguments) => export(&paths, arguments, cli.json).await,
         Command::Doctor(arguments) => {
-            // The daemon reports the integrations it finds on the search path of this terminal, so
-            // it is told that path before it is asked.
+            // The daemon reports the integrations it finds on the search path it holds, which is
+            // this command's where it was reported, so the daemon of a host with a recorded
+            // identity is told that path before it is asked.
             kr_cli::search_path::report(&paths).await;
             // Before any host is asked: what the content export needs of the person is settled
             // first, so a command that could not show them the content never reads it.

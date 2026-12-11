@@ -24,15 +24,17 @@ use super::{Controller, encode, error_reply, net, parse, respond};
 /// The local write methods this daemon performs itself that take no admission into a service:
 /// the environment record, the update handover, the setting up of backups, the person's deletion of
 /// a copy privacy mode lists, the person's confirmation of a policy the host found restored and the
-/// host's own sign-in and sign-out, and the owner's saving and removal of a launch command. Each
+/// host's own sign-in and sign-out, the owner's saving and removal of a launch command, and the
+/// search path report of a `kr` command. Each
 /// asks the registration and the deadline again where its effect lands, after the waits that come
 /// first: the environment record in each write of it, the update handover immediately before it
 /// closes the gate, stops or resumes, the setting up of backups before each request that changes
 /// the storage service and in the transaction that records the setup, the deletion in the write
 /// that records it, the confirmation where it removes the record of the wait under that record's
 /// lock, the sign-in and the sign-out before each change of the account, the sign-out's last ask
-/// under the account's hold, and a launch command's saving and removal under the store's lock,
-/// immediately before the file is renamed into place. The sign-in's keep is another ask: it runs
+/// under the account's hold, a launch command's saving and removal under the store's lock,
+/// immediately before the file is renamed into place, and the search path report inside the
+/// registration check that keeps it. The sign-in's keep is another ask: it runs
 /// after the request has answered and its connection has ended, so it asks the fence this host
 /// owes and the local owner's membership lease, under the account's hold, immediately before it
 /// writes its grant.
@@ -1095,12 +1097,12 @@ impl Controller {
                 ),
                 None => refused(window_passed()),
             },
-            // The person's own terminal at this machine tells the daemon its search path, so that
-            // the daemon looks for agent programs where the person's shell does. The registry
-            // gives it the local ingress alone and the daemon's own user; the actor is checked
-            // again here, and a request that came over a process bridge is refused. The daemon
-            // keeps the report in memory, writes nothing, and keeps no record of the request: a
-            // repeat replaces the report with the same one.
+            // A `kr` command that the user ran at this machine tells the daemon its search path, so
+            // that the daemon looks for agent programs where that command does. The registry gives
+            // it the local ingress alone; the listener's check of the user gives the daemon's own
+            // user. The actor is checked again here, and a request that came over a process bridge
+            // is refused. The daemon keeps the report in memory, writes nothing, and keeps no
+            // record of the request: a repeat replaces the report with the same one.
             (LocalWrite::Unrecorded(_), Method::HostSearchPathReport) => {
                 if !is_owners_own_socket(actor_id) {
                     return refused(ControllerError::PermissionDenied {

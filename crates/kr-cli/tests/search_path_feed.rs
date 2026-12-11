@@ -359,11 +359,11 @@ async fn a_kr_new_with_an_option_sends_no_report() {
     );
 }
 
-/// A report that cannot be made changes nothing and is not mentioned: a daemon that refuses it
-/// keeps the record it held, and a host with no daemon listening has none started and hears of
-/// nothing. In both, the command says what it says without any feed.
+/// A report the daemon refuses changes nothing and is not mentioned: the daemon keeps the record it
+/// held. A host with no daemon listening has none started and hears of nothing. In both, the
+/// command says what it says without any feed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_feed_that_fails_changes_nothing_and_says_nothing() {
+async fn a_refused_report_changes_nothing_and_a_missing_daemon_is_not_started() {
     let host = Host::start().await;
     let (path, directories) = path_of("first");
     let said_with_a_feed = said(&host.kr(&path, &["setup"]));

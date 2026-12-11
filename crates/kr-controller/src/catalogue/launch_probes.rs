@@ -4,9 +4,10 @@
 //! diagnostic and where in what it prints the mode is. A launch the worker starts runs the
 //! declaration where the worker owns the launch's environment, and records the word it read in the
 //! launch's profile; this host starts no such launch. The doctor runs the same declaration here,
-//! for the executable this daemon's own search path names, and says what it read word for word: a
-//! person asking `kr doctor` how a launch would go sees the mode the application is configured for
-//! without starting one. The daemon runs it in its own environment and directory, which a launch's
+//! for the executable the search path this daemon holds names (a `kr` command's where one reported
+//! it, and otherwise the daemon's own), and says what it read word for word: a person asking
+//! `kr doctor` how a launch would go sees the mode the application is configured for without
+//! starting one. The daemon runs it in its own environment and directory, which a launch's
 //! may differ from, and says that beside the answer.
 //!
 //! A probe runs only while the installation holds the capability the owner confirmed it under,
@@ -40,7 +41,7 @@ pub const MAX_REPORTS: usize = 64;
 /// can write would otherwise let a paired device make the daemon run what that account put there.
 ///
 /// Named limit: where the platform has no walk (off Unix) there is none to pass, and the first hit
-/// is started as it was before; a walk for that platform is a later part.
+/// is started as it was before; a walk there is not built.
 #[must_use]
 pub fn report(
     reading: &Reading,
