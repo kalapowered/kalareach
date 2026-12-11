@@ -29,8 +29,9 @@ use crate::shown::Shown;
 /// The version of the records this store writes and reads.
 const FORMAT_VERSION: u32 = 1;
 
-/// The largest file this store reads. A record is a few kilobytes.
-const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// The largest file this store reads, and the largest that a file kept beside it is read or
+/// written at. A record is a few kilobytes.
+pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The file the paired hosts are kept in.
 const HOSTS_FILE: &str = "hosts.json";

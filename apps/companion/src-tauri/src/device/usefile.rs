@@ -20,8 +20,9 @@
 //!   and every listed pairing seen where hosts are listed.
 //! - A STATE: the shape above.
 //! - UNREADABLE: the file is there and could not be read. An error with words.
-//! - INVALID: it was read and is not the shape above. An error with words; a choice by hand
-//!   writes a new file and mends it.
+//! - INVALID: it was read and is not the shape above, or it is larger than the one limit of this
+//!   file, which its reader and its writer share with the records' own. An error with words; a
+//!   choice by hand writes a new file and mends it.
 //! - OLD: a bare host identity, which an earlier build wrote. Only the migration reads it.
 //!
 //! Two desktop instances on one data folder are not covered: the lock and the gate that order the
@@ -31,6 +32,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use kr_client::pairing::checkpoint::PairingId;
+use kr_client::pairing::paired::MAX_FILE_BYTES;
 use kr_protocol::ids::DeviceId;
 use sha2::{Digest, Sha256};
 
@@ -170,10 +172,30 @@ pub enum UseRead {
     Invalid(String),
 }
 
-/// Reads the file at `path`.
+/// The bytes of the file at `path`, at most one more than the file's one limit.
+fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Whether `length` bytes are more than the file may hold.
+fn over_the_limit(length: usize) -> bool {
+    u64::try_from(length).map_or(true, |length| length > MAX_FILE_BYTES)
+}
+
+/// Reads the file at `path`. A file over the limit that its reader and its writer share reads as
+/// invalid.
 #[must_use]
 pub fn read(path: &Path) -> UseRead {
-    match std::fs::read(path) {
+    match read_bounded(path) {
+        Ok(bytes) if over_the_limit(bytes.len()) => {
+            UseRead::Invalid("the file is larger than the limit of the file".to_owned())
+        }
         Ok(bytes) => {
             if let Some(old) = std::str::from_utf8(&bytes)
                 .ok()
@@ -205,7 +227,8 @@ pub fn read(path: &Path) -> UseRead {
 /// # Errors
 ///
 /// Returns the failure of the write, of the flush of the staged file or of the rename, and then the
-/// file at `path` is as it was. Returns the failure of the flush of the folder after the rename too,
+/// file at `path` is as it was. A state whose bytes are over the file's limit is such a failure:
+/// nothing is written. Returns the failure of the flush of the folder after the rename too,
 /// and then the file at `path` is the new one, which a power loss may take back: the failure says
 /// which of the two it is.
 pub fn write(path: &Path, state: &UseState) -> Result<(), WriteFailure> {
@@ -215,9 +238,16 @@ pub fn write(path: &Path, state: &UseState) -> Result<(), WriteFailure> {
         error,
         in_place: false,
     };
+    let bytes = state.to_bytes();
+    if over_the_limit(bytes.len()) {
+        return Err(before(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the file would be larger than the limit of the file",
+        )));
+    }
     let staging = path.with_extension("new");
     let mut staged = std::fs::File::create(&staging).map_err(before)?;
-    staged.write_all(&state.to_bytes()).map_err(before)?;
+    staged.write_all(&bytes).map_err(before)?;
     staged.sync_all().map_err(before)?;
     drop(staged);
     std::fs::rename(&staging, path).map_err(before)?;
@@ -366,5 +396,49 @@ mod tests {
         }
         let twice = format!(r#"{{"version":1,"in_use":null,"seen":["{DIGEST_A}","{DIGEST_A}"]}}"#);
         assert!(parse(&twice).is_err());
+    }
+
+    /// The reader and the writer share one limit, the records' own: a file over it reads as
+    /// invalid, one at it reads, and a state over it is not written.
+    #[test]
+    fn a_file_over_the_limit_reads_as_invalid_and_a_state_over_it_is_not_written() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("command-host");
+        let limit = usize::try_from(MAX_FILE_BYTES).expect("the limit is a size");
+
+        let mut at_the_limit = UseState::default().to_bytes();
+        at_the_limit.resize(limit, b' ');
+        std::fs::write(&path, &at_the_limit).expect("the file is written");
+        assert!(
+            matches!(read(&path), UseRead::State(_)),
+            "a file at the limit reads"
+        );
+
+        at_the_limit.push(b' ');
+        std::fs::write(&path, &at_the_limit).expect("the file is written");
+        assert!(
+            matches!(read(&path), UseRead::Invalid(_)),
+            "a file over the limit reads as invalid"
+        );
+
+        std::fs::remove_file(&path).expect("the file goes");
+        let many = UseState {
+            in_use: None,
+            seen: (0..70_000_u32)
+                .map(|number| {
+                    let mut digest = [0_u8; DIGEST_LEN];
+                    digest[..4].copy_from_slice(&number.to_be_bytes());
+                    Mark(digest)
+                })
+                .collect(),
+        };
+        assert!(many.to_bytes().len() > limit, "the state is over the limit");
+        let failure = write(&path, &many).expect_err("a state over the limit is not written");
+        assert!(!failure.in_place, "nothing was renamed");
+        assert!(!path.exists(), "no file was made");
+        assert!(
+            !path.with_extension("new").exists(),
+            "no staged file was made"
+        );
     }
 }
