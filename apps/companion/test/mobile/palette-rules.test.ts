@@ -179,6 +179,14 @@ describe('where a start can be pressed', () => {
     })
   })
 
+  it('says_the_contact_words_and_offers_no_act_out_of_contact_where_no_reading_stands', () => {
+    const contact = { kind: 'reason', words: SURFACE_WORDS.notInContact, act: false }
+    expect(paletteOf({ ...NO_AGENT, reading: null, connected: false })).toEqual(contact)
+    expect(paletteOf({ ...NO_AGENT, reading: null, unread: 'The host did not answer.', connected: false })).toEqual(
+      contact
+    )
+  })
+
   it('says_the_contact_before_the_holder_and_offers_no_terminal_act_out_of_contact', () => {
     // An old reading that names a holder, or an editor reason with the terminal act, says neither out of contact:
     // the act could not reach the terminal.

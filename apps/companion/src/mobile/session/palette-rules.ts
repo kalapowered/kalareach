@@ -196,6 +196,8 @@ export function paletteOf(input: PaletteInput): PaletteState {
   // shown, no line sends the person to it.
   if (liveScreen === false) return noLiveScreen
   if (reading === null) {
+    // Out of contact nothing can be read: the contact is told, whatever the failed read said.
+    if (!connected) return { kind: 'reason', words: SURFACE_WORDS.notInContact, act: false }
     return unread === null
       ? { kind: 'waiting' }
       : { kind: 'reason', words: SURFACE_WORDS.unread(unread), act: false }
