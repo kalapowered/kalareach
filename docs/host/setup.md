@@ -413,8 +413,8 @@ system.
   its record names another file than the one it would write. The step then ends "failed" and shows
   the writer's reason. The words `earlier` and `unrecorded` come only where no boot
   start is chosen: the install that the step makes writes an `earlier` file again. A boot start
-  that is off, where the record shows it set up before, is left off whatever the word is. With
-  `changed`, `foreign` or `unrecorded` the step is "not done yet", because the file needs your
+  that is off, where the record shows it set up before, is left off whatever the word is, where
+  the keys are in the owner-only directory. With `changed`, `foreign` or `unrecorded` the step is "not done yet", because the file needs your
   hand first: setup says what is wrong and names `kr host startup`. A word that setup does not know ends "could not read". Setup counts the boot
   start as done only when the record has the choice, the manager says enabled and the word is
   `matches`. The choice is offered only where the
