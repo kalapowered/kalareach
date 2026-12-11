@@ -840,7 +840,7 @@ async function picture(page: Page, name: string): Promise<void> {
 
 // The closed row and the open form of the stack on the smallest phone at the ordinary size, at 150 per cent and
 // at the largest text, and on the larger phone at the ordinary size and at the largest text; at the largest text the
-// open stack scrolled to its end.
+// open stack scrolled to its end. The pictures are kept for a look at the closed row and the open form.
 for (const [sizeName, size] of SIZES) {
   test(`pictures of the stack's closed row and open form on 320 by 568${size === '150%' ? '' : ' and 390 by 844'} at ${sizeName}`, async ({
     page
