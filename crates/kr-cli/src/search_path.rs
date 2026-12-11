@@ -31,12 +31,17 @@ pub async fn report(paths: &HostPaths) {
 }
 
 async fn send(paths: &HostPaths) -> Result<()> {
-    let environment = crate::resolve::select(paths, None)?;
-    let mut client = crate::resolve::open_controller(&environment.paths, crate::build_id()).await?;
+    // Only an identity that is already recorded is read. A host with none has no daemon to tell, and
+    // this command must not make the identity or its folders before `kr setup` reads them.
+    let Some(environment_id) = paths.recorded_environment_id()? else {
+        return Ok(());
+    };
+    let environment = paths.environment(environment_id);
+    let mut client = crate::resolve::open_controller(&environment, crate::build_id()).await?;
     let _: HostSearchPathReportResult = crate::bind::mutate(
         &mut client,
         Method::HostSearchPathReport,
-        ActionTarget::environment(environment.environment_id),
+        ActionTarget::environment(environment_id),
         &HostSearchPathReportParams {
             directories: directories(),
         },

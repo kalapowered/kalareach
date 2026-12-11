@@ -187,13 +187,25 @@ impl Host {
 
 /// Runs `kr` against the tree of `temp`, with `path` for its `PATH`.
 fn run(temp: &kr_ipc::testing::TempHost, path: &str, line: &[&str]) -> Output {
+    run_in(
+        temp.root(),
+        temp.paths().runtime_root(),
+        temp.paths().state_root(),
+        path,
+        line,
+    )
+}
+
+/// Runs `kr` with `home` for its home and `runtime` and `state` for its two roots, which need not
+/// exist, with `path` for its `PATH`.
+fn run_in(home: &Path, runtime: &Path, state: &Path, path: &str, line: &[&str]) -> Output {
     Command::new(support::kr())
         .args(line)
         .env_clear()
         .env("PATH", path)
-        .env("HOME", temp.root())
-        .env("KR_RUNTIME_DIR", temp.paths().runtime_root())
-        .env("KR_STATE_DIR", temp.paths().state_root())
+        .env("HOME", home)
+        .env("KR_RUNTIME_DIR", runtime)
+        .env("KR_STATE_DIR", state)
         .current_dir("/")
         .stdin(Stdio::null())
         .output()
@@ -293,4 +305,25 @@ async fn a_feed_that_fails_changes_nothing_and_says_nothing() {
         !endpoint.as_path().exists(),
         "a report started a daemon, or left a socket"
     );
+}
+
+/// `kr setup` on a host that was never set up, stopped where it stops for no terminal, leaves the
+/// host as it found it: the report finds no recorded identity, so it sends nothing and makes no
+/// identity file, no state folder and no runtime folder before `kr setup` reads them.
+#[test]
+fn a_first_setup_finds_no_identity_and_no_folder_that_the_report_made() {
+    let root = kr_ipc::testing::PrivateTempDir::create();
+    let (runtime, state) = (root.path().join("r"), root.path().join("s"));
+    let (path, _) = path_of("empty");
+    let (_, out, err) = said(&run_in(root.path(), &runtime, &state, &path, &["setup"]));
+    assert!(
+        format!("{out}{err}").contains("needs a terminal"),
+        "`kr setup` did not stop where it stops for no terminal: {out}{err}"
+    );
+    assert!(
+        !state.join("environment-id").exists(),
+        "the report made the environment's identity"
+    );
+    assert!(!state.exists(), "the report made the state folder");
+    assert!(!runtime.exists(), "the report made the runtime folder");
 }
