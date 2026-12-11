@@ -181,12 +181,13 @@ const DROPPED_WORDS = 'That press did nothing: the button had just changed.'
 
 /**
  * What the composer says where no agent's conversation is read from the session, in every state of
- * the session: the phone cannot tell whether an agent runs there, and the way on is the terminal, by
- * the switch's choice that is always there.
+ * the session that has a switch: the phone cannot tell whether an agent runs there, and the way on is the
+ * terminal, by the switch's choice. A session with no switch (the host serves it no conversation: a plain
+ * shell) has no choice to name and the person is at the terminal already, so the screen says nothing then.
  */
 const NO_BINDING_REASON = 'Messages from the phone do not reach this session. Choose Terminal.'
 
-/** What the conversation says in the same case, where it has nothing to show. */
+/** What the conversation says in the same case, where it has nothing to show: it can show only where the chat view exists. */
 const NO_BINDING_PANE_WORDS = 'No conversation to show for this session. Choose Terminal.'
 
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
@@ -1487,9 +1488,11 @@ export function MobileSession({
     ? ['Nothing more can be sent to this session from here.']
     : waiting.length > 0
       ? [unconfirmedWords(waiting.length)]
-      : [submitOffer.offered ? null : submitOffer.reason, notSubmittableBecause(draft, carriesFiles, connected !== false)].filter(
-          (each): each is string => each !== null
-        )
+      : [
+          // The words that send a person to the switch's Terminal are not drawn where there is no switch.
+          submitOffer.offered || (!showsSwitch && submitOffer.reason === NO_BINDING_REASON) ? null : submitOffer.reason,
+          notSubmittableBecause(draft, carriesFiles, connected !== false)
+        ].filter((each): each is string => each !== null)
   // Which of the hints is the draft's own words, the last one when it is there.
   const ownIndex =
     over || waiting.length > 0 || notSubmittableBecause(draft, carriesFiles, connected !== false) === null
@@ -2128,7 +2131,9 @@ export function MobileSession({
                 ? null
                 : read
                   ? liveBinding === null
-                    ? NO_BINDING_PANE_WORDS
+                    ? showsSwitch
+                      ? NO_BINDING_PANE_WORDS
+                      : null
                     : 'No messages to show.'
                   : over
                     ? 'None of this conversation was read.'

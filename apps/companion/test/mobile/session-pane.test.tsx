@@ -9,7 +9,7 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider, useSession } from '../../src/app/state'
@@ -50,6 +50,12 @@ function OnSession({
 function Read({ sessionId }: { readonly sessionId: string }): ReactNode {
   const { state } = useSession(sessionId)
   return <p data-testid="read">{state.agent.binding === null ? 'unread' : 'read'}</p>
+}
+
+/** Says whether the host has told which agents the session holds, which the composer's reasons wait for. */
+function Known({ sessionId }: { readonly sessionId: string }): ReactNode {
+  const { state } = useSession(sessionId)
+  return <p data-testid="known">{state.agent.instances === null ? 'unknown' : 'known'}</p>
 }
 
 /** The phone, opened on one session as a notification about it opens it: no pane is named. */
@@ -265,5 +271,37 @@ describe('the words of a session whose conversation the host serves while no age
     })
     expect(await screen.findByText(PANE)).toBeInTheDocument()
     expectTheOneSentenceEach()
+  })
+})
+
+describe('the words of a session with no switch', () => {
+  // The cases above are the other way: with the switch drawn, a session that holds no agent's conversation says both sentences.
+  it('draws_neither_sentence_where_the_host_serves_no_conversation_and_the_terminal_stands_alone', async () => {
+    const { port, controls } = fakeHost()
+    const shell = await aShell(port, controls)
+    controls.records.setConversation(shell, 'absent')
+    render(
+      <AppProvider port={port}>
+        <Known sessionId={shell} />
+        <OnSession sessionId={shell} />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    })
+    // What the composer's reasons wait for has come, and the group above the program's field stands: a sentence that
+    // the screen drew would be in it.
+    await waitFor(() => {
+      expect(screen.getByTestId('known')).toHaveTextContent('known')
+    })
+    await waitFor(() => {
+      expect(document.querySelector('.ms-above')).not.toBeNull()
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(theSwitch()).toBeNull()
+    expect(document.body).not.toHaveTextContent('Messages from the phone do not reach this session.')
+    expect(document.body).not.toHaveTextContent('No conversation to show for this session.')
   })
 })
