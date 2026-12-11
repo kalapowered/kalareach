@@ -32,6 +32,7 @@ use serde_json::{Map, Value};
 
 use super::{ListingId, Machine, MachineList, PublishRequest, PublishState};
 use crate::error::{ClientError, Result};
+use crate::retry::UserAction;
 use crate::services::alternatives::Alternatives;
 use crate::services::relay::{ServiceHttpAnswer, classify};
 use crate::services::signed::named_code;
@@ -212,7 +213,8 @@ pub(super) fn read_envelope(answer: &ServiceHttpAnswer, kind: Kind) -> Result<Va
             Ok(envelope["data"].clone())
         }
         Some(false) if has_exactly(envelope, &["ok", "error"]) => {
-            Err(refusal_of(&envelope["error"], answer.status).unwrap_or_else(|| not_read(shape)))
+            Err(refusal_of(&envelope["error"], answer.status, kind)
+                .unwrap_or_else(|| not_read(shape)))
         }
         _ => Err(not_read(shape)),
     }
@@ -224,7 +226,11 @@ pub(super) fn read_envelope(answer: &ServiceHttpAnswer, kind: Kind) -> Result<Va
 /// The error says the library's own words. The class and the action come from the code, as the
 /// other routes of the service have them, and the code is kept only when this client's contract
 /// names it: its message, and a code it does not name, go no further than this function.
-fn refusal_of(error: &Value, status: u16) -> Option<ClientError> {
+///
+/// One code is read by the kind of the request. The service's own `OUTCOME_UNKNOWN` says that it
+/// cannot tell whether it did what was asked: on a change that is an unknown outcome, and on a read
+/// nothing was done, so the service is not available now like any other failure of the service.
+fn refusal_of(error: &Value, status: u16, kind: Kind) -> Option<ClientError> {
     let object = error.as_object()?;
     if object
         .keys()
@@ -238,7 +244,12 @@ fn refusal_of(error: &Value, status: u16) -> Option<ClientError> {
         None => None,
         Some(seconds) => Some(whole_of(seconds)?),
     };
-    let (class, action) = classify(code, status);
+    let (class, action) = match (kind, code) {
+        (Kind::Change, "OUTCOME_UNKNOWN") => {
+            (ErrorCode::OutcomeUnknown, UserAction::CheckTheOutcome)
+        }
+        _ => classify(code, status),
+    };
     Some(ClientError::Refused {
         error: crate::error::refusal(class, Shown::said("the service refused the request")),
         retry_after_seconds,

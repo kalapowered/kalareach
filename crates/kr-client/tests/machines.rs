@@ -520,8 +520,10 @@ async fn a_refusal_the_service_makes_shows_none_of_its_words_and_keeps_its_codes
     let envelopes = &vectors["envelopes"];
     let held = held_words(envelopes);
     let refusals = envelopes["refusals"].as_array().expect("refusals");
-    assert!(refusals.len() >= 8, "the vectors");
+    assert!(refusals.len() >= 9, "the vectors");
     for route in ["list", "publish", "remove"] {
+        // A frame may name another class and action for a publish and a remove than for a read.
+        let on_a_change = route != "list";
         for case in refusals {
             let name = text_of(case, "name");
             let status = u16::try_from(case["status"].as_u64().expect("a status")).expect("status");
@@ -529,12 +531,16 @@ async fn a_refusal_the_service_makes_shows_none_of_its_words_and_keeps_its_codes
             let error = ask(route, &standin)
                 .await
                 .expect_err(&format!("{route}, {name}"));
-            assert_eq!(
-                error.code().as_str(),
-                text_of(case, "class"),
-                "{route}, {name}"
-            );
-            if let Some(action) = case["action"].as_str() {
+            let class = case["class_of_a_change"]
+                .as_str()
+                .filter(|_| on_a_change)
+                .unwrap_or_else(|| text_of(case, "class"));
+            assert_eq!(error.code().as_str(), class, "{route}, {name}");
+            let action = case["action_of_a_change"]
+                .as_str()
+                .filter(|_| on_a_change)
+                .or_else(|| case["action"].as_str());
+            if let Some(action) = action {
                 assert_eq!(
                     format!("{:?}", error.user_action()),
                     action,
