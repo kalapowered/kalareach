@@ -497,7 +497,7 @@ enum Early {
     KeysNotChosen,
     /// The keys moved: a boot unit cannot open them when the system starts, whatever else stands or
     /// is absent, and no install runs that cannot cure it.
-    KeysMoved,
+    KeysMoved { changed: bool },
 }
 
 impl Early {
@@ -505,12 +505,19 @@ impl Early {
         match self {
             Self::NoManager => Outcome::NotNeeded,
             Self::KeysNotChosen => Outcome::Blocked(Words::host_waiting()),
-            Self::KeysMoved => Outcome::Pending(Words::naming(
+            Self::KeysMoved { changed: false } => Outcome::Pending(Words::naming(
                 shown!(
-                    "the record of where the host keeps its keys no longer names the owner-only directory, so the unit cannot open the keys when the system starts; `{}` takes the boot start back",
+                    "the record of the host's keys no longer names the owner-only directory, so the unit cannot open them at boot; `{}` takes the boot start back",
                     "kr host startup --set service"
                 ),
                 ["kr host startup --set service"],
+            )),
+            Self::KeysMoved { changed: true } => Outcome::Pending(Words::naming(
+                shown!(
+                    "the record of the host's keys no longer names the owner-only directory, so the unit cannot open them at boot, and the unit's file was changed by hand; `{}` says how the start stands",
+                    Call::StartupShow.shows()
+                ),
+                [Call::StartupShow.shows()],
             )),
         }
     }
@@ -526,7 +533,9 @@ fn early(boot: &Boot) -> Option<Early> {
         return Some(Early::KeysNotChosen);
     }
     if boot.keys_moved {
-        return Some(Early::KeysMoved);
+        return Some(Early::KeysMoved {
+            changed: boot.definition == Some(State::Changed),
+        });
     }
     None
 }

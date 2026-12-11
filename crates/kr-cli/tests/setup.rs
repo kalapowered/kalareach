@@ -7171,6 +7171,42 @@ fn a_boot_start_that_the_manager_was_not_asked_about_or_whose_keys_moved_is_not_
 }
 
 #[test]
+fn a_boot_start_whose_keys_moved_names_the_plain_install_only_beside_a_file_that_was_not_changed() {
+    let world = World::new();
+    let plain = "the record of the host's keys no longer names the owner-only directory, so the unit cannot open them at boot; `kr host startup --set service` takes the boot start back";
+    let by_hand = "the record of the host's keys no longer names the owner-only directory, so the unit cannot open them at boot, and the unit's file was changed by hand; `kr host startup` says how the start stands";
+    for (state, words, command) in [
+        ("matches", plain, "kr host startup --set service"),
+        ("outdated", plain, "kr host startup --set service"),
+        ("missing", plain, "kr host startup --set service"),
+        ("changed", by_hand, "kr host startup"),
+    ] {
+        let document: &'static str = Box::leak(
+            format!(
+                r#"{{"ok":true,"environment_id":"x","startup":{{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{{"keys":"keyring"}},"definition":{{"state":"{state}","boot":true,"boot_enabled":true,"boot_keys_moved":true}}}}}}"#
+            )
+            .into_boxed_str(),
+        );
+        let stand = Stand::new()
+            .holding("keys-directory")
+            .replying("kr host startup --set standalone", document);
+        let results = execute(
+            &linux(&world, false, false),
+            &only(&[Step::Boot, Step::Linger], false),
+            &stand,
+            &mut Record::default(),
+        );
+        let boot = outcome(&results, Step::Boot);
+        let Outcome::Pending(found) = boot else {
+            panic!("{state}: {boot:?}");
+        };
+        assert_eq!(found.said(), words, "{state}");
+        assert_eq!(next_commands(&results), [command], "{state}");
+        assert!(!stand.calls().contains(&Call::StartupBoot), "{state}");
+    }
+}
+
+#[test]
 fn a_failed_power_read_after_a_start_changes_nothing_and_says_that_it_could_not_read() {
     let world = World::new();
     let host = linux(&world, false, true);
