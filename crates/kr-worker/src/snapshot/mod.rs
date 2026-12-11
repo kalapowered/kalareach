@@ -425,7 +425,14 @@ pub fn install(
 ) -> Result<Update> {
     let generation = snapshot.projection_generation;
     let cursor = snapshot.output_cursor;
-    let oldest = wire::row_id(snapshot.oldest_retained_row)?;
+    // The oldest row a client is told it may reach is the engine's only for a client that may look
+    // above the screen. For any other it is the live top, so that none is offered a move that the
+    // host refuses, and none is told how many rows the session holds.
+    let oldest = wire::row_id(if scope.shows_the_rows_above() {
+        snapshot.oldest_retained_row
+    } else {
+        screen_top_row
+    })?;
     let inactive_oldest = wire::row_id(snapshot.inactive_oldest_retained_row)?;
     let mut events = vec![
         outgoing(ProjectionEvent::Reset(ProjectionReset {
@@ -871,7 +878,12 @@ pub fn advance(
                 .as_ref()
                 .map(|cursors| wire::saved_cursors_within(cursors, buffer, scope)),
         ),
-        oldest_retained_row: wire::row_id(oldest_retained_row)?,
+        // The live top for a client that may not look above the screen, as an installation says.
+        oldest_retained_row: wire::row_id(if scope.shows_the_rows_above() {
+            oldest_retained_row
+        } else {
+            screen_top_row
+        })?,
         evicted,
         degraded,
     };

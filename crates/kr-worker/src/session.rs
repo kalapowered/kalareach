@@ -4885,7 +4885,7 @@ impl Session {
                 kr_protocol::attachment::ViewportPosition::Row(_)
                     | kr_protocol::attachment::ViewportPosition::Above(_)
             )
-        ) && !self.content_scope(attachment_id).shows_the_other_buffer()
+        ) && !self.content_scope(attachment_id).shows_the_rows_above()
         {
             return Err(WorkerError::PresentationUnsupported {
                 detail: "this attachment is shown the live screen and no retained rows above it, \
