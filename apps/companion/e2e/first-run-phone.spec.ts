@@ -493,6 +493,34 @@ for (const surface of ['ios', 'android'] as const) {
           await expect(page.getByTestId('verification-value')).toBeVisible()
           expect(await overrunning(page, '.first-run-page'), 'the value runs past no edge').toEqual([])
         })
+
+        test('gives the screen to a pasted invitation that arrives while the account shows', async ({ page }) => {
+          await arrange(page, {
+            account: SIGNED_IN,
+            machines: { state: 'listed', generation: 'grant-1', rows: [listedComputer(1, 'macOS')] }
+          })
+          await page.getByRole('button', { name: "See your account's computers", exact: true }).click()
+          await expect(page.getByRole('heading', { name: 'Listed in your account' })).toBeVisible()
+          await expect(page.getByTestId('listed-card')).toHaveCount(1)
+          await page.evaluate(() => {
+            window.krTestHost?.setPairing({
+              invitation: {
+                mode: 'code',
+                origin_host: 'reach.kala.to',
+                names_another_origin: false,
+                rights: null,
+                authority: null,
+                grant_expires_at_ms: null,
+                expires_at_ms: null
+              }
+            })
+          })
+          await expect(page.getByRole('heading', { name: 'Pair with this code?' })).toBeVisible()
+          await expect(page.getByRole('heading', { name: 'Listed in your account' })).toHaveCount(0)
+          await expect(page.getByTestId('listed-card')).toHaveCount(0)
+          await expect(page.getByTestId('account-who')).toHaveCount(0)
+          expect(await overrunning(page, '.first-run-page')).toEqual([])
+        })
       })
     })
   }
