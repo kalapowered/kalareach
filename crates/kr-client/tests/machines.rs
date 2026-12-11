@@ -25,7 +25,7 @@ use kr_client::services::{
 };
 use kr_crypto::keys::AuthorisationKeyPair;
 use kr_crypto::sign::{SigningTranscript, sign};
-use kr_crypto::store::{MemoryStore, SecretStore};
+use kr_crypto::store::{MemoryStore, SecretName, SecretStore};
 use kr_protocol::error::ErrorCode;
 use kr_protocol::scalars::{
     AuthorisationKey, EndpointKey, Signature64, from_base64url, to_base64url,
@@ -808,6 +808,140 @@ async fn the_generation_is_the_one_of_the_sign_in_that_asked() {
     };
     assert_eq!(listed.generation, before);
     assert_ne!(generation_of(&account), before, "the sign-in was replaced");
+}
+
+/// A store that, once armed, puts another sign-in in the place of the stored one right after a
+/// number of reads of the session item.
+struct SwappingStore {
+    inner: MemoryStore,
+    swap: Mutex<Option<(usize, Vec<u8>)>>,
+}
+
+impl SwappingStore {
+    fn new() -> Self {
+        Self {
+            inner: MemoryStore::new(),
+            swap: Mutex::new(None),
+        }
+    }
+
+    /// Puts `replacement` in the session item once it has been read `reads` more times (1 or more).
+    fn arm(&self, reads: usize, replacement: Vec<u8>) {
+        *self.swap.lock().expect("the swap") = Some((reads, replacement));
+    }
+}
+
+impl SecretStore for SwappingStore {
+    fn set(&self, name: &SecretName, secret: &[u8]) -> kr_crypto::Result<()> {
+        self.inner.set(name, secret)
+    }
+
+    fn get(&self, name: &SecretName) -> kr_crypto::Result<Option<kr_crypto::secret::SecretVec>> {
+        let read = self.inner.get(name);
+        if name.as_str().ends_with("account/session") {
+            let mut swap = self.swap.lock().expect("the swap");
+            if let Some((left, bytes)) = swap.as_mut() {
+                *left -= 1;
+                if *left == 0 {
+                    let bytes = std::mem::take(bytes);
+                    *swap = None;
+                    self.inner.set(name, &bytes)?;
+                }
+            }
+        }
+        read
+    }
+
+    fn delete(&self, name: &SecretName) -> kr_crypto::Result<()> {
+        self.inner.delete(name)
+    }
+
+    fn describe(&self) -> String {
+        self.inner.describe()
+    }
+}
+
+fn account_over(store: Arc<dyn SecretStore>) -> Arc<SignedInAccount> {
+    Arc::new(
+        SignedInAccount::new(
+            Arc::new(NullService) as Arc<dyn AccountService>,
+            store,
+            Client::Desktop,
+        )
+        .with_clock(clock_ms),
+    )
+}
+
+/// A sign-in whose access token has the text `access`, whatever its refresh token.
+async fn keep_as(account: &SignedInAccount, scopes: &[&str], refresh: &str, access: &str) {
+    let issued = IssuedGrant {
+        access_token: AccountToken::new(access).expect("a token"),
+        expires_in_seconds: 600,
+        refresh_token: RefreshToken::new(refresh).expect("a token"),
+        scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+        subject: "account-1".to_owned(),
+        client: Client::Desktop,
+    };
+    account
+        .commit(issued, "a-nonce", || Some(()))
+        .await
+        .expect("a sign-in");
+}
+
+/// The generation of a list is the one of the grant that the token came from, whatever sign-in the
+/// store holds a moment later, and also when that sign-in's access token has the same text: the
+/// token and the generation are one read of the grant. The store here hands over the replacement
+/// right after the two reads that the call itself makes, so a third read of the grant, which
+/// knows the grant by its token's text, would find the replacement and take its generation.
+#[tokio::test]
+async fn the_generation_is_taken_with_the_token_and_not_found_by_the_tokens_text() {
+    let other = Arc::new(MemoryStore::new());
+    let replacing = account_over(Arc::clone(&other) as Arc<dyn SecretStore>);
+    keep_as(
+        &replacing,
+        &["openid", MACHINE_LIST_SCOPE],
+        "grant-b",
+        "grant-a-access",
+    )
+    .await;
+    let replacement = other
+        .get(&SecretName::new("account/session").expect("a name"))
+        .expect("a read")
+        .expect("a stored sign-in")
+        .expose()
+        .to_vec();
+
+    let store = Arc::new(SwappingStore::new());
+    let account = account_over(Arc::clone(&store) as Arc<dyn SecretStore>);
+    keep(&account, &["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+    let before = generation_of(&account);
+
+    store.arm(2, replacement);
+    let standin = Standin::answering(&[(200, &envelope(&list_of(1)))]);
+    let read = account
+        .machines(&service_over(&standin), &offering(&[MACHINE_LIST_SCOPE]))
+        .await
+        .expect("a read");
+    let MachinesRead::Listed(listed) = read else {
+        panic!("a list: {read:?}");
+    };
+    assert_eq!(
+        standin.sent()[0].headers,
+        [(
+            "authorization".to_owned(),
+            "Bearer grant-a-access".to_owned()
+        )],
+        "the token of the sign-in that asked"
+    );
+    assert_eq!(
+        listed.generation, before,
+        "the generation of the grant the token came from"
+    );
+    assert_ne!(
+        generation_of(&account),
+        before,
+        "the store held the other sign-in by then"
+    );
 }
 
 /* ---- The scopes ------------------------------------------------------------------------------ */

@@ -3169,14 +3169,14 @@ impl SignedInAccount {
     /// or that this sign-in was not granted the scope; or that the service does not offer it
     /// (`offered` is what a read of the service's metadata gave, which names no scope where that
     /// read failed). Nothing is sent for either of the last two. The list is the grant's whose
-    /// token asked for it: the generation is taken together with the token under the lock, so a
-    /// sign-in that replaces this one while the list is out leaves the list tagged with the
-    /// sign-in that asked.
+    /// token asked for it: the generation is taken together with the token, in one hold of the
+    /// lock and from the one read of the grant, so a sign-in that replaces this one at any moment
+    /// after that leaves the list tagged with the sign-in that asked.
     ///
     /// # Errors
     ///
-    /// Returns an error when no account is signed in, when the sign-in changed between its token
-    /// and the read of its generation, or when the list could not be read or was refused whole.
+    /// Returns an error when no account is signed in, or when the list could not be read or was
+    /// refused whole.
     pub async fn machines(
         &self,
         service: &dyn MachineService,
@@ -3191,8 +3191,16 @@ impl SignedInAccount {
         if !grant.carries(MACHINE_LIST_SCOPE) {
             return Ok(MachinesRead::NoScope);
         }
-        let access = match self.token(MACHINE_LIST_SCOPE).await {
-            Ok(access) => access,
+        // The token and the generation of the grant it belongs to come out of one hold, so that no
+        // sign-in that replaces this one in between, whatever text its token has, can lend its
+        // generation to this list.
+        let (access, generation) = match self
+            .token_for(MACHINE_LIST_SCOPE, false, |grant, token| {
+                (token, generation(grant))
+            })
+            .await
+        {
+            Ok(held) => held,
             Err(error) => {
                 // A refresh can narrow a grant to one that no longer carries the scope.
                 return match self.read_grant()? {
@@ -3201,20 +3209,6 @@ impl SignedInAccount {
                     }
                     Some(_) | None => Err(error),
                 };
-            }
-        };
-        let generation = {
-            let _held = self.hold().await?;
-            match self.read_grant()? {
-                Some(current) if current.access_token.expose() == access.expose() => {
-                    generation(&current)
-                }
-                Some(_) | None => {
-                    return Err(ClientError::refusal(
-                        ErrorCode::OutcomeUnknown,
-                        Shown::said("the sign-in changed while its computers were being read"),
-                    ));
-                }
             }
         };
         let list = service.list(&access).await?;
