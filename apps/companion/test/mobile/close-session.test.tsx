@@ -969,7 +969,7 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
     expect(onClosed).not.toHaveBeenCalled()
   })
 
-  it('moves nobody where the answer comes after the Back and before anything is drawn', async () => {
+  it('moves nobody where the answer comes after the Back', async () => {
     let answered = false
     const { host, hold, closes, onClosed } = draw({
       answer: (done) => {

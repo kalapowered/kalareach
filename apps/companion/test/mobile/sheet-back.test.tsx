@@ -678,7 +678,7 @@ describe('the sheet that starts a session, where the person leaves by Back befor
     expect(controls.sessionCreates, 'the request did not leave').toHaveLength(0)
   })
 
-  it('sends nothing where the first read answers after the Back and before anything is drawn, and says once that it was not started', async () => {
+  it('sends nothing where the first read answers after the Back, and says once that it was not started', async () => {
     const { port, controls } = fakeHost()
     controls.withDefaultShell('managed', 'default')
     const wait = gate()
@@ -710,6 +710,7 @@ describe('the sheet that starts a session, where the person leaves by Back befor
     // sitting is over, before the answer arrives.
     await act(async () => {
       press()
+      expect(sheet, 'the Back took the sheet').toHaveAttribute('data-open', 'false')
       wait.open()
       await vi.waitFor(() => {
         expect(answered, 'the first read was answered').toBe(true)
