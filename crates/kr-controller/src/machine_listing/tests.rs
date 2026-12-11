@@ -922,6 +922,10 @@ async fn a_cancelled_try_leaves_what_the_last_answer_was() {
     // the keeper holds its row.
     rig.account.owes_an_ending_for("one");
     rig.account.signs_in_as("two");
+    // The change ends the pace's wait, and the look that follows it asks for the gap: a wait stands
+    // after every look, so the case lets one end only once the keeper has begun the second.
+    rig.waits(2).await;
+    assert_eq!(rig.timer.asked_for(), [STANDING_RETRY, MIN_ASK_GAP]);
     // The gap passes, the try meets the refusal and is cancelled, and it asks again after a gap.
     rig.lets_the_wait_end(MIN_ASK_GAP).await;
     rig.waits(3).await;
