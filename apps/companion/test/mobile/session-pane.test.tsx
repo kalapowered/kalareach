@@ -2,10 +2,10 @@
  * The view a phone's session screen opens on (KR-REQ-12.25).
  *
  * A route into a session can name the terminal, so an approval that is answered in the terminal
- * opens the session there. A route that names none waits for the host's answer to whether it serves
- * the session's conversation: the conversation opens where it does (or where the agent is bound),
- * and the terminal opens alone, with no switch, where it does not. The view never moves by itself
- * after that first decision: what the host says of the session later only adds the switch row.
+ * opens the session there. A route that names none opens the conversation, whatever the host says of
+ * the session, and both views are always offered. Where no agent is bound the conversation holds the
+ * palette of agent starts, and no field to write in; where an agent is bound and no conversation is
+ * served it says that the agent shows in Terminal. The view never moves by itself.
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -74,7 +74,7 @@ function openFromAddress(port: HostPort, sessionId: string): void {
 
 const paneShown = () => document.querySelector('[data-pane]')?.getAttribute('data-pane') ?? null
 
-/** The switch between the two views, which is drawn only where the session has a conversation. */
+/** The switch between the two views, which every session draws. */
 const theSwitch = () => screen.queryByRole('tablist', { name: 'Session view' })
 
 /** The id of a plain shell session that the host lists, in which no agent is known. */
@@ -131,7 +131,7 @@ describe('the view the phone session screen opens on', () => {
     expect(screen.queryByTestId('mobile-conversation')).toBeNull()
   })
 
-  it('opens_on_the_terminal_alone_when_the_host_says_none_is_served_and_no_agent_is_bound', async () => {
+  it('opens_on_the_chat_with_the_switch_and_the_palette_where_the_host_says_none_is_served_and_no_agent_is_bound', async () => {
     const { port, controls } = fakeHost()
     const shell = await aShell(port, controls)
     controls.records.setConversation(shell, 'absent')
@@ -141,14 +141,15 @@ describe('the view the phone session screen opens on', () => {
         <OnSession sessionId={shell} />
       </AppProvider>
     )
-    await waitFor(() => {
-      expect(paneShown()).toBe('terminal')
-    })
-    expect(screen.queryByTestId('mobile-conversation')).toBeNull()
-    expect(theSwitch()).toBeNull()
+    await screen.findByTestId('palette')
+    expect(paneShown()).toBe('semantic')
+    expect(screen.getByTestId('mobile-conversation')).toBeInTheDocument()
+    expect(theSwitch()).not.toBeNull()
+    expect(screen.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('group', { name: 'Start an agent' })).toBeInTheDocument()
   })
 
-  it('opens_on_the_terminal_alone_when_the_host_refuses_to_say_and_no_agent_is_bound', async () => {
+  it('opens_on_the_chat_with_the_switch_and_the_palette_where_the_host_refuses_to_say_and_no_agent_is_bound', async () => {
     const { port, controls } = fakeHost()
     const shell = await aShell(port, controls)
     controls.records.setConversation(shell, 'refused')
@@ -157,13 +158,12 @@ describe('the view the phone session screen opens on', () => {
         <OnSession sessionId={shell} />
       </AppProvider>
     )
-    await waitFor(() => {
-      expect(paneShown()).toBe('terminal')
-    })
-    expect(theSwitch()).toBeNull()
+    await screen.findByTestId('palette')
+    expect(paneShown()).toBe('semantic')
+    expect(theSwitch()).not.toBeNull()
   })
 
-  it('shows_the_chat_when_the_host_says_none_is_served_and_the_agent_is_bound', async () => {
+  it('shows_the_chat_when_the_host_says_none_is_served_and_the_agent_is_bound_and_says_that_it_shows_in_terminal', async () => {
     const { port, controls } = fakeHost()
     controls.records.setConversation(SESSION_MAIN, 'absent')
     render(
@@ -174,6 +174,54 @@ describe('the view the phone session screen opens on', () => {
     await screen.findByTestId('mobile-conversation')
     expect(paneShown()).toBe('semantic')
     expect(theSwitch()).not.toBeNull()
+    expect(await screen.findByText('This agent shows in Terminal.')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+  })
+
+  it('says_the_one_line_where_the_host_offers_no_agent', async () => {
+    const { port, controls } = fakeHost()
+    controls.offerAgents(0)
+    const shell = await aShell(port, controls)
+    controls.records.setConversation(shell, 'absent')
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={shell} />
+      </AppProvider>
+    )
+    expect(await screen.findByText('No agent is set up on this computer.')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+  })
+
+  it('draws_no_palette_and_makes_no_claim_before_the_surface_is_read', async () => {
+    const { port, controls } = fakeHost()
+    const shell = await aShell(port, controls)
+    controls.records.setConversation(shell, 'absent')
+    controls.hold('launchSurface')
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={shell} />
+      </AppProvider>
+    )
+    await screen.findByTestId('mobile-conversation')
+    expect(screen.queryByTestId('palette')).toBeNull()
+    expect(document.body).not.toHaveTextContent('No agent is set up on this computer.')
+    expect(document.body).not.toHaveTextContent('This agent shows in Terminal.')
+  })
+
+  it('shows_the_terminal_by_the_act_beside_the_line_that_says_it_shows_in_terminal', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    controls.records.setConversation(SESSION_MAIN, 'absent')
+    render(
+      <AppProvider port={port}>
+        <OnSession />
+      </AppProvider>
+    )
+    await screen.findByText('This agent shows in Terminal.')
+    await person.click(screen.getByRole('button', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    })
   })
 
   it('opens_on_the_chat_at_a_first_visit_as_it_does_at_a_later_one', async () => {
@@ -218,7 +266,7 @@ describe('the view the phone session screen opens on', () => {
   })
 })
 
-describe('the words of a session whose conversation the host serves while no agent is bound, opened from an address', () => {
+describe('the conversation of a session whose conversation the host serves while no agent is bound, opened from an address', () => {
   const REASON = 'Messages from the phone do not reach this session. Choose Terminal.'
   const PANE = 'No conversation to show for this session. Choose Terminal.'
   const GONE = [
@@ -241,27 +289,31 @@ describe('the words of a session whose conversation the host serves while no age
     })
   }
 
-  function expectTheOneSentenceEach(): void {
-    expect(screen.getByText(PANE)).toBeInTheDocument()
-    expect(screen.getByText(REASON)).toBeInTheDocument()
+  /** No agent is bound: the palette stands, no field is drawn, and neither sentence of the old screen is said. */
+  function expectThePaletteAndNoField(): void {
+    expect(screen.getByTestId('palette')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Message this session')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+    expect(document.body).not.toHaveTextContent(PANE)
+    expect(document.body).not.toHaveTextContent(REASON)
     for (const old of GONE) expect(document.body).not.toHaveTextContent(old)
-    // The view stays where the host's answer put it: nothing the host says later moves it.
+    // The view stays on the conversation: nothing the host says later moves it.
     expect(paneShown()).toBe('semantic')
   }
 
-  it('says_the_one_sentence_each_for_a_session_in_which_the_host_says_an_agent_works', async () => {
+  it('draws_the_palette_and_no_field_for_a_session_in_which_the_host_says_an_agent_works', async () => {
     await openedOnTheChat((_port, controls) => controls.addWorkingSession())
-    expect(await screen.findByText(PANE)).toBeInTheDocument()
-    expectTheOneSentenceEach()
+    await screen.findByTestId('palette')
+    expectThePaletteAndNoField()
   })
 
-  it('says_the_one_sentence_each_for_a_session_in_which_no_agent_is_known', async () => {
+  it('draws_the_palette_and_no_field_for_a_session_in_which_no_agent_is_known', async () => {
     await openedOnTheChat(aShell)
-    expect(await screen.findByText(PANE)).toBeInTheDocument()
-    expectTheOneSentenceEach()
+    await screen.findByTestId('palette')
+    expectThePaletteAndNoField()
   })
 
-  it('says_the_one_sentence_each_after_a_finished_turn_with_no_state_left_to_read', async () => {
+  it('draws_the_palette_and_no_field_after_a_finished_turn_with_no_state_left_to_read', async () => {
     // The host's push has said that the agent finished a turn; the session's listing then holds no
     // application state, and no agent's conversation is bound.
     await openedOnTheChat(async (port, controls) => {
@@ -269,14 +321,14 @@ describe('the words of a session whose conversation the host serves while no age
       controls.records.raiseAgentWaiting(shell, 'finished', 'Claude Code finished a turn')
       return shell
     })
-    expect(await screen.findByText(PANE)).toBeInTheDocument()
-    expectTheOneSentenceEach()
+    await screen.findByTestId('palette')
+    expectThePaletteAndNoField()
   })
 })
 
-describe('the words of a session with no switch', () => {
-  // The cases above are the other way: with the switch drawn, a session that holds no agent's conversation says both sentences.
-  it('draws_neither_sentence_where_the_host_serves_no_conversation_and_the_terminal_stands_alone', async () => {
+describe('the terminal view of a session with no agent', () => {
+  it('says_neither_sentence_of_the_old_screen_where_the_person_chose_the_terminal', async () => {
+    const person = userEvent.setup()
     const { port, controls } = fakeHost()
     const shell = await aShell(port, controls)
     controls.records.setConversation(shell, 'absent')
@@ -286,6 +338,8 @@ describe('the words of a session with no switch', () => {
         <OnSession sessionId={shell} />
       </AppProvider>
     )
+    await screen.findByTestId('palette')
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     await waitFor(() => {
       expect(paneShown()).toBe('terminal')
     })
@@ -300,7 +354,7 @@ describe('the words of a session with no switch', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
-    expect(theSwitch()).toBeNull()
+    expect(theSwitch()).not.toBeNull()
     expect(document.body).not.toHaveTextContent('Messages from the phone do not reach this session.')
     expect(document.body).not.toHaveTextContent('No conversation to show for this session.')
   })

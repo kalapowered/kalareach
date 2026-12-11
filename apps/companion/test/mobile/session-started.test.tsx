@@ -1,14 +1,14 @@
 /**
- * A session that this phone has just started, with no window of the computer's own, opens with
- * control taken (KR-REQ-12.25).
+ * An agent started from the conversation of a session, and the mark of a session that this phone has
+ * just started (KR-REQ-12.25).
  *
- * The opening that follows such a start carries a mark. When the terminal view is ready and the
- * phone may type, the screen takes control once, with the call that a press of the switch makes.
- * The first try spends the mark, whatever comes of it, and the shell takes it out of the place and
- * out of every place it keeps: a place that comes back opens without it. An opening that carries no
- * mark takes nothing by itself. A take that was refused, a view that attaches again, a right to type
- * that goes and comes back, control that the person gave back or another person took, a screen that
- * the boundary draws anew and a mark that ran out never make the screen ask a second time.
+ * A session opens on the conversation, so the opening takes nothing and spends nothing. Where no agent
+ * runs the conversation holds the palette of starts, and a press of one is the one act that brings the
+ * terminal: it arms that offer, shows the terminal, takes control where nobody else holds the input and
+ * makes ONE launch on the terminal view's own link. The opening that follows this phone's own applied
+ * start carries a mark; the first press spends it and may take the input from a holder, which only a
+ * session this phone has just started can have. The shell takes the mark out of the place and out of
+ * every place it keeps, so a place that comes back opens without it.
  *
  * Every case counts the takes that the stand-in's views were asked for, and a take that should not
  * happen shows: it would end the control that another holder has.
@@ -21,9 +21,9 @@ import type { ComponentProps, ReactNode } from 'react'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
-import { EVERY_RIGHT } from '../../src/host/fake-state'
 import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 
@@ -111,14 +111,12 @@ afterEach(() => {
   fault.set(false)
 })
 
-/** The session screen on its own, opened as the phone's shell opens it. */
+/** The session screen on its own, opened as the phone's shell opens a session that names no view. */
 function OnSession({
   startedHere = false,
-  initialPane = 'terminal',
   onStartSpent
 }: {
   readonly startedHere?: boolean
-  readonly initialPane?: 'terminal'
   readonly onStartSpent?: () => void
 }): ReactNode {
   const lifecycle = useLifecycle(null)
@@ -128,7 +126,6 @@ function OnSession({
       surface="ios"
       lifecycle={lifecycle}
       connected={true}
-      initialPane={initialPane}
       startedHere={startedHere}
       onStartSpent={onStartSpent}
       onBack={() => undefined}
@@ -174,196 +171,157 @@ async function quiet(milliseconds = 80): Promise<void> {
   })
 }
 
-/** Waits until the terminal view is ready and the switch is there for the person. */
-async function viewReady(): Promise<void> {
-  await screen.findAllByTestId('mobile-terminal-line', {}, WAIT)
+const paneShown = () => document.querySelector('[data-pane]')?.getAttribute('data-pane') ?? null
+
+/** Waits until the palette stands with its starts lit, and lets the settle time of a start that has just come pass. */
+async function litPalette(): Promise<HTMLElement> {
+  const group = await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
   await waitFor(() => {
-    expect(screen.getByRole('switch', SWITCH)).toBeEnabled()
+    expect(within(group).getAllByRole('button')[0]).toBeEnabled()
   }, WAIT)
+  await quiet(SETTLE_MS + 100)
+  return group
 }
 
-/** Starts a session from the shell with no window, and waits until the screen has taken control. */
-async function startedWithNoWindow(port: HostPort, controls: FakeHostControls): Promise<void> {
-  openShell(port)
-  await userEvent.click(await screen.findByRole('button', NO_WINDOW))
-  await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
-  await quiet()
-  expect(takes(controls)).toBe(1)
+/** Presses the first start of the palette, as a finger does. */
+async function pressFirstStart(person: ReturnType<typeof userEvent.setup>): Promise<void> {
+  const group = await litPalette()
+  const first = within(group).getAllByRole('button')[0]
+  if (first === undefined) throw new Error('The palette has no start.')
+  await person.click(first)
 }
 
-describe('the control a session takes when this phone has just started it', () => {
-  it('takes_control_once_when_the_view_is_ready_and_the_opening_carries_the_mark', async () => {
+describe('the conversation of a session that this phone has just started', () => {
+  it('opens_on_the_conversation_with_the_palette_and_takes_nothing_and_spends_nothing', async () => {
+    const spent = vi.fn()
     const { port, controls } = fakeHost()
-    show(port, <OnSession startedHere />)
-    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+    show(port, <OnSession startedHere onStartSpent={spent} />)
+    await litPalette()
     await quiet()
-    expect(takes(controls)).toBe(1)
-    expect(controls.terminalViews[0]?.control.state).toBe('controlling')
-  })
-
-  it('takes_nothing_by_itself_when_the_opening_carries_no_mark', async () => {
-    const { port, controls } = fakeHost()
-    show(port, <OnSession />)
-    await viewReady()
-    await quiet()
+    expect(paneShown()).toBe('semantic')
     expect(takes(controls)).toBe(0)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
+    expect(spent).not.toHaveBeenCalled()
   })
 
-  it('takes_nothing_when_the_person_changes_pane_while_the_view_is_not_yet_ready_and_comes_back', async () => {
+  it('spends_the_mark_at_the_first_press_shows_the_terminal_takes_control_once_and_makes_one_launch', async () => {
+    const person = userEvent.setup()
+    const spent = vi.fn()
+    const { port, controls } = fakeHost()
+    show(port, <OnSession startedHere onStartSpent={spent} />)
+    await pressFirstStart(person)
+    expect(spent).toHaveBeenCalledTimes(1)
+    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+    await waitFor(() => {
+      expect(controls.launches).toHaveLength(1)
+    }, WAIT)
+    await quiet()
+    expect(paneShown()).toBe('terminal')
+    expect(takes(controls)).toBe(1)
+    expect(controls.launches).toHaveLength(1)
+    expect(spent).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays_on_the_terminal_after_the_launch_and_does_not_change_the_view_by_itself', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
-    controls.holdTerminalViews()
     show(port, <OnSession startedHere />)
+    await pressFirstStart(person)
     await waitFor(() => {
-      expect(controls.terminalViews.length).toBe(1)
+      expect(controls.launches).toHaveLength(1)
     }, WAIT)
-    await person.click(screen.getByRole('tab', { name: 'Chat' }))
-    await screen.findByTestId('mobile-conversation')
-    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
-    await waitFor(() => {
-      expect(controls.terminalViews.length).toBeGreaterThan(1)
-    }, WAIT)
-    const view = controls.terminalViews.at(-1)
-    act(() => {
-      view?.attach()
-    })
-    act(() => {
-      view?.show()
-    })
-    await viewReady()
-    await quiet()
-    expect(takes(controls)).toBe(0)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
+    await quiet(300)
+    expect(paneShown()).toBe('terminal')
   })
 
-  it('takes_nothing_when_the_view_is_ready_only_after_the_mark_has_run_out', async () => {
+  it('takes_the_input_of_a_holder_while_the_mark_stands', async () => {
+    const person = userEvent.setup()
     const { port, controls } = fakeHost()
-    controls.holdTerminalViews()
+    controls.computerHoldsInput(true)
     show(port, <OnSession startedHere />)
+    await pressFirstStart(person)
     await waitFor(() => {
-      expect(controls.terminalViews.length).toBe(1)
+      expect(controls.launches).toHaveLength(1)
     }, WAIT)
-    await quiet(10_500)
-    const view = controls.terminalViews[0]
-    act(() => {
-      view?.attach()
-    })
-    act(() => {
-      view?.show()
-    })
-    await viewReady()
-    await quiet()
-    expect(takes(controls)).toBe(0)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
-  }, 30_000)
+    expect(takes(controls)).toBe(1)
+  })
+})
 
-  it('takes_nothing_when_the_clock_is_past_the_deadline_before_the_marks_timer_has_run', async () => {
+describe('a start pressed in a session that carries no mark', () => {
+  it('takes_control_once_where_nobody_holds_the_input_and_makes_one_launch', async () => {
+    const person = userEvent.setup()
     const { port, controls } = fakeHost()
-    controls.holdTerminalViews()
-    const spent = vi.fn()
-    show(port, <OnSession startedHere onStartSpent={spent} />)
+    show(port, <OnSession />)
+    await pressFirstStart(person)
     await waitFor(() => {
-      expect(controls.terminalViews.length).toBe(1)
+      expect(controls.launches).toHaveLength(1)
     }, WAIT)
-    expect(spent).not.toHaveBeenCalled()
-    // The clock goes past the deadline and the timer is not called, as the timers of an application
-    // that the phone holds in the background are not: only the date is moved.
-    vi.useFakeTimers({ toFake: ['Date'] })
-    try {
-      vi.setSystemTime(Date.now() + 11_000)
-      const view = controls.terminalViews[0]
-      act(() => {
-        view?.attach()
-      })
-      act(() => {
-        view?.show()
-      })
-      await viewReady()
-      await quiet()
-      expect(takes(controls)).toBe(0)
-      expect(spent).toHaveBeenCalledTimes(1)
-      expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
-    } finally {
-      vi.useRealTimers()
-    }
+    await quiet()
+    expect(takes(controls)).toBe(1)
+    expect(controls.launches).toHaveLength(1)
+    expect(paneShown()).toBe('terminal')
   })
 
-  it('does_not_ask_again_after_the_take_is_refused_and_leaves_the_switch_to_the_person', async () => {
+  it('does_not_take_the_input_of_a_holder_and_names_the_holder_with_the_act_that_shows_the_terminal', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    controls.computerHoldsInput(true)
+    show(port, <OnSession />)
+    const group = await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
+    await screen.findByText("Another connection holds this terminal's input.", {}, WAIT)
+    expect(within(group).getAllByRole('button')[0]).toBeDisabled()
+    await quiet()
+    expect(takes(controls)).toBe(0)
+    await person.click(screen.getByRole('button', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    })
+    expect(controls.launches).toHaveLength(0)
+  })
+
+  it('makes_no_launch_where_the_take_is_refused', async () => {
+    const person = userEvent.setup()
     const { port, controls } = fakeHost()
     controls.holdTerminalControl()
-    show(port, <OnSession startedHere />)
+    show(port, <OnSession />)
+    await pressFirstStart(person)
     await waitFor(() => {
       expect(takes(controls)).toBe(1)
     }, WAIT)
     act(() => {
       controls.terminalViews[0]?.refuseControl(REFUSAL)
     })
-    await waitFor(() => {
-      expect(screen.getByRole('switch', SWITCH)).not.toHaveAttribute('aria-busy', 'true')
-    })
-    await quiet()
+    await quiet(300)
     expect(takes(controls)).toBe(1)
+    expect(controls.launches).toHaveLength(0)
     expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
   })
 
-  it('does_not_ask_again_when_the_view_attaches_again', async () => {
+  it('makes_no_launch_where_the_person_goes_back_to_the_conversation_before_control_is_taken', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
-    show(port, <OnSession startedHere />)
-    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+    controls.holdTerminalControl()
+    show(port, <OnSession />)
+    await pressFirstStart(person)
+    await waitFor(() => {
+      expect(takes(controls)).toBe(1)
+    }, WAIT)
     await person.click(screen.getByRole('tab', { name: 'Chat' }))
-    await screen.findByTestId('mobile-conversation')
-    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
-    await waitFor(() => {
-      expect(controls.terminalViews.length).toBeGreaterThan(1)
-    }, WAIT)
-    await viewReady()
-    await quiet()
-    expect(takes(controls)).toBe(1)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
-  })
-
-  it('does_not_ask_again_when_the_right_to_type_goes_and_comes_back_on_the_terminal', async () => {
-    const { port, controls } = fakeHost()
-    show(port, <OnSession startedHere />)
-    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
-    await quiet()
-    expect(takes(controls)).toBe(1)
-    act(() => {
-      controls.setRights(EVERY_RIGHT.filter((right) => right !== 'terminal.input'))
-    })
-    await waitFor(() => {
-      expect(controls.terminalViews[0]?.control.state).toBe('watching')
-    }, WAIT)
-    act(() => {
-      controls.setRights(EVERY_RIGHT)
-    })
-    await waitFor(() => {
-      expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
-    }, WAIT)
-    await quiet(250)
-    expect(takes(controls)).toBe(1)
-    expect(someoneControls(controls)).toBe(false)
-  })
-
-  it('does_not_ask_again_after_the_person_gives_control_back', async () => {
-    const person = userEvent.setup()
-    const { port, controls } = fakeHost()
-    show(port, <OnSession startedHere />)
-    await person.click(await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT))
-    await screen.findByRole('switch', { ...SWITCH, checked: false }, WAIT)
-    await quiet()
-    expect(takes(controls)).toBe(1)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
+    await quiet(300)
+    expect(controls.launches).toHaveLength(0)
+    expect(paneShown()).toBe('semantic')
   })
 })
 
 describe('the mark that the shell keeps for a started session', () => {
-  it('takes_control_once_and_not_again_when_the_place_comes_back_from_the_account_page', async () => {
+  it('is_spent_at_the_first_press_and_a_place_that_comes_back_opens_without_it', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
-    await startedWithNoWindow(port, controls)
+    openShell(port)
+    await userEvent.click(await screen.findByRole('button', NO_WINDOW))
+    await pressFirstStart(person)
+    await waitFor(() => {
+      expect(controls.launches).toHaveLength(1)
+    }, WAIT)
     // Another person takes control from this phone; nothing of this phone's may take it back.
     act(() => {
       controls.terminalViews[0]?.loseControl()
@@ -376,48 +334,46 @@ describe('the mark that the shell keeps for a started session', () => {
     const [back] = await screen.findAllByRole('button', { name: 'Back' }, WAIT)
     if (back === undefined) throw new Error('The account page has no way back.')
     await person.click(back)
-    await waitFor(() => {
-      expect(controls.terminalViews.length).toBeGreaterThan(1)
-    }, WAIT)
-    await viewReady()
+    await screen.findByRole('tablist', { name: 'Session view' }, WAIT)
     await quiet()
     expect(takes(controls)).toBe(1)
     expect(someoneControls(controls)).toBe(false)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
+    expect(controls.launches).toHaveLength(1)
   })
 
-  it('does_not_take_again_when_the_boundary_draws_the_screen_anew', async () => {
+  it('does_not_take_or_launch_again_when_the_boundary_draws_the_screen_anew', async () => {
     const person = userEvent.setup()
     const written = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
       const { port, controls } = fakeHost()
-      await startedWithNoWindow(port, controls)
+      openShell(port)
+      await userEvent.click(await screen.findByRole('button', NO_WINDOW))
+      await pressFirstStart(person)
+      await waitFor(() => {
+        expect(controls.launches).toHaveLength(1)
+      }, WAIT)
       act(() => {
         fault.set(true)
       })
       const again = await screen.findByRole('button', { name: 'Try again' })
       fault.set(false)
       await person.click(again)
-      await waitFor(() => {
-        expect(controls.terminalViews.length).toBeGreaterThan(1)
-      }, WAIT)
-      await viewReady()
+      await screen.findByRole('tablist', { name: 'Session view' }, WAIT)
       await quiet()
       expect(takes(controls)).toBe(1)
-      expect(someoneControls(controls)).toBe(false)
-      expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
+      expect(controls.launches).toHaveLength(1)
     } finally {
       written.mockRestore()
     }
   })
 
-  it('takes_nothing_for_a_start_that_opened_a_window_of_the_computers_own', async () => {
+  it('opens_on_the_conversation_for_a_start_that_opened_a_window_of_the_computers_own_and_takes_nothing', async () => {
     const { port, controls } = fakeHost()
     openShell(port)
     await userEvent.click(await screen.findByRole('button', WITH_WINDOW))
-    await viewReady()
+    await litPalette()
     await quiet()
+    expect(paneShown()).toBe('semantic')
     expect(takes(controls)).toBe(0)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
   })
 })

@@ -1,0 +1,253 @@
+/**
+ * What the conversation of a session says where no agent runs: the palette of agent starts, the lines that
+ * stand for it, and what an empty conversation says.
+ *
+ * The palette is the conversation's copy of the launch surface: one start for each offer, and where none can
+ * be pressed now the surface's own reason, in the words that the launch surface already has. A start can be
+ * pressed where its press can bring control with it.
+ */
+
+import { describe, expect, it } from 'vitest'
+
+import recorded from '../../../../fixtures/shell-launch/answers.json'
+import type { LaunchSurfaceReading } from '../../src/host/port'
+import { SURFACE_WORDS, UNVERIFIED_WORDS } from '../../src/model/launch'
+import {
+  emptyWordsOf,
+  IN_TERMINAL_WORDS,
+  NO_CONVERSATION_WORDS,
+  NO_LIVE_SCREEN_WORDS,
+  NO_MESSAGES_WORDS,
+  NO_OFFER_WORDS,
+  NOT_READ_WORDS,
+  paletteOf,
+  READING_WORDS,
+  unmadeWords,
+  type PaletteInput
+} from '../../src/mobile/session/palette-rules'
+
+/** A reading the host recorded, with the agents it offers cut to `count` and the input another way where given. */
+function reading(
+  name: keyof typeof recorded,
+  { count, input }: { readonly count?: number; readonly input?: 'free' | 'held_elsewhere' | 'withheld' } = {}
+): LaunchSurfaceReading {
+  const surface = structuredClone(recorded[name]) as unknown as { offers: unknown[]; input: string }
+  if (count !== undefined) surface.offers = surface.offers.slice(0, count)
+  if (input !== undefined) surface.input = input
+  return { state: 'served', surface } as unknown as LaunchSurfaceReading
+}
+
+/** A session with no agent, settled, with its launch surface read: what the palette is drawn from. */
+const NO_AGENT: PaletteInput = {
+  settled: true,
+  over: false,
+  liveScreen: true,
+  bound: false,
+  served: 'absent',
+  reading: reading('free_no_fence', { count: 2 }),
+  unread: null,
+  holdsRight: true,
+  connected: true,
+  marked: false
+}
+
+describe('the palette states of the conversation', () => {
+  it('draws_nothing_while_the_opening_or_the_hosts_answer_is_not_settled', () => {
+    expect(paletteOf({ ...NO_AGENT, settled: false })).toEqual({ kind: 'none' })
+  })
+
+  it('draws_no_start_for_a_session_that_ended_or_whose_opening_was_refused', () => {
+    expect(paletteOf({ ...NO_AGENT, over: true })).toEqual({ kind: 'none' })
+    expect(paletteOf({ ...NO_AGENT, over: true, settled: true, served: 'served' })).toEqual({ kind: 'none' })
+  })
+
+  it('waits_for_the_surface_without_saying_that_no_agent_runs', () => {
+    expect(paletteOf({ ...NO_AGENT, reading: null })).toEqual({ kind: 'waiting' })
+  })
+
+  it('says_in_the_surfaces_words_that_it_could_not_be_read', () => {
+    expect(paletteOf({ ...NO_AGENT, reading: null, unread: 'The host did not answer.' })).toEqual({
+      kind: 'reason',
+      words: SURFACE_WORDS.unread('The host did not answer.'),
+      act: false
+    })
+  })
+
+  it('draws_one_start_for_each_offer_of_the_host', () => {
+    const state = paletteOf(NO_AGENT)
+    expect(state.kind).toBe('starts')
+    if (state.kind !== 'starts') return
+    expect(state.offers).toHaveLength(2)
+    expect(state.lit).toBe(true)
+    expect(state.words).toBeNull()
+  })
+
+  it('says_the_one_line_where_the_host_offers_no_agent', () => {
+    expect(paletteOf({ ...NO_AGENT, reading: reading('free_no_fence', { count: 0 }) })).toEqual({ kind: 'no-offer' })
+    expect(NO_OFFER_WORDS).toBe('No agent is set up on this computer.')
+  })
+
+  it('says_the_surfaces_line_where_the_host_does_not_serve_the_read', () => {
+    expect(paletteOf({ ...NO_AGENT, reading: { state: 'not_served' } })).toEqual({
+      kind: 'reason',
+      words: SURFACE_WORDS.notServed,
+      act: false
+    })
+  })
+
+  it('says_one_line_and_draws_no_start_where_the_share_does_not_hold_the_live_screen', () => {
+    expect(paletteOf({ ...NO_AGENT, liveScreen: false })).toEqual({
+      kind: 'reason',
+      words: NO_LIVE_SCREEN_WORDS,
+      act: false
+    })
+  })
+
+  it('says_that_an_agent_shows_in_terminal_where_it_is_bound_and_no_conversation_is_served', () => {
+    expect(paletteOf({ ...NO_AGENT, bound: true, served: 'absent' })).toEqual({ kind: 'in-terminal' })
+    expect(IN_TERMINAL_WORDS).toBe('This agent shows in Terminal.')
+  })
+
+  it('claims_nothing_where_an_agent_is_bound_and_the_conversation_is_served_or_not_yet_known', () => {
+    expect(paletteOf({ ...NO_AGENT, bound: true, served: 'served' })).toEqual({ kind: 'none' })
+    expect(paletteOf({ ...NO_AGENT, bound: true, served: 'unknown' })).toEqual({ kind: 'none' })
+  })
+
+  it('stands_under_an_earlier_conversation_where_the_agent_has_ended', () => {
+    const state = paletteOf({ ...NO_AGENT, served: 'served', bound: false })
+    expect(state.kind).toBe('starts')
+  })
+})
+
+describe('where a start can be pressed', () => {
+  it('lights_the_starts_where_nobody_holds_the_input_and_the_prompt_is_verified', () => {
+    const verified = reading('verified_held_here', { input: 'free' })
+    expect(paletteOf({ ...NO_AGENT, reading: verified })).toMatchObject({ kind: 'starts', lit: true, words: null })
+  })
+
+  it('lights_the_starts_where_nobody_holds_the_input_and_no_fence_stands_yet', () => {
+    expect(paletteOf({ ...NO_AGENT, reading: reading('free_no_fence') })).toMatchObject({ kind: 'starts', lit: true })
+  })
+
+  it('does_not_take_the_input_of_another_holder_without_the_mark', () => {
+    const state = paletteOf({ ...NO_AGENT, reading: reading('verified_held_elsewhere') })
+    expect(state).toMatchObject({ kind: 'starts', lit: false, words: SURFACE_WORDS.heldElsewhere, act: true })
+  })
+
+  it('lets_the_mark_of_a_started_session_take_the_input_of_a_holder', () => {
+    const state = paletteOf({ ...NO_AGENT, reading: reading('verified_held_elsewhere'), marked: true })
+    expect(state).toMatchObject({ kind: 'starts', lit: true, words: null })
+  })
+
+  it('does_not_light_a_start_where_the_input_is_withheld_whatever_the_mark', () => {
+    const withheld = reading('verified_held_elsewhere', { input: 'withheld' })
+    expect(paletteOf({ ...NO_AGENT, reading: withheld, marked: true })).toMatchObject({
+      kind: 'starts',
+      lit: false,
+      words: SURFACE_WORDS.cannotStart,
+      act: false
+    })
+  })
+
+  it('says_that_a_device_with_no_right_to_type_can_look_and_not_start', () => {
+    const state = paletteOf({ ...NO_AGENT, reading: reading('verified_held_here', { input: 'free' }), holdsRight: false })
+    expect(state).toMatchObject({ kind: 'starts', lit: false, words: SURFACE_WORDS.cannotStart, act: false })
+  })
+
+  it('does_not_light_a_start_out_of_contact_and_says_so', () => {
+    expect(paletteOf({ ...NO_AGENT, connected: false })).toMatchObject({
+      kind: 'starts',
+      lit: false,
+      words: SURFACE_WORDS.notInContact
+    })
+  })
+})
+
+describe('the surfaces own reason where no start can be made now', () => {
+  it('gives_the_terminal_act_where_the_person_can_look_at_what_stands_at_the_prompt', () => {
+    expect(paletteOf({ ...NO_AGENT, reading: reading('not_at_prompt') })).toMatchObject({
+      kind: 'starts',
+      lit: false,
+      words: UNVERIFIED_WORDS.not_at_prompt,
+      act: true
+    })
+  })
+
+  it('gives_no_act_for_a_stock_shell_whose_instruction_the_surface_already_has', () => {
+    expect(paletteOf({ ...NO_AGENT, reading: reading('stock_shell') })).toMatchObject({
+      kind: 'starts',
+      lit: false,
+      words: UNVERIFIED_WORDS.stock_shell,
+      act: false
+    })
+  })
+
+  it('gives_no_act_for_a_reason_that_passes_by_itself', () => {
+    expect(paletteOf({ ...NO_AGENT, reading: reading('launch_in_progress') })).toMatchObject({
+      kind: 'starts',
+      lit: false,
+      words: UNVERIFIED_WORDS.launch_in_progress,
+      act: false
+    })
+  })
+})
+
+describe('the words for a start that was armed and could not be made', () => {
+  it('say_the_surfaces_reason', () => {
+    expect(unmadeWords(reading('not_at_prompt'), true, true)).toBe(UNVERIFIED_WORDS.not_at_prompt)
+    expect(unmadeWords(reading('verified_held_elsewhere'), true, true)).toBe(SURFACE_WORDS.heldElsewhere)
+  })
+
+  it('say_that_the_host_is_out_of_contact_before_any_other_reason', () => {
+    expect(unmadeWords(reading('not_at_prompt'), true, false)).toBe(SURFACE_WORDS.notInContact)
+  })
+
+  it('say_the_one_line_where_the_host_offers_no_agent', () => {
+    expect(unmadeWords(reading('free_no_fence', { count: 0 }), true, true)).toBe(NO_OFFER_WORDS)
+  })
+
+  it('say_that_the_prompt_was_not_checked_where_nothing_was_read', () => {
+    expect(unmadeWords(null, true, true)).toBe(UNVERIFIED_WORDS.no_fence)
+  })
+})
+
+describe('what an empty conversation says', () => {
+  const EMPTY: Parameters<typeof emptyWordsOf>[0] = {
+    read: true,
+    refused: false,
+    over: false,
+    settled: true,
+    bound: false,
+    palette: { kind: 'none' }
+  }
+
+  it('says_it_is_being_read_before_the_first_answer', () => {
+    expect(emptyWordsOf({ ...EMPTY, read: false })).toBe(READING_WORDS)
+  })
+
+  it('says_it_is_being_read_until_the_opening_settles_and_makes_no_claim_that_no_agent_runs', () => {
+    expect(emptyWordsOf({ ...EMPTY, settled: false })).toBe(READING_WORDS)
+    expect(emptyWordsOf({ ...EMPTY, palette: { kind: 'waiting' } })).toBe(READING_WORDS)
+  })
+
+  it('says_nothing_where_a_refusal_already_says_why', () => {
+    expect(emptyWordsOf({ ...EMPTY, refused: true })).toBeNull()
+  })
+
+  it('leaves_it_to_the_palette_where_the_palette_says_its_own_line', () => {
+    expect(emptyWordsOf({ ...EMPTY, palette: { kind: 'no-offer' } })).toBeNull()
+    expect(emptyWordsOf({ ...EMPTY, bound: true, palette: { kind: 'in-terminal' } })).toBeNull()
+  })
+
+  it('says_that_nothing_was_read_where_the_opening_is_over_and_the_read_never_came', () => {
+    expect(emptyWordsOf({ ...EMPTY, read: false, over: true })).toBe(NOT_READ_WORDS)
+  })
+
+  it('says_there_are_no_messages_where_an_agent_is_bound_and_has_said_nothing', () => {
+    expect(emptyWordsOf({ ...EMPTY, bound: true })).toBe(NO_MESSAGES_WORDS)
+  })
+
+  it('says_there_is_no_conversation_where_the_session_is_over_and_no_agent_is_bound', () => {
+    expect(emptyWordsOf({ ...EMPTY, over: true })).toBe(NO_CONVERSATION_WORDS)
+  })
+})

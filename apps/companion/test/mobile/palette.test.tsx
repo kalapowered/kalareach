@@ -1,0 +1,160 @@
+/**
+ * The palette that the conversation of a session draws where no agent runs.
+ *
+ * Its starts are the row's own controls, with the row's own words. A press arms one offer and starts
+ * nothing here; the press is one act on the control that was aimed at, and a palette that has just come
+ * under a finger takes no press for the settle time.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+
+import recorded from '../../../../fixtures/shell-launch/answers.json'
+import { SURFACE_WORDS, type LaunchOffer } from '../../src/model/launch'
+import { chipName } from '../../src/mobile/session/launch-chips'
+import { Palette } from '../../src/mobile/session/Palette'
+import type { PaletteState } from '../../src/mobile/session/palette-rules'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
+
+const OFFERS = (recorded.verified_held_here as unknown as { offers: LaunchOffer[] }).offers.slice(0, 2)
+const FIRST = OFFERS[0]
+const SECOND = OFFERS[1]
+
+/** The clock that a press is dated on, in milliseconds. */
+let clock = 0
+const settle = (): void => {
+  clock += SETTLE_MS + 1
+}
+
+beforeEach(() => {
+  clock = 10_000
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+/** An activation with no pointer, as an assistive tool makes it: it begins and ends at the click. */
+function activate(target: Element): void {
+  const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 })
+  Object.defineProperty(event, 'timeStamp', { value: clock })
+  fireEvent(target, event)
+}
+
+/** The starts of the two offers, lit or not, with the words that say why where they are not. */
+function starts(lit: boolean, words: string | null = null): PaletteState {
+  return { kind: 'starts', offers: OFFERS, lit, words, act: false }
+}
+
+const STARTS = starts(true)
+
+/** Draws the palette with the screen's calls as spies. */
+function draw(state: PaletteState, armed: string | null = null) {
+  const onStart = vi.fn()
+  const onTerminal = vi.fn()
+  const tree = (next: PaletteState, busy: string | null) => (
+    <Palette state={next} armed={busy} target={44} onStart={onStart} onTerminal={onTerminal} />
+  )
+  const view = render(tree(state, armed))
+  return {
+    onStart,
+    onTerminal,
+    redraw: (next: PaletteState, busy: string | null = null) => {
+      view.rerender(tree(next, busy))
+    }
+  }
+}
+
+describe('the palette of starts', () => {
+  it('draws_one_start_for_each_offer_with_the_rows_own_words', () => {
+    draw(STARTS)
+    const group = screen.getByRole('group', { name: 'Start an agent' })
+    expect(group).toBeTruthy()
+    expect(screen.getByRole('button', { name: chipName(FIRST) })).toBeTruthy()
+    expect(screen.getByRole('button', { name: chipName(SECOND) })).toBeTruthy()
+  })
+
+  it('arms_the_offer_that_was_pressed_once', () => {
+    const view = draw(STARTS)
+    settle()
+    activate(screen.getByRole('button', { name: chipName(SECOND) }))
+    expect(view.onStart).toHaveBeenCalledTimes(1)
+    expect(view.onStart).toHaveBeenCalledWith(SECOND)
+  })
+
+  it('takes_no_press_that_begins_within_the_settle_time_after_it_stood', () => {
+    const view = draw(STARTS)
+    activate(screen.getByRole('button', { name: chipName(FIRST) }))
+    expect(view.onStart).not.toHaveBeenCalled()
+  })
+
+  it('takes_no_press_on_a_start_that_is_not_lit', () => {
+    const view = draw(starts(false, 'This device can look but not start.'))
+    settle()
+    const control = screen.getByRole('button', { name: chipName(FIRST) })
+    expect((control as HTMLButtonElement).disabled).toBe(true)
+    activate(control)
+    expect(view.onStart).not.toHaveBeenCalled()
+    expect(screen.getByTestId('palette-reason').textContent).toBe('This device can look but not start.')
+  })
+
+  it('takes_no_press_while_an_offer_is_armed_and_marks_it_busy', () => {
+    const view = draw(STARTS, FIRST.plugin_id)
+    settle()
+    const first = screen.getByRole('button', { name: chipName(FIRST) })
+    expect(first.getAttribute('aria-busy')).toBe('true')
+    activate(first)
+    activate(screen.getByRole('button', { name: chipName(SECOND) }))
+    expect(view.onStart).not.toHaveBeenCalled()
+  })
+
+  it('takes_a_press_again_when_the_palette_is_lit_after_being_dimmed_and_has_stood_the_settle_time', () => {
+    const view = draw(starts(false, SURFACE_WORDS.heldElsewhere))
+    view.redraw(STARTS)
+    activate(screen.getByRole('button', { name: chipName(FIRST) }))
+    expect(view.onStart).not.toHaveBeenCalled()
+    settle()
+    activate(screen.getByRole('button', { name: chipName(FIRST) }))
+    expect(view.onStart).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the lines that stand for the palette', () => {
+  it('says_the_one_line_where_the_host_offers_no_agent_and_draws_no_start', () => {
+    draw({ kind: 'no-offer' })
+    expect(screen.getByText('No agent is set up on this computer.')).toBeTruthy()
+    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+  })
+
+  it('says_that_the_agent_shows_in_terminal_with_the_switchs_own_act', () => {
+    const view = draw({ kind: 'in-terminal' })
+    expect(screen.getByText('This agent shows in Terminal.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal' }))
+    expect(view.onTerminal).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives_the_reason_and_the_act_that_shows_the_terminal_where_it_helps', () => {
+    const view = draw({ kind: 'reason', words: 'The terminal is not at a prompt: something is running in it.', act: true })
+    expect(screen.getByTestId('palette-reason').textContent).toBe(
+      'The terminal is not at a prompt: something is running in it.'
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal' }))
+    expect(view.onTerminal).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives_the_reason_with_no_act_where_the_terminal_does_not_help', () => {
+    draw({ kind: 'reason', words: 'This share does not include the live screen.', act: false })
+    expect(screen.getByTestId('palette-reason').textContent).toBe('This share does not include the live screen.')
+    expect(screen.queryByRole('button', { name: 'Terminal' })).toBeNull()
+  })
+
+  it('draws_nothing_while_it_waits_and_where_it_is_not_wanted', () => {
+    draw({ kind: 'waiting' })
+    expect(screen.queryByTestId('palette')).toBeNull()
+    cleanup()
+    draw({ kind: 'none' })
+    expect(screen.queryByTestId('palette')).toBeNull()
+  })
+})
