@@ -3826,8 +3826,10 @@ impl Journal {
 
     /// Resolves every dispatch marker that has no authoritative outcome.
     ///
-    /// This runs once at startup. A marker means the effect may already have happened, and nothing
-    /// here can tell whether it did, so the receipt becomes `unknown` and that identifier is never
+    /// A worker runs this once at startup, and the archive runs it again for a closed session: at
+    /// the daemon's start, at the close of a crashed worker, in a collection pass and in the
+    /// privacy removal. A marker means the effect may already have happened, and nothing here can
+    /// tell whether it did, so the receipt becomes `unknown` and that identifier is never
     /// dispatched again. Later authoritative reconciliation may still resolve it.
     ///
     /// # Errors
@@ -3940,13 +3942,14 @@ impl Journal {
 
     /// Rejects every intent this journal accepted and never dispatched.
     ///
-    /// This runs once at startup, beside [`Self::resolve_unfinished_dispatches`]. Section 9 permits
-    /// an accepted intent with no dispatch marker to proceed after recovery **only if** the
-    /// revalidation still passes, and otherwise requires a rejection. The freshness those intents
-    /// were admitted under cannot be revalidated here: the deadline was decided on a continuous
-    /// clock this process no longer has, and the connection and the window that admitted them are
-    /// gone with the process that issued them. So every one of them is rejected as expired, which
-    /// is the conservative direction and the one the contract names.
+    /// A worker runs this once at startup, beside [`Self::resolve_unfinished_dispatches`], and the
+    /// archive runs both again for a closed session. Section 9 permits an accepted intent with no
+    /// dispatch marker to proceed after recovery **only if** the revalidation still passes, and
+    /// otherwise requires a rejection. The freshness those intents were admitted under cannot be
+    /// revalidated here: the deadline was decided on a continuous clock this process no longer has,
+    /// and the connection and the window that admitted them are gone with the process that issued
+    /// them. So every one of them is rejected as expired, which is the conservative direction and
+    /// the one the contract names.
     ///
     /// It also releases the outstanding-mutation capacity those intents were holding, so an actor
     /// whose worker restarted mid-admission is not left unable to submit anything.
