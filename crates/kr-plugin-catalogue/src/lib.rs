@@ -73,15 +73,25 @@ pub mod tester;
 pub mod transport;
 pub mod trust;
 
-// Both are written by `scripts/sync-bundled-plugins.sh`, which `--verify` checks them against, so
-// the formatter leaves them as the script wrote them.
+// The generated files are written by `scripts/sync-bundled-plugins.sh`, which `--verify` checks
+// them against, so the formatter leaves them as the script wrote them. The tester flavour's two
+// are compiled only where the build has the feature `tester-trust`: any other build holds neither
+// the tester root's key identifier nor the tester bundle.
 /// The generation compiled into the host.
 #[rustfmt::skip]
 mod bundled_files;
+/// The tester generation, compiled in where the build has the tester set.
+#[cfg(feature = "tester-trust")]
+#[rustfmt::skip]
+mod bundled_files_tester;
 mod publisher;
 /// The trust a build commits.
 #[rustfmt::skip]
 mod seed_trust;
+/// The trust of the tester set, compiled in where the build has it.
+#[cfg(feature = "tester-trust")]
+#[rustfmt::skip]
+mod seed_trust_tester;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
