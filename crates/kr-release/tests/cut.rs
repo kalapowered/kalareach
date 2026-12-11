@@ -5,10 +5,22 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::Duration;
 
 use kr_release::cut::Cut;
 use kr_release::guard;
 use serde_json::json;
+
+#[path = "support/bounded.rs"]
+mod bounded_run;
+use bounded_run::bounded;
+
+/// How long one call of the release tool may take.
+const TOOL_BOUND: Duration = Duration::from_secs(120);
+
+/// How long the release script may take.
+#[cfg(unix)]
+const SCRIPT_BOUND: Duration = Duration::from_secs(300);
 
 const MACOS: &str = "aarch64-apple-darwin";
 const LINUX: &str = "x86_64-unknown-linux-gnu";
@@ -162,9 +174,11 @@ fn holding(identifiers: &[&str]) -> Vec<u8> {
     bytes
 }
 
-/// A tree of stand-in files.
+/// A tree of stand-in files and a manifest that holds no identifier: a file of the list that is
+/// named `release.json` is the manifest instead.
 fn tree_of(files: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
     let tree = tempfile::tempdir().expect("a directory");
+    put(tree.path(), "release.json", b"{}");
     for (path, contents) in files {
         put(tree.path(), path, contents);
     }
@@ -178,8 +192,8 @@ macro_rules! refused {
 }
 
 /// A production tree holds none of the tester catalogue root's key identifiers: one in a program is
-/// refused, and so is one in a file of `share/`, each with the file and the count and no value. The
-/// same tree with none passes, which is the control.
+/// refused, so is one in a file of `share/`, and so is one in the manifest, each with the file and
+/// the count and no value. The same tree with none passes, which is the control.
 #[test]
 fn a_production_tree_that_holds_a_tester_identifier_is_refused() {
     let identifiers = [made_up('a'), made_up('b')];
@@ -197,21 +211,14 @@ fn a_production_tree_that_holds_a_tester_identifier_is_refused() {
     for (planted_in, planted, count) in [
         ("bin/kr-worker", &both[..1], 1),
         ("share/notice.txt", &both[..], 2),
+        ("release.json", &both[..1], 1),
     ] {
-        let program = if planted_in == "bin/kr-worker" {
-            holding(planted)
-        } else {
-            plain()
-        };
-        let notice = if planted_in == "share/notice.txt" {
-            holding(planted)
-        } else {
-            plain()
-        };
+        // The file that holds the identifiers stands last in the list, so it replaces the plain one.
         let tree = tree_of(&[
             ("bin/kr", plain()),
-            ("bin/kr-worker", program),
-            ("share/notice.txt", notice),
+            ("bin/kr-worker", plain()),
+            ("share/notice.txt", plain()),
+            (planted_in, holding(planted)),
         ]);
         let refused = refused!(held(tree.path()));
         assert!(refused.contains(planted_in), "{refused}");
@@ -365,11 +372,14 @@ fn a_tree_sealed_under_the_other_kinds_root_is_refused() {
     assert!(refused.contains("tester-channel"), "{refused}");
 }
 
+/// One call of `kr-release` under the bound.
 fn tool(arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_kr-release"))
-        .args(arguments)
-        .output()
-        .expect("kr-release runs")
+    let step = format!("kr-release {}", arguments.first().copied().unwrap_or(""));
+    bounded(
+        Command::new(env!("CARGO_BIN_EXE_kr-release")).args(arguments),
+        TOOL_BOUND,
+        &step,
+    )
 }
 
 fn path_text(path: &Path) -> &str {
@@ -511,31 +521,33 @@ fn windows_tree() -> (tempfile::TempDir, std::path::PathBuf) {
         String::from_utf8_lossy(&made.stderr)
     );
     let tree = directory.path().join("release");
-    let built = Command::new("bash")
-        .arg(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .join("scripts/build-release.sh"),
-        )
-        .args(["--target", WINDOWS, "--release", "0.1.0+4254aa6e62e5"])
-        .args([
-            "--sequence",
-            "3",
-            "--commit",
-            COMMIT,
-            "--floor",
-            "windows=10.0",
-        ])
-        .arg("--programs")
-        .arg(&programs)
-        .arg("--root")
-        .arg(keys.join("root.json"))
-        .arg("--out")
-        .arg(&tree)
-        .arg("--kr-release")
-        .arg(env!("CARGO_BIN_EXE_kr-release"))
-        .output()
-        .expect("the script runs");
+    let built = bounded(
+        Command::new("bash")
+            .arg(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join("scripts/build-release.sh"),
+            )
+            .args(["--target", WINDOWS, "--release", "0.1.0+4254aa6e62e5"])
+            .args([
+                "--sequence",
+                "3",
+                "--commit",
+                COMMIT,
+                "--floor",
+                "windows=10.0",
+            ])
+            .arg("--programs")
+            .arg(&programs)
+            .arg("--root")
+            .arg(keys.join("root.json"))
+            .arg("--out")
+            .arg(&tree)
+            .arg("--kr-release")
+            .arg(env!("CARGO_BIN_EXE_kr-release")),
+        SCRIPT_BOUND,
+        "the release script",
+    );
     assert!(
         built.status.success(),
         "{}",
@@ -544,11 +556,88 @@ fn windows_tree() -> (tempfile::TempDir, std::path::PathBuf) {
     (directory, tree)
 }
 
-/// `check` and `sign` hold a production tree to the tester catalogue root's identifiers, before
-/// they read anything else of the checkout: a tree with an identifier in one program is refused by
+/// What a refused command wrote to its error stream.
+#[cfg(unix)]
+fn why(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// A run of `check` or `sign` over `tree` against `checkout`, with the keys of the tree's own run.
+#[cfg(unix)]
+fn check_or_sign(command: &str, tree: &Path, checkout: &Path, keys: &Path) -> Output {
+    let mut arguments = vec![
+        command,
+        "--tree",
+        path_text(tree),
+        "--checkout",
+        path_text(checkout),
+    ];
+    let first = keys.join("targets-1.pk8");
+    let second = keys.join("targets-2.pk8");
+    if command == "sign" {
+        arguments.extend(["--key", path_text(&first), "--key", path_text(&second)]);
+    }
+    tool(&arguments)
+}
+
+/// The control of the two cases below: `check` and `sign` refuse the tree as it is, and the refusal
+/// is not the tester catalogue root's. The stand-in checkout holds the tester bundle's root file and
+/// nothing else, so each command goes past that check and stops on the file it reads next, the
+/// records' lock.
+#[cfg(unix)]
+fn stops_on_the_records_lock(tree: &Path, checkout: &Path, keys: &Path) {
+    for command in ["check", "sign"] {
+        let output = check_or_sign(command, tree, checkout, keys);
+        assert!(!output.status.success(), "{command}");
+        let refused = why(&output);
+        assert!(
+            refused.contains("docs/releases/records.json"),
+            "{command}: {refused}"
+        );
+        assert!(
+            !refused.contains("tester catalogue root"),
+            "{command}: {refused}"
+        );
+    }
+}
+
+/// `check` and `sign` read the manifest of a production tree for the tester catalogue root's
+/// identifiers too: a member of `release.json` that no check of the manifest looks at, and that
+/// holds an identifier and nothing else of the tree does, is refused by both, with the file and the
+/// count and no value.
+#[cfg(unix)]
+#[test]
+fn check_and_sign_refuse_a_production_tree_whose_manifest_holds_a_tester_identifier() {
+    let (directory, tree) = windows_tree();
+    let keys = directory.path().join("keys");
+    let identifiers = [made_up('a'), made_up('b')];
+    let checkout = checkout_with_tester_root(&identifiers);
+    stops_on_the_records_lock(&tree, checkout.path(), &keys);
+
+    let manifest = tree.join("release.json");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).expect("the manifest")).expect("JSON");
+    document["note"] = json!(identifiers[0]);
+    std::fs::write(&manifest, document.to_string()).expect("a manifest with a member of its own");
+    for command in ["check", "sign"] {
+        let output = check_or_sign(command, &tree, checkout.path(), &keys);
+        assert!(!output.status.success(), "{command}");
+        let refused = why(&output);
+        assert!(
+            refused.contains("1 of its files hold some: release.json holds 1"),
+            "{command}: {refused}"
+        );
+        assert!(
+            !refused.contains(identifiers[0].as_str()),
+            "a value is shown"
+        );
+    }
+}
+
+/// `check` and `sign` hold a production tree to the tester catalogue root's identifiers, before the
+/// checks of the record and of the manifest: a tree with an identifier in one program is refused by
 /// both, with the file and the count and no value. The control is the same tree before the
-/// identifier is put in: it goes past this check and stops later, on a file that the stand-in
-/// checkout, which holds the tester bundle's root file and nothing else, does not have.
+/// identifier is put in.
 #[cfg(unix)]
 #[test]
 fn check_and_sign_refuse_a_production_tree_that_holds_a_tester_identifier() {
@@ -556,32 +645,7 @@ fn check_and_sign_refuse_a_production_tree_that_holds_a_tester_identifier() {
     let keys = directory.path().join("keys");
     let identifiers = [made_up('a'), made_up('b')];
     let checkout = checkout_with_tester_root(&identifiers);
-    let why = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
-    let run = |command: &str| {
-        let mut arguments = vec![
-            command,
-            "--tree",
-            path_text(&tree),
-            "--checkout",
-            path_text(checkout.path()),
-        ];
-        let first = keys.join("targets-1.pk8");
-        let second = keys.join("targets-2.pk8");
-        if command == "sign" {
-            arguments.extend(["--key", path_text(&first), "--key", path_text(&second)]);
-        }
-        tool(&arguments)
-    };
-
-    for command in ["check", "sign"] {
-        let output = run(command);
-        assert!(!output.status.success(), "{command}");
-        assert!(
-            !why(&output).contains("tester catalogue root"),
-            "{command}: {}",
-            why(&output)
-        );
-    }
+    stops_on_the_records_lock(&tree, checkout.path(), &keys);
 
     let program = kr_protocol::update::required_programs(WINDOWS)
         .next()
@@ -591,7 +655,7 @@ fn check_and_sign_refuse_a_production_tree_that_holds_a_tester_identifier() {
     bytes.extend_from_slice(identifiers[0].as_bytes());
     std::fs::write(&path, bytes).expect("the program holds an identifier");
     for command in ["check", "sign"] {
-        let output = run(command);
+        let output = check_or_sign(command, &tree, checkout.path(), &keys);
         assert!(!output.status.success(), "{command}");
         let refused = why(&output);
         assert!(
