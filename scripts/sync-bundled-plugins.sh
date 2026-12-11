@@ -46,13 +46,15 @@
 # agents (each version taken from the generation's index), `bundled-plugins-tester/`,
 # `bundled-plugins-tester.lock`, and the two generated files `seed_trust_tester.rs` (the root
 # role's key identifiers of the highest root and its threshold) and `bundled_files_tester.rs`.
-# Its checks differ from the development flavour's in four ways. The root keys have to be none of
-# the development set's and none of the production set's, and, where `--tester-roots FILE` names a
-# list of the tester roots, every root key has to stand in it; at the copy that list is the one
-# the pinned commit carries (`tester-roots.txt`), and each root key has to stand in it. The
+# Its checks differ from the development flavour's in these ways. Every shipped root names one root
+# key, an identifier of 64 lowercase hexadecimal digits, and a threshold of the integer 1, which is
+# what is written into source; a bundle is checked, and refused, before any file is generated from
+# it. The root keys have to be none of the development set's and none of the production set's,
+# and, where `--tester-roots FILE` names a list of the tester roots, every root key has to stand
+# in it; at the copy that list is the one the pinned commit carries (`tester-roots.txt`). The
 # index lists the two agents' identifiers and no other. A release does not trust a tester
 # bundle, so `--release` refuses it. The development flavour is what it was: the same defaults and
-# the same output.
+# the same generated files.
 
 set -euo pipefail
 
@@ -137,7 +139,7 @@ usage: sync-bundled-plugins.sh [options]
                         defaults of the four paths below follow it
   --tester-roots FILE   with --verify and --flavour tester: the list of the tester roots that
                         every root key has to stand in (the copy reads the pinned commit's own)
-  --plugins DIR        the plugin repository checkout to copy from (default: the
+  --plugins DIR         the plugin repository checkout to copy from (default: the
                         kalareach-plugins checkout beside this one, or $KALAREACH_PLUGINS)
   --commit SHA          the commit that checkout must be at (default: the lock's)
   --bundle-root DIR     the bundle directory (default: bundled-plugins)
@@ -721,7 +723,8 @@ if root_document is not None:
         )
     # A store that adopted any earlier root has to be able to follow the chain, and a build trusts
     # a root only when all of its root keys are the development set's or all are the production
-    # set's, so every shipped root is held to that, not only the highest.
+    # set's, so every shipped root is held to that, not only the highest. The tester flavour holds
+    # every shipped root to its own rule under it instead: one key of neither set, a threshold of 1.
     for version, path in sorted(roots.items()):
         if path not in contents:
             continue
