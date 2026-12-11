@@ -99,7 +99,7 @@ function place(
   port: HostPort,
   on: {
     onOpen?: (sessionId: string) => void
-    onOpenStarted?: (sessionId: string, windowOpened: boolean) => void
+    onOpenStarted?: (sessionId: string) => void
     onOpenComputers?: () => void
   } = {}
 ): void {
@@ -336,21 +336,20 @@ describe('the sheet that starts a session from the phone', () => {
   it('asks the host for a session in the default folder, with no window, and opens the new session', async () => {
     const { port, controls } = fakeHost()
     controls.withDefaultShell('managed', 'default')
-    const opened: [string, boolean][] = []
+    const opened: string[] = []
     const listOpened: string[] = []
     place(listing(port, []), {
       onOpen: (sessionId) => {
         listOpened.push(sessionId)
       },
-      onOpenStarted: (sessionId, windowOpened) => {
-        opened.push([sessionId, windowOpened])
+      onOpenStarted: (sessionId) => {
+        opened.push(sessionId)
       }
     })
     const dialog = await openSheet()
     await userEvent.click(within(dialog).getByRole('button', START))
-    // The route is told that the switch for a window was off at the press.
     await waitFor(() => {
-      expect(opened).toEqual([['8a7b6c50-22bb-4c3d-8e4f-000000000204', false]])
+      expect(opened).toEqual(['8a7b6c50-22bb-4c3d-8e4f-000000000204'])
     })
     // The start opens the session as a started one: the list's own way into a session is not used.
     expect(listOpened).toEqual([])
@@ -364,12 +363,7 @@ describe('the sheet that starts a session from the phone', () => {
     const { port, controls } = fakeHost()
     controls.withDefaultShell('native_compat', 'host_configuration')
     const first = await firstSession(port)
-    const opened: [string, boolean][] = []
-    place(listing(port, [startedIn(first, 1, 'docs', 100), startedIn(first, 2, 'site', 200)]), {
-      onOpenStarted: (sessionId, windowOpened) => {
-        opened.push([sessionId, windowOpened])
-      }
-    })
+    place(listing(port, [startedIn(first, 1, 'docs', 100), startedIn(first, 2, 'site', 200)]))
     const dialog = await openSheet()
     await userEvent.click(within(dialog).getByRole('radio', { name: 'docs' }))
     await userEvent.click(within(dialog).getByRole('switch', WINDOW))
@@ -377,10 +371,7 @@ describe('the sheet that starts a session from the phone', () => {
     await waitFor(() => {
       expect(controls.sessionCreates).toHaveLength(1)
     })
-    // The route is told that the switch for a window was on at the press, as the request carried it.
-    await waitFor(() => {
-      expect(opened.map(([, windowOpened]) => windowOpened)).toEqual([true])
-    })
+    // The request carries the switch for a window as it stood at the press.
     expect(controls.sessionCreates[0]).toEqual(
       await sentParams(port, {
         cwd: '/Users/rs/work/docs',
