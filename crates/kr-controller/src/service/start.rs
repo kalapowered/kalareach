@@ -1176,6 +1176,11 @@ impl Controller {
         let machine_listing_record = Arc::new(crate::machine_listing::record::Record::open(
             setup.paths.state_dir(),
         )?);
+        // The two shared starts, `start_on_timer` and `start_on_clocks_and_timer`, give the keeper
+        // the suite's own timer. No suite that uses them joins the network today, so no keeper
+        // runs there. A suite that joins the network on them must start through
+        // `start_on_clocks_and_timers` and give the keeper a held timer of its own, because the
+        // keeper asks for a wait at the end of every look.
         let machine_keeper = crate::machine_listing::Keeper::managed(
             &account,
             &device_keys.authorisation,

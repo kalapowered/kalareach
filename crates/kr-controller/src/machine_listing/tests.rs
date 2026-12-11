@@ -1457,9 +1457,10 @@ async fn after_a_listing_and_when_signed_out_each_pace_ends_with_one_read_and_no
 }
 
 #[tokio::test]
-async fn a_look_whose_read_failed_makes_no_try_and_runs_the_recovery_once() {
+async fn a_look_whose_read_failed_after_a_state_was_published_again_makes_no_try() {
     let account = Account::holding(GrantMark::of_sign_in("one"));
-    // Each read of the sign-ins held sends one revocation, publishes the same state, and fails.
+    // Each read of the sign-ins held publishes the same state again and then fails. The stand-in
+    // sends no revocation and runs no recovery: it counts the reads.
     account.cannot_read_the_endings();
     let rig = rig_over(account, vec![Ok(PublishState::Listed)]);
     rig.run();
@@ -1468,7 +1469,7 @@ async fn a_look_whose_read_failed_makes_no_try_and_runs_the_recovery_once() {
     assert_eq!(
         rig.account.reads(),
         1,
-        "one read of the sign-ins held, and the stand-in runs the recovery once in each read"
+        "the stand-in counted one read of the sign-ins held for the one look"
     );
     assert_eq!(
         rig.account.tokens(),
