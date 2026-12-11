@@ -43,6 +43,21 @@ export const LAUNCH_SURFACE_CADENCE_MS = 2000
 /** The most often output wakes the surface's read: at most four a second. */
 export const LAUNCH_SURFACE_WAKE_GAP_MS = 250
 
+/**
+ * Waits until `closing` has settled, or until one cadence of the surface's reading has passed, whichever comes first,
+ * and leaves no timer behind. A close that never settles holds a read back for no longer than the time of the next one.
+ */
+export function settledOrDue(closing: Promise<void>): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, LAUNCH_SURFACE_CADENCE_MS)
+    const done = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    closing.then(done, done)
+  })
+}
+
 /** The inputs the person has made through a view, and how many of them the view has answered. */
 export interface InputCounts {
   readonly submitted: number

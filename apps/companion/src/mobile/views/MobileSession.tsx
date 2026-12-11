@@ -40,7 +40,7 @@ import { promptTextProblem } from '@kalareach/protocol'
 
 import { useApp, useKeptPlace, useSession, useWaitingHolds } from '../../app/state'
 import { useSessionAgent } from '../../app/agent'
-import { useLaunchSurface } from '../../app/launch-surface'
+import { settledOrDue, useLaunchSurface } from '../../app/launch-surface'
 import { useSessionImages } from '../../app/session-images'
 import { useSessionOpening } from '../../app/opening'
 import { useHeldConnection } from '../../app/rights'
@@ -1091,9 +1091,10 @@ export function MobileSession({
   // What a read answers belongs to the function that made it: `visit.number` makes a new function for each visit and
   // each return of contact, so no start is lit before that read's own answer has arrived. The read first waits for the
   // close of the terminal view, whose link may still hold the input, so no holder is read that is this device's own.
+  // A close that never settles holds the read back for one cadence of the palette's reading, and then it starts.
   const paletteRead = useMemo(
     () => async () => {
-      await terminalClosed()
+      await settledOrDue(terminalClosed())
       return port.launchSurface({ session_id: sessionId })
     },
     // The number is not read in the function: it only makes the function new.

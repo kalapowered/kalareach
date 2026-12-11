@@ -15,6 +15,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 
+import { LAUNCH_SURFACE_CADENCE_MS } from '../../src/app/launch-surface'
 import { AppProvider, useApp } from '../../src/app/state'
 import { Toast } from '../../src/components/ui'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
@@ -460,6 +461,35 @@ describe('the conversation of a session with no agent', () => {
     release()
     await litPalette()
     expect(palette.reads).toBeGreaterThan(before)
+  })
+
+  it('reads_the_palette_at_its_next_time_where_the_terminal_views_close_never_settles', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    const { held, palette, release } = withHeldClose(port)
+    openShellSession(held, controls)
+    await litPalette()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(controls.terminalViews).toHaveLength(1)
+    }, WAIT)
+    await quiet()
+    const before = palette.reads
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('semantic')
+    }, WAIT)
+    // The close is not released: it holds the read back, and no longer than one cadence of the palette's reading.
+    expect(palette.reads).toBe(before)
+    await waitFor(
+      () => {
+        expect(palette.reads).toBeGreaterThan(before)
+      },
+      { timeout: LAUNCH_SURFACE_CADENCE_MS + 4000 }
+    )
+    await litPalette()
+    expect(screen.queryByText(HOLDER)).toBeNull()
+    release()
   })
 
   it('reads_the_palette_at_once_where_no_view_stood_before_the_visit', async () => {
