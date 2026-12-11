@@ -1793,31 +1793,90 @@ fn a_viewing_pairing(
     super::RemoteConnection::for_test(controller, device)
 }
 
-/// What `connection` is answered when it attaches to the fake worker's session.
+/// A share of the fake worker's session that the device of `connection` has redeemed, and whose
+/// history, like a pairing's with a bound of zero, gives the scope with the rows above the live
+/// screen.
+fn a_viewing_share(
+    world: &crate::service::a_close_a_worker_never_answers::Silent,
+    connection: &super::RemoteConnection,
+) -> kr_protocol::ids::GrantId {
+    let (mut grant, _) = crate::service::net::tests::granted(
+        kr_protocol::grant::GrantExpiry::Never,
+        world.controller.policy().authority_revision(),
+    );
+    grant.issuer_device_id = world.controller.sharing().host_device_id();
+    grant.recipient_device_id = connection.device.device_id;
+    grant.session_selector = kr_protocol::grant::SessionSelector::These {
+        session_ids: [world.session_id].into_iter().collect(),
+    };
+    grant.history.lower_bound_ms = Nullable::some(kr_protocol::scalars::TimestampMs::new(0));
+    grant.history.include_live_screen = true;
+    world
+        .controller
+        .sharing()
+        .grants()
+        .issue(
+            &crate::grants::GrantRecord {
+                grant: grant.clone(),
+                session_id: Some(world.session_id),
+                issued_at_ms: 1,
+                activated_at_ms: Some(2),
+                revoked_at_ms: None,
+                revoked_by_parent: None,
+            },
+            || Ok(()),
+        )
+        .expect("the share is written");
+    grant.grant_id
+}
+
+/// The attach of the fake worker's session that `connection` sends, naming no grant.
+fn an_attach(
+    world: &crate::service::a_close_a_worker_never_answers::Silent,
+    connection: &super::RemoteConnection,
+    request_id: u64,
+) -> MutationRequest {
+    device_mutation(
+        world,
+        connection,
+        Method::SessionAttach,
+        request_id,
+        ParamsValue::from_typed(&SessionAttachParams {
+            session_id: world.session_id,
+            mode: AttachMode::Terminal,
+            claim_geometry: false,
+            dimensions: Nullable::some(kr_protocol::session::Dimensions::new(40, 12)),
+            terminal_profile_id: Nullable::some("xterm-256color".to_owned()),
+            requested: [AttachmentCapability::ObserveTerminal]
+                .into_iter()
+                .collect(),
+        })
+        .expect("encodes"),
+    )
+}
+
+/// What `connection` is answered when it attaches to the fake worker's session under its pairing
+/// grant.
 async fn a_pairing_attaches(
     world: &crate::service::a_close_a_worker_never_answers::Silent,
     connection: &super::RemoteConnection,
     request_id: u64,
 ) -> kr_protocol::envelope::ControlFrame {
     connection
-        .mutate(&device_mutation(
-            world,
-            connection,
-            Method::SessionAttach,
-            request_id,
-            ParamsValue::from_typed(&SessionAttachParams {
-                session_id: world.session_id,
-                mode: AttachMode::Terminal,
-                claim_geometry: false,
-                dimensions: Nullable::some(kr_protocol::session::Dimensions::new(40, 12)),
-                terminal_profile_id: Nullable::some("xterm-256color".to_owned()),
-                requested: [AttachmentCapability::ObserveTerminal]
-                    .into_iter()
-                    .collect(),
-            })
-            .expect("encodes"),
-        ))
+        .mutate(&an_attach(world, connection, request_id))
         .await
+}
+
+/// What `connection` is answered when it attaches to the fake worker's session under `share`.
+async fn a_share_attaches(
+    world: &crate::service::a_close_a_worker_never_answers::Silent,
+    connection: &super::RemoteConnection,
+    share: kr_protocol::ids::GrantId,
+    request_id: u64,
+) -> kr_protocol::envelope::ControlFrame {
+    let mut attach = an_attach(world, connection, request_id);
+    attach.grant_id = Nullable::some(share);
+    connection.mutate(&attach).await
 }
 
 /// Whether `answer` is the refusal of an attach that waits for its worker to take privacy mode.
@@ -1884,6 +1943,27 @@ async fn an_attach_without_rows_above_is_not_refused_while_its_worker_has_not_ta
     assert!(
         !the_attach_waits_for_privacy_mode(&answer),
         "an attach drawn the live screen alone does not wait: {answer:?}"
+    );
+    world.serving.abort();
+}
+
+/// A share is drawn the screen its issuer was shown and never the rows above the live screen, so
+/// its attach is not refused before the worker's answer, though the share's own history reaches
+/// every moment. The device's pairing grant gives no rows above here: the share is the grant that
+/// would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_under_a_share_is_not_refused_while_its_worker_has_not_taken_privacy_mode() {
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let controller = &world.controller;
+    let connection = a_viewing_pairing(controller, 35, 1);
+    let share = a_viewing_share(&world, &connection);
+    privacy_mode_is_turned_on(controller).await;
+    let answer = a_share_attaches(&world, &connection, share, 1).await;
+    assert!(
+        !the_attach_waits_for_privacy_mode(&answer),
+        "an attach under a share does not wait: {answer:?}"
     );
     world.serving.abort();
 }
