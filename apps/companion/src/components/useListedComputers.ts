@@ -34,9 +34,11 @@ export interface ListedHandle {
   /**
    * Asks the backend to remove the row `reference` names. Answers whether the service took it. After
    * any other end the list is read again, and the row stays as it was while that read is out; if
-   * the fresh list still holds the row, `removals` marks it failed.
+   * the fresh list still holds the row, `removals` marks it failed. If the fresh read takes the row
+   * away, `vanished` is called before the screen draws without it, so that the caller can see where
+   * the focus stands while the row is still on the screen.
    */
-  readonly remove: (reference: string) => Promise<boolean>
+  readonly remove: (reference: string, vanished?: () => void) => Promise<boolean>
   /** Forgets what was read and reads again, for a read that could not be done. */
   readonly retry: () => void
 }
@@ -56,8 +58,9 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
   const [removals, setRemovals] = useState<ReadonlyMap<string, Removal>>(new Map())
   const current = useRef<string | null>(null)
   const reads = useRef(0)
-  // The rows whose remove ended without the row going, and whose fresh read has not yet answered.
-  const checking = useRef(new Set<string>())
+  // The rows whose remove ended without the row going, and whose fresh read has not yet answered,
+  // each with what to call if that read takes the row away.
+  const checking = useRef(new Map<string, (() => void) | undefined>())
 
   // A sign-in that really changed leaves nothing of the old one: no row waits on a read, and no
   // line of an old row stays.
@@ -93,9 +96,14 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
     if (checking.current.size === 0) return
     const waited = [...checking.current]
     checking.current.clear()
+    // A row that the fresh list no longer holds is still on the screen here: its caller looks at the
+    // focus now, before the screen is drawn without the row.
+    for (const [reference, vanished] of waited) {
+      if (!standing.has(reference)) vanished?.()
+    }
     setRemovals((held) => {
       const copy = new Map(held)
-      for (const reference of waited) {
+      for (const [reference] of waited) {
         if (standing.has(reference)) copy.set(reference, 'failed')
         else copy.delete(reference)
       }
@@ -116,8 +124,10 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
         settle(new Set())
         return
       }
-      setKept({ generation: asked, view })
+      // The rows that waited on this read are settled before the screen is told of the list, so that
+      // a row it takes away is still on the screen when its caller looks at the focus.
       settle(new Set(view.state === 'listed' ? view.rows.map((row) => row.reference) : []))
+      setKept({ generation: asked, view })
     }
     port
       .accountMachines()
@@ -141,7 +151,7 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
   }, [])
 
   const remove = useCallback(
-    async (reference: string): Promise<boolean> => {
+    async (reference: string, vanished?: () => void): Promise<boolean> => {
       const at = current.current
       checking.current.delete(reference)
       mark(reference, 'removing')
@@ -174,7 +184,7 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
       // Every other end, a call that was rejected too, leaves the list this page holds in doubt: it
       // is read again, and the row stays as it was while that read is out. The row then says it was
       // not removed only if the fresh list still holds it.
-      checking.current.add(reference)
+      checking.current.set(reference, vanished)
       read()
       return false
     },

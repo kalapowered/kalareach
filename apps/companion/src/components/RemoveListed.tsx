@@ -51,13 +51,29 @@ export function RemoveListed({
   readonly device: 'phone' | 'computer'
   /** The smallest a control may be on a touch screen, where there is one. */
   readonly target?: number
-  /** Called when the row is gone, for the screen to put the focus where the person is. */
+  /**
+   * Called when the row is gone, for the screen to put the focus where the person is: after a remove
+   * the service took, and after a fresh list took the row away while the focus stood in it.
+   */
   readonly onGone?: () => void
 }): ReactNode {
   const [asking, setAsking] = useState(false)
   const keep = useRef<HTMLButtonElement>(null)
   const remove = useRef<HTMLButtonElement>(null)
   const restore = useRef(false)
+  // Set when a fresh list takes this row away while the focus stands in it: the row then leaves the
+  // screen, and the focus goes where a removed row's goes.
+  const away = useRef(false)
+  const latestOnGone = useRef(onGone)
+  useEffect(() => {
+    latestOnGone.current = onGone
+  })
+  useEffect(
+    () => () => {
+      if (away.current) latestOnGone.current?.()
+    },
+    []
+  )
   const removing = listed.removals.get(computer.reference) === 'removing'
   const failed = listed.removals.get(computer.reference) === 'failed'
   const size = target === undefined ? undefined : { minBlockSize: target }
@@ -103,9 +119,16 @@ export function RemoveListed({
             onClick={() => {
               restore.current = true
               setAsking(false)
-              void listed.remove(computer.reference).then((gone) => {
-                if (gone) onGone?.()
-              })
+              void listed
+                .remove(computer.reference, () => {
+                  // The fresh list took the row away, and it is still on the screen: where the focus
+                  // stands in it is looked at now, and acted on once the row has left.
+                  const row = (remove.current ?? keep.current)?.closest('li') ?? null
+                  away.current = row !== null && row.contains(document.activeElement)
+                })
+                .then((gone) => {
+                  if (gone) onGone?.()
+                })
             }}
           >
             Remove
