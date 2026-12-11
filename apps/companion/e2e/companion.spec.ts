@@ -20,6 +20,7 @@ import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { bringAboveKeyboard, expectCaretInView, keyboard } from './keyboard'
 import { overrunning, pastTheEdge, stopWrapping } from './layout'
+import { pressAtCentre } from './press-at'
 
 /**
  * The keys of the platform's own Shift-Tab, which goes back to the control before the focus. WebKit on a Mac passes
@@ -322,11 +323,10 @@ test.describe('the attention inbox', () => {
             ?.state ?? null
       )
     expect(await state()).toBe('pending')
+
+    await pressAtCentre(page, allow, 'Allow once on the approval')
     const box = await allow.boundingBox()
     if (!box) throw new Error('the approval has no control')
-
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-    await page.mouse.down()
     await page.mouse.move(box.x + box.width / 2, box.y + box.height + 160, { steps: 6 })
     await page.mouse.up()
     expect(await state()).toBe('pending')
