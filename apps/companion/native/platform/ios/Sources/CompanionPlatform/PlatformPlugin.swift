@@ -45,7 +45,8 @@ struct LinkArguments: Decodable {
 enum LinkShown: String {
   /// The system's Safari view was presented.
   case taken
-  /// The address is not `https`, or there is no screen to present on.
+  /// The address is not `https`, or the screen cannot show a Safari view now: there is none, its
+  /// view is not in a window, it is being presented or dismissed, or a Safari view is already up.
   case refused
 }
 
@@ -363,12 +364,13 @@ class PlatformPlugin: Plugin, ASWebAuthenticationPresentationContextProviding {
   /// Shows a web address in the system's Safari view inside this application, from the address the
   /// application retained and approved. An installed application that claims the address's domain
   /// does not take it. The answer is one fixed kind of `LinkShown`; it holds no address and no error
-  /// text.
+  /// text. Every path answers: a refusal from the checks before the presentation, or `taken` when
+  /// the system says the view is on the screen.
   @objc public func openLink(_ invoke: Invoke) throws {
     let arguments = try invoke.parseArgs(LinkArguments.self)
     DispatchQueue.main.async {
       guard let url = URL(string: arguments.href), url.scheme?.lowercased() == "https",
-        let presenter = self.topViewController()
+        let presenter = self.presenterForLink()
       else {
         invoke.resolve(["result": LinkShown.refused.rawValue])
         return
@@ -377,6 +379,21 @@ class PlatformPlugin: Plugin, ASWebAuthenticationPresentationContextProviding {
         invoke.resolve(["result": LinkShown.taken.rawValue])
       }
     }
+  }
+
+  /// The view controller to show the Safari view over, or nil when it cannot show one now. UIKit
+  /// drops a presentation without calling its completion when the presenter's view is not in a
+  /// window, and while the presenter is being presented or dismissed: the open would never be
+  /// answered. A Safari view that is the top of the stack is one that is shown, entering or
+  /// leaving, so a second is refused: the views are shown one at a time.
+  private func presenterForLink() -> UIViewController? {
+    guard let presenter = topViewController() else { return nil }
+    guard presenter.viewIfLoaded?.window != nil,
+      !presenter.isBeingPresented,
+      !presenter.isBeingDismissed,
+      !(presenter is SFSafariViewController)
+    else { return nil }
+    return presenter
   }
 
   // MARK: The owner's presence
