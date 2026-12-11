@@ -284,9 +284,13 @@ async fn run(cli: Cli) -> Result<Completion> {
     let paths = HostPaths::discover()?;
     match cli.command {
         Command::New(arguments) => {
-            // The daemon looks for agent programs on the search path of this terminal, which only
-            // this command knows.
-            kr_cli::search_path::report(&paths).await;
+            // The daemon looks for agent programs on the search path of a terminal where a person
+            // typed `kr` alone, which only this command knows. A terminal profile's own command is a
+            // `kr new` with options, started with no shell, and its search path is poorer than the
+            // person's, so it reports nothing.
+            if std::env::args_os().len() == 1 {
+                kr_cli::search_path::report(&paths).await;
+            }
             let presentation = arguments.presentation.resolve(stdio_is_terminal())?;
             // Both modes are real choices, and neither is a substitute for the other: a managed
             // request the host cannot serve is refused by name rather than created as a stock

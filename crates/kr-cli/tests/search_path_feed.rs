@@ -3,10 +3,12 @@
 //!
 //! The daemon is this test's own: the real `kr-controller` service on a host tree of the test's own,
 //! with a supervisor that starts no worker. `kr` is the real binary, copied to the internal disk and
-//! run with that tree's directories and a `PATH` of the case's own. Each command is given an
-//! argument that ends it with a usage failure right after it has sent its report, so none of them
-//! reaches a service manager, a shell profile or a session. A relay between `kr` and the daemon
-//! counts the reports that pass. The suite runs on Unix: the relay is a Unix socket.
+//! run with that tree's directories and a `PATH` of the case's own. `kr setup` and `kr doctor` are
+//! given an argument that ends them with a usage failure right after they have sent their report,
+//! so neither reaches a service manager or a shell profile. `kr` typed alone runs at a
+//! pseudo-terminal of the case's own and is ended once its report has been counted. A relay between
+//! `kr` and the daemon counts the reports that pass. The suite runs on Unix: the relay is a Unix
+//! socket.
 
 #![cfg(unix)]
 
@@ -174,6 +176,42 @@ impl Host {
         run(&self.temp, path, line)
     }
 
+    /// `kr` typed alone at a terminal of its own, with `path` for its `PATH`, ended once the daemon
+    /// has been sent `reports` reports in all, or after a minute.
+    async fn kr_typed_alone(&self, path: &str, reports: usize) {
+        use std::io::Read as _;
+
+        let terminal = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("opens a terminal");
+        let mut command = portable_pty::CommandBuilder::new(support::kr());
+        command.env_clear();
+        command.env("PATH", path);
+        command.env("HOME", self.temp.root());
+        command.env("KR_RUNTIME_DIR", self.temp.paths().runtime_root());
+        command.env("KR_STATE_DIR", self.temp.paths().state_root());
+        command.cwd("/");
+        let mut child = terminal.slave.spawn_command(command).expect("starts kr");
+        drop(terminal.slave);
+        // What the terminal shows is read and dropped, so that `kr` is never held by a full screen.
+        let mut screen = terminal.master.try_clone_reader().expect("a reader");
+        std::thread::spawn(move || {
+            let mut sink = [0_u8; 4096];
+            while screen.read(&mut sink).is_ok_and(|read| read > 0) {}
+        });
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while self.reports() < reports && std::time::Instant::now() < until {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     /// How many reports the daemon has been sent.
     fn reports(&self) -> usize {
         self.reports.load(Ordering::SeqCst)
@@ -240,15 +278,14 @@ async fn each_of_the_three_commands_sends_its_own_search_path_once() {
     let bundle = host.temp.root().join("support.tar");
     let bundle = bundle.to_str().expect("a path that is text");
     // Each line ends in a usage failure that comes right after the report: setup with no terminal
-    // and no `--yes` says it needs one, a bare `kr` with no terminal asks for a presentation, and a
-    // content bundle with no terminal and no digest is refused before any host is asked.
-    let commands: [(&str, &[&str]); 3] = [
+    // and no `--yes` says it needs one, and a content bundle with no terminal and no digest is
+    // refused before any host is asked.
+    let commands: [(&str, &[&str]); 2] = [
         ("setup", &["setup"]),
         (
             "doctor",
             &["doctor", "--bundle", bundle, "--include-content"],
         ),
-        ("new", &["new"]),
     ];
     for (name, line) in commands {
         let (path, directories) = path_of(name);
@@ -267,6 +304,37 @@ async fn each_of_the_three_commands_sends_its_own_search_path_once() {
             line.join(" ")
         );
     }
+    // `kr` typed alone is `kr new` at a terminal, which only a pseudo-terminal of the case's own
+    // can give it.
+    let (path, directories) = path_of("alone");
+    let before = host.reports();
+    host.kr_typed_alone(&path, before + 1).await;
+    assert_eq!(
+        host.reports(),
+        before + 1,
+        "`kr` typed alone sends one report"
+    );
+    assert_eq!(
+        host.directories(),
+        directories,
+        "`kr` typed alone sends its own `PATH`"
+    );
+}
+
+/// A `kr new` is not `kr` typed alone, and sends no report. A terminal profile's own command is a
+/// `kr new` with options, started with no shell, so its search path is poorer than the person's and
+/// would replace the record that a `kr` typed at their terminal made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kr_new_with_an_option_sends_no_report() {
+    let host = Host::start().await;
+    let (path, directories) = path_of("profile");
+    host.kr(&path, &["new", "--no-fenced-launch"]);
+    assert_eq!(host.reports(), 0, "`kr new` with an option sent a report");
+    assert_ne!(
+        host.directories(),
+        directories,
+        "`kr new` with an option changed the record"
+    );
 }
 
 /// A report that cannot be made changes nothing and is not mentioned: a daemon that refuses it
@@ -276,7 +344,7 @@ async fn each_of_the_three_commands_sends_its_own_search_path_once() {
 async fn a_feed_that_fails_changes_nothing_and_says_nothing() {
     let host = Host::start().await;
     let (path, directories) = path_of("first");
-    let said_with_a_feed = said(&host.kr(&path, &["new"]));
+    let said_with_a_feed = said(&host.kr(&path, &["setup"]));
     assert_eq!(host.directories(), directories, "the first report is kept");
 
     // A report over the bound is refused whole: the record stands, and the command says the same.
@@ -284,7 +352,7 @@ async fn a_feed_that_fails_changes_nothing_and_says_nothing() {
         .map(|index| format!("/feed/d{index}"))
         .collect::<Vec<_>>()
         .join(":");
-    let said_when_refused = said(&host.kr(&many, &["new"]));
+    let said_when_refused = said(&host.kr(&many, &["setup"]));
     assert_eq!(host.reports(), 2, "the refused report was sent");
     assert_eq!(
         host.directories(),
@@ -295,7 +363,7 @@ async fn a_feed_that_fails_changes_nothing_and_says_nothing() {
 
     // A host with no daemon: nothing is started and nothing is said.
     let alone = kr_ipc::testing::TempHost::create();
-    let said_alone = said(&run(&alone, &path, &["new"]));
+    let said_alone = said(&run(&alone, &path, &["setup"]));
     assert_eq!(said_alone, said_with_a_feed);
     let endpoint = alone
         .environment()
