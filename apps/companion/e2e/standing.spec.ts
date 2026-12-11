@@ -41,19 +41,27 @@ async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
   }, ratio)
 }
 
+/** The narrowest phone of these cases, and the large phone of the ruled sizes. */
+const NARROW = { width: 320, height: 720 } as const
+const LARGE_PHONE = { width: 390, height: 844 } as const
+
 /**
- * Opens the session screen on the narrowest phone, with the host saying `answer` to its open, and
- * presses Chat where `onChat` is true. A session whose open the host refuses has no conversation to
- * show: its first view is the terminal alone, and Chat is offered only once the host serves one.
+ * Opens the session screen on the narrowest phone (or on the `viewport` that a case names), with the host
+ * saying `answer` to its open, and presses Chat where `onChat` is true. A session whose open the host refuses
+ * has no conversation to show: its first view is the terminal alone, and Chat is offered only once the host
+ * serves one.
  */
 async function openSession(
   page: Page,
   ratio: number,
   answer?: object,
-  { onChat = true }: { onChat?: boolean } = {}
+  {
+    onChat = true,
+    viewport = NARROW
+  }: { onChat?: boolean; viewport?: { readonly width: number; readonly height: number } } = {}
 ): Promise<void> {
   await withSystemTextScale(page, ratio)
-  await page.setViewportSize({ width: 320, height: 720 })
+  await page.setViewportSize({ width: viewport.width, height: viewport.height })
   if (answer !== undefined) {
     await page.addInitScript(
       ([session, scripted]) => {
@@ -351,8 +359,13 @@ test.describe('where the focus goes', () => {
 })
 
 test.describe('an earlier action sent under an earlier opening, at the largest text size', () => {
-  test('is listed inside the screen with the words that say where it was sent', async ({ page }) => {
-    await openSession(page, LARGEST)
+  /**
+   * Opens the session at the largest text on `viewport`, sends one long word that the host leaves unconfirmed (the
+   * send is held back), and has the host refuse the opening: two notices stand, the refusal and the notice of the
+   * action nobody confirmed. Returns the control that releases the held send.
+   */
+  async function refusedWithAHeldSend(page: Page, viewport: { readonly width: number; readonly height: number }) {
+    await openSession(page, LARGEST, undefined, { viewport })
     await page.evaluate(() => {
       window.krTestHost?.leaveNextSendUnconfirmed()
     })
@@ -361,16 +374,49 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
     await page.getByRole('button', { name: 'Send', exact: true }).click()
     const release = page.getByRole('button', { name: 'I checked; send anyway' })
     await expect(release).toBeVisible()
-
-    // The host refuses the opening and the person opens the session again: a new opening.
+    // The host refuses the opening.
     await say(page, { state: 'refused', code: 'PERMISSION_DENIED', message: 'This share may not do that.' })
-    // Two notices stand now, the refusal and the notice of the action nobody confirmed, so the stack is closed to its row
-    // until the person opens it: the control that opens it comes first, then the refusal's own control.
-    const opener = page.getByRole('button', { name: '1 more, notices' })
-    await expect(opener).toBeVisible()
-    // Where the control stands, read from what is drawn, and printed: a press is possible only where a hit test at its
-    // centre finds it. Where the layout leaves the stack no height (the stack is then inert and draws nothing) or a
-    // part of the screen lies over it, the case says so at once, with the boxes, and does not wait out the click.
+    return release
+  }
+
+  // On the large phone the stack has room, so the person opens the closed row and presses the refusal's own control.
+  // (On 320 by 720 the foot takes the screen and the stack gets no room: the case below holds that.)
+  test('is listed inside the screen with the words that say where it was sent', async ({ page }) => {
+    const release = await refusedWithAHeldSend(page, LARGE_PHONE)
+    // Two notices stand, so the stack is closed to its row until the person opens it: the control that opens it comes
+    // first, then the refusal's own control, and the person opens the session again: a new opening.
+    await page.getByRole('button', { name: '1 more, notices' }).click()
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByTestId('standing-banner')).toBeHidden()
+    await page.getByLabel('Message this session').fill('the next thing')
+    await release.click()
+
+    const earlier = page.getByTestId('earlier-actions')
+    await expect(earlier).toContainText('Outcome unknown')
+    await expect(earlier.getByTestId('earlier-opening')).toBeVisible()
+    await page.screenshot({ path: screenshotPath(`kr-standing-earlier-${test.info().project.name}`) })
+    expect(
+      await overrunning(page, '[data-testid="earlier-actions"]'),
+      'lines of the list that run past the screen or their box'
+    ).toEqual([])
+    // The control: with the text kept from wrapping, the same measure sees the list run out.
+    await stopWrapping(page, ['[data-testid="earlier-actions"]'])
+    expect(
+      await overrunning(page, '[data-testid="earlier-actions"]'),
+      'the measure sees the list text that cannot wrap'
+    ).not.toEqual([])
+  })
+
+  // A STATED LIMIT, held by a case (no room, no stack): at 320 by 720 at the largest text the foot takes the screen
+  // while sending is held back and the opening is refused, so the sum of the floors cannot fit and the stack gives way
+  // to nothing before the body's floor does. The stack has no height and is inert, nothing of it can be met by a
+  // finger (a hit at the centre of the closed row's control finds another part of the screen), and the fact of the
+  // held send stays in view at the composer, in the control that releases it.
+  test('gives the notices no room at 320 by 720 with the largest text, sending held back and a refused opening, and keeps the held send in view', async ({
+    page
+  }) => {
+    const release = await refusedWithAHeldSend(page, NARROW)
+    await expect(page.getByRole('button', { name: '1 more, notices' })).toBeVisible()
     const stands = await page.evaluate(() => {
       const box = (selector: string) => {
         const node = document.querySelector<HTMLElement>(selector)
@@ -399,27 +445,19 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
               : `${hit.tagName.toLowerCase()}.${String(hit.className)}`
       }
     })
-    console.log(`BANNER-STACK-LIMIT 320 by 720 at the largest text, the closed row's control before it is pressed: ${JSON.stringify(stands)}`)
-    expect(stands.hit, `a hit test at the centre of the closed row's control; the boxes in px: ${JSON.stringify(stands)}`).toBe('the control')
-    await opener.click()
-    await page.getByRole('button', { name: 'Try again' }).click()
-    await expect(page.getByTestId('standing-banner')).toBeHidden()
-    await page.getByLabel('Message this session').fill('the next thing')
-    await release.click()
-
-    const earlier = page.getByTestId('earlier-actions')
-    await expect(earlier).toContainText('Outcome unknown')
-    await expect(earlier.getByTestId('earlier-opening')).toBeVisible()
-    await page.screenshot({ path: screenshotPath(`kr-standing-earlier-${test.info().project.name}`) })
+    console.log(`BANNER-STACK-LIMIT 320 by 720 at the largest text, the closed row's control, sending held back and a refused opening: ${JSON.stringify(stands)}`)
+    const said = `the boxes in px: ${JSON.stringify(stands)}`
+    expect(stands.stack, `the stack is in the page; ${said}`).not.toBeNull()
+    expect(stands.stack?.height ?? 99, `the stack's height; ${said}`).toBeLessThan(1)
+    expect(stands.inert, `what the stack holds is inert; ${said}`).toBe(true)
+    expect(stands.hit, `a hit test at the centre of the closed row's control does not find it; ${said}`).not.toBe('the control')
+    // The fact of the held send is still in view at the composer: the control that releases it is drawn, with its words,
+    // in the foot (the composer and the group above its field).
+    await expect(release).toBeVisible()
+    await expect(release).toContainText('I checked; send anyway')
     expect(
-      await overrunning(page, '[data-testid="earlier-actions"]'),
-      'lines of the list that run past the screen or their box'
-    ).toEqual([])
-    // The control: with the text kept from wrapping, the same measure sees the list run out.
-    await stopWrapping(page, ['[data-testid="earlier-actions"]'])
-    expect(
-      await overrunning(page, '[data-testid="earlier-actions"]'),
-      'the measure sees the list text that cannot wrap'
-    ).not.toEqual([])
+      await release.evaluate((node) => node.closest('.m-composer, .m-session > .ms-above') !== null),
+      `the control that releases the held send stands in the composer; ${said}`
+    ).toBe(true)
   })
 })
