@@ -1120,7 +1120,7 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
     let mut failed = false;
     let mut not_read = false;
     // What each agent's own line told the person to run, in the agents' order.
-    let mut next: Vec<&'static str> = Vec::new();
+    let mut next: Vec<Shown> = Vec::new();
     for agent in Agent::ALL {
         if host.on_path(agent.program()).is_none() {
             continue;
@@ -1131,13 +1131,17 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
                 // Each agent has its own result: a read that failed shows what it wrote on its
                 // errors and says its own line.
                 why.show(surface);
-                let status = Call::SkillStatus(agent).shows();
-                surface.say(&shown!(
+                // The line and the command come from the one constructor: the command stands in
+                // the step's list because the line says to run it.
+                let words = named!(
                     "{}: could not read. Run `{}` to see why",
-                    agent.label(),
-                    status
-                ));
-                next.push(status);
+                    agent.label();
+                    Call::SkillStatus(agent).shows()
+                );
+                if let Some(text) = words.text() {
+                    surface.say(text);
+                }
+                next.extend(words.next().iter().cloned());
                 not_read = true;
                 continue;
             }
@@ -1148,7 +1152,7 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
                 if let Some(text) = words.text() {
                     surface.say(text);
                 }
-                next.extend(words.next());
+                next.extend(words.next().iter().cloned());
                 failed = true;
             }
             _ => {
@@ -1273,26 +1277,12 @@ fn pair(at: &Setting<'_>, go: Option<Go>) -> Outcome {
             Call::Pair.retry()
         ))
     };
-    if host.in_session {
-        surface.say(&Shown::said(
-            "   setup runs inside a KalaReach session, and pairing needs a terminal outside every session",
-        ));
-        return later();
-    }
-    if plan.yes() {
-        surface.say(&Shown::said(
-            "   --yes and --json stop before pairing: it needs you at the keyboard",
-        ));
-        return later();
-    }
-    let Some(go) = go else {
-        return later();
-    };
     // The host must run: the list of devices is the host's, read at this step's own time.
     if let Some(outcome) = without_the_host(at) {
         return outcome;
     }
-    // A second run does not ask for a new owner: more devices are paired by `kr pair`.
+    // The list is read before any stop: a host that has a paired phone is done whatever way the run
+    // goes, and a second run does not ask for a new owner. More devices are paired by `kr pair`.
     match devices_paired(surface) {
         Ok(Paired::Yes) => return Outcome::AlreadyDone,
         Ok(Paired::Ended) => {
@@ -1313,6 +1303,22 @@ fn pair(at: &Setting<'_>, go: Option<Go>) -> Outcome {
             ));
         }
     }
+    // A run that cannot ask the person stops here, and says why.
+    if host.in_session {
+        surface.say(&Shown::said(
+            "   setup runs inside a KalaReach session, and pairing needs a terminal outside every session",
+        ));
+        return later();
+    }
+    if plan.yes() {
+        surface.say(&Shown::said(
+            "   --yes and --json stop before pairing: it needs you at the keyboard",
+        ));
+        return later();
+    }
+    let Some(go) = go else {
+        return later();
+    };
     surface.say(&shown!(
         "Get the app on your phone: {}",
         PHONE_PAGE.strip_prefix("https://").unwrap_or(PHONE_PAGE)
@@ -1329,10 +1335,12 @@ fn pair(at: &Setting<'_>, go: Option<Go>) -> Outcome {
         // Nothing was paired, by the person's own choice or because the invitation ended.
         later()
     } else if is(CliError::PAIRING_NOT_KNOWN) {
+        // The first command is the pairing that ran: it stays out of the list, which holds the
+        // two acts still to do, the look first.
         Outcome::Failed(named!(
             "`{}` could not tell whether your phone was paired, so it may be: run `{}` to look, \
              and `{}` to pair again",
-            Call::Pair.retry(),
+            Call::Pair.retry();
             Call::DeviceList.shows(),
             Call::Pair.retry()
         ))

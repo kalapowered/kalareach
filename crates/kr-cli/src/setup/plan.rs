@@ -124,8 +124,11 @@ pub struct Words {
     /// What the step line says after the outcome's word, where it says anything: a step whose own
     /// lines said it has none.
     text: Option<Shown>,
-    /// What to run next, in the order of the words.
-    next: Vec<&'static str>,
+    /// What to run next, in the order of the words. Only the commands that the words name as acts
+    /// still to do: a command that the words name as something already done is not in it. A command
+    /// is a [`Shown`], so that one that holds a number made for this run (a user's number) is as
+    /// much a command as a fixed one.
+    next: Vec<Shown>,
     /// Whether the step changed something before it ended as it did.
     changed: bool,
 }
@@ -144,10 +147,10 @@ impl Words {
     /// The words that [`named!`] made, with the commands that they name.
     #[doc(hidden)]
     #[must_use]
-    pub fn made(text: Shown, next: &[&'static str]) -> Self {
+    pub const fn made(text: Shown, next: Vec<Shown>) -> Self {
         Self {
             text: Some(text),
-            next: next.to_vec(),
+            next,
             changed: false,
         }
     }
@@ -155,7 +158,7 @@ impl Words {
     /// The outcome of a step whose lines each said their own words and commands: the step line adds
     /// `text`, where it adds any, and the commands are those that the lines named.
     #[must_use]
-    pub const fn of_lines(text: Option<Shown>, next: Vec<&'static str>) -> Self {
+    pub const fn of_lines(text: Option<Shown>, next: Vec<Shown>) -> Self {
         Self {
             text,
             next,
@@ -169,7 +172,7 @@ impl Words {
     pub fn host_waiting() -> Self {
         Self {
             text: Some(Shown::said(NEEDS_A_HOST)),
-            next: vec!["kr host restart", "kr setup"],
+            next: vec![Shown::said("kr host restart"), Shown::said("kr setup")],
             changed: false,
         }
     }
@@ -189,7 +192,7 @@ impl Words {
 
     /// What to run next, in the order of the words.
     #[must_use]
-    pub fn next(&self) -> &[&'static str] {
+    pub fn next(&self) -> &[Shown] {
         &self.next
     }
 
@@ -211,18 +214,20 @@ impl std::fmt::Display for Words {
 
 /// Makes the words of an outcome that names commands: the text, by [`kr_client::shown!`], and the
 /// list of what to run next, from the same expressions, in the order that the text names them. With
-/// a `;` the values before it fill the first holes of the template and are not commands.
+/// a `;` the values before it fill the first holes of the template and are not commands: a command
+/// that the words name as an act already done goes there. A command is a `&'static str` or a
+/// [`Shown`].
 macro_rules! named {
     ($template:literal, $($value:expr),+ ; $($command:expr),+ $(,)?) => {
         $crate::setup::plan::Words::made(
             ::kr_client::shown!($template, $($value,)+ $($command),+),
-            &[$($command),+],
+            vec![$(::kr_client::shown::Shown::from($command)),+],
         )
     };
     ($template:literal $(, $command:expr)+ $(,)?) => {
         $crate::setup::plan::Words::made(
             ::kr_client::shown!($template $(, $command)+),
-            &[$($command),+],
+            vec![$(::kr_client::shown::Shown::from($command)),+],
         )
     };
 }
@@ -356,12 +361,12 @@ impl Outcome {
 /// order, a command that several steps share once. It reads the outcomes' own commands and nothing
 /// else: a step that was left off, skipped or kept adds none.
 #[must_use]
-pub fn next_commands(results: &[(Step, Outcome)]) -> Vec<&'static str> {
-    let mut list: Vec<&'static str> = Vec::new();
+pub fn next_commands(results: &[(Step, Outcome)]) -> Vec<Shown> {
+    let mut list: Vec<Shown> = Vec::new();
     for (_, outcome) in results.iter().filter(|(_, outcome)| outcome.unfinished()) {
         for command in outcome.words().map_or(&[][..], Words::next) {
             if !list.contains(command) {
-                list.push(*command);
+                list.push(command.clone());
             }
         }
     }

@@ -133,7 +133,7 @@ impl Boot {
     /// not enable the unit, or the file is missing. A file that needs the person's hand or the
     /// install alone is not absent.
     fn absent(&self) -> bool {
-        !self.stands() && !self.to_cure()
+        !self.chosen || !self.enabled || self.definition == Some(State::Missing)
     }
 }
 
@@ -446,6 +446,7 @@ pub(super) fn boot_start(at: &Setting<'_>, go: Go) -> Outcome {
     };
     match late(&boot, at.before, linger) {
         Late::LeftOff(outcome) => outcome,
+        Late::ByHand(words) => Outcome::Pending(words),
         Late::Stands => Outcome::AlreadyDone,
         Late::Install => act(surface, &Call::StartupBoot, go),
         Late::NoBootStart => Outcome::NotNeeded,
@@ -465,8 +466,6 @@ enum Early {
     /// The keys moved: a boot unit cannot open them when the system starts, whatever else stands or
     /// is absent, and no install runs that cannot cure it.
     KeysMoved,
-    /// A file that only the person's hand cures gets no install; the words say what to do.
-    ByHand(Words),
 }
 
 impl Early {
@@ -478,12 +477,12 @@ impl Early {
                 "the record of where the host keeps its keys no longer names the owner-only directory, so the unit cannot open the keys when the system starts; `{}` takes the boot start back",
                 "kr host startup --set service"
             )),
-            Self::ByHand(words) => Outcome::Pending(words),
         }
     }
 }
 
-/// How the boot step ends on what it read, where the read alone decides.
+/// How the boot step ends on what it read, where the read alone decides: the facts of the host,
+/// before the record or the definition's word is looked at.
 fn early(boot: &Boot) -> Option<Early> {
     if !boot.manager {
         return Some(Early::NoManager);
@@ -494,15 +493,7 @@ fn early(boot: &Boot) -> Option<Early> {
     if boot.keys_moved {
         return Some(Early::KeysMoved);
     }
-    boot.definition
-        .and_then(|state| {
-            by_hand(
-                state,
-                boot.chosen,
-                boot.keys.as_deref() == Some("directory"),
-            )
-        })
-        .map(Early::ByHand)
+    None
 }
 
 /// Whether the pair asks about lingering before either half changes.
@@ -518,6 +509,8 @@ enum Late {
     /// The record says that setup set the pair up before and a half is off now: the step leaves it
     /// off.
     LeftOff(Outcome),
+    /// A file that only the person's hand cures gets no install; the words say what to do.
+    ByHand(Words),
     /// The boot start stands.
     Stands,
     /// The step runs the boot install, which cures the definition's word.
@@ -530,7 +523,9 @@ enum Late {
 }
 
 /// How the boot step ends once lingering's state is known where the pair asks about it. The record
-/// is history, and the reads of the step are the evidence.
+/// is history, and the reads of the step are the evidence. The left-off checks come first: a boot
+/// start that the person turned off is left off whatever the definition's word is, and the by-hand
+/// line and every install come after them.
 fn late(boot: &Boot, before: &Record, linger: Option<Lingering>) -> Late {
     if before.holds(Step::Boot) && boot.absent() {
         // The boot command alone does not turn lingering on: where both halves are off, the line
@@ -543,6 +538,15 @@ fn late(boot: &Boot, before: &Record, linger: Option<Lingering>) -> Late {
     }
     if before.holds(Step::Linger) && linger == Some(Lingering::Off) {
         return Late::LeftOff(left_off(Call::LingerEnable.retry()));
+    }
+    if let Some(words) = boot.definition.and_then(|state| {
+        by_hand(
+            state,
+            boot.chosen,
+            boot.keys.as_deref() == Some("directory"),
+        )
+    }) {
+        return Late::ByHand(words);
     }
     if boot.stands() {
         return Late::Stands;
@@ -570,15 +574,18 @@ pub(super) fn boot_takes_the_word(at: &Setting<'_>, ran: &Ran) -> bool {
     let Ok(boot) = boot_of(ran) else {
         return false;
     };
-    if let Some(early) = early(&boot) {
-        return matches!(early, Early::ByHand(_));
+    if early(&boot).is_some() {
+        return false;
     }
     let linger = if at.before.holds(Step::Linger) && pair_applies(&boot, at.before) {
         linger_read(at.surface).ok()
     } else {
         None
     };
-    matches!(late(&boot, at.before, linger), Late::Install)
+    matches!(
+        late(&boot, at.before, linger),
+        Late::Install | Late::ByHand(_)
+    )
 }
 
 /// Turns lingering on after a boot start, where it is off, and says what this run changed where it
@@ -632,12 +639,16 @@ fn turn_lingering_on(at: &Setting<'_>, go: Go) -> Outcome {
     match enable_end(&run_action(surface, &Call::LingerEnable, go)) {
         Some(End::TurnedOnAndRecorded) => Outcome::Done,
         Some(End::AlreadyOn) => Outcome::AlreadyDone,
-        Some(End::RefusedBySystem) => Outcome::Pending(named!(
-            "the system refused: ask an administrator to run `sudo loginctl enable-linger {}`, \
-             then run `{}` again",
-            uid;
-            "kr setup"
-        )),
+        // A command that holds the user's number is made for this run, and is as much a command
+        // of the list as a fixed one.
+        Some(End::RefusedBySystem) => {
+            let administrator = shown!("sudo loginctl enable-linger {}", uid);
+            Outcome::Pending(named!(
+                "the system refused: ask an administrator to run `{}`, then run `{}` again",
+                administrator,
+                "kr setup"
+            ))
+        }
         Some(End::TakenBackRecord) => Outcome::Failed(named!(
             "lingering was turned on and then off again, because kr host linger could not write \
              the record that it turned it on; `{}` shows why",
@@ -648,17 +659,21 @@ fn turn_lingering_on(at: &Setting<'_>, go: Go) -> Outcome {
              it is on; `{}` shows the setting",
             Call::LingerStatus.shows()
         )),
-        Some(End::TakingBackFailed) => Outcome::Failed(Words::plain(shown!(
-            "lingering may be on with no record that kr host linger turned it on; to see it, run \
-             `loginctl show-user {} --property=Linger`, and to turn it off, run `loginctl \
-             disable-linger {}`",
-            uid,
-            uid
-        ))),
+        Some(End::TakingBackFailed) => {
+            let look = shown!("loginctl show-user {} --property=Linger", uid);
+            let turn_off = shown!("loginctl disable-linger {}", uid);
+            Outcome::Failed(named!(
+                "lingering may be on with no record that kr host linger turned it on; to see it, \
+                 run `{}`, and to turn it off, run `{}`",
+                look,
+                turn_off
+            ))
+        }
+        // The first command is what ran: it stays out of the list, which holds the status command.
         None => Outcome::Failed(named!(
             "setup could not read what `{}` did, so it does not know whether lingering changed; \
              `{}` shows the setting",
-            Call::LingerEnable.retry(),
+            Call::LingerEnable.retry();
             Call::LingerStatus.shows()
         )),
     }

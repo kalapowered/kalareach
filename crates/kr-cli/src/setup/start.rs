@@ -172,8 +172,8 @@ pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Go) -> Outcom
         Outcome::Done
     } else {
         Outcome::Failed(named!(
-            "`{}` did not finish, so it is not known whether KalaReach runs. Run `{}` to see why",
-            Call::Restart.retry(),
+            "`{}` did not finish. Setup cannot tell whether KalaReach runs. Run `{}` to see why.",
+            Call::Restart.retry();
             Call::Restart.retry()
         ))
     }

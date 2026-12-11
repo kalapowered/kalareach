@@ -394,7 +394,7 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
     let next = plan::next_commands(results);
     if !next.is_empty() {
         words.push(Shown::said("Not done yet. Run:"));
-        words.extend(next.into_iter().map(Shown::said));
+        words.extend(next);
     } else if !unfinished && !unrecorded {
         words.push(Shown::said(
             "KalaReach is ready. Type kr to start a session.",

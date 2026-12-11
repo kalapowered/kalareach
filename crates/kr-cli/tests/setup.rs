@@ -21,7 +21,9 @@ use kr_cli::report::Completion;
 use kr_cli::setup::OPENING_PROMPT;
 use kr_cli::setup::course::{Course, Go};
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
-use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, acted, next_commands};
+use kr_cli::setup::plan::{
+    Loaded, Outcome, Plan, Record, Step, Wrote, acted, next_commands as listed,
+};
 use kr_cli::setup::start::{Machine, battery_from, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface};
 use kr_cli::setup::{first_run, run_course, run_steps};
@@ -875,6 +877,16 @@ fn outcome(results: &[(Step, Outcome)], step: Step) -> &Outcome {
         .find(|(one, _)| *one == step)
         .expect("the step ran")
         .1
+}
+
+/// The commands of the closing's list, as the lines that the closing prints.
+fn next_commands(results: &[(Step, Outcome)]) -> Vec<String> {
+    listed(results).iter().map(ToString::to_string).collect()
+}
+
+/// Whether `command` stands in the list of commands `list`.
+fn has_command(list: &[String], command: &str) -> bool {
+    list.iter().any(|one| one == command)
 }
 
 fn count(text: &str, needle: &str) -> usize {
@@ -2712,6 +2724,90 @@ fn setup_reads_the_pairings_exit_code() {
 }
 
 #[test]
+fn an_outcome_lists_only_the_commands_still_to_run_in_the_order_of_its_words() {
+    let world = World::new();
+    // A pairing that could not tell whether the phone was paired: the words name the pairing that
+    // ran, and that command is not in the list; the look comes first, then the pairing again.
+    let stand = Stand::new().exiting(i32::from(CliError::PAIRING_NOT_KNOWN));
+    let results = execute(
+        &world.with_everything(),
+        &only(&[Step::Start, Step::Pair], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(outcome(&results, Step::Pair).fails());
+    assert_eq!(next_commands(&results), ["kr device list", "kr pair"]);
+    // A lingering whose enable could not be read: the words name the enable that ran, and the list
+    // holds the status command alone.
+    let host = linux(&world, false, false);
+    let stand = Stand::new()
+        .holding("boot")
+        .failing("kr host linger --enable");
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(outcome(&results, Step::Linger).fails());
+    assert_eq!(next_commands(&results), ["kr host linger"]);
+    // The commands that hold the user's number are made for the run, and stand in the list: the
+    // administrator's command, then the setup again; the two commands that look at lingering and
+    // turn it off.
+    for (end, expected) in [
+        (
+            "refused_by_the_system",
+            vec!["sudo loginctl enable-linger 1000", "kr setup"],
+        ),
+        (
+            "taking_back_failed",
+            vec![
+                "loginctl show-user 1000 --property=Linger",
+                "loginctl disable-linger 1000",
+            ],
+        ),
+    ] {
+        let output = format!(
+            r#"{{"ok":false,"code":"refused","message":"it did not work","exit_code":1,"end":"{end}"}}"#
+        );
+        let stand = Stand::new().holding("boot").enabling(Ran {
+            ok: false,
+            output: output.into_bytes(),
+            errors: Vec::new(),
+        });
+        let results = execute(
+            &host,
+            &only(&[Step::Boot, Step::Linger], false),
+            &stand,
+            &mut Record::default(),
+        );
+        assert_eq!(next_commands(&results), expected, "{end}");
+    }
+    // An agent whose status could not be read: its line and its command come from one place, so the
+    // command that the line names is the one in the list.
+    let stand = Stand::new().replying("kr skill install --agent claude-code --scope user", "{}");
+    let results = execute(
+        &world.with_everything(),
+        &only(&[Step::Start, Step::Agents], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let line = stand
+        .said()
+        .into_iter()
+        .find(|line| line.starts_with("Claude Code: could not read"))
+        .expect("the agent's own line");
+    assert!(
+        line.contains("`kr skill status --agent claude-code --scope user`"),
+        "{line}"
+    );
+    assert!(has_command(
+        &next_commands(&results),
+        "kr skill status --agent claude-code --scope user"
+    ));
+}
+
+#[test]
 fn yes_and_a_session_stop_before_the_pairing() {
     let world = World::new();
     let host = world.with_everything();
@@ -2744,6 +2840,26 @@ fn yes_and_a_session_stop_before_the_pairing() {
         "{:?}",
         stand.said()
     );
+
+    // A host that has a paired phone is done whatever way the run goes: the list is read before
+    // the stops, and the closing does not tell the person to pair.
+    let mut in_session = world.with_everything();
+    in_session.in_session = true;
+    for (name, host, plan) in [
+        ("yes", world.with_everything(), yes()),
+        ("a session", in_session, asking()),
+    ] {
+        let stand = Stand::new().holding("paired");
+        let results = execute(&host, &plan, &stand, &mut Record::default());
+        let pair = outcome(&results, Step::Pair);
+        assert!(matches!(pair, Outcome::AlreadyDone), "{name}: {pair:?}");
+        assert!(
+            !has_command(&next_commands(&results), "kr pair"),
+            "{name}: {:?}",
+            next_commands(&results)
+        );
+        assert!(stand.attached().is_empty(), "{name}");
+    }
 }
 
 #[test]
@@ -3120,7 +3236,7 @@ fn a_host_whose_relay_is_another_service_needs_no_account_and_its_step_is_alread
             stand.said()
         );
         assert!(
-            !next_commands(&results).contains(&SIGN_IN_COMMAND),
+            !has_command(&next_commands(&results), SIGN_IN_COMMAND),
             "first read: {first}"
         );
         assert!(
@@ -3930,7 +4046,7 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
     // stands in the list once, and the step's own words stay on its own line.
     let world = World::new();
     let mut own_words: BTreeMap<&str, String> = BTreeMap::new();
-    let mut lists: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut lists: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (name, closes, plan, stand, edit) in account_runs() {
         let host = world.with_everything();
         edit(&stand);
@@ -3940,7 +4056,7 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
         let account = outcome(&results, Step::Account);
         if account.unfinished() {
             for command in account.words().map_or(&[][..], |words| words.next()) {
-                assert_eq!(once(command), 1, "{name}: {next:?}");
+                assert_eq!(once(&command.to_string()), 1, "{name}: {next:?}");
             }
         }
         match closes {
@@ -5603,7 +5719,7 @@ fn a_sign_in_that_stays_open_is_waited_for_ten_minutes_and_then_the_run_goes_on(
         .expect("the step's own words")
         .to_string();
     assert!(words.contains("still waits for the browser"), "{words}");
-    assert!(next_commands(&results).contains(&"kr account show"));
+    assert!(has_command(&next_commands(&results), "kr account show"));
 }
 
 /// What a case of the wait's bound looks for in the run: where the wait did not end exactly at its
@@ -5663,7 +5779,7 @@ fn a_slow_read_never_runs_the_wait_past_its_bound() {
         .expect("the step's own words")
         .to_string();
     assert!(words.contains("still waits for the browser"), "{words}");
-    assert!(next_commands(&results).contains(&"kr account show"));
+    assert!(has_command(&next_commands(&results), "kr account show"));
 }
 
 #[test]
@@ -5714,7 +5830,7 @@ fn a_sign_in_that_ended_without_a_sign_in_ends_the_wait_and_the_run_goes_on() {
     assert_eq!(stand.waited(), Duration::from_secs(2));
     assert!(stand.attached().contains(&Call::Pair));
     assert!(
-        next_commands(&results).contains(&SIGN_IN_COMMAND),
+        has_command(&next_commands(&results), SIGN_IN_COMMAND),
         "{:?}",
         next_commands(&results)
     );
@@ -6387,7 +6503,10 @@ fn an_agent_connected_by_this_run_beside_one_whose_status_could_not_be_read_is_p
     // list.
     assert!(record.holds(Step::Agents));
     assert!(
-        next_commands(&results).contains(&"kr skill status --agent claude-code --scope user"),
+        has_command(
+            &next_commands(&results),
+            "kr skill status --agent claude-code --scope user"
+        ),
         "{:?}",
         next_commands(&results)
     );
@@ -6492,7 +6611,7 @@ fn a_device_list_that_cannot_be_read_starts_no_pairing_and_the_step_is_not_done_
         "{detail}"
     );
     assert!(
-        !next_commands(&results).contains(&"kr pair"),
+        !has_command(&next_commands(&results), "kr pair"),
         "{:?}",
         next_commands(&results)
     );
@@ -7341,7 +7460,7 @@ fn on_a_mac_a_service_start_whose_definition_is_not_right_is_not_done_yet_and_is
             stand.actions()
         );
         assert!(
-            next_commands(&results).contains(&"kr host startup"),
+            has_command(&next_commands(&results), "kr host startup"),
             "{word}: {:?}",
             next_commands(&results)
         );
@@ -7488,9 +7607,11 @@ impl StartRow {
         self.boot_reads_it() && self.keys == "directory" && !self.by_hand() && !self.left_off
     }
 
-    /// Whether the boot step says what the person does by hand.
+    /// Whether the boot step says what the person does by hand: not where the record says that
+    /// setup set the boot start up before, since a boot start that is off is left off whatever the
+    /// definition's word is, and the start choice then reports the word.
     fn says_by_hand(&self) -> bool {
-        self.boot_reads_it() && self.by_hand()
+        self.boot_reads_it() && self.by_hand() && !self.left_off
     }
 
     /// Whether the run ends as ready: only where the install cured the word.
@@ -7507,10 +7628,10 @@ impl StartRow {
         }
         if self.run == StartRun::Terminal {
             match (self.keys, self.manager) {
-                ("directory", Manager::Answers) if self.by_hand() => {
+                ("directory", Manager::Answers) if self.says_by_hand() => {
                     raw.extend(["kr host startup --set service --boot", "kr host startup"]);
                 }
-                ("keyring", _) if self.by_hand() => raw.push("kr host startup"),
+                ("keyring", _) if self.says_by_hand() => raw.push("kr host startup"),
                 ("not_chosen", _) => raw.extend(["kr host restart", "kr setup"]),
                 ("unreadable", _) | ("directory", Manager::Unread) => {
                     raw.push("kr host startup");
@@ -7535,9 +7656,8 @@ impl StartRow {
 ///
 /// Not in the table, because the writer cannot print them: a manager's answer other than null
 /// beside keys that are not in the directory (the writer asks no manager there), and a Mac's boot
-/// choice. Not in the table, because the result is not ruled: a word that only the person's hand
-/// cures beside a left-off record where the boot step reads the definition (its by-hand line comes
-/// before its left-off check).
+/// choice. A left-off record is a column of the Linux terminal runs only: the other runs do not
+/// read it.
 fn start_rows() -> Vec<StartRow> {
     let words = [
         "missing",
@@ -7574,12 +7694,8 @@ fn start_rows() -> Vec<StartRow> {
                         manager,
                         left_off,
                     };
-                    // The record is read by the boot step only: a run that answers yes has none to
-                    // ask, and a word that only the hand cures beside a left-off record is not
-                    // ruled where the boot step reads the definition.
-                    let not_ruled = left_off
-                        && (run == StartRun::Yes || (row.by_hand() && row.boot_reads_it()));
-                    if not_ruled {
+                    // The record is read by the boot step only: a run that answers yes has none.
+                    if left_off && run == StartRun::Yes {
                         continue;
                     }
                     rows.push(row);
@@ -7590,7 +7706,7 @@ fn start_rows() -> Vec<StartRow> {
     rows
 }
 
-/// The host, the plan, the stand-in and the record of one row.
+/// The host, the options of the run, the stand-in and the record of one row.
 fn start_run(row: StartRow, world: &World) -> (Host, Plan, Stand, Record) {
     let (host, plan, boot_start) = match row.run {
         StartRun::Terminal | StartRun::Yes => (
@@ -7927,11 +8043,23 @@ fn the_boot_start_reader_does_what_the_writers_remedy_says_for_each_of_its_seven
     for state in ["changed", "foreign", "unrecorded"] {
         for earlier in [&[][..], &["boot"][..]] {
             let (results, stand) = run(state, earlier);
+            assert!(!stand.calls().contains(&Call::StartupBoot), "{state}");
+            // A boot start that the person turned off is left off whatever the word is: the
+            // writer prints `foreign` and `unrecorded` only where the record has no boot section,
+            // so an earlier setup's boot start is off beside them. A `changed` file beside a boot
+            // start that is still on is the person's to put right.
+            if !earlier.is_empty() && state != "changed" {
+                assert!(
+                    matches!(outcome(&results, Step::Boot), Outcome::LeftOff(_)),
+                    "{state}: {:?}",
+                    outcome(&results, Step::Boot)
+                );
+                continue;
+            }
             let Outcome::Pending(words) = outcome(&results, Step::Boot) else {
                 panic!("{state}: {:?}", outcome(&results, Step::Boot));
             };
             assert!(words.to_string().contains("`kr host startup`"), "{words}");
-            assert!(!stand.calls().contains(&Call::StartupBoot), "{state}");
         }
     }
     // A word that setup does not know is a read that could not be made.
@@ -8211,7 +8339,10 @@ fn two_agents_with_one_done_and_one_unread_give_each_agent_its_line_and_count_as
         "{said:?}"
     );
     assert!(
-        next_commands(&results).contains(&"kr skill status --agent codex --scope user"),
+        has_command(
+            &next_commands(&results),
+            "kr skill status --agent codex --scope user"
+        ),
         "{:?}",
         next_commands(&results)
     );
