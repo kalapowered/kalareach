@@ -5,7 +5,7 @@
  * under test are the ones the desktop shell loads, and the answers they get are protocol values.
  */
 
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -685,6 +685,11 @@ describe('closing a session', () => {
 })
 
 describe('the sheet', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
   it('opens over the session rather than replacing it', async () => {
     start({ view: 'session', sessionId: SESSION_MAIN, pane: 'semantic' })
     await userEvent.click(await screen.findByTestId('open-settings'))
@@ -745,9 +750,10 @@ describe('the sheet', () => {
     vi.stubGlobal('cancelAnimationFrame', () => undefined)
     try {
       start({ view: 'session', sessionId: SESSION_MAIN, pane: 'semantic' })
+      const settings = await screen.findByTestId('open-settings')
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      fireEvent.click(await screen.findByTestId('open-settings'))
-      const sheet = await screen.findByTestId('sheet')
+      fireEvent.click(settings)
+      const sheet = screen.getByTestId('sheet')
       // The first frame of a spring carries no time; the second advances it by one step, which
       // leaves the surface part way in and stops there because nothing else is handed out.
       await act(async () => {
