@@ -245,6 +245,12 @@ pub trait MachineService: Send + Sync + fmt::Debug {
     fn list<'a>(&'a self, access: &'a AccountToken) -> ServiceFuture<'a, MachineList>;
 
     /// Adds the host's entry, or says why it is not there. The token is for the publish scope.
+    ///
+    /// An error can be an unknown outcome: the service may have added the entry before its answer
+    /// was lost, could not be read, or said that it could not tell. The action is then to check the
+    /// outcome (read the list), and the publish is never sent again at once. An error that says the
+    /// service is not available now is safe to wait on: a repeated publish writes the same entry
+    /// again, so it changes nothing that the first did not.
     fn publish<'a>(
         &'a self,
         access: &'a AccountToken,
@@ -252,6 +258,12 @@ pub trait MachineService: Send + Sync + fmt::Debug {
     ) -> ServiceFuture<'a, PublishState>;
 
     /// Removes an entry. The token is for the list scope. A listing already gone is a success.
+    ///
+    /// An error can be an unknown outcome: the service may have removed the entry before its answer
+    /// was lost, could not be read, or said that it could not tell. The action is then to check the
+    /// outcome (read the list), and the remove is never sent again at once. An error that says the
+    /// service is not available now is safe to wait on: a repeated remove finishes what the first
+    /// began, and a listing that is already gone is a success.
     fn remove<'a>(
         &'a self,
         access: &'a AccountToken,

@@ -345,8 +345,9 @@ async fn a_list_is_a_read_with_the_account_token_and_nothing_else() {
     assert_eq!(sent[0].headers, bearer());
 }
 
-/// A failure of the service on any route is a transient fault that the caller may repeat: a list is
-/// a read, a remove finishes whatever it began, and a publish writes the same entry again.
+/// The service's own failure (its code `INTERNAL`) on any route is a transient fault that the caller
+/// may repeat: a list is a read, a remove finishes whatever it began, and a publish writes the same
+/// entry again. An answer that cannot be read is not this fault on a change: its outcome is unknown.
 #[tokio::test]
 async fn a_failure_of_the_service_on_a_route_is_a_fault_to_try_again() {
     let failure = r#"{"ok":false,"error":{"code":"INTERNAL","message":"It failed."}}"#;
@@ -1401,7 +1402,8 @@ impl MachineService for Replacing {
 
 /// The generation a list carries is the one of the sign-in whose token read it, taken with the
 /// token: a sign-in that replaces it while the list is out leaves the list tagged with the sign-in
-/// that asked, so that a later act on a row finds the sign-in changed.
+/// that asked, so that a caller that gives this generation with an act on a row can refuse the act
+/// when the sign-in is no longer the one that read the list.
 #[tokio::test]
 async fn the_generation_is_the_one_of_the_sign_in_that_asked() {
     let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;

@@ -1279,9 +1279,11 @@ pub(super) fn classify(code: &str, status: u16) -> (ErrorCode, UserAction) {
 /// only to find that out, never as a retry the caller did not decide on.
 ///
 /// The routes of the account's list of computers are not asked here: they read their envelope in
-/// [`super::machines`], and a failure of the service on any of them is the transient fault that
-/// [`classify`] names, since a list is a read, a remove finishes what it began and a publish writes
-/// the same entry again.
+/// [`super::machines`]. The service's own failure (`INTERNAL`) on any of them is the transient fault
+/// that [`classify`] names, since a list is a read, a remove finishes what it began and a publish
+/// writes the same entry again. An answer that cannot be read, and the service's own unknown-outcome
+/// code, are not that fault on a publish or a remove: the service may have done the change, so
+/// their outcome is unknown.
 fn repeat_is_safe(method: &str) -> bool {
     method == RELAY_LEASE_REVOKE_METHOD || method == RELAY_PAYER_SIGN_IN_METHOD
 }
