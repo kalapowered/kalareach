@@ -495,10 +495,11 @@ fn now_ms() -> u64 {
         })
 }
 
-/// The address an item carries, as the computer gave it.
+/// The address an item carries, as the computer gave it. An item that is a file carries none.
 fn address_of(question: &Question) -> Option<&str> {
     match question.item.0.as_ref()? {
         QuietItem::Link { address } => address.0.as_deref(),
+        QuietItem::File { .. } => None,
     }
 }
 
@@ -937,6 +938,59 @@ mod tests {
         assert!(
             !is_the_item_kept(&held, held.revision, address, None),
             "a computer that is not known"
+        );
+    }
+
+    /// A question whose item is a file carries no address, so the open finds none to agree with the
+    /// address that was kept: nothing opens, though the revision and the computer are the kept ones.
+    #[test]
+    fn a_file_item_gives_no_address_and_the_open_refuses_it() {
+        use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
+        use kr_protocol::ids::{ApplicationInstanceId, ConnectionId, OfferId, SessionEpoch};
+        use kr_protocol::question::QuestionSource;
+        use kr_protocol::scalars::U64;
+
+        let held = kept_entry();
+        let file = Question {
+            question_id: QuestionId::new(Uuid::from_bytes([3; 16])),
+            revision: held.revision,
+            state: QuestionState::Pending,
+            session_id: held.session_id,
+            session_epoch: SessionEpoch::V1,
+            kind: QuestionKind::Item,
+            context: String::new(),
+            question: String::new(),
+            choices: Vec::new(),
+            source: QuestionSource {
+                application_instance_id: ApplicationInstanceId::new(Uuid::from_bytes([2; 16])),
+                process: ProcessStartIdentity::new(4242, ProcessStartSource::MacosProcBsdInfo, 77),
+                executable: Nullable::null(),
+                agent_label: Nullable::null(),
+                connection_id: ConnectionId::new(Uuid::from_bytes([1; 16])),
+                launch_channel: true,
+                session_member: true,
+                ancestry: true,
+                agent_binding_revision: Nullable::null(),
+            },
+            created_at_ms: TimestampMs::new(1_000),
+            expires_at_ms: TimestampMs::new(u64::MAX),
+            answer: Nullable::null(),
+            resolved_at_ms: Nullable::null(),
+            item: Nullable::some(QuietItem::File {
+                offer_id: OfferId::new(Uuid::from_bytes([5; 16])),
+                name: Nullable::some("report.pdf".to_owned()),
+                byte_len: U64::new(10),
+            }),
+        };
+        assert_eq!(address_of(&file), None, "a file item gives no address");
+        assert!(
+            !is_the_item_kept(
+                &held,
+                file.revision,
+                address_of(&file),
+                Some(held.environment_id)
+            ),
+            "an item that is a file is not the kept link"
         );
     }
 
