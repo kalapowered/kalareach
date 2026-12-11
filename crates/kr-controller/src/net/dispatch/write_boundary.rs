@@ -515,11 +515,11 @@ async fn a_batch_for_a_link_without_rows_above_is_written_after_privacy_mode_cha
     }
 }
 
-/// A grant that lapses while a batch of rows above the live screen waits for the writer stops the
-/// batch as it stops any other: what ends a device's access ends its rows above, whatever the
-/// privacy generation says.
+/// An offline bound that lapses while a batch of rows above the live screen waits for the writer
+/// stops the batch as it stops any other: what ends a device's access ends its rows above, whatever
+/// the privacy generation says.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_grant_lapses() {
+async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_offline_bound_lapses() {
     let temp = kr_ipc::testing::TempHost::create();
     let controller = super::super::tests::daemon(&temp).await;
     let stream = HeldStream::new(false);
@@ -537,6 +537,152 @@ async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_grant_
     assert_eq!(written, Written::Undecided);
     assert!(stream.reached().is_empty(), "nothing reached the peer");
     grant_left_alone(&output);
+    drop(controller);
+}
+
+/// A grant that has run out stops a batch of rows above the live screen as it stops any other: the
+/// decision the batch rides on ends at the grant's own moment, whatever the privacy generation says.
+/// Nothing of the batch went, so the stream is whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_grant_runs_out() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let controller = super::super::tests::daemon(&temp).await;
+    let stream = HeldStream::new(false);
+    let output = output(&controller, &stream);
+    let frame = batch();
+    let redecide = || true;
+    let relaying = Relaying {
+        grant: RelayGrant {
+            lapses_at_ms: Some(1),
+            ..decided_for_rows_above(&controller)
+        },
+        redecide: &redecide,
+    };
+    let (written, ()) = tokio::join!(ends(output.write(&frame, &[], Some(relaying))), async {
+        stream.waited(1).await;
+        stream.writer.add_permits(1);
+    });
+    assert_eq!(written, Written::Undecided);
+    assert!(stream.reached().is_empty(), "nothing reached the peer");
+    assert!(!stream.closed(), "the stream was whole");
+    drop(controller);
+}
+
+/// A sink whose attempt, the hand-over of one frame's bytes, starts a change of privacy mode on
+/// another thread and keeps the attempt going for a while. It says whether the change had ended
+/// when the attempt did.
+struct Publishing {
+    controller: Arc<Controller>,
+    published_inside: std::sync::Mutex<Option<bool>>,
+    publisher: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+    frames: std::sync::Mutex<Vec<ControlFrame>>,
+}
+
+impl std::fmt::Debug for Publishing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Publishing")
+    }
+}
+
+impl FrameSink for Arc<Publishing> {
+    fn send_while<'a>(
+        &'a self,
+        frame: &'a ControlFrame,
+        admits: kr_transport::codec::Admission<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = kr_transport::Result<bool>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            Ok(admits(&mut || {
+                let controller = Arc::clone(&self.controller);
+                let publisher = std::thread::spawn(move || privacy_changes(&controller, true));
+                std::thread::sleep(Duration::from_millis(300));
+                *self
+                    .published_inside
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(publisher.is_finished());
+                *self
+                    .publisher
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(publisher);
+                self.frames
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(frame.clone());
+            }))
+        })
+    }
+
+    fn close(&self) {}
+}
+
+/// No frame crosses a publication: a change of privacy mode that begins while a frame of a link that
+/// relays the rows above the live screen is being handed over waits until that one attempt has
+/// ended, and the next frame, which the link then finds under another generation, does not leave.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_privacy_mode_waits_for_the_attempt_that_is_handing_rows_above_over() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let controller = super::super::tests::daemon(&temp).await;
+    let sink = Arc::new(Publishing {
+        controller: Arc::clone(&controller),
+        published_inside: std::sync::Mutex::new(None),
+        publisher: std::sync::Mutex::new(None),
+        frames: std::sync::Mutex::new(Vec::new()),
+    });
+    let output = RemoteOutput::writing_to(
+        Box::new(Arc::clone(&sink)),
+        authority_for(
+            &controller,
+            ActorId::new("device:test").expect("a principal"),
+        ),
+    );
+    let redecide = || true;
+    let grant = decided_for_rows_above(&controller);
+    let relaying = Relaying {
+        grant: grant.clone(),
+        redecide: &redecide,
+    };
+    assert_eq!(
+        ends(output.write(&batch(), &[], Some(relaying))).await,
+        Written::Sent,
+        "the first frame goes under the generation the link was made under"
+    );
+    assert_eq!(
+        *sink
+            .published_inside
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        Some(false),
+        "the change began during the attempt and had not ended when the attempt did"
+    );
+    let publisher = sink
+        .publisher
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .expect("the attempt started a change");
+    publisher
+        .join()
+        .expect("the change ended once the attempt had");
+    assert_ne!(
+        controller.privacy.generation_now(),
+        grant.privacy_generation.expect("a link with rows above"),
+        "privacy mode has moved on"
+    );
+    let relaying = Relaying {
+        grant,
+        redecide: &redecide,
+    };
+    let second = ends(output.write(&batch(), &[], Some(relaying))).await;
+    assert_ne!(second, Written::Sent, "the next frame does not leave");
+    assert_eq!(
+        sink.frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1,
+        "only the first frame was handed over"
+    );
     drop(controller);
 }
 

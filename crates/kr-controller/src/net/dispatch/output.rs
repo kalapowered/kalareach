@@ -869,6 +869,25 @@ impl RemoteOutput {
             // own expiry, which the bounds leave out, is read after that: the last ask before the
             // bytes are handed over. The copies and the grants are kept until the attempt has
             // handed its bytes over.
+            //
+            // A frame of a link that relays the rows above the live screen is held to the privacy
+            // state the same way: the read side is taken without waiting, before the check, and
+            // kept until the attempt has handed its bytes over, so a change of privacy mode is
+            // published before the check or after the write and never between them. Where the
+            // read side cannot be taken, a change is being published or waits to be, and the link
+            // ends as for a changed generation. The guard is a local of this closure, which is not
+            // async: it is dropped when the attempt returns and is never held across an await.
+            let privacy = self.authority.controller.privacy.state();
+            let _privacy_standing = match relaying
+                .as_ref()
+                .filter(|relaying| relaying.grant.privacy_generation.is_some())
+            {
+                Some(_) => match privacy.try_reading() {
+                    Some(standing) => Some(standing),
+                    None => return false,
+                },
+                None => None,
+            };
             let mut copied = None;
             let grants;
             let admitted = self.fence()
