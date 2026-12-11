@@ -7,14 +7,16 @@
 //! where the contract's own vectors are brought to this suite.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kr_client::Shown;
 use kr_client::error::{ClientError, Result};
 use kr_client::services::account::{
-    ACCOUNT_ORIGIN, AccountHttp, AccountService, AccountStatus, AccountToken, Client, IssuedGrant,
-    MACHINE_LIST_SCOPE, MACHINE_PUBLISH_SCOPE, ManagedAccountService, RECOVERY_BACKUP_SCOPES,
-    REQUESTED_SCOPES, RefreshToken, SignedInAccount,
+    ACCOUNT_ORIGIN, AccountHttp, AccountIdentity, AccountService, AccountStatus, AccountToken,
+    AccountUsage, AuthorisationGrant, Client, Exchanged, IssuedGrant, MACHINE_LIST_SCOPE,
+    MACHINE_PUBLISH_SCOPE, ManagedAccountService, RECOVERY_BACKUP_SCOPES, REQUESTED_SCOPES,
+    RefreshToken, Refreshed, SignedInAccount, StoredGrant,
 };
 use kr_client::services::machines::{
     ListingId, MAX_MACHINES, MachineList, MachineService, MachinesRead, ManagedMachineService,
@@ -27,7 +29,7 @@ use kr_client::services::{
 use kr_crypto::keys::AuthorisationKeyPair;
 use kr_crypto::sign::{SigningTranscript, sign, verify};
 use kr_crypto::store::{MemoryStore, SecretName, SecretStore};
-use kr_protocol::error::ErrorCode;
+use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::scalars::{
     AuthorisationKey, Digest256, EndpointKey, Nonce256, Signature64, TimestampMs, from_base64url,
     to_base64url,
@@ -1528,6 +1530,218 @@ async fn the_generation_is_taken_with_the_token_and_not_found_by_the_tokens_text
         before,
         "the store held the other sign-in by then"
     );
+}
+
+/// The stored form of a sign-in whose access token has the text `access`, as the store of another
+/// device holds it, to be put in the place of the stored sign-in.
+async fn stored_sign_in(scopes: &[&str], refresh: &str, access: &str) -> Vec<u8> {
+    let other = Arc::new(MemoryStore::new());
+    let account = account_over(Arc::clone(&other) as Arc<dyn SecretStore>);
+    keep_as(&account, scopes, refresh, access).await;
+    other
+        .get(&SecretName::new("account/session").expect("a name"))
+        .expect("a read")
+        .expect("a stored sign-in")
+        .expose()
+        .to_vec()
+}
+
+/// The token and the generation of a list are of the one grant that the hold of the account found,
+/// when another sign-in has replaced the stored one after the call looked at it first and before
+/// it took the token, whether or not the other sign-in's access token has the same text. The list
+/// is read with the token of the grant that was found, and it is tagged with that grant's
+/// generation and not the generation of the grant that was looked at first.
+#[tokio::test]
+async fn the_token_and_the_generation_are_of_the_grant_found_when_the_token_is_taken() {
+    for access in ["grant-b-access", "grant-a-access"] {
+        let replacement = stored_sign_in(&["openid", MACHINE_LIST_SCOPE], "grant-b", access).await;
+        let store = Arc::new(SwappingStore::new());
+        let account = account_over(Arc::clone(&store) as Arc<dyn SecretStore>);
+        keep(&account, &["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let before = generation_of(&account);
+
+        // The call reads the grant once to see that it carries the scope: the other sign-in is in
+        // the store from the next read, which is the one that the hold makes.
+        store.arm(1, replacement);
+        let standin = Standin::answering(&[(200, &envelope(&list_of(1)))]);
+        let read = account
+            .machines(&service_over(&standin), offering(&[MACHINE_LIST_SCOPE]))
+            .await
+            .expect("a read");
+        let MachinesRead::Listed(listed) = read else {
+            panic!("{access}: a list: {read:?}");
+        };
+        let sent = standin.sent();
+        assert_eq!(sent.len(), 1, "{access}");
+        assert_eq!(
+            sent[0].headers,
+            [("authorization".to_owned(), format!("Bearer {access}"))],
+            "{access}: the token of the grant that the hold found"
+        );
+        let now = generation_of(&account);
+        assert_ne!(now, before, "{access}: the store held the other sign-in");
+        assert_eq!(
+            listed.generation, now,
+            "{access}: the generation of the grant that the token came from"
+        );
+    }
+}
+
+/// What the refresh of an account service answers in a case.
+#[derive(Debug)]
+enum Refresh {
+    /// New tokens that carry exactly these scopes.
+    Rotates(&'static [&'static str]),
+    /// The service says the grant is gone.
+    Ends,
+    /// The service cannot be asked.
+    Fails,
+}
+
+/// An account service that answers each refresh the same way and counts the refreshes. Nothing
+/// else of an account service is asked in the cases that use it.
+#[derive(Debug)]
+struct Refreshing {
+    answer: Refresh,
+    refreshes: AtomicUsize,
+}
+
+impl Refreshing {
+    fn new(answer: Refresh) -> Arc<Self> {
+        Arc::new(Self {
+            answer,
+            refreshes: AtomicUsize::new(0),
+        })
+    }
+
+    fn refreshes(&self) -> usize {
+        self.refreshes.load(Ordering::SeqCst)
+    }
+}
+
+impl AccountService for Refreshing {
+    fn exchange<'a>(&'a self, _grant: &'a AuthorisationGrant) -> ServiceFuture<'a, Exchanged> {
+        Box::pin(async { Err(ClientError::ServiceNotConfigured("an exchange")) })
+    }
+
+    fn refresh<'a>(&'a self, _stored: &'a StoredGrant) -> ServiceFuture<'a, Refreshed> {
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            match &self.answer {
+                Refresh::Rotates(scopes) => Ok(Refreshed::Rotated(IssuedGrant {
+                    access_token: AccountToken::new("rotated-access").expect("a token"),
+                    expires_in_seconds: 600,
+                    refresh_token: RefreshToken::new("rotated-refresh").expect("a token"),
+                    scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+                    subject: "account-1".to_owned(),
+                    client: Client::Desktop,
+                })),
+                Refresh::Ends => Ok(Refreshed::Ended),
+                Refresh::Fails => Err(ClientError::Host(ProtocolError::new(
+                    ErrorCode::UpstreamUnavailable,
+                    "the service cannot be reached".to_owned(),
+                ))),
+            }
+        })
+    }
+
+    fn revoke<'a>(&'a self, _refresh: &'a RefreshToken, _client: Client) -> ServiceFuture<'a, ()> {
+        Box::pin(async { Err(ClientError::ServiceNotConfigured("a revocation")) })
+    }
+
+    fn identity<'a>(&'a self, _access: &'a AccountToken) -> ServiceFuture<'a, AccountIdentity> {
+        Box::pin(async { Err(ClientError::ServiceNotConfigured("an identity")) })
+    }
+
+    fn usage<'a>(&'a self, _access: &'a AccountToken) -> ServiceFuture<'a, AccountUsage> {
+        Box::pin(async { Err(ClientError::ServiceNotConfigured("a usage read")) })
+    }
+}
+
+/// An account whose refreshes go to `service`, and whose store is empty.
+fn account_refreshed_by(service: &Arc<Refreshing>) -> Arc<SignedInAccount> {
+    Arc::new(
+        SignedInAccount::new(
+            Arc::clone(service) as Arc<dyn AccountService>,
+            Arc::new(MemoryStore::new()) as Arc<dyn SecretStore>,
+            Client::Desktop,
+        )
+        .with_clock(clock_ms),
+    )
+}
+
+/// A sign-in whose access token is at its end, so that the next token it gives is a refresh's.
+async fn keep_expired(account: &SignedInAccount, scopes: &[&str], refresh: &str) {
+    let issued = IssuedGrant {
+        access_token: AccountToken::new(format!("{refresh}-access")).expect("a token"),
+        expires_in_seconds: 0,
+        refresh_token: RefreshToken::new(refresh).expect("a token"),
+        scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+        subject: "account-1".to_owned(),
+        client: Client::Desktop,
+    };
+    account
+        .commit(issued, "a-nonce", || Some(()))
+        .await
+        .expect("a sign-in");
+}
+
+/// A refresh that takes the list scope away from the grant is answered as the sign-in lacking the
+/// scope, the answer that a sign-in without it gets at once, and no request goes out with the token
+/// of a grant that lacks it. The grant stays as the service issued it, so the next read answers
+/// the same without asking the service again. A refresh that ends the grant and one that cannot be
+/// made are errors of their own and are never that answer.
+#[tokio::test]
+async fn a_refresh_that_takes_the_list_scope_away_is_no_scope_and_sends_nothing() {
+    let standin = Standin::answering(&[(200, &envelope(&list_of(1)))]);
+    let service = service_over(&standin);
+
+    let narrowing = Refreshing::new(Refresh::Rotates(&["openid"]));
+    let account = account_refreshed_by(&narrowing);
+    keep_expired(&account, &["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+    let read = account
+        .machines(&service, offering(&[MACHINE_LIST_SCOPE]))
+        .await
+        .expect("a read");
+    assert_eq!(read, MachinesRead::NoScope);
+    assert_eq!(narrowing.refreshes(), 1, "the token was at its end");
+    assert!(
+        standin.sent().is_empty(),
+        "no request went out with a token that lacks the scope"
+    );
+
+    match account.status().expect("a status") {
+        AccountStatus::SignedIn { scopes, .. } => {
+            assert_eq!(scopes, ["openid"], "the grant is kept as it was issued");
+        }
+        other => panic!("signed in: {other:?}"),
+    }
+    let read = account
+        .machines(&service, offering(&[MACHINE_LIST_SCOPE]))
+        .await
+        .expect("a read");
+    assert_eq!(read, MachinesRead::NoScope);
+    assert_eq!(narrowing.refreshes(), 1, "the kept grant answers by itself");
+    assert!(
+        standin.sent().is_empty(),
+        "nothing went out for the second read"
+    );
+
+    for (answer, code) in [
+        (Refresh::Ends, ErrorCode::PermissionDenied),
+        (Refresh::Fails, ErrorCode::UpstreamUnavailable),
+    ] {
+        let refusing = Refreshing::new(answer);
+        let account = account_refreshed_by(&refusing);
+        keep_expired(&account, &["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let error = account
+            .machines(&service, offering(&[MACHINE_LIST_SCOPE]))
+            .await
+            .expect_err("a refresh that gave no grant is an error");
+        assert_eq!(error.code(), code, "{:?}", refusing.answer);
+        assert_eq!(refusing.refreshes(), 1, "{:?}", refusing.answer);
+    }
+    assert!(standin.sent().is_empty(), "no request went out at all");
 }
 
 /* ---- The scopes ------------------------------------------------------------------------------ */
