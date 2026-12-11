@@ -1656,6 +1656,53 @@ async fn a_list_of_hosts_that_cannot_be_read_gives_a_view_that_says_so() {
     );
 }
 
+/// A revocation named for a host over a list that cannot be read is refused as a failed read of this
+/// computer's computers, and never as a host that this computer cannot revoke on: it asks nobody and
+/// sends nothing, and the same revocation goes through once the list is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revocation_over_a_list_of_hosts_that_cannot_be_read_is_a_failed_read() {
+    let rig = Rig::start().await;
+    let view = rig.view().await;
+    let host = host_by(&view, "feed");
+    let phone = the_phone(&host);
+    let body = json!({
+        "host": host["reference"],
+        "device": phone["reference"],
+    });
+
+    let records = rig.data.path().join("pairing").join("hosts.json");
+    let whole = std::fs::read(&records).expect("the list is read");
+    std::fs::write(&records, "not a list of hosts").expect("the list is damaged");
+    let refused = rig
+        .app
+        .call("revocation_revoke", body.clone())
+        .expect_err("a list that cannot be read names no host");
+    assert_eq!(
+        refused["code"], "RESOURCE_UNAVAILABLE",
+        "an unread list is a failed read, not a refusal: {refused}"
+    );
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|words| !words.contains("is not one this computer can revoke on")),
+        "an unread list does not say that the host cannot be revoked on: {refused}"
+    );
+    assert!(
+        rig.ceremony.reasons().is_empty(),
+        "nobody was asked about a host that was not named"
+    );
+
+    std::fs::write(&records, whole).expect("the list is back");
+    rig.app
+        .call("revocation_revoke", body)
+        .expect("the same revocation goes through once the list is read");
+    assert_eq!(
+        rig.ceremony.reasons().len(),
+        1,
+        "the person was asked once, for the revocation that named a listed host"
+    );
+}
+
 /// KR-REQ-10.46: a host that does not answer is revoked on through its durable feed: the screen
 /// shows the list it last saw with its time, and the request is published and stands as sent, not
 /// done.
