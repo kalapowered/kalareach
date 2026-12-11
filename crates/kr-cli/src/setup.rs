@@ -1138,7 +1138,7 @@ mod tests {
     use std::process::{Child, Command, ExitStatus, Stdio};
 
     use super::{
-        Call, Duration, ERROR_LINE_LIMIT, Instant, Outlasting, POLITE_WAIT, Reader, Streams,
+        Call, Duration, ERROR_LINE_LIMIT, Instant, LOOK, Outlasting, POLITE_WAIT, Reader, Streams,
         Waited, end_child, gathered, run_own_program, settle, signalled_number, still_ours,
         wait_within,
     };
@@ -1444,15 +1444,24 @@ mod tests {
     #[test]
     fn the_polite_wait_never_runs_past_the_stop_of_the_run() {
         // A polite wait of ten seconds against a stop 300 milliseconds away: the child that ignores
-        // the request is ended at the stop, and the case has a bound of its own on the wait.
+        // the request is ended at the stop. Each look of the wait is followed by a sleep of the look
+        // interval at least, or of the time left to the stop, so a wait that keeps to the stop makes
+        // a number of looks that its length allows however slow the machine is, and a wait that runs
+        // on makes more. The case has a bound of its own on the real time of the wait as well.
+        let stop_after = Duration::from_millis(300);
         let mut child = Recorder::new(Box::new(|_, _| Ok(None)));
         let started = Instant::now();
-        end_child(
-            &mut child,
-            Duration::from_secs(10),
-            started + Duration::from_millis(300),
-        );
+        end_child(&mut child, Duration::from_secs(10), started + stop_after);
         assert_eq!(child.calls(), vec![Sent::Request, Sent::End]);
+        // The first look, one look for each interval of the wait and one for a part of an interval,
+        // the look before the end by force, and one to spare.
+        let most_looks =
+            usize::try_from(stop_after.as_millis() / LOOK.as_millis()).expect("a small count") + 4;
+        assert!(
+            child.looks <= most_looks,
+            "the polite wait ran past the stop: {} looks, at most {most_looks}",
+            child.looks
+        );
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "the polite wait ran past the stop: {:?}",
