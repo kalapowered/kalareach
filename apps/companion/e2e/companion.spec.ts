@@ -2618,12 +2618,11 @@ test.describe('how the host presents a raw view', () => {
         await expect(page.getByTestId('terminal-contact')).toContainText('Not in contact with this host')
         return
       }
-      // The notice's own title: the same words stand in its sentence and in the composer's hint. The closed stack is
-      // one row that draws the title alone; the notice stands whole in the open form.
+      // The notice's own title: the same words stand in its sentence and in the composer's hint. The notice of lost
+      // contact stands alone, so the stack is whole: the notice in the open form, with no control of the stack to press.
       const title = page.locator('.ms-banners-lead .banner strong')
       await expect(title).toHaveText('Not in contact with this host')
       await expect(title).toBeVisible()
-      await page.locator('.ms-banners-toggle').click()
       await expect(page.locator('.ms-banners')).toHaveAttribute('data-open', '')
       const read = await page.evaluate(() => {
         const notice = document.querySelector<HTMLElement>('.ms-banners-lead .banner')
