@@ -82,6 +82,22 @@ fn the_feature_is_set_in_the_controllers_build_step_of_a_tester_cut_alone() {
         r#"if [ "$CUT" = tester ] && [ "$executable" = kr-controller/kr-controller ]; then"#
     );
     assert_eq!(lines[at + 1].trim(), "fi");
+    // The assignment, the reset of the list at the start of each turn, and the expansion at the end
+    // of the line that builds the turn's program.
+    assert_eq!(
+        lines[at].trim(),
+        "features=(--features kr-plugin-catalogue/tester-trust)"
+    );
+    assert_eq!(
+        lines[at - 2].trim(),
+        "features=()",
+        "the reset of each turn"
+    );
+    assert_eq!(lines[at - 3].trim(), "for executable in $EXECUTABLES; do");
+    let build = lines[at + 2].trim();
+    assert!(build.starts_with("cargo build "), "{build}");
+    assert!(build.ends_with(r#""${features[@]}""#), "{build}");
+    assert_eq!(lines[at + 3].trim(), "done");
     let step = lines[..at]
         .iter()
         .rposition(|line| line.trim_start().starts_with("- name:"))
@@ -183,6 +199,104 @@ fn no_manifest_but_the_catalogues_own_names_the_tester_feature() {
         .display()
         .to_string();
     assert_eq!(naming, [own_shown], "the manifests that name the feature");
+
+    // The catalogue's own manifest defines the feature and does not turn it on by default, directly
+    // or through a feature that the default list names.
+    let manifest: toml_edit::DocumentMut = std::fs::read_to_string(&own)
+        .expect("the catalogue's manifest")
+        .parse()
+        .expect("TOML");
+    let features = manifest["features"].as_table().expect("the features");
+    assert!(
+        features.contains_key("tester-trust"),
+        "the control: the catalogue defines the feature"
+    );
+    let mut on_by_default = BTreeSet::new();
+    let mut pending = features_listed(features, "default");
+    while let Some(name) = pending.pop() {
+        if on_by_default.insert(name.clone()) {
+            pending.extend(features_listed(features, &name));
+        }
+    }
+    assert!(
+        !on_by_default.contains("tester-trust"),
+        "the default features turn the tester feature on: {on_by_default:?}"
+    );
+}
+
+/// What the feature `name` of a manifest lists, as text: nothing when it is not defined.
+fn features_listed(features: &toml_edit::Table, name: &str) -> Vec<String> {
+    features
+        .get(name)
+        .and_then(toml_edit::Item::as_array)
+        .map(|listed| {
+            listed
+                .iter()
+                .filter_map(toml_edit::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Every cargo configuration file of the repository below `directory`: a `config` or `config.toml`
+/// in a `.cargo` folder. Build folders and the other hidden folders are left out.
+fn cargo_configurations(directory: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(directory).expect("a directory") {
+        let entry = entry.expect("an entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type().expect("a type").is_dir() {
+            let hidden = name.starts_with('.') && name != ".cargo";
+            if !hidden && !matches!(name.as_str(), "target" | "node_modules") {
+                cargo_configurations(&entry.path(), found);
+            }
+        } else if matches!(name.as_str(), "config" | "config.toml")
+            && directory
+                .file_name()
+                .is_some_and(|folder| folder == ".cargo")
+        {
+            found.push(entry.path());
+        }
+    }
+}
+
+/// No cargo configuration file and no line of a workflow sets the tester feature in a way the build
+/// line does not show: a configuration file never names it, and the one workflow line that names it
+/// is the assignment of the controller's build step, so no flags variable (`RUSTFLAGS` with a
+/// `--cfg`, `CARGO_ENCODED_RUSTFLAGS`) turns it on.
+#[test]
+fn no_cargo_configuration_and_no_flags_variable_sets_the_tester_feature() {
+    let mut configurations = Vec::new();
+    cargo_configurations(&repository(), &mut configurations);
+    assert!(
+        configurations
+            .iter()
+            .any(|path| path.ends_with(".cargo/config.toml")),
+        "the search reads the repository's own configuration: {configurations:?}"
+    );
+    for path in &configurations {
+        let text = std::fs::read_to_string(path).expect("a configuration file");
+        assert!(
+            !text.contains("tester-trust"),
+            "{} names the tester feature",
+            path.display()
+        );
+    }
+
+    let mut naming = Vec::new();
+    for (name, text) in workflows() {
+        for line in text.lines().filter(|line| line.contains("tester-trust")) {
+            naming.push((name.clone(), line.trim().to_owned()));
+        }
+    }
+    assert_eq!(
+        naming,
+        [(
+            "release-tree.yml".to_owned(),
+            "features=(--features kr-plugin-catalogue/tester-trust)".to_owned()
+        )],
+        "the workflow lines that name the tester feature"
+    );
 }
 
 /// Of the packages that the release programs are built from, the controller's and the command

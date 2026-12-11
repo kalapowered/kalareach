@@ -81,7 +81,8 @@ fn the_kind_of_a_cut_is_the_channel_folder_the_checkout_carries() {
 
     // A tester folder beside a stray one is two channel folders, not a tester cut.
     let stray = checkout_with(&["tester-channel", "staging-channel"]);
-    assert!(kind(stray.path(), MACOS).is_err());
+    let refused = kind(stray.path(), MACOS).expect_err("two channel folders");
+    assert!(refused.contains("2 channel folders"), "{refused}");
 }
 
 /// A Windows target is a production release whatever the checkout's folders say: the tester
@@ -506,10 +507,18 @@ fn the_commands_print_what_the_checkout_makes_and_refuse_what_it_does_not() {
             why(&output)
         );
         if !passes {
+            let refused = why(&output);
             assert!(
-                !why(&output).contains(committed.as_str()),
-                "a value is shown"
+                refused.contains(
+                    "the update root of this tree is the root committed in release/tester-channel"
+                ),
+                "{target}: {refused}"
             );
+            assert!(
+                refused.contains("this is a production cut"),
+                "{target}: {refused}"
+            );
+            assert!(!refused.contains(committed.as_str()), "a value is shown");
         }
     }
 }
@@ -683,4 +692,71 @@ fn check_and_sign_refuse_a_production_tree_that_holds_a_tester_identifier() {
             "a value is shown"
         );
     }
+}
+
+/// The seal script's last call of the release tool is `channel`. Run with a release tool that
+/// refuses that command and accepts the others, the script stops with that tool's own status, after
+/// `manifest`, `check`, `sign` and `verify` and in that order, and it packs nothing. No other case
+/// runs the script with a tool that can refuse a step.
+#[cfg(unix)]
+#[test]
+fn the_seal_script_stops_at_a_channel_step_that_refuses() {
+    const TARGET: &str = "x86_64-unknown-linux-gnu";
+    let scratch = tempfile::tempdir().expect("a directory");
+    let tree = scratch.path().join(format!("kalareach-{TARGET}-0.0.0"));
+    let manifest = json!({ "signed": {
+        "release": "0.0.0",
+        "sequence": 1,
+        "commit": "4254aa6e62e585478ff8dcff5518f23c7263f4ce",
+        "target": TARGET,
+        "os_floor": { "system": "glibc", "version": "2.31" },
+    } });
+    put(&tree, "release.json", manifest.to_string().as_bytes());
+    put(&tree, "share/update-root.json", b"{}");
+    let calls = scratch.path().join("calls");
+    let signer = scratch.path().join("kr-release");
+    kr_ipc::testing::place_script(
+        &signer,
+        format!(
+            "#!/bin/sh\necho \"$1\" >> '{}'\n[ \"$1\" != channel ] || exit 7\n",
+            calls.display()
+        ),
+    );
+    let root = scratch.path().join("root.json");
+    std::fs::write(&root, "{}").expect("a root");
+    let key = scratch.path().join("targets-1.pk8");
+    std::fs::write(&key, "not read by the script").expect("a key argument");
+    let out = scratch.path().join("out");
+
+    let sealed = bounded(
+        Command::new("bash")
+            .arg(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join("scripts/seal-release-tree.sh"),
+            )
+            .arg("--tree")
+            .arg(&tree)
+            .arg("--checkout")
+            .arg(scratch.path())
+            .arg("--plugins")
+            .arg(scratch.path())
+            .arg("--kr-release")
+            .arg(&signer)
+            .arg("--root")
+            .arg(&root)
+            .arg("--key")
+            .arg(&key)
+            .arg("--out")
+            .arg(&out),
+        SCRIPT_BOUND,
+        "the seal script",
+    );
+    assert_eq!(sealed.status.code(), Some(7), "{}", why(&sealed));
+    let calls = std::fs::read_to_string(&calls).expect("the calls of the tool");
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        ["manifest", "check", "sign", "verify", "channel"]
+    );
+    assert!(!out.exists(), "something was packed");
 }
