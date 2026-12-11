@@ -124,8 +124,8 @@ impl Boot {
     /// the person's to put right.
     ///
     /// A boot start that is off, where the record says that setup set it up before, is 'left off'
-    /// whatever the definition's word is: a person's choice is not undone, and the install that
-    /// this would run is not made.
+    /// for keys in the owner-only directory, whatever the definition's word is: a person's choice is
+    /// not undone, and the install that this would run is not made.
     fn to_cure(&self) -> bool {
         self.chosen && self.enabled && self.definition == Some(State::Outdated)
     }
@@ -524,7 +524,7 @@ impl Early {
 }
 
 /// How the boot step ends on what it read, where the read alone decides: the facts of the host,
-/// before the record or the definition's word is looked at.
+/// before the record is looked at.
 fn early(boot: &Boot) -> Option<Early> {
     if !boot.manager {
         return Some(Early::NoManager);
@@ -572,7 +572,13 @@ enum Late {
 /// whatever the definition's word is, and the by-hand line and every install come after them.
 fn late(boot: &Boot, before: &Record, linger: Option<Lingering>) -> Late {
     let directory = boot.keys.as_deref() == Some("directory");
+    let by_hand_words = boot
+        .definition
+        .and_then(|state| by_hand(state, boot.chosen, directory));
     if before.holds(Step::Boot) && boot.absent() && directory {
+        if let Some(words) = by_hand_words {
+            return Late::LeftOff(Outcome::LeftOff(words.about_the_definition()));
+        }
         // The boot command alone does not turn lingering on: where both halves are off, the line
         // names each half's command, in the order that sets the pair up again.
         return Late::LeftOff(if linger == Some(Lingering::Off) {
@@ -584,10 +590,7 @@ fn late(boot: &Boot, before: &Record, linger: Option<Lingering>) -> Late {
     if before.holds(Step::Linger) && linger == Some(Lingering::Off) {
         return Late::LeftOff(left_off(Call::LingerEnable.retry()));
     }
-    if let Some(words) = boot
-        .definition
-        .and_then(|state| by_hand(state, boot.chosen, directory))
-    {
+    if let Some(words) = by_hand_words {
         return Late::ByHand(words);
     }
     if boot.stands() {
@@ -607,11 +610,10 @@ fn late(boot: &Boot, before: &Record, linger: Option<Lingering>) -> Late {
 
 /// Whether the boot step of this run cures the definition's word or says what is wrong with it, on
 /// the start document `ran` that the start choice read. The start choice leaves a word that is not
-/// `matches` to the boot step only where this holds; in every other state the boot step does not
-/// report the word, and the start choice gives its own line, so that exactly one step does. The
-/// answer is the boot step's own: the same reads and the same table (`early` and `late`). Lingering
-/// is read where the pair applies, as the boot step reads it, and a read that fails means that the
-/// boot step does not take the word.
+/// `matches` to the boot step only where this holds; in every other state the start choice gives
+/// its own line. The answer is the boot step's own: the same reads and the same table (`early` and
+/// `late`). Lingering is read where the pair applies, as the boot step reads it, and a read that
+/// fails means that the boot step does not take the word.
 pub(super) fn boot_takes_the_word(at: &Setting<'_>, ran: &Ran) -> bool {
     let Ok(boot) = boot_of(ran) else {
         return false;
@@ -642,7 +644,7 @@ pub(super) fn lingering(at: &Setting<'_>, go: Go) -> Outcome {
         .results
         .iter()
         .any(|(step, came)| *step == Step::Boot && matches!(came, Outcome::Done));
-    if boot_made && outcome.unfinished() {
+    if boot_made && !outcome.holds() {
         at.surface.say(&kr_client::shown::Shown::said(
             "The boot start is installed.",
         ));

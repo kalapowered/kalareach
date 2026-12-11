@@ -413,12 +413,22 @@ impl Outcome {
         )
     }
 
-    /// Whether the outcome of the boot step reports the service definition's word or cures its file.
+    /// Whether the outcome of the boot step reports the service definition's word.
     #[must_use]
     pub const fn tells_the_definition(&self) -> bool {
         match self {
             Self::Done | Self::AlreadyDone => true,
             Self::Pending(words) => words.definition,
+            _ => false,
+        }
+    }
+
+    /// Whether the outcome is a left-off line that says what is wrong with the service definition's
+    /// file.
+    #[must_use]
+    pub const fn carries_the_definition(&self) -> bool {
+        match self {
+            Self::LeftOff(words) => words.definition,
             _ => false,
         }
     }
@@ -437,9 +447,8 @@ pub fn definition_unreported(results: &[(Step, Outcome)]) -> bool {
 }
 
 /// The closing's list of what to run: the commands of each unfinished step's outcome, in the steps'
-/// order, a command that several steps share once. It reads the outcomes' own commands and nothing
-/// else: a step that was left off, skipped or kept adds none. A mark that stands adds `kr host
-/// startup` in the place of the start choice.
+/// order, a command that several steps share once. It reads the outcomes' own commands: a step that
+/// was skipped or kept adds none. A mark that stands adds `kr host startup`.
 #[must_use]
 pub fn next_commands(results: &[(Step, Outcome)]) -> Vec<Shown> {
     let marked = definition_unreported(results);
@@ -449,7 +458,9 @@ pub fn next_commands(results: &[(Step, Outcome)]) -> Vec<Shown> {
             outcome
                 .words()
                 .map_or(Vec::new(), |words| words.next().to_vec())
-        } else if marked && matches!(outcome, Outcome::LeftToBoot) {
+        } else if (marked && matches!(outcome, Outcome::LeftToBoot))
+            || outcome.carries_the_definition()
+        {
             vec![Shown::said("kr host startup")]
         } else {
             Vec::new()

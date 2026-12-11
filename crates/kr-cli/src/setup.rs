@@ -375,9 +375,9 @@ fn closing_lines(results: &[(Step, Outcome)], recorded: &Recorded) {
     }
 }
 
-/// The lines a run ends with, in the order they are said: EITHER the one thing to do next, type
-/// `kr` in a terminal, where no step is unfinished, OR `Not done yet. Run:` and the list of what to
-/// run, which is made from the commands that the outcomes carry and from nothing else.
+/// The lines a run ends with, in the order they are said: EITHER the one thing to do next where no
+/// step is unfinished, OR `Not done yet. Run:` and the list of what to run, which is made from the
+/// commands that the outcomes carry.
 fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown> {
     let refused = results
         .iter()
@@ -402,9 +402,14 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
         words.push(Shown::said("Not done yet. Run:"));
         words.extend(next);
     } else if !unfinished && !unrecorded {
-        words.push(Shown::said(
-            "KalaReach is ready. Type kr to start a session.",
-        ));
+        let path_by_hand = results
+            .iter()
+            .any(|(step, outcome)| *step == Step::Path && matches!(outcome, Outcome::ByHand(_)));
+        words.push(Shown::said(if path_by_hand {
+            "KalaReach is ready."
+        } else {
+            "KalaReach is ready. Type kr to start a session."
+        }));
     }
     words
 }

@@ -621,6 +621,12 @@ pub fn held(profile: &Profile, home: &Path, directory: &Path) -> Result<Held, Sh
     }
 }
 
+/// Why no block is written where [`block`] is none.
+#[must_use]
+pub fn unholdable() -> Shown {
+    Shown::said("the directory of kr has a character that a profile line cannot hold safely")
+}
+
 /// Appends the block that puts `directory` on the search path to the profile, once.
 ///
 /// The profile has to be a regular file inside `home` by its real path, and so does every
@@ -634,9 +640,7 @@ pub fn held(profile: &Profile, home: &Path, directory: &Path) -> Result<Held, Sh
 /// say that it may hold a partial block.
 pub fn add(profile: &Profile, home: &Path, directory: &Path, _go: Go) -> Result<Added, Shown> {
     let Some(block) = block(profile.syntax, directory) else {
-        return Err(Shown::said(
-            "the directory of kr has a character that a profile line cannot hold safely",
-        ));
+        return Err(unholdable());
     };
     let Some(mut file) = open(profile, home, Open::Append)? else {
         return Err(not_regular(profile));

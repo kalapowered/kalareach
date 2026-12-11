@@ -853,6 +853,16 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
             host.shell.as_deref(),
         )));
     };
+    if files
+        .iter()
+        .any(|profile| path::block(profile.syntax, &host.kr_directory).is_none())
+    {
+        surface.say(&shown!(
+            "to do it yourself, put {} on your search path",
+            Shown::root(&host.kr_directory)
+        ));
+        return Outcome::ByHand(Words::plain(path::unholdable()));
+    }
     // The files decide, and never the search path of this terminal: it can be set for this one
     // shell, and a new terminal reads the files.
     let mut missing = Vec::new();
@@ -938,23 +948,14 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
                     "to do it yourself, put {} on your search path",
                     Shown::root(&host.kr_directory)
                 ));
-                let holdable = path::block(profile.syntax, &host.kr_directory).is_some();
-                let words = if holdable {
-                    Words::then_setup(reason)
-                } else {
-                    Words::plain(reason)
-                };
+                let words = Words::then_setup(reason);
                 // A file that this run wrote stands, whatever the next one came to.
                 let words = if wrote == 0 {
                     words
                 } else {
                     words.after_a_change()
                 };
-                return if holdable {
-                    Outcome::Failed(words)
-                } else {
-                    Outcome::ByHand(words)
-                };
+                return Outcome::Failed(words);
             }
         }
     }
@@ -1058,9 +1059,9 @@ fn start_is_to_choose(surface: &dyn Surface) -> Result<Chosen, (Outcome, Unread)
 }
 
 /// What the start choice ends as where a service start is chosen and its definition's word is not
-/// `matches`: it makes no install of its own. It leaves the word to the boot step of this run only
-/// where that step cures it or says what is wrong with it (`login::boot_takes_the_word`); in every
-/// other state it is not done yet and names the one command whose own output says the remedy.
+/// `matches`: it makes no install of its own. It leaves the word to the boot step of this run
+/// (`login::boot_takes_the_word`); in every other state it is not done yet and names the one
+/// command whose own output says the remedy.
 fn service_definition_is_not_right(at: &Setting<'_>, startup: &Ran) -> Outcome {
     let boot_runs = Course::of(at.host, at.plan).go(Step::Boot).is_some();
     if boot_runs && login::boot_takes_the_word(at, startup) {
