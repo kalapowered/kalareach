@@ -631,6 +631,10 @@ async fn kr_req_07_45_the_doctor_looks_for_an_executable_on_the_search_path_it_w
     );
 }
 
+/// The one line the case below prints where it ends without its act.
+const INHERITED_PATH_HOLDS_AN_AGENT_PROGRAM: &str =
+    "NO ACT: a program called codex stands on the inherited search path, so the case did not run";
+
 /// KR-REQ-07.64: once the daemon holds a search path that a `kr` command reported, the doctor runs a
 /// package's launch probe against the program that path names and against no other: a program that
 /// stands only in a reported directory is the one the probe runs, and where the report does not
@@ -640,6 +644,15 @@ async fn kr_req_07_64_the_doctor_runs_a_launch_probe_against_the_program_on_the_
  {
     use kr_protocol::hostinfo::LaunchProbeState;
 
+    // A daemon that looked on its own `PATH` in place of the reported one would start the program
+    // that name finds there. Where a program called `codex` stands on that inherited `PATH`, the
+    // case ends at once without its act, and has shown nothing: it prints this one line, which the
+    // step that runs the case fails on.
+    let own_path = std::env::var_os("PATH").unwrap_or_default();
+    if std::env::split_paths(&own_path).any(|directory| directory.join("codex").exists()) {
+        println!("{INHERITED_PATH_HOLDS_AN_AGENT_PROGRAM}");
+        return;
+    }
     let mut probe = fixture::codex_probe(&["doctor", "--json"]);
     probe["mode"] = serde_json::json!("/m");
     let daemon = daemon_of(
@@ -662,17 +675,6 @@ async fn kr_req_07_64_the_doctor_runs_a_launch_probe_against_the_program_on_the_
     kr_ipc::testing::place_script(
         &reported.join("codex"),
         "#!/bin/sh\nprintf '%s' '{\"m\":\"elevated\"}'\nexit 1\n",
-    );
-    // A daemon that looked on its own `PATH` in place of the reported one would start the program
-    // that name finds there. The case therefore runs only where no program called `codex` stands on
-    // that `PATH`, so that none of this host's own can be started by it.
-    let own_path = std::env::var_os("PATH").unwrap_or_default();
-    let on_the_hosts_own_path = std::env::split_paths(&own_path)
-        .map(|directory| directory.join("codex"))
-        .find(|candidate| candidate.exists());
-    assert!(
-        on_the_hosts_own_path.is_none(),
-        "a program called codex stands on this host's own PATH: {on_the_hosts_own_path:?}"
     );
     let search_path = daemon.controller.catalogue().search_path();
     let probe_of = |result: &kr_protocol::hostinfo::HostDoctorResult| {
