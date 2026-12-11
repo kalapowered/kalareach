@@ -2137,7 +2137,7 @@ async fn the_check_of_a_host_signed_out_is_not_applicable() {
 }
 
 #[tokio::test]
-async fn the_check_of_a_host_signed_out_says_that_the_service_is_not_told_of_the_sign_out_yet() {
+async fn the_check_of_a_host_signed_out_says_that_a_sign_out_is_not_settled_with_the_service() {
     let directory = tempfile::tempdir().expect("a directory");
     let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
     record
@@ -2213,9 +2213,6 @@ async fn a_sign_in_that_ends_during_a_look_is_seen_by_one_more_look() {
     let account = Account::holding(GrantMark::of_sign_in("one"));
     let (mut reached, answer) = account.holds_the_answer_of_the_next_read();
     let rig = rig_with(account, Vec::new(), directory, record);
-    // The try that follows the stale look meets the sign-out.
-    rig.account
-        .refuses_the_next_token(refused(ErrorCode::ResourceUnavailable, None));
     rig.run();
     within("the look's read", reached.wait_for(|reached| *reached))
         .await
@@ -2230,6 +2227,11 @@ async fn a_sign_in_that_ends_during_a_look_is_seen_by_one_more_look() {
         rig.account.reads(),
         2,
         "the sign-in ended during the look, and no look followed"
+    );
+    assert_eq!(
+        rig.account.tokens(),
+        0,
+        "the second reading saw the sign-out, so no try followed the look"
     );
     assert_eq!(
         rig.keeper.row_of("one").expect("reads"),

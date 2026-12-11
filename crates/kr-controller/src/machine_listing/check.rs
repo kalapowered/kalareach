@@ -34,9 +34,10 @@ const UNREAD: &str = "This computer's sign-in could not be read.";
 
 /// Said after [`NOT_SIGNED_IN`] only while a row of the record remains and the keeper's last look,
 /// which was made while no sign-in stood, read an ending that the host still owes the service. It
-/// speaks from that look, which is at most one pace old. It says "a sign-out" because an older
-/// ending can be the one that is owed, and "settled" because the service may have taken the ending
-/// where this computer could not record that.
+/// speaks from the last look that ended, which is at most one pace old unless a look or a try that
+/// is under way holds the next one back. It says "a sign-out" because an older ending can be the
+/// one that is owed, and "settled" because the service may have taken the ending where this
+/// computer could not record that.
 const ENDING_NOT_SETTLED: &str = "A sign-out is not settled with the service yet. Until then this \
                                   computer can stay on your account's list.";
 

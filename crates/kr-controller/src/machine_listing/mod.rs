@@ -40,10 +40,12 @@
 //! [`STANDING_RETRY`], in every state; and at the time that the answer of a try asks for. It
 //! looks at nothing else: not at a state that is published again with the same value, and not at
 //! an address or a name that arrives later for the same sign-in. A try is not followed by a look
-//! of its own. So a change of standing and the end of a sign-in or a sign-out are seen at once, and
-//! everything else, such as an ending that the service took or a store that could not be read, is
-//! seen within one [`STANDING_RETRY`] of a daemon that runs. The loop's comment says the whole
-//! law and what it does not cover.
+//! of its own. So a keeper that waits sees a change of standing and the end of a sign-in or a
+//! sign-out at once, and everything else, such as an ending that the service took or a store that
+//! could not be read, within one [`STANDING_RETRY`] of a daemon that runs. A look or a try that is
+//! under way ends first, and it has no time limit of its own. After a look whose first reading of
+//! the sign-in was unread, only the end of the person's own sign-in or sign-out and the pace wake
+//! the keeper. The loop's comment says the whole law and what it does not cover.
 //!
 //! # What it keeps
 //!
@@ -306,9 +308,10 @@ struct Shared {
     timer: Arc<dyn Timer>,
     record: Arc<Record>,
     observed: Mutex<Observed>,
-    /// The sign-ins the host owed an ending for at the keeper's last look, kept only from a look made
-    /// while no sign-in stood: a look made while one stood, a look that could not read what is held,
-    /// and the time before the first look leave it empty.
+    /// The sign-ins the host owed an ending for at the keeper's last look, kept only from a look
+    /// whose two readings of the mark both said that no sign-in stood: a look in which one stood at
+    /// either reading, a look that could not read what is held, a look whose mark was unread at
+    /// either reading, and the time before the first look leave it empty.
     owed: Mutex<Vec<String>>,
     wake: Notify,
     stopped: AtomicBool,
@@ -558,10 +561,12 @@ impl Keeper {
         let row = present.and_then(|sign_in| self.shared.record.row_of(sign_in).ok().flatten());
         // A sign-out is not settled with the service when the mark says no sign-in stands and the
         // last look that was made while no sign-in stood read an ending that the host still owes.
-        // So the check speaks from the last look, which is at most one pace old. A look made while
-        // a sign-in stood, a look that could not read what is held or the mark, and the time before
-        // the first look leave nothing owed, and the check says nothing of it. It also says nothing
-        // once no row of the record remains, since nothing then stays on the account's list.
+        // So the check speaks from the last look that ended. That look is at most one pace old,
+        // unless a look or a try that is under way, which has no time limit of its own, holds the
+        // next one back. A look made while a sign-in stood, a look that could not read what is held
+        // or the mark, and the time before the first look leave nothing owed, and the check says
+        // nothing of it. It also says nothing once no row of the record remains, since nothing then
+        // stays on the account's list.
         let ending_waits = present.is_none()
             && !self
                 .shared
@@ -636,8 +641,9 @@ fn changed(before: &Reading, now: &Reading) -> bool {
 /// changes that raise it; (4) every [`STANDING_RETRY`], in every state; and (5) at the time that
 /// the answer of a try asks for. Nothing else wakes it.
 ///
-/// - A change of standing and the end of a sign-in or a sign-out are seen at once. Everything else
-///   is seen within one [`STANDING_RETRY`] of a daemon that runs: an ending that the service took,
+/// - A keeper that waits sees a change of standing and the end of a sign-in or a sign-out at once;
+///   a look or a try that is under way ends first. Everything else is seen within one
+///   [`STANDING_RETRY`] of a daemon that runs and waits: an ending that the service took,
 ///   an entry that left the queue by its age or by the limit of sixteen, a write to the secret
 ///   store that took effect and reported a failure, a publish whose own read failed, and a store
 ///   that could not be read.
@@ -653,15 +659,18 @@ fn changed(before: &Reading, now: &Reading) -> bool {
 /// - A look whose read of the held sign-ins failed, or whose mark is unread at either of its two
 ///   reads, makes no try, changes nothing of the last try and of when its answer asked for
 ///   another, and leaves nothing owed to the check; its wait is exactly the standing retry. A
-///   change counts only where both standings were read. While the start's recovery is owed each
-///   look runs it once, so the owed revocations go to the service again at this pace and at a
-///   change of standing; other callers of a token run the recovery at their own pace, which the
-///   keeper does not change.
+///   change counts only where both standings were read, so after a look whose first reading was
+///   unread the account's signals show no change of standing: only the end of the person's own
+///   sign-in or sign-out and the pace wake the keeper. While the start's recovery is owed each
+///   look runs it once, and the recovery sends the owed endings again when it reaches the send,
+///   which it may fail to do, so they can go to the service at this pace and at a change of
+///   standing; other callers of a token run the recovery at their own pace, which the keeper does
+///   not change.
 /// - The standing is read before the look's read and once more after it. A change during the look
 ///   gives a try under the later standing and one more look at once, with no second try for the
 ///   one change; a replacement after the second read can still give one more try after the gap.
-/// - One look has no time limit of its own: it waits for the account's lock and for the start's
-///   recovery.
+/// - Neither a look nor a try has a time limit of its own: a look waits for the account's lock and
+///   for the start's recovery, and a try for its token and its request.
 /// - Dropping the keeper ends the wait, and the keeper then returns without a look. A look or a
 ///   try that is under way ends first.
 async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {

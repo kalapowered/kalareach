@@ -625,15 +625,19 @@ runs on; the daemon then asks again after a minute, if a sign-in is still held.
 The daemon looks at the sign-ins it holds or owes an ending for at its start; when the sign-in it
 holds changes, which is which one it is or its scopes; when the person's own sign-in or sign-out
 ends; every five minutes, in every state; and at the time that the answer of a request asks for. It
-looks at nothing else. A change of the sign-in and the end of a sign-in or a sign-out are seen at
-once. Everything else is seen within five minutes of a daemon that runs: an ending that the service
-took, an entry that left the queue by its age or because the queue holds sixteen others, a write to
-the secret store that took effect and still reported a failure, a publish whose own read failed,
-and a store that could not be read. No listing request is made on a timer after a success: the
-five minutes only make the daemon look, and they count the time that the daemon runs. While the
-recovery that the daemon makes when it starts has not succeeded, each look runs it once, so the
-owed revocations go to the service again every five minutes and at a change of the sign-in. A look
-has no time limit of its own, because it waits for the account's lock and for that recovery.
+looks at nothing else. A daemon that is waiting sees a change of the sign-in and the end of a
+sign-in or a sign-out at once; a look or a request that is under way ends first. Everything else is
+seen within five minutes of a daemon that runs and waits: an ending that the service took, an entry
+that left the queue by its age or because the queue holds sixteen others, a write to the secret
+store that took effect and still reported a failure, a publish whose own read failed, and a store
+that could not be read. After a look whose first reading of the sign-in could not be read, only the
+end of the person's own sign-in or sign-out and the five minutes wake the daemon. No listing
+request is made on a timer after a success: the five minutes only make the daemon look, and they
+count the time that the daemon runs. While the recovery that the daemon makes when it starts has
+not succeeded, each look runs it once, and the recovery sends the owed revocations again when it
+reaches the send, which it may fail to do; so they can go to the service again every five minutes
+and at a change of the sign-in. A look has no time limit of its own, because it waits for the
+account's lock and for that recovery, and a request has none either.
 
 The daemon writes down each request in a file called `machine-listing.sqlite3` in its state
 directory, before the request leaves. For each sign-in the file holds the service, when the first
@@ -651,7 +655,8 @@ about to leave, and `kr account sign-out` ends it.
 The `machine-listing` check in `kr doctor` says what the service last confirmed for the sign-in the
 host holds now, and no more. It is not applicable before the first answer of that sign-in, whatever
 an earlier sign-in left in the file, on a host with no sign-in, and where the service lists no
-computers. `listed` is the service's word. It does not prove that this sign-in's entry stands in the
+computers. While the store of the sign-in cannot be read it says only that the computer's sign-in
+could not be read, and judges nothing else. `listed` is the service's word. It does not prove that this sign-in's entry stands in the
 list, because a request that a later sign-in superseded is answered `listed` with nothing changed.
 A removal of this computer in an application shows in the check at the computer's next request,
 which comes with a restart of the host or a change of the sign-in.
