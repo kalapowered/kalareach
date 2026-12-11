@@ -311,6 +311,9 @@ struct Shared {
     timer: Arc<dyn Timer>,
     record: Arc<Record>,
     observed: Mutex<Observed>,
+    /// The sign-ins the host held or owed an ending for at the keeper's last look: none before the
+    /// first look, and none when the last look could not read them.
+    held: Mutex<Option<Vec<String>>>,
     wake: Notify,
     stopped: AtomicBool,
     running: OnceLock<()>,
@@ -407,9 +410,11 @@ impl Shared {
     /// listing; this needs seventeen untold endings on one computer within thirty days, and the
     /// service ends such a listing with the sign-in's own end.
     async fn forget_ended(&self) {
-        if let Ok(held) = self.account.held().await {
-            let _ = self.record.retain(&held);
+        let held = self.account.held().await.ok();
+        if let Some(held) = &held {
+            let _ = self.record.retain(held);
         }
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = held;
     }
 
     /// What a token that could not be had comes to.
@@ -500,6 +505,7 @@ impl Keeper {
                 timer,
                 record,
                 observed: Mutex::new(Observed::default()),
+                held: Mutex::new(None),
                 wake: Notify::new(),
                 stopped: AtomicBool::new(false),
                 running: OnceLock::new(),
@@ -544,9 +550,17 @@ impl Keeper {
         let present = mark.sign_in();
         // A record that cannot be read gives no row, and the check then has no answer to report.
         let row = present.and_then(|sign_in| self.shared.record.row_of(sign_in).ok().flatten());
-        // A row that remains while no sign-in is held is one whose ending the service is not told of.
-        let ending_waits =
-            present.is_none() && self.shared.record.first_sent_ms().ok().flatten().is_some();
+        // The service is not told of an ending when, at the last look, the host held no sign-in
+        // and still owed the service an ending for one. Before the first look, and after a look
+        // that could not read what is held, the check says nothing of it.
+        let ending_waits = present.is_none()
+            && self
+                .shared
+                .held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|held| !held.is_empty());
         check::check(
             present,
             &self.shared.observed(),

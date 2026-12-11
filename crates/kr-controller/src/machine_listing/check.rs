@@ -57,8 +57,9 @@ const SIGN_IN_REFUSED: &str =
 const NO_SCOPE: &str = "Not listed: the sign-in does not list this computer. Sign in again.";
 
 /// The check for this computer's listing, from the sign-in the host holds now (none when it is
-/// signed out), what the keeper has seen in this run, the record's row of that sign-in, whether a
-/// row of the record remains while no sign-in is held, and the time.
+/// signed out), what the keeper has seen in this run, the record's row of that sign-in, whether the
+/// host holds no sign-in and still owes the service an ending, as the keeper's last look read it,
+/// and the time.
 ///
 /// What the keeper saw counts only where it is of the sign-in held now. Otherwise the row of that
 /// sign-in speaks, which is how a restart is read. A row of another sign-in is never passed in.

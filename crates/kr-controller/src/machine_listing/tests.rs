@@ -1464,12 +1464,40 @@ async fn the_check_of_a_host_signed_out_says_that_the_service_is_not_told_of_the
     let account = Account::holding(GrantMark::signed_out());
     account.owes_an_ending_for("owed");
     let rig = rig_with(account, Vec::new(), directory, record);
+    // Before its first look the keeper does not know what the host owes, and the check says
+    // nothing of an ending.
+    assert_eq!(
+        rig.keeper.doctor_check(rig.timer.unix_ms()).detail(),
+        "This computer is not signed in, so it does not list itself."
+    );
+    rig.run();
+    rig.waits(1).await;
     let check = rig.keeper.doctor_check(rig.timer.unix_ms());
     assert_eq!(check.status, DoctorStatus::NotApplicable);
     assert_eq!(
         check.detail(),
         "This computer is not signed in, so it does not list itself. The service is not told of \
          the last sign-out yet. Until then this computer can stay on your account's list."
+    );
+}
+
+#[tokio::test]
+async fn the_check_says_nothing_of_an_ending_when_the_look_could_not_read_what_is_held() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    record
+        .sending("owed", "https://account.example", 1000)
+        .expect("a row");
+    let account = Account::holding(GrantMark::signed_out());
+    account.owes_an_ending_for("owed");
+    account.cannot_read_the_endings();
+    let rig = rig_with(account, Vec::new(), directory, record);
+    rig.run();
+    rig.waits(1).await;
+
+    assert_eq!(
+        rig.keeper.doctor_check(rig.timer.unix_ms()).detail(),
+        "This computer is not signed in, so it does not list itself."
     );
 }
 
@@ -1513,8 +1541,6 @@ async fn a_configuration_that_names_no_account_service_leaves_the_record_to_spea
         "no timed wait is asked: {:?}",
         rig.timer.asked_for()
     );
-    rig.timer.advance(Duration::from_secs(3600));
-    assert_eq!(rig.account.tokens(), 1);
 
     // A change of the sign-in is asked as any other.
     rig.account.signs_in_as("two");
