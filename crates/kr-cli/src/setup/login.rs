@@ -663,6 +663,9 @@ fn turn_lingering_on(at: &Setting<'_>, go: Go) -> Outcome {
     let boot_was_made = matches!(boot, Some(Outcome::Done));
     match linger_read(surface) {
         Ok(Lingering::On) => return Outcome::AlreadyDone,
+        Ok(Lingering::Off) if at.before.holds(Step::Linger) => {
+            return left_off(Call::LingerEnable.retry());
+        }
         Ok(Lingering::Off) => {}
         Err(why) if boot_was_made => {
             return unread_further(&Call::LingerStatus, &why, surface);

@@ -7799,6 +7799,54 @@ fn a_start_choice_that_cannot_read_lingering_reports_the_definition_itself() {
     }
 }
 
+#[test]
+fn lingering_that_was_turned_off_after_the_boot_step_read_it_is_left_off_and_not_turned_on() {
+    let world = World::new();
+    let on = r#"{"ok":true,"linger":"on","recorded":true}"#;
+    let off = r#"{"ok":true,"linger":"off","recorded":true}"#;
+    // The record that an earlier run left, and whether lingering is turned on again.
+    for (name, earlier, enabled) in [
+        ("the record holds lingering", &["boot", "linger"][..], false),
+        ("the record holds the boot start only", &["boot"][..], true),
+    ] {
+        let stand = Stand::new()
+            .holding("keys-directory")
+            .holding("boot")
+            .answering_in_turn("kr host linger --enable", &[Some(on), Some(off)]);
+        let results = execute(
+            &linux(&world, false, false),
+            &only(&[Step::Boot, Step::Linger], false),
+            &stand,
+            &mut record_of(earlier),
+        );
+        assert!(
+            matches!(outcome(&results, Step::Boot), Outcome::AlreadyDone),
+            "{name}: {results:?}"
+        );
+        assert_eq!(
+            stand.actions().contains(&Call::LingerEnable),
+            enabled,
+            "{name}: {:?}",
+            stand.actions()
+        );
+        let linger = outcome(&results, Step::Linger);
+        assert_eq!(
+            matches!(linger, Outcome::LeftOff(_)),
+            !enabled,
+            "{name}: {linger:?}"
+        );
+        let said = stand.said();
+        assert_eq!(
+            said.iter()
+                .filter(|line| line.starts_with(&format!("{}: left off", Step::Linger.title())))
+                .count(),
+            usize::from(!enabled),
+            "{name}: {said:?}"
+        );
+        assert!(next_commands(&results).is_empty(), "{name}");
+    }
+}
+
 /// How a run of the service-start table goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StartRun {

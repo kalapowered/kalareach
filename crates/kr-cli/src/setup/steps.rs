@@ -554,7 +554,10 @@ fn say_the_end_of(
     battery: bool,
 ) {
     // The boot start and lingering are one decision: where it left them off, the boot step said so.
-    if step == Step::Linger && matches!(outcome, Outcome::LeftOff(_)) {
+    let boot_left_off = results
+        .iter()
+        .any(|(one, came)| *one == Step::Boot && matches!(came, Outcome::LeftOff(_)));
+    if step == Step::Linger && matches!(outcome, Outcome::LeftOff(_)) && boot_left_off {
         return;
     }
     if let Some(line) = done_line(step, outcome, results, battery) {
