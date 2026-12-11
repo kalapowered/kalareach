@@ -470,6 +470,33 @@ describe('a close that is on its way', () => {
     })
   })
 
+  it('says on its held control that it is closing, and says Close session again once the host has refused', async () => {
+    const { hold } = draw({
+      answer: (done) =>
+        ({
+          ...done,
+          receipt: {
+            ...done.receipt,
+            state: 'refused',
+            error: { code: 'PERMISSION_DENIED', message: 'a share holds this session' }
+          }
+        }) as unknown as Closed
+    })
+    await ask()
+    const confirm = screen.getByTestId('close-session-confirm')
+    expect(confirm).toHaveTextContent('Close session')
+    const release = hold('close')
+    fireEvent.click(confirm)
+    await waitFor(() => {
+      expect(confirm).toBeDisabled()
+    })
+    expect(confirm).toHaveTextContent('Closing…')
+    release()
+    await screen.findByTestId('close-session-refusal')
+    expect(confirm).toBeEnabled()
+    expect(confirm).toHaveTextContent('Close session')
+  })
+
   it('starts afresh when the screen opens the session again', async () => {
     draw()
     await ask()
@@ -869,6 +896,24 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
     expect(screen.queryByTestId('close-session-refusal')).toBeNull()
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  it('shows the same held question, with its busy word, where the sheet is opened again while the close is out', async () => {
+    const { sheet, release, closes } = await backedOutAndBack()
+    const confirm = screen.getByTestId('close-session-confirm')
+    expect(screen.getByTestId('close-session-words'), 'the question, and not the list of actions').toBeInTheDocument()
+    expect(confirm).toBeDisabled()
+    expect(confirm).toHaveTextContent('Closing…')
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Dismiss the question' })).toBeDisabled()
+    expect(sheet).toHaveAttribute('data-open', 'true')
+    // The answer ends the hold: the question is offered as any question is, and nothing was sent again.
+    release()
+    await waitFor(() => {
+      expect(confirm).toBeEnabled()
+    })
+    expect(confirm).toHaveTextContent('Close session')
+    expect(closes).toHaveLength(1)
   })
 
   it('does not close the sheet that was opened again where the receipt settles nothing', async () => {
