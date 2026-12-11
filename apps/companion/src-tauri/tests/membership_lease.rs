@@ -3015,6 +3015,57 @@ async fn an_owner_watcher_lets_its_session_go_when_the_account_signs_out() {
     assert!(row["refusal"].is_string(), "{row}");
 }
 
+/// The watcher of the hosts a device owns prunes nothing where the list of paired hosts cannot be
+/// read: the list says nothing of the pairings, so the request that waits stays listed through
+/// every cycle that cannot read it, and is still the one listed once the list reads again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_the_request_that_waits() {
+    let rig = Rig::start().await;
+    let owner = OwnerDevice::of(&rig, Arc::new(NoOwner)).await;
+    let mut client = rig.fixture.host.client().await;
+    net_support::pairing::request(
+        rig.fixture.host.environment_id,
+        &mut client,
+        an_invitation(),
+    )
+    .await
+    .expect("the host asks its owner");
+    let watcher = owner.watcher();
+    let waiting = support::listed(&watcher, |request| request.checkable).await;
+
+    let list = owner
+        .phone
+        .data
+        .path()
+        .join(companion_tauri::device::HOSTS_DIRECTORY)
+        .join("hosts.json");
+    let aside = list.with_file_name("hosts.aside");
+    std::fs::copy(&list, &aside).expect("the list is kept aside");
+    std::fs::write(&list, b"this is not a list").expect("the list is spoiled");
+
+    // The watcher visits every `visit_every`: three of them hold at least two cycles that read no
+    // list. A cycle that pruned would empty the requests, and none would come back without a list.
+    let until = tokio::time::Instant::now() + Rates::PRODUCT.visit_every * 3;
+    while tokio::time::Instant::now() < until {
+        assert!(
+            watcher
+                .view()
+                .requests
+                .iter()
+                .any(|request| request.reference == waiting.reference),
+            "the request that waits is pruned on a list that cannot be read"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    std::fs::rename(&aside, &list).expect("the list is back");
+    let again = support::listed(&watcher, |request| request.reference == waiting.reference).await;
+    assert_eq!(
+        again.reference, waiting.reference,
+        "the same request is listed"
+    );
+}
+
 /// Whether the pairing screen's row says in its words that the account must sign in.
 fn asks_to_sign_in_row(row: &serde_json::Value) -> bool {
     row["refusal"]
