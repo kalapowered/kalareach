@@ -14,8 +14,9 @@
 //!   generated text, and no delivery content leaves, from that moment rather than from the moment
 //!   each subsystem's own fence goes up. A send holds an admission from its check to the end of its
 //!   exchange, and publishing waits for every admitted send, so none starts after the state says
-//!   private. A fence a store refused therefore leaves nothing able to leave this host while the
-//!   fence is retried.
+//!   private. A fence a store refused therefore leaves nothing that privacy mode fences able to
+//!   leave this host while the fence is retried. The request that lists this computer in the
+//!   account is outside that fence: it carries no session content.
 //! * **Every daemon subsystem goes through the contract.** The backup service and the delivery
 //!   outbox are each fenced, then have their undispatched work taken back, then have their
 //!   retained content removed, in that order across all of them. A step a store refuses is owed,

@@ -9,10 +9,11 @@
 //!
 //! # What leaves the computer
 //!
-//! One request, `publish`, which carries exactly these fields: the host's own endpoint, a word for
+//! One request, `publish`. Its body has exactly three members: the host's own endpoint, a word for
 //! its platform (`macos`, `linux`, `windows` and the like), and the account's identifier that the
-//! sign-in's token names. The service learns the host's key from the request's signature and the
-//! sign-in from the token. No name, user name, path, address, relay, build or time of this host is
+//! sign-in's token names. The request also carries the host's public key, a signature with its time
+//! and a nonce, the sign-in's token, and the build's version in a header, and the service sees the
+//! network address that the request comes from. No name, user name, path or relay of this host is
 //! sent.
 //!
 //! # When it asks
@@ -380,6 +381,11 @@ impl Shared {
 
     /// Lets go of the rows of sign-ins that the host neither holds nor owes the service an ending
     /// for. A store that cannot be read lets go of nothing.
+    ///
+    /// A known limit: the queue of endings keeps sixteen and drops the oldest untold one when a
+    /// seventeenth comes, so the row of that sign-in goes here while the service may still hold its
+    /// listing; this needs seventeen untold endings on one computer within thirty days, and the
+    /// service ends such a listing with the sign-in's own end.
     async fn forget_ended(&self) {
         if let Ok(held) = self.account.held().await {
             let _ = self.record.retain(&held);
