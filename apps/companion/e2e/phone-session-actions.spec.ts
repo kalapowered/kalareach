@@ -146,7 +146,8 @@ for (const size of CASES) {
       await action.click()
       const question = page.getByRole('dialog', { name: 'Close this session?' })
       await expect(question).toBeVisible()
-      // The sheet has come to rest: the layout has not moved for a few frames.
+      // The question's Cancel control has a place on the screen (below the top edge), which a question that is not laid
+      // out yet has not. The poll does not say that the sheet stopped moving: the footer's edge is read at once after.
       await expect.poll(async () => (await question.getByRole('button', { name: 'Cancel', exact: true }).boundingBox())?.y).toBeGreaterThan(0)
       const edges = await page.evaluate(() => {
         const footer = document.querySelector('body > .sheet-layer .dialog-footer')
