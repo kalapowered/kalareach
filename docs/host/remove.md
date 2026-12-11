@@ -103,8 +103,11 @@ for a project, run it in the project's folder.
 kr account sign-out
 ```
 
-It signs this host out of the managed account service. It needs the running host. Where you also
-signed in at a storage service that you run, `kr account sign-out --storage` does the same for it.
+It signs this host out of the managed account service. It needs the running host. It ends the
+sign-in, which takes this computer off your account's list. If it says that the service could not be
+told, the computer can stay on the list until the daemon tells the service at a later start: remove
+the computer in an app. Where you also signed in at a storage service that you run,
+`kr account sign-out --storage` ends that sign-in; only the managed account lists computers.
 
 ## 6. Stop the host
 
@@ -322,7 +325,8 @@ secrets themselves, so this page gives no command for it.
 ## What stays
 
 - The phone keeps this computer in its "Computers" place until you forget it there.
-- The service keeps the account's record of this computer and its feed. No `kr` command removes them.
+- The service keeps the account's relay records of this computer and its feed. No `kr` command
+  removes them. The account's list of computers ends with the sign-in, as step 5 says.
 - The desktop application and an agent's running helper each make the state folder again, with a
   new identity, if either runs after step 12. Quit the application and stop the agent before
   step 11.

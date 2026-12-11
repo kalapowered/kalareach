@@ -599,6 +599,41 @@ document, or rolling back to a release that reads level 3, leaves the leases the
 out within fifteen minutes, and the host sends no ending. The `relay-leases` check in `kr doctor`
 indicates how many paired devices have leases, and when the next refill is due.
 
+### Listing this computer in your account
+
+After a sign-in the daemon tells the account service that this computer exists, so that the apps of
+the account can list it. The service is not trusted for admission. A listing never lets a device
+reach this computer: pairing does, and nothing the daemon reads from the list is evidence for it.
+The daemon sends one request, `publish`, with three fields: its own endpoint, a word for its
+platform, and the account's identifier that the sign-in's token names. It sends no name, user name,
+path, address, relay, build or time of this computer. The sign-in asks for the scope
+`machine.publish` where the account service offers it. Where the service does not offer it, nothing
+is asked and the sign-in is whole.
+
+The daemon asks when a sign-in finishes, when it starts signed in, and whenever the sign-in it holds
+changes, and never twice within a minute. After an answer that lists or removes the computer it asks
+no more until the sign-in changes. When the account already lists 32 computers, when a request
+failed or was cut, and when the service says the person must sign in again, it asks again every
+five minutes, so that removing a computer in an app takes effect without a restart. A sign-out does
+not wait for a request. It refuses a token that would start a refresh, and a refresh that has begun
+runs on; the daemon then asks again after a minute, if a sign-in is still held.
+
+The daemon writes down each request in a file called `machine-listing.sqlite3` in its state
+directory, before the request leaves. For each sign-in the file holds the service, when the first
+and the latest request were about to leave, what the service last confirmed (`listed`, `removed` or
+`full`) and when it last accepted the listing. It names a sign-in by a digest and holds no token. A
+request whose row cannot be written is not sent. A row stays while the host holds its sign-in or
+owes the service an ending for it, and goes at the next look of the daemon after the service has
+acknowledged that ending or the queue let it go, after 30 days. `kr privacy status` lists the
+listing as "account list" from the moment the first request was about to leave, and `kr account
+sign-out` ends it.
+
+The `machine-listing` check in `kr doctor` says what the service last confirmed for the sign-in the
+host holds now, and no more. It is not applicable before the first answer of that sign-in, whatever
+an earlier sign-in left in the file, on a host with no sign-in, and where the service lists no
+computers. `listed` is the service's word. It does not prove that this sign-in's entry stands in the
+list, because a request that a later sign-in superseded is answered `listed` with nothing changed.
+
 ### The release matrix
 
 A host whose `relay.origin` is the managed service reads the signed release matrix that service
@@ -734,7 +769,8 @@ configuration names only when that service is the account service (the value of
 `voice.broker_origin`, `storage.origin` or `relay.origin` is `https://reach.kala.to`). The sign-in
 asks for the scope of each service it presents to (`voice` for
 the voice broker, `backup.write` for the storage service and `relay.lease` for the relay lease
-service, when that is the account service). A sign-in made before the host
+service, when that is the account service), and `machine.publish`, which lists this computer in the
+account, where the account service offers it. A sign-in made before the host
 selected a service holds no scope for it, whichever service that is, and a person signs in again. If
 the host has no storage service or relay lease service selected and is either talking to another
 voice broker or no voice broker at all, then it won't sign in anywhere and won't present an account

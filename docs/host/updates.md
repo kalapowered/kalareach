@@ -791,6 +791,17 @@ The same holds wherever an older release meets the package: a worker that outliv
 
 ### What is kept, and what does not go back
 
+A host's sign-in does not go back across the release that first signs a host in as the host's own
+client. An older daemon cannot read a stored sign-in that names that client, so after a rollback
+below that release the host cannot use its sign-in. Run `kr account sign-out` before the rollback:
+it ends the sign-in at the service and removes the stored one. Where the rollback has been made
+without it, remove the stored sign-in by hand: it is the item of the key store whose name ends in
+`account/session`, found by name as the remove guide describes for the keys. Then sign in again. A
+revocation that was queued before the rollback names the host's client too. An older daemon sends it
+as the desktop client, which the service answers as taken and ends nothing, and then drops it, so
+end those sign-ins on your account's page. The same limit covers a stored sign-in and a queued
+revocation.
+
 The release that a rollback leaves becomes the previous release and stays in the store. The store keeps the current release, the previous one, one staged for a later update, and any release a running program holds. A session started under the newer release keeps that release in the store, and `kr host versions` shows it as held.
 
 Rolling back will not decrease the root the host will trust. A release contains the root with which the release was built (a first release that carries no root adds none). The host stores the newest root of any release it has been switched to. When `kr host update` or `kr host rollback` is run, before the environments will be surveyed or any daemon will be stopped, the root the switch will settle on will be calculated: the newest of the root stored on the host, the roots of an update that is still recorded or that failed, the root of the release the host is currently switched to and the root of the release to which the host will be switched. That root will be stored when the update is recorded, before any daemon will be told about the update. When the update is settled, the root the host will trust will be taken from the recorded update. No releases will be read when the update is settled. So the root stored on the host is never replaced by an older one. (If an update was recorded by an earlier build of `kr`, the update doesn’t contain the root. When that update will be settled, the root will be calculated from those roots of its two releases that can be read, as they stand.) When `kr host update` is run, the new release will be checked against the newest of the root stored on the host, the root of the release the host is currently switched to and the roots of an update that is still recorded or that failed. So after rolling back to a release with the first root, archives signed with a key the newer root retired are refused. If a root can’t be read or if two roots have the same version but are different, an error will occur when `kr host update` or `kr host rollback` is run, before any environments will be surveyed or any daemons will be stopped (after an unfinished update will be settled).

@@ -1089,6 +1089,20 @@ through `services::signed`, which is the one credential every method of the sect
 group is proven by: the gateway origin, the method, a fresh nonce, the time and the digest of the
 canonical request body.
 
+`services::machines` is the account's list of computers. `MachineService` publishes this computer's
+own listing, reads the list and removes an entry. The service is not trusted for admission: a list
+never admits a device, and pairing does. The answer `PublishState::Listed` is the service's word. It
+does not prove that this grant's entry stands in the list, because a publish that a later sign-in
+superseded is answered `listed` with nothing changed. The host's `machine-listing` check in
+`kr doctor` says the last result the service confirmed for the sign-in the host holds now, and no
+more; before that sign-in's first answer it does not apply.
+
+`SignedInAccount` signs in as one of three clients, `Mobile`, `Desktop` and `Host`, and revokes a
+grant as the client the grant was issued to. While a sign-out has asked for the account's lock and
+has not finished with it, a call that would start a token refresh is refused with
+`ResourceUnavailable`. A token that is still fresh is handed out as before, and a refresh that has
+begun runs on, so that the sign-out ends the token that refresh stored.
+
 `services::push` is the push gateway's client. `signed_push_request` is the one place a push request
 is built and signed, for whichever side sends it: the installation's key signs the registration and
 issue calls, and the host's key signs renewal and revocation. The daemon's senders and a phone's
