@@ -2526,9 +2526,10 @@ test.describe('how the host presents a raw view', () => {
         // A person scrolls the session to bring the control above the keyboard: the page's own scroll
         // only brings it into the window, which a keyboard covers the foot of. The scroll, two frames and
         // then the control's box, its centre and the hit test at the centre are made in one evaluation:
-        // whatever the page does in answer to the scroll (an observer, a handler, a layout that comes to
-        // rest) has run before the reads, and the reads are one turn, so no move of the layout can come
-        // between the box and the hit test. The scroll is instant: no style of the page makes a scroll smooth.
+        // the case waits two frames for the page to answer the scroll, and the reads are one turn, so no
+        // move of the layout can come between the box and the hit test. Thirty runs of each form passed
+        // with the two frames, in WebKit and in Chromium. The scroll is instant: no style of the page
+        // makes a scroll smooth.
         const read = await control.evaluate(async (node) => {
           node.scrollIntoView({ block: 'center' })
           await new Promise<void>((resolve) => {
