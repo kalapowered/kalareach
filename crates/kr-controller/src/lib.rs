@@ -73,6 +73,7 @@ pub mod registry;
 pub mod relay_leases;
 pub mod release_matrix;
 pub mod restore;
+pub mod search_path;
 pub mod service;
 pub mod sharing;
 pub mod singleton;

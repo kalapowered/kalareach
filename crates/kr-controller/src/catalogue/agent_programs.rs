@@ -1,0 +1,623 @@
+//! The look for the programs of agent packages, and the answer of `host.agent_programs.list`.
+//!
+//! For each package that is installed, and for each package of the generation compiled into this
+//! build that is not, the look tries each of the package's match rules on the daemon's search path
+//! ([`crate::search_path::SearchPath::directories`]): the rule's program name is resolved as a
+//! shell resolves it, and a hit is a file that one of the package's rules recognises. The look
+//! never runs a program and reads at most a file's metadata. The names of the programs come from
+//! the packages' rules alone: this module holds no list of them.
+//!
+//! A hit counts as found only where [`Walk`] vouches for it: nobody but the user and the
+//! administrators can write the file or a folder on its way. A hit that the walk does not vouch
+//! for, and every hit where this platform has no walk, leaves its package unknown: the host
+//! cannot say, and it gives no reason and no path. A package with no hit is not found in the known
+//! search paths where a search path was reported, and unknown where none was.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use kr_plugin_sdk::plugin::PluginManifest;
+use kr_protocol::agent_programs::{
+    AgentAdmission, AgentProgram, HostAgentProgramsListResult, ProgramLookup,
+};
+use kr_protocol::hostinfo::CommandIntegrationState;
+use kr_protocol::ids::PluginId;
+use kr_protocol::scalars::Nullable;
+
+use crate::search_path::SearchPath;
+
+/// What a hit has to pass before the host vouches for it: nobody but the user, the administrators
+/// and, on a Mac, the administrators' group can write the file or a folder on its way.
+#[cfg(unix)]
+#[derive(Clone, Debug)]
+pub struct Walk {
+    stop: PathBuf,
+    uid: u32,
+    trusted_group: Option<u32>,
+}
+
+/// No walk exists off Unix, so no value of this type does.
+#[cfg(not(unix))]
+#[derive(Clone, Debug)]
+pub enum Walk {}
+
+impl Walk {
+    /// The walk of this host: up to the root, for the user the daemon runs as. Off Unix there is
+    /// none.
+    #[must_use]
+    pub fn of_this_host() -> Option<Self> {
+        #[cfg(unix)]
+        {
+            Some(Self {
+                stop: PathBuf::from(kr_client::writers::ROOT),
+                uid: kr_ipc::paths::current_uid(),
+                trusted_group: if cfg!(target_os = "macos") {
+                    Some(kr_client::writers::ADMIN_GROUP)
+                } else {
+                    None
+                },
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    /// Whether the file at `path` passes the walk.
+    fn passes(&self, path: &std::path::Path) -> bool {
+        #[cfg(unix)]
+        {
+            kr_client::writers::check(path, &self.stop, self.uid, self.trusted_group).is_ok()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            match *self {}
+        }
+    }
+
+    /// A walk that stops at `top`, for a case whose files stand under a folder of its own.
+    #[cfg(all(test, unix))]
+    pub(crate) fn within(top: &std::path::Path) -> Self {
+        Self {
+            stop: top.to_path_buf(),
+            uid: kr_ipc::paths::current_uid(),
+            trusted_group: None,
+        }
+    }
+}
+
+/// What the look for one package's programs came to, before the search path's record is weighed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// A program a rule of the package recognises is on the search path, and the walk vouches for
+    /// it.
+    Found,
+    /// No program a rule of the package recognises is on the search path.
+    NoHit,
+    /// A program is on the search path and the host cannot vouch for it.
+    Unvouched,
+}
+
+/// Looks for the programs of the package whose manifest this is on `search_path`. `walk` is the
+/// walk a hit has to pass, or none where the platform has none. It never runs a program.
+#[must_use]
+pub fn look(manifest: &PluginManifest, search_path: &[PathBuf], walk: Option<&Walk>) -> Look {
+    let hits: Vec<PathBuf> = manifest
+        .match_rules
+        .iter()
+        .filter_map(|rule| super::integrations::resolve(&rule.executable.file_stem, search_path))
+        .filter(|path| {
+            let text = path.display().to_string();
+            manifest
+                .match_rules
+                .iter()
+                .any(|rule| rule.executable.matches_path(&text))
+        })
+        .collect();
+    if hits.is_empty() {
+        Look::NoHit
+    } else if hits
+        .iter()
+        .any(|path| walk.is_some_and(|walk| walk.passes(path)))
+    {
+        Look::Found
+    } else {
+        Look::Unvouched
+    }
+}
+
+/// One installed agent package, as the daemon's records and the admissions in force give it.
+#[derive(Clone, Debug)]
+pub struct Installed {
+    /// The package.
+    pub plugin_id: PluginId,
+    /// Its manifest, where the admissions could be read as far as this package.
+    pub manifest: Option<PluginManifest>,
+    /// Whether the installation is enabled.
+    pub enabled: bool,
+    /// Whether the admissions in force let new bindings use it; none where they could not be read.
+    pub admission: Option<AgentAdmission>,
+    /// Whether the installation holds the grant the package's command integration needs.
+    pub grant_held: bool,
+    /// What a session created now gets of its command integration.
+    pub integration: CommandIntegrationState,
+}
+
+/// What the answer is made of.
+pub struct Inputs<'a> {
+    /// The installed packages.
+    pub installed: Vec<Installed>,
+    /// The packages of the generation compiled into this build.
+    pub generation: &'a [(PluginId, PluginManifest)],
+    /// Whether this build trusts a signing root at all.
+    pub trusts_a_signing_root: bool,
+    /// The search path the look uses.
+    pub search_path: &'a SearchPath,
+    /// What a hit has to pass, where the platform has a walk.
+    pub walk: Option<&'a Walk>,
+    /// The time the age of the record is told at.
+    pub now: Instant,
+}
+
+/// The word a person types to start the agent the manifest describes: the command its integration
+/// declares, otherwise the program name of the first match rule that names no directory.
+#[must_use]
+pub fn offered_command(manifest: &PluginManifest) -> Option<String> {
+    if let Some(declared) = &manifest.command_integration {
+        return Some(declared.command.clone());
+    }
+    manifest
+        .match_rules
+        .iter()
+        .find(|rule| rule.executable.path_suffix.is_empty())
+        .map(|rule| rule.executable.file_stem.clone())
+}
+
+/// The answer of `host.agent_programs.list`, in the order of the package identifiers. A package
+/// whose manifest names no program is not an agent package and is left out.
+#[must_use]
+pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
+    let directories = inputs.search_path.directories();
+    let record = inputs.search_path.record_at(inputs.now);
+    let looked = |manifest: Option<&PluginManifest>| match manifest
+        .map(|manifest| look(manifest, &directories, inputs.walk))
+    {
+        Some(Look::Found) => ProgramLookup::Found,
+        Some(Look::NoHit) if record.is_some() => ProgramLookup::NotFound,
+        _ => ProgramLookup::Unknown,
+    };
+    let is_agent = |manifest: Option<&PluginManifest>| {
+        manifest.is_none_or(|manifest| !manifest.match_rules.is_empty())
+    };
+    let mut packages: BTreeMap<String, AgentProgram> = BTreeMap::new();
+    for (plugin_id, manifest) in inputs.generation {
+        if !is_agent(Some(manifest)) {
+            continue;
+        }
+        packages.insert(
+            plugin_id.as_str().to_owned(),
+            AgentProgram {
+                plugin_id: plugin_id.clone(),
+                label: manifest.display_name.as_str().to_owned(),
+                command: Nullable(offered_command(manifest)),
+                program: looked(Some(manifest)),
+                installed: false,
+                enabled: false,
+                admission: Nullable::null(),
+                integration_grant_held: false,
+                integration: CommandIntegrationState::NotInstalled,
+                in_this_build: true,
+            },
+        );
+    }
+    for installed in &inputs.installed {
+        // An installation the admissions could not be read for is looked for by the manifest the
+        // generation holds for the same package, where it holds one.
+        let manifest = installed.manifest.as_ref().or_else(|| {
+            inputs
+                .generation
+                .iter()
+                .find(|(generated, _)| *generated == installed.plugin_id)
+                .map(|(_, manifest)| manifest)
+        });
+        if !is_agent(manifest) {
+            continue;
+        }
+        packages.insert(
+            installed.plugin_id.as_str().to_owned(),
+            AgentProgram {
+                plugin_id: installed.plugin_id.clone(),
+                label: manifest.map_or_else(
+                    || installed.plugin_id.as_str().to_owned(),
+                    |manifest| manifest.display_name.as_str().to_owned(),
+                ),
+                command: Nullable(manifest.and_then(offered_command)),
+                program: looked(manifest),
+                installed: true,
+                enabled: installed.enabled,
+                admission: Nullable(installed.admission),
+                integration_grant_held: installed.grant_held,
+                integration: installed.integration,
+                in_this_build: inputs
+                    .generation
+                    .iter()
+                    .any(|(generated, _)| *generated == installed.plugin_id),
+            },
+        );
+    }
+    HostAgentProgramsListResult {
+        search_path: Nullable(record),
+        trusts_a_signing_root: inputs.trusts_a_signing_root,
+        packages: packages.into_values().collect(),
+    }
+}
+
+/// The packages of the generation compiled into this build, read once. A package whose manifest
+/// cannot be read is left out: the bundle was checked against its lock when the build was made.
+#[must_use]
+pub fn compiled_generation() -> &'static [(PluginId, PluginManifest)] {
+    static GENERATION: OnceLock<Vec<(PluginId, PluginManifest)>> = OnceLock::new();
+    GENERATION.get_or_init(|| {
+        let Ok(bundle) = kr_plugin_catalogue::SeedBundle::embedded() else {
+            return Vec::new();
+        };
+        let mut found: BTreeMap<String, (PluginId, PluginManifest)> = BTreeMap::new();
+        for package in bundle.packages() {
+            let path = format!("{}/{}", package.directory, package.manifest.path);
+            if let Some(manifest) = bundle
+                .file(&path)
+                .and_then(|bytes| serde_json::from_slice::<PluginManifest>(bytes).ok())
+            {
+                found.insert(
+                    package.plugin_id.as_str().to_owned(),
+                    (package.plugin_id.clone(), manifest),
+                );
+            }
+        }
+        found.into_values().collect()
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A folder of the case's own, removed when it is dropped, whose folders carry the modes the
+    /// walk accepts.
+    struct Top(PathBuf);
+
+    impl Top {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "a{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).expect("a folder");
+            set_mode(&path, 0o755);
+            Self(path)
+        }
+
+        /// A folder below this one, made with the modes the walk accepts.
+        fn folder(&self, relative: &str) -> PathBuf {
+            let mut path = self.0.clone();
+            for name in relative.split('/') {
+                path.push(name);
+                if !path.exists() {
+                    std::fs::create_dir(&path).expect("a folder");
+                }
+                set_mode(&path, 0o755);
+            }
+            path
+        }
+
+        fn walk(&self) -> Walk {
+            Walk::within(&self.0)
+        }
+    }
+
+    impl Drop for Top {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("a mode");
+    }
+
+    /// A program whose body writes `marker` where it is run, so a run is a file that stands.
+    fn program(directory: &Path, name: &str, mode: u32, marker: &Path) -> PathBuf {
+        let path = directory.join(name);
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\necho ran > '{}'\n", marker.display()),
+        )
+        .expect("a program");
+        set_mode(&path, mode);
+        path
+    }
+
+    /// A manifest that names only `rules`, each a program name and the directories it sits in.
+    fn manifest_of(plugin: &str, rules: &[(&str, &[&str])]) -> (PluginId, PluginManifest) {
+        let (_, base) = compiled_generation()
+            .iter()
+            .find(|(id, _)| id.as_str() == "kalareach/opencode")
+            .expect("the generation holds opencode");
+        let mut value = serde_json::to_value(base).expect("encodes");
+        value["match_rules"] = serde_json::Value::Array(
+            rules
+                .iter()
+                .enumerate()
+                .map(|(index, (stem, suffix))| {
+                    serde_json::json!({
+                        "id": format!("rule-{index}"),
+                        "executable": {
+                            "file_stem": stem,
+                            "path_suffix": suffix,
+                            "version_range": null
+                        },
+                        "distribution": null,
+                        "confidence": "inferred"
+                    })
+                })
+                .collect(),
+        );
+        (
+            PluginId::new(plugin).expect("an identifier"),
+            serde_json::from_value(value).expect("a manifest"),
+        )
+    }
+
+    fn answer_for(
+        generation: &[(PluginId, PluginManifest)],
+        directories: Option<Vec<PathBuf>>,
+        walk: Option<&Walk>,
+    ) -> HostAgentProgramsListResult {
+        let search_path = directories.map_or_else(SearchPath::new, SearchPath::of);
+        assemble(&Inputs {
+            installed: Vec::new(),
+            generation,
+            trusts_a_signing_root: true,
+            search_path: &search_path,
+            walk,
+            now: Instant::now() + Duration::from_secs(1),
+        })
+    }
+
+    fn program_of(answer: &HostAgentProgramsListResult, plugin: &str) -> ProgramLookup {
+        answer
+            .packages
+            .iter()
+            .find(|package| package.plugin_id.as_str() == plugin)
+            .unwrap_or_else(|| panic!("{plugin} is in the answer"))
+            .program
+    }
+
+    #[test]
+    fn a_program_in_an_absolute_directory_is_found() {
+        let top = Top::new();
+        let bin = top.folder("bin");
+        let marker = top.0.join("marker");
+        program(&bin, "tadprog", 0o755, &marker);
+        let (_, manifest) = manifest_of("k/one", &[("tadprog", &[])]);
+        assert_eq!(look(&manifest, &[bin], Some(&top.walk())), Look::Found);
+    }
+
+    #[test]
+    fn a_program_that_is_never_run_by_the_look_leaves_no_marker() {
+        let top = Top::new();
+        let bin = top.folder("bin");
+        let marker = top.0.join("marker");
+        program(&bin, "tadprog", 0o755, &marker);
+        let generation = [manifest_of("k/one", &[("tadprog", &[])])];
+        let answer = answer_for(&generation, Some(vec![bin]), Some(&top.walk()));
+        assert_eq!(program_of(&answer, "k/one"), ProgramLookup::Found);
+        assert!(
+            !marker.exists(),
+            "the stand-in program ran, and the look must never run one"
+        );
+    }
+
+    #[test]
+    fn a_file_this_account_cannot_execute_a_directory_and_a_dangling_link_are_no_hit() {
+        let top = Top::new();
+        let marker = top.0.join("marker");
+        let plain = top.folder("plain");
+        program(&plain, "tadprog", 0o644, &marker);
+        let directory = top.folder("directory");
+        top.folder("directory/tadprog");
+        let dangling = top.folder("dangling");
+        std::os::unix::fs::symlink(top.0.join("nowhere"), dangling.join("tadprog"))
+            .expect("a link");
+        let (_, manifest) = manifest_of("k/one", &[("tadprog", &[])]);
+        for directory in [plain, directory, dangling] {
+            assert_eq!(
+                look(
+                    &manifest,
+                    std::slice::from_ref(&directory),
+                    Some(&top.walk())
+                ),
+                Look::NoHit,
+                "{directory:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_program_in_a_directory_another_account_can_write_is_unvouched_and_so_unknown() {
+        let top = Top::new();
+        let open = top.folder("open");
+        let marker = top.0.join("marker");
+        program(&open, "tadprog", 0o755, &marker);
+        set_mode(&open, 0o777);
+        let (_, manifest) = manifest_of("k/one", &[("tadprog", &[])]);
+        assert_eq!(
+            look(&manifest, std::slice::from_ref(&open), Some(&top.walk())),
+            Look::Unvouched
+        );
+        let generation = [(manifest_of("k/one", &[("tadprog", &[])]))];
+        let answer = answer_for(&generation, Some(vec![open]), Some(&top.walk()));
+        assert_eq!(program_of(&answer, "k/one"), ProgramLookup::Unknown);
+    }
+
+    #[test]
+    fn where_no_walk_is_given_a_hit_is_unknown_and_never_found() {
+        let top = Top::new();
+        let bin = top.folder("bin");
+        let marker = top.0.join("marker");
+        program(&bin, "tadprog", 0o755, &marker);
+        let generation = [manifest_of("k/one", &[("tadprog", &[])])];
+        let answer = answer_for(&generation, Some(vec![bin]), None);
+        assert_eq!(program_of(&answer, "k/one"), ProgramLookup::Unknown);
+    }
+
+    #[test]
+    fn a_package_with_one_rule_that_passes_and_one_that_does_not_is_found() {
+        let top = Top::new();
+        let good = top.folder("good");
+        let open = top.folder("open");
+        let marker = top.0.join("marker");
+        program(&good, "tadgood", 0o755, &marker);
+        program(&open, "tadopen", 0o755, &marker);
+        set_mode(&open, 0o777);
+        let (_, manifest) = manifest_of("k/one", &[("tadopen", &[]), ("tadgood", &[])]);
+        assert_eq!(
+            look(&manifest, &[open, good], Some(&top.walk())),
+            Look::Found
+        );
+    }
+
+    #[test]
+    fn two_packages_with_one_program_are_both_found() {
+        let top = Top::new();
+        let bin = top.folder("bin");
+        let marker = top.0.join("marker");
+        program(&bin, "tadprog", 0o755, &marker);
+        let generation = [
+            manifest_of("k/one", &[("tadprog", &[])]),
+            manifest_of("k/two", &[("tadprog", &[])]),
+        ];
+        let answer = answer_for(&generation, Some(vec![bin]), Some(&top.walk()));
+        assert_eq!(program_of(&answer, "k/one"), ProgramLookup::Found);
+        assert_eq!(program_of(&answer, "k/two"), ProgramLookup::Found);
+    }
+
+    #[test]
+    fn a_rule_with_a_path_suffix_is_found_only_at_its_suffix() {
+        let top = Top::new();
+        let plain = top.folder("plain");
+        let home = top.folder("home");
+        let suffixed = top.folder("home/.tad/bin");
+        let marker = top.0.join("marker");
+        program(&plain, "tadprog", 0o755, &marker);
+        program(&suffixed, "tadprog", 0o755, &marker);
+        let (_, manifest) = manifest_of("k/one", &[("tadprog", &[".tad", "bin"])]);
+        assert_eq!(
+            look(&manifest, &[plain], Some(&top.walk())),
+            Look::NoHit,
+            "the program stands outside its suffix"
+        );
+        assert_eq!(look(&manifest, &[suffixed], Some(&top.walk())), Look::Found);
+        let _ = home;
+    }
+
+    #[test]
+    fn with_a_record_and_no_hit_the_answer_is_not_found_and_without_one_it_is_unknown() {
+        let top = Top::new();
+        let empty = top.folder("empty");
+        let generation = [manifest_of("k/one", &[("tad-no-such-program", &[])])];
+        let with_record = answer_for(&generation, Some(vec![empty]), Some(&top.walk()));
+        assert_eq!(program_of(&with_record, "k/one"), ProgramLookup::NotFound);
+        assert!(with_record.search_path.0.is_some());
+        let without = answer_for(&generation, None, Some(&top.walk()));
+        assert_eq!(program_of(&without, "k/one"), ProgramLookup::Unknown);
+        assert!(without.search_path.0.is_none());
+    }
+
+    #[test]
+    fn the_answer_holds_no_path_of_the_fixture() {
+        let top = Top::new();
+        let bin = top.folder("bin");
+        let marker = top.0.join("marker");
+        program(&bin, "tadprog", 0o755, &marker);
+        let generation = [manifest_of("k/one", &[("tadprog", &[])])];
+        let answer = answer_for(&generation, Some(vec![bin]), Some(&top.walk()));
+        let text = serde_json::to_string(&answer).expect("encodes");
+        let folder = top.0.display().to_string();
+        assert!(
+            !text.contains(&folder),
+            "the encoded answer names the fixture's folder: {text}"
+        );
+    }
+
+    #[test]
+    fn a_package_in_the_generation_and_not_installed_says_so_and_a_package_without_rules_is_left_out()
+     {
+        let generation = [
+            manifest_of("k/one", &[("tad-no-such-program", &[])]),
+            manifest_of("k/none", &[]),
+        ];
+        let answer = answer_for(&generation, None, None);
+        assert_eq!(answer.packages.len(), 1);
+        let package = &answer.packages[0];
+        assert!(!package.installed && !package.enabled && package.in_this_build);
+        assert_eq!(package.integration, CommandIntegrationState::NotInstalled);
+        assert_eq!(package.command.0.as_deref(), Some("tad-no-such-program"));
+    }
+
+    #[test]
+    fn an_installed_package_carries_each_state_beside_the_look() {
+        let generation = [manifest_of("k/one", &[("tad-no-such-program", &[])])];
+        let (plugin_id, manifest) = generation[0].clone();
+        let search_path = SearchPath::new();
+        let states = [
+            (false, CommandIntegrationState::NotGranted, None),
+            (true, CommandIntegrationState::Off, None),
+            (true, CommandIntegrationState::On, None),
+            (
+                true,
+                CommandIntegrationState::NotAdmitted,
+                Some(AgentAdmission::LeftOut {
+                    reason: kr_protocol::catalogue::PluginLeftOutReason::Revoked,
+                }),
+            ),
+        ];
+        for (grant_held, integration, admission) in states {
+            let answer = assemble(&Inputs {
+                installed: vec![Installed {
+                    plugin_id: plugin_id.clone(),
+                    manifest: Some(manifest.clone()),
+                    enabled: true,
+                    admission: admission.or(Some(AgentAdmission::Admitted)),
+                    grant_held,
+                    integration,
+                }],
+                generation: &generation,
+                trusts_a_signing_root: false,
+                search_path: &search_path,
+                walk: None,
+                now: Instant::now(),
+            });
+            let package = &answer.packages[0];
+            assert!(package.installed && package.enabled && package.in_this_build);
+            assert_eq!(package.integration_grant_held, grant_held);
+            assert_eq!(package.integration, integration);
+            assert_eq!(
+                package.admission.0,
+                admission.or(Some(AgentAdmission::Admitted))
+            );
+            assert!(!answer.trusts_a_signing_root);
+        }
+    }
+}

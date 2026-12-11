@@ -29,6 +29,7 @@
 //!   refused unless it carries the owner's confirmation of that exact installation.
 
 pub mod admissions;
+pub mod agent_programs;
 pub mod bridge;
 pub mod evidence;
 pub(crate) mod files;
