@@ -1879,9 +1879,15 @@ fn real_enable(ending: Ending) -> Option<Ran> {
             Some(status) => break status,
             None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             None => {
-                // This case's own child, not collected yet.
+                // This case's own child, not collected yet. It is ended and then looked at for five
+                // seconds at most, and never waited for without an end.
                 let _ = child.kill();
-                let _ = child.wait();
+                let ended = Instant::now() + Duration::from_secs(5);
+                while child.try_wait().is_ok_and(|status| status.is_none())
+                    && Instant::now() < ended
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
                 panic!("the command did not end within its bound");
             }
         }
@@ -6891,6 +6897,32 @@ fn the_path_after_a_change_of_shell_is_new_work_and_a_file_that_the_record_names
         "done",
         "{:?}",
         outcome(&results, Step::Path)
+    );
+    // The case reads the block in each file of the new shell: the run wrote one block in each, and
+    // the record names them beside the file of the earlier shell.
+    let Choice::Files(new_files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
+    else {
+        panic!("a shell with files");
+    };
+    for profile in &new_files {
+        let text = fs::read_to_string(&profile.file).unwrap_or_default();
+        assert_eq!(
+            count(&text, path::BEGIN),
+            1,
+            "{} holds the block once: {text}",
+            profile.file.display()
+        );
+        assert!(
+            record.path_files.contains(&profile.file),
+            "the record names {}: {:?}",
+            profile.file.display(),
+            record.path_files
+        );
+    }
+    assert!(
+        record.path_files.contains(&world.zshrc()),
+        "the file of the earlier shell stays in the record: {:?}",
+        record.path_files
     );
     // The record names the files of this shell, and the block is gone from them now: left off.
     let world = World::new();

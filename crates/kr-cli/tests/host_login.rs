@@ -304,9 +304,15 @@ impl World {
                 Some(status) => break status,
                 None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
                 None => {
-                    // This case's own child, not collected yet.
+                    // This case's own child, not collected yet. It is ended and then looked at for
+                    // five seconds at most, and never waited for without an end.
                     let _ = child.kill();
-                    let _ = child.wait();
+                    let ended = Instant::now() + Duration::from_secs(5);
+                    while child.try_wait().is_ok_and(|status| status.is_none())
+                        && Instant::now() < ended
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
                     panic!("a command of the case did not end within its bound");
                 }
             }
@@ -1119,11 +1125,52 @@ fn the_inspection_reports_what_the_manager_says_of_the_enable_not_what_the_recor
 }
 
 #[test]
+fn a_boot_unit_whose_key_record_cannot_be_read_is_never_flagged_as_moved() {
+    let world = World::new();
+    {
+        let _closed = Switch::take("kalareach-host-login-case");
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the first start's selection");
+        assert_eq!(opened.kind, StoreKind::FileFallback);
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    let compact = |text: &str| text.replace([' ', '\n'], "");
+    // The record of where the keys are holds a name that is none of the stores' now: it cannot be
+    // read, and that says nothing of a move.
+    fs::write(world.secrets().join(".store-kind"), "damaged\n").expect("a damaged record");
+    let after = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&after.said);
+    assert!(
+        said.contains("\"keys\":\"unreadable\""),
+        "the record cannot be read: {}",
+        after.said
+    );
+    assert!(
+        said.contains("\"boot_keys_moved\":false"),
+        "a record that could not be read is not a move: {}",
+        after.said
+    );
+}
+
+#[test]
 fn a_manager_that_was_asked_and_gave_no_answer_in_time_is_null_with_the_reason_and_never_false() {
     let world = World::new();
-    let _daemon = world.first_start();
-    if !chose_the_directory(&world) {
-        return;
+    // The directory branch: a first start that finds no keyring chooses the directory, as the
+    // library's own selection does, with the stand-in keyring closed for the length of the call.
+    {
+        let _closed = Switch::take("kalareach-host-login-case");
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the first start's selection");
+        assert_eq!(opened.kind, StoreKind::FileFallback);
     }
     let compact = |text: &str| text.replace([' ', '\n'], "");
     // The manager answers: the member is true, and no reason stands beside it.
@@ -1148,6 +1195,38 @@ fn a_manager_that_was_asked_and_gave_no_answer_in_time_is_null_with_the_reason_a
         said.contains("\"manager_unread\":\"") && said.contains("didnotanswerwithin"),
         "the reason stands beside the null: {}",
         silent.said
+    );
+    // The keyring branch, which no machine's own first start is needed for: the boot choice is not
+    // offered, the tool is not asked, and the member is null with no reason beside it.
+    fs::remove_dir_all(world.secrets()).expect("the secrets folder goes");
+    {
+        let switch = Switch::take("kalareach-host-login-case");
+        let _open = switch.opens();
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the later selection");
+        assert_eq!(opened.kind, StoreKind::Platform);
+    }
+    let asked = world.calls();
+    let keyring = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&keyring.said);
+    assert!(
+        said.contains("\"keys\":\"keyring\"") && said.contains("\"offered\":false"),
+        "a keyring host is not offered the boot choice: {}",
+        keyring.said
+    );
+    assert!(
+        said.contains("\"manager\":null") && said.contains("\"manager_unread\":null"),
+        "a tool that was not asked has no answer and no reason: {}",
+        keyring.said
+    );
+    assert_eq!(
+        world.calls(),
+        asked,
+        "no service manager tool is run where the choice is not offered"
     );
 }
 
