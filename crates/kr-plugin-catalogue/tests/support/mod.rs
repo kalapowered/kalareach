@@ -1356,6 +1356,84 @@ pub fn tester_trust_pinning_the_published(
     )
 }
 
+/// The committed bundle's lock and files, cut to the packages that `ids` name: the generation's
+/// metadata and its index stay whole, and so does the lock's account of them, and each package
+/// that `ids` does not name leaves the lock and the files.
+pub fn committed_bundle_cut_to(
+    ids: &[&str],
+) -> (String, std::collections::BTreeMap<String, Vec<u8>>) {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let directory = repository.join("bundled-plugins");
+    let lock_bytes = std::fs::read(repository.join("bundled-plugins.lock")).expect("the lock");
+    let mut lock: serde_json::Value = serde_json::from_slice(&lock_bytes).expect("a lock");
+    let packages = lock["packages"]
+        .as_array_mut()
+        .expect("the lock's packages");
+    packages.retain(|package| {
+        package["plugin_id"]
+            .as_str()
+            .is_some_and(|id| ids.contains(&id))
+    });
+    let kept: Vec<String> = packages
+        .iter()
+        .map(|package| {
+            package["directory"]
+                .as_str()
+                .expect("a package directory")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        kept.len(),
+        ids.len(),
+        "the committed lock names each id once"
+    );
+    let mut files = std::collections::BTreeMap::new();
+    for path in read_tree(&directory) {
+        let relative = path
+            .strip_prefix(&directory)
+            .expect("inside the bundle")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let wanted = relative.starts_with("metadata/")
+            || relative == "targets/index.json"
+            || kept
+                .iter()
+                .any(|prefix| relative.starts_with(&format!("{prefix}/")));
+        if wanted {
+            files.insert(relative, std::fs::read(&path).expect("readable"));
+        }
+    }
+    (serde_json::to_string_pretty(&lock).expect("a lock"), files)
+}
+
+/// What a test trusts when the root of a bundle's files is the tester root: its root role's keys
+/// as the tester set, no other set, and a pin that names each package of the bundle's index that
+/// `ids` name, with the version, the manifest digest and the build records of its entry.
+pub fn tester_trust_of_files(
+    files: &std::collections::BTreeMap<String, Vec<u8>>,
+    ids: &[&str],
+) -> kr_plugin_catalogue::SeedTrust {
+    let keys = root_keys(&files["metadata/root.json"]);
+    let index: CatalogueIndex =
+        serde_json::from_slice(&files["targets/index.json"]).expect("a readable index");
+    let pin = kr_plugin_catalogue::tester::TesterPin::new(
+        index
+            .entries
+            .iter()
+            .filter(|entry| ids.contains(&entry.plugin_id.to_string().as_str()))
+            .map(|entry| kr_plugin_catalogue::tester::PinnedPackage {
+                plugin_id: entry.plugin_id.clone(),
+                version: entry.version.clone(),
+                manifest_digest: entry.manifest_digest,
+                builds: entry.builds.clone(),
+            })
+            .collect(),
+    );
+    kr_plugin_catalogue::SeedTrust::named(Vec::new(), 1, None)
+        .with_tester(kr_plugin_catalogue::tester::TesterSet::new(keys, 1, pin))
+}
+
 impl Generation {
     /// The pin that names each package of this generation's index, with the version, the manifest
     /// digest and the build records of its entry as the index holds them.
