@@ -201,7 +201,7 @@ describe('every state of the screen has one line and one way on, and Back', () =
     })
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
     expect(screen.queryByTestId('account-computers-loading')).toBeNull()
-    expect(screen.queryByText('No computers are listed yet.')).toBeNull()
+    expect(screen.queryByText('No computers are listed.')).toBeNull()
     expect(screen.queryByTestId('listed-cards')).toBeNull()
   })
 
@@ -292,9 +292,9 @@ describe('every state of the screen has one line and one way on, and Back', () =
   it('(7) says none are listed, and how a computer comes to be', async () => {
     start(SIGNED_IN, listing([]))
     await open()
-    await heading('No computers are listed yet.')
-    expect(screen.getByTestId('none-listed-line')).toHaveTextContent(
-      'A computer appears here after it signs in to this account. On a computer that is already signed in, run kr account sign-in again.'
+    await heading('No computers are listed.')
+    expect(screen.getByTestId('none-listed-line').textContent).toBe(
+      'In a terminal on your computer, run kr account sign-in.'
     )
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
   })
@@ -325,7 +325,7 @@ describe('every state of the screen has one line and one way on, and Back', () =
     ['no scope', { state: 'no_scope' }, "Sign in again to see your account's computers."],
     ['not offered', { state: 'not_offered' }, 'This service does not list computers.'],
     ['a read that failed', { state: 'could_not_read' }, "Could not read your account's computers."],
-    ['none listed', listing([]), 'No computers are listed yet.'],
+    ['none listed', listing([]), 'No computers are listed.'],
     ['computers listed', listing([ROW]), 'Listed in your account']
   ] as const)(
     '(9) names the account and offers Sign out while %s, and Sign out returns to the first line',

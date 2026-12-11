@@ -143,11 +143,10 @@ export function AccountComputers({
         } else if (read?.state === 'listed' && read.rows.length === 0) {
           shown = {
             key: 'none-listed',
-            title: 'No computers are listed yet.',
+            title: 'No computers are listed.',
             under: (
               <p className="first-run-lead" data-testid="none-listed-line">
-                A computer appears here after it signs in to this account. On a computer that is
-                already signed in, run <code>kr account sign-in</code> again.
+                In a terminal on your computer, run <code>kr account sign-in</code>.
               </p>
             ),
             account: true

@@ -101,7 +101,7 @@ const ACCOUNT_STATES: readonly {
     name: 'a list with no computer in it',
     slug: 'none-listed',
     scene: { account: SIGNED_IN, machines: { state: 'listed', generation: 'grant-1', rows: [] } },
-    heading: 'No computers are listed yet.',
+    heading: 'No computers are listed.',
     buttons: ['Back', 'Sign out'],
     shows: ['account-who'],
     reads: ['none-listed-line']
