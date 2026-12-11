@@ -192,17 +192,21 @@ export function AccountComputers({
 
   // A view that has not been read, and a list that has not come back, draw nothing and say they are
   // busy. A sign-in that stands still names the account and offers Sign out while the list waits.
+  // The busy element holds only what waits: the sentence of a sign-out that failed stands beside it,
+  // where a screen reader does not hold it back until the read ends.
   if (shown === null) {
     const waiting = view?.state === 'signed_in' ? (view.name ?? view.email ?? 'Signed in') : null
     return (
-      <main className="first-run-page" data-quiet="true" aria-busy="true" data-testid="account-computers-loading">
+      <main className="first-run-page" data-quiet="true">
         <div className="first-run-body">
           {waiting === null ? null : outcomeLine}
-          {waiting === null ? null : (
-            <p className="first-run-note" data-testid="account-who">
-              {waiting}
-            </p>
-          )}
+          <div aria-busy="true" data-testid="account-computers-loading">
+            {waiting === null ? null : (
+              <p className="first-run-note" data-testid="account-who">
+                {waiting}
+              </p>
+            )}
+          </div>
         </div>
         <div className="first-run-actions">
           <div className="first-run-more">

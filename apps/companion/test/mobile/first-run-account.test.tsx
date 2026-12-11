@@ -120,8 +120,10 @@ describe('every state of the screen has one line and one way on, and Back', () =
     await open()
     const busy = await screen.findByTestId('account-computers-loading')
     expect(busy.getAttribute('aria-busy')).toBe('true')
-    expect(within(busy).queryByRole('heading')).toBeNull()
-    expect(within(busy).getByRole('button', { name: 'Back' })).toBeInTheDocument()
+    const page = screen.getByRole('main')
+    expect(page).toContainElement(busy)
+    expect(within(page).queryByRole('heading')).toBeNull()
+    expect(within(page).getByRole('button', { name: 'Back' })).toBeInTheDocument()
   })
 
   it('(2) asks a signed out phone to sign in, and an ended sign-in too', async () => {
@@ -353,6 +355,10 @@ describe('every state of the screen has one line and one way on, and Back', () =
     const line = await screen.findByTestId('account-note')
     expect(line.textContent).toBe(said)
     expect(line.getAttribute('role')).toBe('status')
+    // The read is still out, and no busy element holds the sentence: a screen reader that holds back
+    // what a busy element holds would hold it back until the read ends.
+    expect(screen.getByTestId('account-computers-loading').getAttribute('aria-busy')).toBe('true')
+    expect(line.closest('[aria-busy="true"]')).toBeNull()
     expect(screen.getByTestId('account-who').textContent).toBe('Sam')
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
     act(() => {
