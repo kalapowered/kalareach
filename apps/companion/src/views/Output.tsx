@@ -526,6 +526,15 @@ export function RetainedOutput({
   const empty = loaded && output.pages.length === 0
   const lost = output.gap !== null && (empty || reachedStart(output))
   const cause = output.gap?.cause ?? null
+  const gapLine = lost ? (
+    <p className="small faint output-edge" data-testid="output-gap">
+      {cause !== null
+        ? `Output before this is not kept: ${GAP_WORDS[cause]}.`
+        : paired
+          ? 'Output before this is not available to this device.'
+          : 'Output before this is not kept.'}
+    </p>
+  ) : null
 
   return (
     <div className="retained-output" data-testid="retained-output">
@@ -554,15 +563,7 @@ export function RetainedOutput({
         tabIndex={0}
         aria-label="What this session wrote"
       >
-        {lost ? (
-          <p className="small faint output-edge" data-testid="output-gap">
-            {cause !== null
-              ? `Output before this is not kept: ${GAP_WORDS[cause]}.`
-              : paired
-                ? 'Output before this is not available to this device.'
-                : 'Output before this is not kept.'}
-          </p>
-        ) : null}
+        {output.pages.length === 0 ? gapLine : null}
         {!loaded ? <p className="small faint output-edge">Reading this session’s output…</p> : null}
         {empty ? (
           <p className="small faint output-edge" data-testid="output-empty">
@@ -572,14 +573,19 @@ export function RetainedOutput({
           </p>
         ) : null}
         {output.pages.length > 0 ? (
-          // One run of text, so the edge of a page breaks no line where the bytes hold no line feed.
-          <pre className="output-text">
-            {output.pages.map((each, index) => (
-              <span key={each.from} data-from={each.from}>
-                {texts[index]}
-              </span>
-            ))}
-          </pre>
+          // The text and the line that says what comes before it stand together: at the foot of a pane
+          // that is taller than they are, so that older pages come in above them.
+          <div className="output-body">
+            {gapLine}
+            {/* One run of text, so the edge of a page breaks no line where the bytes hold no line feed. */}
+            <pre className="output-text">
+              {output.pages.map((each, index) => (
+                <span key={each.from} data-from={each.from}>
+                  {texts[index]}
+                </span>
+              ))}
+            </pre>
+          </div>
         ) : null}
       </div>
     </div>

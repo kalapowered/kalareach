@@ -650,6 +650,8 @@
 /* Positioned, so each page's offset is measured from the top of what scrolls. */
 .output-scroll {
   position: relative;
+  display: flex;
+  flex-direction: column;
   max-height: 62vh;
   overflow: auto;
   overscroll-behavior: contain;
@@ -662,6 +664,15 @@
 .output-scroll:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/*
+ * The text stands at the foot of a pane that has a height and is taller than it, as a terminal's
+ * newest lines do, so that older pages come in above and the newest lines do not move. An auto
+ * margin does this and leaves the top of a text that overflows reachable.
+ */
+.output-body {
+  margin-block-start: auto;
 }
 
 .output-text {
