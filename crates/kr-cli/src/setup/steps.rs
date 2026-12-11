@@ -25,6 +25,7 @@ use super::start::Machine;
 use super::{login, path, start};
 use crate::account::no_display_sentence;
 use crate::error::CliError;
+use crate::service_manager::State;
 use crate::update_notice;
 
 /// An agent that setup offers to connect.
@@ -873,17 +874,24 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
     let (named, missing): (Vec<_>, Vec<_>) = missing.into_iter().partition(|profile| {
         at.before.holds(Step::Path) && at.before.path_files.contains(&profile.file)
     });
-    if missing.is_empty() {
-        return Outcome::LeftOff(Words::plain(shown!(
-            "it was set up before and is off now. Put {} first on your search path yourself to set it up again",
-            Shown::root(&host.kr_directory)
-        )));
-    }
     let left: Vec<PathBuf> = named.iter().map(|profile| profile.file.clone()).collect();
+    // Where every file stays off, the line names the files that do.
+    let all_off = || {
+        Outcome::LeftOff(Words::plain(shown!(
+            "it was set up before and is off now in {}. Put {} first on your search path yourself to set it up again",
+            Shown::joined(left.iter().map(|file| Shown::root(file)), ", "),
+            Shown::root(&host.kr_directory)
+        )))
+    };
+    if missing.is_empty() {
+        return all_off();
+    }
     // Each file has its own result, and the record is brought up to date after each write: the files
     // of other shells, the files that hold the block, the files written so far, and the files that
     // the record names and that stay off (so that the next run leaves them off too).
     let mut written: Vec<PathBuf> = Vec::new();
+    // The files that this run wrote: a file that was right already was not.
+    let mut wrote = 0_u32;
     let keep = |record: &mut Record, written: &[PathBuf]| {
         record.path_files = others
             .iter()
@@ -895,13 +903,16 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
     };
     for profile in missing {
         match path::add(profile, &host.home, &host.kr_directory, go) {
-            Ok(path::Added::Written | path::Added::Already) => {
+            Ok(done @ (path::Added::Written | path::Added::Already)) => {
                 written.push(profile.file.clone());
                 keep(record, &written);
-                surface.say(&shown!(
-                    "kr is on your search path in {}. Open a new terminal to use it.",
-                    Shown::root(&profile.file)
-                ));
+                if done == path::Added::Written {
+                    wrote += 1;
+                    surface.say(&shown!(
+                        "kr is on your search path in {}.",
+                        Shown::root(&profile.file)
+                    ));
+                }
             }
             Err(reason) => {
                 keep(record, &written);
@@ -911,7 +922,7 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
                 ));
                 let words = Words::plain(reason);
                 // A file that this run wrote stands, whatever the next one came to.
-                return Outcome::Failed(if written.is_empty() {
+                return Outcome::Failed(if wrote == 0 {
                     words
                 } else {
                     words.after_a_change()
@@ -919,9 +930,19 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
             }
         }
     }
+    // Every file that was to be written was right already: nothing was changed.
+    if wrote == 0 {
+        return if left.is_empty() {
+            Outcome::AlreadyDone
+        } else {
+            all_off()
+        };
+    }
+    // One line for all the files, after the file lines.
+    surface.say(&Shown::said("Open a new terminal to use it."));
     for profile in named {
         surface.say(&shown!(
-            "{}: it was set up before and is off now. Put {} first on your search path yourself to set it up again",
+            "{}: left off: it was set up before and is off now. Put {} first on your search path yourself to set it up again",
             Shown::root(&profile.file),
             Shown::root(&host.kr_directory)
         ));
@@ -955,16 +976,26 @@ fn shell_entry(at: &Setting<'_>, go: Go) -> Outcome {
     act(surface, &Call::ShellInstall, go)
 }
 
-/// Whether a start is chosen: nothing chosen is work (`Ok(true)`), a start that stands is none
-/// (`Ok(false)`), and where the answer cannot be used the outcome says what to run, with what the
-/// read wrote on its errors, which the step shows before it.
-fn start_is_to_choose(surface: &dyn Surface) -> Result<bool, (Outcome, Unread)> {
+/// What the start document says of the start that is chosen.
+enum Chosen {
+    /// Nothing is chosen: that is the step's work.
+    Nothing,
+    /// A start that is not a service start is chosen, and it stands.
+    Stands,
+    /// A service start is chosen, and the writer's word for its definition (none where the document
+    /// has no definition). Only the word `matches` is a start that stands.
+    Service(Option<State>),
+}
+
+/// What is chosen: nothing chosen is work, and where the answer cannot be used the outcome says
+/// what to run, with what the read wrote on its errors, which the step shows before it.
+fn start_is_to_choose(surface: &dyn Surface) -> Result<Chosen, (Outcome, Unread)> {
     // The command that shows the start finds this installation's environment, and makes it where
     // it is not there: it is not run only to read, and where no identity is recorded there is
     // nothing chosen to read. The identity is read here, at this step's own time: a choice that
     // the person made meanwhile stands.
-    let chosen = match &surface.identity() {
-        Environment::Absent => None,
+    let (chosen, word) = match &surface.identity() {
+        Environment::Absent => (None, None),
         Environment::Unreadable(reason) => {
             return Err((unread(&Call::StartupShow), Unread::saying(reason.as_str())));
         }
@@ -978,27 +1009,53 @@ fn start_is_to_choose(surface: &dyn Surface) -> Result<bool, (Outcome, Unread)> 
             if !document.startup.usable() {
                 return Err((unread(&Call::StartupShow), Unread::default()));
             }
-            document.startup.controller
+            // The definition's word, by the one reader that the boot step reads it with: a word
+            // that this kr does not know is not read.
+            let word = match login::definition_word(&ran) {
+                Ok(word) => word,
+                Err(why) => return Err((unread(&Call::StartupShow), why)),
+            };
+            (document.startup.controller, word)
         }
     };
-    // A start that is chosen already stands: a service start is the person's own, and setup leaves
-    // it.
-    Ok(chosen
-        .as_deref()
-        .and_then(ControllerStartup::from_wire)
-        .is_none())
+    // A start that is chosen already stands, a service start only where its definition's word is
+    // `matches`: the service start is the person's own, and setup leaves it as it is.
+    Ok(
+        match chosen.as_deref().and_then(ControllerStartup::from_wire) {
+            None => Chosen::Nothing,
+            Some(ControllerStartup::Service) => Chosen::Service(word),
+            Some(_) => Chosen::Stands,
+        },
+    )
+}
+
+/// What the start choice ends as where a service start is chosen and its definition's word is not
+/// `matches`: it makes no install of its own. Where the boot pair of this run owns the definition and
+/// runs, the pair says what is wrong and the start choice leaves the result to it; where no later
+/// step of this run is known to own it, the start choice is not done yet and names the one command
+/// whose own output says the remedy.
+fn service_definition_is_not_right(at: &Setting<'_>) -> Outcome {
+    let boot_pair_runs = !at.host.macos && Course::of(at.host, at.plan).go(Step::Boot).is_some();
+    if boot_pair_runs {
+        Outcome::NotNeeded
+    } else {
+        Outcome::Pending(named!(
+            "the service definition is not as kr wrote it. Run `{}` to see why",
+            Call::StartupShow.shows()
+        ))
+    }
 }
 
 fn choose_start(at: &Setting<'_>, go: Go) -> Outcome {
     match start_is_to_choose(at.surface) {
         Err((outcome, why)) => {
             why.show(at.surface);
-            return outcome;
+            outcome
         }
-        Ok(false) => return Outcome::AlreadyDone,
-        Ok(true) => {}
+        Ok(Chosen::Stands | Chosen::Service(Some(State::Matches))) => Outcome::AlreadyDone,
+        Ok(Chosen::Service(_)) => service_definition_is_not_right(at),
+        Ok(Chosen::Nothing) => act(at.surface, &Call::StartupStandalone, go),
     }
-    act(at.surface, &Call::StartupStandalone, go)
 }
 
 /// Joins the network once: the record of an earlier run is the one rule, and says nothing of the
@@ -1169,7 +1226,8 @@ struct DeviceList {
     devices: Vec<Object<DeviceOne>>,
 }
 
-/// Named limit: a device whose `feed_removed` member is set reads as paired.
+/// Named limit: the list's own `feed_removed` member (a member of the list, not of a device) is not
+/// read.
 #[derive(Deserialize)]
 struct DeviceOne {
     revoked: bool,
@@ -1582,7 +1640,8 @@ fn no_address() -> Words {
 }
 
 /// What setup says once the sign-in is started and a browser page opened.
-const SIGN_IN_WAIT: &str = "Sign in on the browser page that opened. Setup goes on when you are signed in, or after ten minutes.";
+const SIGN_IN_WAIT: &str =
+    "Sign in on the browser page that opened. Setup waits up to ten minutes.";
 
 /// What setup says where no browser page opened, after the address that the person opens. Setup also
 /// goes on at its time limit.

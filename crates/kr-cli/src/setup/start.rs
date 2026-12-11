@@ -156,7 +156,7 @@ pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Go) -> Outcom
     // own result says what happened.
     if host.macos && host.machine.remote {
         surface.say(&Shown::said(
-            "Over SSH a Mac cannot open the login keychain, so the start can fail. If it does, run \
+            "Over SSH, the login keychain may be unavailable. If the start fails, run \
              `kr setup` in Terminal on the Mac.",
         ));
     }

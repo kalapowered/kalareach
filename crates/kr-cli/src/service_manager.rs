@@ -1817,6 +1817,11 @@ struct Unanswered {
     /// Whether the command was run and did not answer within its bound: the manager was asked. A
     /// command that could not be run, or whose answer could not be read, did not ask it.
     timed_out: bool,
+    /// Whether the program is not installed: the one reason that is no failure of a manager that is
+    /// there. A build for tests that refuses to start the tool counts as the program not being there.
+    /// Only the Linux reader of the manager's answer asks.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    not_installed: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1825,6 +1830,14 @@ impl Unanswered {
         Self {
             why,
             timed_out: false,
+            not_installed: false,
+        }
+    }
+
+    fn not_installed(why: Shown) -> Self {
+        Self {
+            not_installed: true,
+            ..Self::not_asked(why)
         }
     }
 
@@ -1879,7 +1892,7 @@ fn run_within(
     let program = match kr_ipc::testing::manager_stand_in::substituted(Path::new(program)) {
         Ok(program) => program,
         Err(refusal) => {
-            return Err(Unanswered::not_asked(shown!(
+            return Err(Unanswered::not_installed(shown!(
                 "{}: {}",
                 *asked,
                 Shown::said(refusal)
@@ -1889,7 +1902,7 @@ fn run_within(
     #[cfg(feature = "testing")]
     {
         if let Some(refusal) = kr_ipc::testing::manager_stand_in::refusal_after(&program) {
-            return Err(Unanswered::not_asked(shown!(
+            return Err(Unanswered::not_installed(shown!(
                 "{}: {}",
                 *asked,
                 Shown::said(refusal)
@@ -1905,7 +1918,7 @@ fn run_within(
             &program,
             arguments,
         ) {
-            return Err(Unanswered::not_asked(shown!(
+            return Err(Unanswered::not_installed(shown!(
                 "{}: {}",
                 *asked,
                 Shown::said(refusal)
@@ -1920,7 +1933,12 @@ fn run_within(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| {
-            Unanswered::not_asked(shown!("{} could not be run: {}", *asked, Shown::io(&error)))
+            let why = shown!("{} could not be run: {}", *asked, Shown::io(&error));
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Unanswered::not_installed(why)
+            } else {
+                Unanswered::not_asked(why)
+            }
         })?;
     let readers = child
         .stdout
@@ -1959,6 +1977,7 @@ fn run_within(
                         bound.as_secs()
                     ),
                     timed_out: true,
+                    not_installed: false,
                 });
             }
         }
@@ -2710,16 +2729,17 @@ mod platform {
 
     /// Whether a user manager answers a property query, told in three ways: `Ok(true)` where it
     /// answered, `Ok(false)` where the tool ended with a failure or is not installed, and the reason
-    /// where it was asked and gave no answer within its bound, which says nothing of whether a
-    /// manager runs.
+    /// where it gave no answer: it was asked and did not answer within its bound, it could not be
+    /// started for another reason than that it is not installed, or its output could not be read.
+    /// Such a reason says nothing of whether a manager runs.
     pub(super) fn answers() -> std::result::Result<bool, Shown> {
         match systemctl_telling(
             &["show", "--property=Version", "--value"],
             &Shown::said("systemctl --user show --property=Version --value"),
         ) {
             Ok(output) => Ok(output.status.success()),
-            Err(unanswered) if unanswered.timed_out => Err(unanswered.why),
-            Err(_) => Ok(false),
+            Err(unanswered) if unanswered.not_installed => Ok(false),
+            Err(unanswered) => Err(unanswered.why),
         }
     }
 

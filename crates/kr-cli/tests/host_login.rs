@@ -1238,6 +1238,41 @@ fn a_manager_that_was_asked_and_gave_no_answer_in_time_is_null_with_the_reason_a
 }
 
 #[test]
+fn a_manager_tool_that_cannot_be_started_for_another_reason_than_not_found_is_null_with_the_reason()
+{
+    let world = World::new();
+    {
+        let _closed = Switch::take("kalareach-host-login-case");
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the first start's selection");
+        assert_eq!(opened.kind, StoreKind::FileFallback);
+    }
+    let compact = |text: &str| text.replace([' ', '\n'], "");
+    // The tool is there and its file has no right to run: that is no 'program is not installed'.
+    fs::set_permissions(
+        world.tools.join("systemctl"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .expect("a mode");
+    let json = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&json.said);
+    assert!(
+        said.contains("\"manager\":null"),
+        "a tool that could not be started is not \"no manager\": {}",
+        json.said
+    );
+    assert!(
+        said.contains("\"manager_unread\":\"") && said.contains("couldnotberun"),
+        "the reason stands beside the null: {}",
+        json.said
+    );
+}
+
+#[test]
 fn the_inspection_of_a_manager_that_gives_no_answer_says_null_with_the_reason_and_never_false() {
     let world = World::new();
     let _daemon = world.first_start();

@@ -3635,7 +3635,7 @@ fn account_runs() -> Vec<AccountRun> {
         ),
         (
             "last-unread",
-            Closes::SignInSentence,
+            Closes::NotKnown,
             asking(),
             Stand::new().account_says(vec![account_document("signed_out"), said("not a document")]),
             as_it_is,
@@ -3995,6 +3995,14 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
                 .filter(|line| line.ends_with(text) && line.starts_with(Step::Account.title()))
                 .count()
         };
+        // The no-address sentence is the step's detail only: in the whole output it stands once.
+        if name == "failed-command-then-waiting" {
+            let occurrences = words
+                .iter()
+                .filter(|line| line.contains("A sign-in is open, but setup has no address for it"))
+                .count();
+            assert_eq!(occurrences, 1, "{name}: {words:?}");
+        }
         // The printed list is the list of the outcomes' own commands, line for line.
         let expected = &lists[name];
         match heading {
@@ -4033,6 +4041,103 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn the_closing_list_is_what_the_outcomes_carry_in_each_combination_that_a_second_logic_got_wrong() {
+    let world = World::new();
+    let said = |text: &str| Ran {
+        ok: true,
+        output: text.as_bytes().to_vec(),
+        ..Ran::default()
+    };
+    let claude = "kr skill install --agent claude-code --scope user";
+    let codex = "kr skill install --agent codex --scope user";
+    // Each row: what happened, the steps that ran, and the exact list, in the order of the words of
+    // each outcome's own line. The list is bounded: it is compared whole, and the run is finite.
+    let rows: Vec<(&str, Host, Plan, Stand, Vec<&str>)> = vec![
+        (
+            "the account's read has no answer: the restart comes first",
+            world.with_everything(),
+            only(&[Step::Start, Step::Account], false),
+            Stand::new().account_says(vec![account_document("signed_out"), Ran::default()]),
+            vec!["kr host restart", "kr account show"],
+        ),
+        (
+            "no relay is named: the join, the restart, then the sign-in",
+            world.with_everything(),
+            only(&[Step::Start, Step::Account], false),
+            Stand::new()
+                .replying("kr host network", NO_RELAY)
+                .account_says(without_the_right_at(true)),
+            vec![
+                "kr host network --join",
+                "kr host restart",
+                "kr account sign-in",
+            ],
+        ),
+        (
+            "the account lacks the relay's right: the restart, the sign-in, the status",
+            world.with_everything(),
+            only(&[Step::Start, Step::Account], false),
+            Stand::new().account_says(without_the_right_at(true)),
+            vec!["kr host restart", "kr account sign-in", "kr account show"],
+        ),
+        (
+            "the sign-in's state is not readable: the status command, not the action",
+            world.with_everything(),
+            only(&[Step::Start, Step::Account], false),
+            Stand::new().account_says(vec![account_document("signed_out"), said("not a document")]),
+            vec!["kr account show"],
+        ),
+        (
+            "the boot start with keys not chosen waits for the host",
+            linux(&world, false, false),
+            only(&[Step::Start, Step::Boot, Step::Linger], false),
+            Stand::new().holding("keys-not_chosen"),
+            vec!["kr host restart", "kr setup"],
+        ),
+        (
+            "two agents that could not be read: both status commands",
+            world.with_everything(),
+            only(&[Step::Start, Step::Agents], false),
+            Stand::new().replying(claude, "{}").replying(codex, "{}"),
+            vec![
+                "kr skill status --agent claude-code --scope user",
+                "kr skill status --agent codex --scope user",
+            ],
+        ),
+        (
+            "a failed action that is not the pairing: its own command",
+            world.with_everything(),
+            only(&[Step::Shell], false),
+            Stand::new().failing("kr shell install"),
+            vec!["kr shell install"],
+        ),
+        (
+            "an unread pairing list: its status command and no pairing",
+            world.with_everything(),
+            only(&[Step::Start, Step::Pair], false),
+            Stand::new().unreadable("kr device list"),
+            vec!["kr device list"],
+        ),
+        (
+            "a run whose only unfinished steps are the account and the pairing",
+            world.with_everything(),
+            only(&[Step::Start, Step::Account, Step::Pair], true),
+            Stand::new(),
+            vec!["kr account sign-in", "kr pair"],
+        ),
+    ];
+    for (name, host, plan, stand, expected) in rows {
+        let results = execute(&host, &plan, &stand, &mut Record::default());
+        assert_eq!(next_commands(&results), expected, "{name}: {results:?}");
+        // Whatever the list holds, a step is unfinished, and no step ended as ready.
+        assert!(
+            results.iter().any(|(_, outcome)| outcome.unfinished()),
+            "{name}: {results:?}"
+        );
     }
 }
 
@@ -5096,12 +5201,13 @@ fn each_step_that_changes_something_says_one_short_line() {
     let said = stand.said();
     // The search path says each file that it wrote, with the file's own name.
     assert!(
-        said[0].starts_with("kr is on your search path in ")
-            && said[0].ends_with(". Open a new terminal to use it."),
+        said[0].starts_with("kr is on your search path in ") && said[0].ends_with('.'),
         "{said:?}"
     );
+    // One line for all the files that were written, after the file lines.
+    assert_eq!(said[1], "Open a new terminal to use it.", "{said:?}");
     assert_eq!(
-        said[1..],
+        said[2..],
         [
             "Your shell has the KalaReach entry.",
             "KalaReach is running.",
@@ -5110,7 +5216,7 @@ fn each_step_that_changes_something_says_one_short_line() {
             "Set to stay awake while an agent works (mains power only).",
             "Claude Code is connected.",
             "Codex is connected. Open Codex once and trust its hooks.",
-            "Sign in on the browser page that opened. Setup goes on when you are signed in, or after ten minutes.",
+            "Sign in on the browser page that opened. Setup waits up to ten minutes.",
             "This computer is signed in.",
         ]
     );
@@ -5367,7 +5473,8 @@ fn a_run_without_a_prompt_discards_nothing_and_reads_nothing() {
 }
 
 /// What setup says once the sign-in is started and it waits.
-const SIGN_IN_SENTENCE: &str = "Sign in on the browser page that opened. Setup goes on when you are signed in, or after ten minutes.";
+const SIGN_IN_SENTENCE: &str =
+    "Sign in on the browser page that opened. Setup waits up to ten minutes.";
 
 /// The index of the first event that `matches`, or a failure that names `what`.
 fn index_of(stand: &Stand, what: &str, matches: impl Fn(&Event) -> bool) -> usize {
@@ -6366,10 +6473,18 @@ fn a_device_list_that_cannot_be_read_starts_no_pairing_and_the_step_is_not_done_
         "{pair:?}"
     );
     let detail = pair.detail().expect("a detail").to_string();
-    // The line says that the list is not known, and what to run.
+    // The line says that no pairing was started and names the status command only: no `kr pair`
+    // stands on the line or in the closing list.
     assert!(
-        detail.contains("not known") && detail.contains("kr pair"),
+        detail.contains("no pairing was started")
+            && detail.contains("`kr device list`")
+            && !detail.contains("kr pair"),
         "{detail}"
+    );
+    assert!(
+        !next_commands(&results).contains(&"kr pair"),
+        "{:?}",
+        next_commands(&results)
     );
 }
 
@@ -6486,7 +6601,7 @@ fn a_device_list_document_that_is_not_the_successful_list_starts_no_pairing() {
         assert!(
             matches!(pair, Outcome::CouldNotRead(_))
                 && !pair.fails()
-                && detail.contains("not known"),
+                && detail.contains("no pairing was started"),
             "{document}: {pair:?}"
         );
     }
@@ -6775,6 +6890,25 @@ fn a_boot_start_that_the_manager_was_not_asked_about_or_whose_keys_moved_is_not_
         !stand.calls().contains(&Call::StartupBoot),
         "no boot start is made that cannot cure it"
     );
+    // Moved keys are read before the manager's word: a manager that did not answer does not turn
+    // them into 'could not read'.
+    let stand = Stand::new().holding("keys-directory").replying(
+        "kr host startup --set standalone",
+        r#"{"ok":true,"environment_id":"x","startup":{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{"keys":"keyring"},"definition":{"state":"matches","boot":true,"boot_enabled":null,"boot_enabled_unread":"systemctl did not answer","boot_keys_moved":true}}}"#,
+    );
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert_eq!(
+        outcome(&results, Step::Boot).word(),
+        "not done yet",
+        "{:?}",
+        outcome(&results, Step::Boot)
+    );
+    assert!(!stand.calls().contains(&Call::StartupBoot));
 }
 
 #[test]
@@ -7066,7 +7200,77 @@ fn a_run_that_found_everything_done_asks_once_writes_nothing_and_starts_no_notic
 }
 
 /// `kr host startup --json` where the person chose a service start.
-const SERVICE_CHOSEN: &str = r#"{"ok":true,"environment_id":"x","startup":{"controller":"service","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1"}}"#;
+const SERVICE_CHOSEN: &str = r#"{"ok":true,"environment_id":"x","startup":{"controller":"service","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","definition":{"state":"matches","boot":false}}}"#;
+
+/// `kr host startup --json` where the person chose a service start whose definition's file is in
+/// the writer's word `state`.
+fn service_chosen_with_the_definition_in(state: &str) -> &'static str {
+    Box::leak(
+        format!(
+            r#"{{"ok":true,"environment_id":"x","startup":{{"controller":"service","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","definition":{{"state":"{state}","boot":false}}}}}}"#
+        )
+        .into_boxed_str(),
+    )
+}
+
+#[test]
+fn a_service_start_whose_definition_is_not_right_never_reads_as_already_done() {
+    let world = World::new();
+    // Each word of the writer that is not `matches`, and a word that this kr does not know: the
+    // start choice makes no install of its own, and the run does not end as ready.
+    for word in [
+        "missing",
+        "changed",
+        "foreign",
+        "outdated",
+        "earlier",
+        "unrecorded",
+        "a-word-that-is-not-known",
+    ] {
+        let document = service_chosen_with_the_definition_in(word);
+        // No later step of the run owns the definition: not done yet, with the one command; an
+        // unknown word is 'could not read'.
+        let stand = Stand::new().replying("kr host startup --set standalone", document);
+        let results = execute(
+            &world.with_everything(),
+            &only(&[Step::Startup], false),
+            &stand,
+            &mut Record::default(),
+        );
+        let found = outcome(&results, Step::Startup);
+        if word == "a-word-that-is-not-known" {
+            assert!(
+                matches!(found, Outcome::CouldNotRead(_)),
+                "{word}: {found:?}"
+            );
+        } else {
+            assert!(matches!(found, Outcome::Pending(_)), "{word}: {found:?}");
+        }
+        assert!(
+            !stand.actions().contains(&Call::StartupStandalone),
+            "{word}: no install of its own: {:?}",
+            stand.actions()
+        );
+        assert_eq!(next_commands(&results), ["kr host startup"], "{word}");
+        // The boot pair of the run owns the definition: the start choice leaves the result to it.
+        if word != "a-word-that-is-not-known" {
+            let stand = Stand::new().replying("kr host startup --set standalone", document);
+            let results = execute(
+                &linux(&world, false, false),
+                &only(&[Step::Startup, Step::Boot, Step::Linger], false),
+                &stand,
+                &mut Record::default(),
+            );
+            let found = outcome(&results, Step::Startup);
+            assert!(matches!(found, Outcome::NotNeeded), "{word}: {found:?}");
+            assert!(
+                !stand.actions().contains(&Call::StartupStandalone),
+                "{word}: {:?}",
+                stand.actions()
+            );
+        }
+    }
+}
 
 #[test]
 fn a_start_that_the_person_chose_while_the_prompt_waited_is_not_replaced() {
@@ -7284,6 +7488,10 @@ fn a_manager_that_was_asked_and_gave_no_answer_is_unread_and_the_key_record_that
 
 #[test]
 fn a_path_of_two_files_where_the_second_cannot_be_written_keeps_the_first_in_the_record() {
+    if kr_ipc::paths::current_uid() == 0 {
+        kr_ipc::testing::stand_down("the superuser can write a file that has no write right");
+        return;
+    }
     let world = World::new();
     let mut host = world.with_everything();
     host.shell = Some("bash".to_owned());
@@ -7318,6 +7526,51 @@ fn a_path_of_two_files_where_the_second_cannot_be_written_keeps_the_first_in_the
             .any(|line| line.starts_with("kr is on your search path in ")),
         "the line says what was written: {said:?}"
     );
+}
+
+#[test]
+fn the_saved_record_names_the_file_of_a_path_step_that_failed_at_its_second_file() {
+    if kr_ipc::paths::current_uid() == 0 {
+        kr_ipc::testing::stand_down("the superuser can write a file that has no write right");
+        return;
+    }
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.shell = Some("bash".to_owned());
+    let locked = world.home().join(".bash_profile");
+    fs::write(&locked, "").expect("a file");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).expect("a mode");
+    let stand = Stand::new();
+    let _completion = run_steps(&host, &only(&[Step::Path], false), &stand, false);
+    // The step wrote one file and failed at the next: it counts as an act, and the record is saved.
+    let Loaded::Found(saved) = Record::read(&world.state()) else {
+        panic!("the record was saved");
+    };
+    let bashrc = world.home().join(".bashrc");
+    assert!(
+        saved.path_files.contains(&bashrc) && !saved.path_files.contains(&locked),
+        "{:?}",
+        saved.path_files
+    );
+    assert!(saved.holds(Step::Path), "the written file has its marker");
+}
+
+#[test]
+fn the_saved_record_holds_the_agent_that_a_partly_done_step_connected() {
+    let world = World::new();
+    let host = world.with_everything();
+    // Claude Code's status cannot be read; Codex is connected by this run.
+    let stand = Stand::new().replying("kr skill install --agent claude-code --scope user", "{}");
+    let _completion = run_steps(
+        &host,
+        &only(&[Step::Start, Step::Agents], false),
+        &stand,
+        false,
+    );
+    let Loaded::Found(saved) = Record::read(&world.state()) else {
+        panic!("the record was saved");
+    };
+    assert!(saved.holds(Step::Agents), "{saved:?}");
 }
 
 #[test]

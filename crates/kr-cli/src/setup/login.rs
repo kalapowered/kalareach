@@ -138,20 +138,34 @@ impl Boot {
 
 /// What a definition's file in the states that the writer cures only by the person's hand needs,
 /// by the writer's own words (`service_manager::State::trouble`).
-fn by_hand(state: State) -> Option<Words> {
+fn by_hand(state: State, chosen: bool) -> Option<Words> {
+    // Where no boot start is chosen, the file is the service definition and no more.
+    let subject = if chosen {
+        "the boot start's service definition"
+    } else {
+        "the service definition"
+    };
+    let place = if chosen {
+        "the boot start's"
+    } else {
+        "the service definition"
+    };
     match state {
         State::Changed => Some(named!(
-            "the boot start's service definition was changed after kr wrote it; restore it or remove it, then run `{}`; `{}` says more",
+            "{} was changed after kr wrote it; restore it or remove it, then run `{}`; `{}` says more",
+            subject;
             Call::StartupBoot.retry(),
             Call::StartupShow.shows()
         )),
         State::Foreign => Some(named!(
-            "a service definition that kr did not write stands where the boot start's belongs; remove it, then run `{}`; `{}` says more",
+            "a service definition that kr did not write stands where {} belongs; remove it, then run `{}`; `{}` says more",
+            place;
             Call::StartupBoot.retry(),
             Call::StartupShow.shows()
         )),
         State::Unrecorded => Some(named!(
-            "the boot start's service definition is what kr writes, and kr has no record of writing it; remove it, then run `{}`; `{}` says more",
+            "{} is what kr writes, and kr has no record of writing it; remove it, then run `{}`; `{}` says more",
+            subject;
             Call::StartupBoot.retry(),
             Call::StartupShow.shows()
         )),
@@ -159,21 +173,46 @@ fn by_hand(state: State) -> Option<Words> {
     }
 }
 
+/// The start document of `kr host startup --json`, or why it could not be read: a failed command,
+/// a document that is not the startup document, and a definition that could not be established.
+fn parse_startup(ran: &Ran) -> Result<StartupBody, Unread> {
+    if !ran.ok {
+        return Err(Unread::of(ran));
+    }
+    let body = serde_json::from_slice::<StartupDocument>(&ran.output)
+        .ok()
+        .and_then(|document| document.startup)
+        .ok_or_else(|| Unread::of(ran))?;
+    if let Some(reason) = &body.definition_unestablished {
+        return Err(Unread::saying(reason));
+    }
+    Ok(body)
+}
+
+/// The writer's word for the definition's file: one of the seven. The ONE place that reads it, for
+/// the start choice and for the boot step alike; a word that this kr does not know is not read.
+fn word_of(definition: &DefinitionInfo) -> Result<State, Unread> {
+    State::from_word(&definition.state).ok_or_else(|| {
+        Unread::saying("the service definition's state is a word that this kr does not know")
+    })
+}
+
+/// The word of the definition in the start document that `ran` holds, where the document has a
+/// definition: what the start choice reads, by the same reader as the boot step's.
+pub(super) fn definition_word(ran: &Ran) -> Result<Option<State>, Unread> {
+    parse_startup(ran)?
+        .definition
+        .as_ref()
+        .map(word_of)
+        .transpose()
+}
+
 /// What the writer says of the boot choice, or why it could not be read: a failed command, a
 /// document that is not the startup document, a definition that could not be established, and a
 /// service manager that could not be asked while the boot choice is recorded.
 fn read_boot(surface: &dyn Surface) -> Result<Boot, Unread> {
     let ran = surface.invoke(&Call::StartupShow);
-    if !ran.ok {
-        return Err(Unread::of(&ran));
-    }
-    let body = serde_json::from_slice::<StartupDocument>(&ran.output)
-        .ok()
-        .and_then(|document| document.startup)
-        .ok_or_else(|| Unread::of(&ran))?;
-    if let Some(reason) = body.definition_unestablished {
-        return Err(Unread::saying(&reason));
-    }
+    let body = parse_startup(&ran)?;
     if let Some(info) = &body.boot_start {
         // A key record that could not be read is no moved one: it ends here, before any other
         // branch.
@@ -204,9 +243,7 @@ fn read_boot(surface: &dyn Surface) -> Result<Boot, Unread> {
             definition: None,
         });
     };
-    let state = State::from_word(&definition.state).ok_or_else(|| {
-        Unread::saying("the service definition's state is a word that this kr does not know")
-    })?;
+    let state = word_of(&definition)?;
     if !definition.boot {
         return Ok(Boot {
             keys,
@@ -214,6 +251,19 @@ fn read_boot(surface: &dyn Surface) -> Result<Boot, Unread> {
             chosen: false,
             enabled: false,
             keys_moved: false,
+            definition: Some(state),
+        });
+    }
+    // Moved keys are read before the manager's word on the unit: the boot unit cannot open the keys
+    // whatever the manager says, so a manager that did not answer does not end it as 'could not
+    // read'; the step ends 'not done yet' on the moved keys.
+    if definition.boot_keys_moved {
+        return Ok(Boot {
+            keys,
+            manager,
+            chosen: true,
+            enabled: definition.boot_enabled.unwrap_or(false),
+            keys_moved: true,
             definition: Some(state),
         });
     }
@@ -384,7 +434,10 @@ pub(super) fn boot_start(at: &Setting<'_>, go: Go) -> Outcome {
         ));
     }
     // A file that only the person's hand cures gets no install.
-    if let Some(words) = boot.definition.and_then(by_hand) {
+    if let Some(words) = boot
+        .definition
+        .and_then(|state| by_hand(state, boot.chosen))
+    {
         return Outcome::Pending(words);
     }
     // The pair is one decision on two reads, both made before either half changes: a read that
