@@ -291,7 +291,8 @@ export function brokenAddress(page: Page, selector: string): Promise<string[]> {
  * status line at one line, the composer as drawn (the reasons above the field at their bound, which the box scrolls
  * inside, then the field's line, the state of the last send and the files on the draft), the row of agent starts where
  * it shows (one row of one control), the key row, the place of the program's field, and the air between and around
- * them as the page has trimmed it.
+ * them as the page has trimmed it. The notices' stack has no floor in the terminal (it gives way to nothing before the
+ * body's floor does); in the conversation its drawn height is one of the floors.
  */
 export interface RoomSums {
   /** Whether the floors lie within the room. */
@@ -481,7 +482,11 @@ export function roomSums(page: Page): Promise<RoomSums> {
           const groupHolds = groupDrawn && group !== null ? holdsOf(group) : 0
           const groupFloor = !groupDrawn || groupStyle === null ? 0 : groupStyle.flexShrink === '0' ? groupHeight : px(groupStyle.minHeight)
           const air = sessionGap * (groupDrawn ? 2 : 1) + footPadding + footGap * Math.max(0, rows.length - 1) + margins
-          const floors = bodyFloor + notices + air + groupFloor + rows.reduce((sum, row) => sum + row.floor, 0)
+          // The order of giving way in the terminal: the group to one target, then the stack to nothing, then the body's
+          // floor. So the stack's floor there is nothing: what it draws is what the room leaves it, and the sum of the
+          // floors does not count it. In the conversation the grid gives the stack its own row, and its height is counted.
+          const stackFloor = session.dataset.pane === 'terminal' ? 0 : notices
+          const floors = bodyFloor + stackFloor + air + groupFloor + rows.reduce((sum, row) => sum + row.floor, 0)
           const fits = floors <= room + 0.5
           const bodyHeight = body.getBoundingClientRect().height
           // The group: what it shows of what it holds, and its floor, where it has a box.
