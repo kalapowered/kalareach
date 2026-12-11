@@ -475,6 +475,23 @@
     },
     {
       "entry": {
+        "store": "machine-listing",
+        "scope": "environment",
+        "path": "machine-listing.sqlite3",
+        "recording": {
+          "kind": "sqlite_table",
+          "table": "machine_listing_schema"
+        },
+        "version": 1,
+        "migrates_from": 1
+      },
+      "digest": "the-digest-follows-from-the-jobs-print",
+      "kept": [
+        "words of the results a listing is stored with"
+      ]
+    },
+    {
+      "entry": {
         "store": "machine-merge-plan",
         "scope": "state_root",
         "path": "machine-merge-plan",

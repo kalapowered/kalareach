@@ -27,6 +27,16 @@
 //! cancelled the try; and nothing when the sign-in was not given the scope or the service does not
 //! offer it.
 //!
+//! # What it keeps
+//!
+//! Before each request leaves, the keeper writes it down in [`record`]: the sign-in's name, the
+//! service, when the first and the latest request were about to leave, what the service last
+//! confirmed and when it last accepted the listing. A request whose row could not be written is not
+//! sent. The row of a sign-in goes when the host neither holds that sign-in nor owes the service
+//! an ending for it, because until the service has acknowledged the ending a copy of the listing may
+//! still stand there. What `kr privacy status` says of this computer's listing, and what `kr
+//! doctor` says of the last confirmed result, are read from that record.
+//!
 //! # What it waits for
 //!
 //! The keeper waits for its token and for its request with nothing around them that could end the
@@ -59,6 +69,9 @@ use crate::account::{GrantMark, HostAccount};
 use crate::config::Outbound;
 use crate::quiet::Timer;
 use crate::relay_leases::{MIN_ASK_GAP, RELAY_DEADLINES, STANDING_RETRY};
+use record::{Confirmed, Record};
+
+pub mod record;
 
 /// The service's code for a sign-in that only the person can mend.
 const SIGN_IN_REQUIRED: &str = "REAUTHENTICATION_REQUIRED";
@@ -85,6 +98,22 @@ pub enum Answer {
     NoScope,
     /// The service offers no scope that lists computers, so this computer lists nothing there.
     NotOffered,
+}
+
+impl Answer {
+    /// What the service confirmed, when this answer is one it gave.
+    const fn confirmed(self) -> Option<Confirmed> {
+        match self {
+            Self::Listed => Some(Confirmed::Listed),
+            Self::Removed => Some(Confirmed::Removed),
+            Self::Full => Some(Confirmed::Full),
+            Self::Failed
+            | Self::SignInRefused
+            | Self::Cancelled
+            | Self::NoScope
+            | Self::NotOffered => None,
+        }
+    }
 }
 
 /// When the keeper tries again, once an answer is in.
@@ -146,6 +175,9 @@ pub trait SignIn: Send + Sync {
 
     /// Whether the account service offers the scope that lists computers.
     fn offers_publish(&self) -> ServiceFuture<'_, bool>;
+
+    /// The name of every sign-in the host holds or still owes the service an ending for.
+    fn held(&self) -> ServiceFuture<'_, Vec<String>>;
 }
 
 impl SignIn for HostAccount {
@@ -164,17 +196,21 @@ impl SignIn for HostAccount {
     fn offers_publish(&self) -> ServiceFuture<'_, bool> {
         Box::pin(self.offers_machine_publish())
     }
+
+    fn held(&self) -> ServiceFuture<'_, Vec<String>> {
+        Box::pin(self.sign_ins_held())
+    }
 }
 
-/// What the keeper has seen of its listing, which `kr doctor` says.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What the keeper has seen of its listing in this run, which `kr doctor` says beside the record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Observed {
-    /// What the latest try that came to a result came to; none before the first. A try that a
-    /// sign-out cancelled has no result and leaves this as it was.
+    /// The name of the sign-in the latest try that came to a result was made under; none before
+    /// the first. An answer says nothing of any other sign-in.
+    pub sign_in: Option<String>,
+    /// What that try came to; none before the first. A try that a sign-out cancelled has no result
+    /// and leaves this as it was.
     pub last: Option<Answer>,
-    /// When the service last accepted this computer's listing, in UTC milliseconds on this host's
-    /// clock.
-    pub accepted_at_ms: Option<u64>,
 }
 
 /// The platform word a publish names.
@@ -182,11 +218,33 @@ fn platform() -> &'static str {
     std::env::consts::OS
 }
 
+/// What `kr privacy status` lists of this computer's listing: data that left for the account's
+/// list, from the moment the first request of the oldest sign-in the record still holds was about
+/// to leave, and not from the first answer. It is not deletable here: the sign-out ends it. None
+/// while no request has been about to leave.
+///
+/// # Errors
+///
+/// Returns an error when the record cannot be read.
+pub fn privacy_item(
+    record: &Record,
+) -> crate::error::Result<Option<kr_protocol::privacy::PrivacyExported>> {
+    Ok(record
+        .first_sent_ms()?
+        .map(|first| kr_protocol::privacy::PrivacyExported {
+            kind: "account list".to_owned(),
+            reference: "this computer".to_owned(),
+            left_at_ms: kr_protocol::scalars::TimestampMs::new(first),
+            deletable: false,
+        }))
+}
+
 struct Shared {
     service: Arc<dyn MachineService>,
     origin: String,
     account: Arc<dyn SignIn>,
     timer: Arc<dyn Timer>,
+    record: Arc<Record>,
     observed: Mutex<Observed>,
     wake: Notify,
     stopped: AtomicBool,
@@ -202,26 +260,28 @@ impl Shared {
     }
 
     fn observed(&self) -> Observed {
-        *self.observed.lock().unwrap_or_else(PoisonError::into_inner)
+        self.observed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
-    /// Keeps what a try came to. A try that was cancelled has no result.
-    fn note(&self, answer: Answer) {
+    /// Keeps what a try made under `sign_in` came to. A try that was cancelled has no result.
+    fn note(&self, sign_in: Option<String>, answer: Answer) {
         if answer == Answer::Cancelled {
             return;
         }
-        let mut observed = self.observed.lock().unwrap_or_else(PoisonError::into_inner);
-        observed.last = Some(answer);
-        if answer == Answer::Listed {
-            observed.accepted_at_ms = Some(self.timer.unix_ms());
-        }
+        *self.observed.lock().unwrap_or_else(PoisonError::into_inner) = Observed {
+            sign_in,
+            last: Some(answer),
+        };
     }
 
     /// One try: the token, then the request. Nothing is around either, so nothing can drop a
-    /// refresh half way.
-    async fn try_once(&self, endpoint: EndpointKey) -> Answer {
+    /// refresh half way. `sign_in` is the name of the sign-in the keeper held when it began.
+    async fn try_once(&self, endpoint: EndpointKey, sign_in: Option<String>) -> Answer {
         let answer = self.ask(endpoint).await;
-        self.note(answer);
+        self.note(sign_in, answer);
         answer
     }
 
@@ -233,12 +293,38 @@ impl Shared {
         let Ok(request) = PublishRequest::new(&token.account_id, endpoint, platform()) else {
             return Answer::Failed;
         };
-        match self.service.publish(&token.token, &request).await {
+        // The row is written before the request leaves, so that what this computer told the
+        // service is on the disk first. A row that could not be written means no request.
+        let sign_in = token.generation.as_str();
+        if self
+            .record
+            .sending(sign_in, &self.origin, self.timer.unix_ms())
+            .is_err()
+        {
+            return Answer::Failed;
+        }
+        let answer = match self.service.publish(&token.token, &request).await {
             Ok(PublishState::Listed) => Answer::Listed,
             Ok(PublishState::Removed) => Answer::Removed,
             Ok(PublishState::Full) => Answer::Full,
             Err(error) if error.service_code() == Some(SIGN_IN_REQUIRED) => Answer::SignInRefused,
             Err(_) => Answer::Failed,
+        };
+        if let Some(confirmed) = answer.confirmed() {
+            // A row that is not updated says what it said before this answer, and the next try
+            // writes it again: the service's answer stands whether or not the host kept it.
+            let _ = self
+                .record
+                .confirmed(sign_in, confirmed, self.timer.unix_ms());
+        }
+        answer
+    }
+
+    /// Lets go of the rows of sign-ins that the host neither holds nor owes the service an ending
+    /// for. A store that cannot be read lets go of nothing.
+    async fn forget_ended(&self) {
+        if let Ok(held) = self.account.held().await {
+            let _ = self.record.retain(&held);
         }
     }
 
@@ -284,6 +370,7 @@ impl Keeper {
         host_key: &AuthorisationKeyPair,
         route: &Outbound,
         timer: Arc<dyn Timer>,
+        record: Arc<Record>,
     ) -> Option<Self> {
         let origin = account.report().service.as_ref().map(ToString::to_string)?;
         let gateway = GatewayOrigin::new(&origin).ok()?;
@@ -304,17 +391,20 @@ impl Keeper {
             origin,
             Arc::clone(account) as Arc<dyn SignIn>,
             timer,
+            record,
         ))
     }
 
-    /// A keeper of the listing at `origin`, over `service`, reading the sign-in `account` holds.
-    /// Nothing runs and nothing is sent until [`Self::run`].
+    /// A keeper of the listing at `origin`, over `service`, reading the sign-in `account` holds and
+    /// keeping what it tells the service in `record`. Nothing runs and nothing is sent until
+    /// [`Self::run`].
     #[must_use]
     pub fn new(
         service: Arc<dyn MachineService>,
         origin: String,
         account: Arc<dyn SignIn>,
         timer: Arc<dyn Timer>,
+        record: Arc<Record>,
     ) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -322,6 +412,7 @@ impl Keeper {
                 origin,
                 account,
                 timer,
+                record,
                 observed: Mutex::new(Observed::default()),
                 wake: Notify::new(),
                 stopped: AtomicBool::new(false),
@@ -343,10 +434,19 @@ impl Keeper {
         *self.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
     }
 
-    /// What the keeper has seen of its listing.
+    /// What the keeper has seen of its listing in this run.
     #[must_use]
     pub fn observed(&self) -> Observed {
         self.shared.observed()
+    }
+
+    /// What the record holds for the sign-in named `sign_in`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the record cannot be read.
+    pub fn row_of(&self, sign_in: &str) -> crate::error::Result<Option<record::Row>> {
+        self.shared.record.row_of(sign_in)
     }
 
     /// A count of the looks the keeper has finished, which changes each time one ends.
@@ -379,6 +479,7 @@ async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
         }
         // A change of the account after this point is seen by the wait below.
         let _ = changes.borrow_and_update();
+        shared.forget_ended().await;
         let now = shared.timer.now();
         let mark = shared.account.mark();
         let signed_in = mark.is_signed_in();
@@ -390,9 +491,10 @@ async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
         let triggered = signed_in && tried.as_ref() != Some(&mark);
         let left = match step(now, last_try, triggered, due) {
             Step::Try => {
+                let sign_in = mark.sign_in().map(str::to_owned);
                 tried = Some(mark);
                 last_try = Some(now);
-                let answer = shared.try_once(endpoint).await;
+                let answer = shared.try_once(endpoint, sign_in).await;
                 due = match next_after(answer) {
                     Next::OnChange => None,
                     Next::After(wait) => shared.timer.now().checked_add(wait),

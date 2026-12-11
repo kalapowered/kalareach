@@ -14,6 +14,7 @@ use kr_client::services::machines::{ListingId, MachineList};
 use kr_client::services::{AccountToken, ServiceHeader, ServiceHttpAnswer};
 use kr_client::shown::Shown;
 use kr_protocol::error::ProtocolError;
+use rusqlite::Connection;
 
 use super::*;
 use crate::testing::HeldTimer;
@@ -53,11 +54,26 @@ async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
 struct Service {
     answers: Mutex<VecDeque<kr_client::Result<PublishState>>>,
     publishes: AtomicUsize,
+    /// A record to read at each request, and what it held of `SIGN_IN` then.
+    watching: Mutex<Option<Arc<Record>>>,
+    row_at_the_request: Mutex<Vec<Option<record::Row>>>,
 }
 
 impl Service {
     fn publishes(&self) -> usize {
         self.publishes.load(Ordering::SeqCst)
+    }
+
+    /// Reads what `record` holds for the sign-in "one" at each request from now on.
+    fn watches(&self, record: Arc<Record>) {
+        *self.watching.lock().unwrap_or_else(PoisonError::into_inner) = Some(record);
+    }
+
+    fn rows_at_the_requests(&self) -> Vec<Option<record::Row>> {
+        self.row_at_the_request
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -73,6 +89,18 @@ impl MachineService for Service {
     ) -> ServiceFuture<'a, PublishState> {
         Box::pin(async move {
             self.publishes.fetch_add(1, Ordering::SeqCst);
+            let record = self
+                .watching
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(record) = record {
+                let row = record.row_of("one").expect("the record reads");
+                self.row_at_the_request
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(row);
+            }
             self.answers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -97,6 +125,8 @@ struct Account {
     refusals: Mutex<VecDeque<ClientError>>,
     tokens: AtomicUsize,
     offers: Mutex<Option<bool>>,
+    /// The sign-ins the host owes the service an ending for, beside the one it holds.
+    owed: Mutex<Vec<String>>,
 }
 
 impl Account {
@@ -107,7 +137,16 @@ impl Account {
             refusals: Mutex::default(),
             tokens: AtomicUsize::new(0),
             offers: Mutex::new(Some(true)),
+            owed: Mutex::default(),
         }
+    }
+
+    /// The service has not acknowledged the ending of the sign-in named `sign_in`.
+    fn owes_an_ending_for(&self, sign_in: &str) {
+        self.owed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(sign_in.to_owned());
     }
 
     /// The host is signed in again, as another grant.
@@ -155,7 +194,8 @@ impl SignIn for Account {
             Ok(TokenOfAccount {
                 token: AccountToken::new("a-token")?,
                 account_id: ACCOUNT.to_owned(),
-                generation: "one".to_owned(),
+                // The sign-in the host holds, as a token read under it names it.
+                generation: self.mark().sign_in().unwrap_or("none").to_owned(),
             })
         })
     }
@@ -163,6 +203,25 @@ impl SignIn for Account {
     fn offers_publish(&self) -> ServiceFuture<'_, bool> {
         Box::pin(async move {
             (*self.offers.lock().unwrap_or_else(PoisonError::into_inner)).ok_or_else(cut)
+        })
+    }
+
+    fn held(&self) -> ServiceFuture<'_, Vec<String>> {
+        Box::pin(async move {
+            let mut held: Vec<String> = self
+                .mark()
+                .sign_in()
+                .map(str::to_owned)
+                .into_iter()
+                .collect();
+            held.extend(
+                self.owed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .cloned(),
+            );
+            Ok(held)
         })
     }
 }
@@ -173,12 +232,26 @@ struct Rig {
     service: Arc<Service>,
     account: Arc<Account>,
     timer: Arc<HeldTimer>,
+    record: Arc<Record>,
+    directory: tempfile::TempDir,
 }
 
 fn rig_over(account: Account, answers: Vec<kr_client::Result<PublishState>>) -> Rig {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    rig_with(account, answers, directory, record)
+}
+
+/// A keeper over a record that is already open, kept in `directory`.
+fn rig_with(
+    account: Account,
+    answers: Vec<kr_client::Result<PublishState>>,
+    directory: tempfile::TempDir,
+    record: Arc<Record>,
+) -> Rig {
     let service = Arc::new(Service {
         answers: Mutex::new(answers.into()),
-        publishes: AtomicUsize::new(0),
+        ..Service::default()
     });
     let account = Arc::new(account);
     let timer = HeldTimer::held();
@@ -187,12 +260,15 @@ fn rig_over(account: Account, answers: Vec<kr_client::Result<PublishState>>) -> 
         "https://account.example".to_owned(),
         Arc::clone(&account) as Arc<dyn SignIn>,
         Arc::clone(&timer) as Arc<dyn Timer>,
+        Arc::clone(&record),
     );
     Rig {
         keeper,
         service,
         account,
         timer,
+        record,
+        directory,
     }
 }
 
@@ -204,6 +280,14 @@ fn rig(answers: Vec<kr_client::Result<PublishState>>) -> Rig {
 impl Rig {
     fn run(&self) {
         self.keeper.run(EndpointKey::from_bytes([7; 32]));
+    }
+
+    /// The row the record holds for the sign-in named `sign_in`, which the case expects to stand.
+    fn row(&self, sign_in: &str) -> record::Row {
+        self.keeper
+            .row_of(sign_in)
+            .expect("the record reads")
+            .unwrap_or_else(|| panic!("the record holds no row for {sign_in}"))
     }
 
     /// Waits until the keeper has begun its `count`th wait.
@@ -339,7 +423,10 @@ async fn a_listed_answer_ends_the_asking_until_the_grant_changes() {
     );
     let observed = rig.keeper.observed();
     assert_eq!(observed.last, Some(Answer::Listed));
-    assert!(observed.accepted_at_ms.is_some());
+    assert_eq!(observed.sign_in.as_deref(), Some("one"));
+    let row = rig.row("one");
+    assert_eq!(row.last_result, Some(Confirmed::Listed));
+    assert!(row.last_accepted_ms.is_some());
 
     // The same grant is not asked for again, however long the keeper is left.
     rig.timer.advance(Duration::from_secs(3600));
@@ -376,9 +463,10 @@ async fn a_removed_answer_ends_the_asking_and_is_not_an_accepted_listing() {
     rig.waits(1).await;
     assert_eq!(rig.service.publishes(), 1);
     assert!(rig.timer.asked_for().is_empty());
-    let observed = rig.keeper.observed();
-    assert_eq!(observed.last, Some(Answer::Removed));
-    assert_eq!(observed.accepted_at_ms, None);
+    assert_eq!(rig.keeper.observed().last, Some(Answer::Removed));
+    let row = rig.row("one");
+    assert_eq!(row.last_result, Some(Confirmed::Removed));
+    assert_eq!(row.last_accepted_ms, None);
 }
 
 #[tokio::test]
@@ -406,9 +494,8 @@ async fn a_cut_request_is_asked_again_after_the_standing_retry_and_leaves_no_acc
     rig.lets_the_wait_end(STANDING_RETRY).await;
     rig.waits(2).await;
     assert_eq!(rig.service.publishes(), 2);
-    let observed = rig.keeper.observed();
-    assert_eq!(observed.last, Some(Answer::Listed));
-    assert!(observed.accepted_at_ms.is_some());
+    assert_eq!(rig.keeper.observed().last, Some(Answer::Listed));
+    assert!(rig.row("one").last_accepted_ms.is_some());
 }
 
 #[tokio::test]
@@ -417,9 +504,9 @@ async fn a_failed_request_is_what_the_keeper_has_seen_and_accepts_nothing() {
     rig.run();
     let (asked, _release) = within("a timed wait", rig.timer.next_wait()).await;
     assert_eq!(asked, STANDING_RETRY);
-    let observed = rig.keeper.observed();
-    assert_eq!(observed.last, Some(Answer::Failed));
-    assert_eq!(observed.accepted_at_ms, None);
+    assert_eq!(rig.keeper.observed().last, Some(Answer::Failed));
+    let row = rig.row("one");
+    assert_eq!((row.last_result, row.last_accepted_ms), (None, None));
 }
 
 #[tokio::test]
@@ -465,7 +552,7 @@ async fn a_cancelled_try_leaves_what_the_last_answer_was() {
     let rig = rig(vec![Ok(PublishState::Listed)]);
     rig.run();
     rig.waits(1).await;
-    let accepted = rig.keeper.observed().accepted_at_ms;
+    let accepted = rig.row("one").last_accepted_ms;
     assert!(accepted.is_some());
 
     rig.account
@@ -478,7 +565,12 @@ async fn a_cancelled_try_leaves_what_the_last_answer_was() {
     assert_eq!(rig.service.publishes(), 1, "the cancelled try sent nothing");
     let observed = rig.keeper.observed();
     assert_eq!(observed.last, Some(Answer::Listed));
-    assert_eq!(observed.accepted_at_ms, accepted);
+    assert_eq!(
+        observed.sign_in.as_deref(),
+        Some("one"),
+        "the cancelled try of the next sign-in said nothing of it"
+    );
+    assert_eq!(rig.row("one").last_accepted_ms, accepted);
 }
 
 #[tokio::test]
@@ -552,6 +644,162 @@ async fn dropping_the_keeper_ends_the_task_at_its_next_wait_and_never_aborts_it(
     .await;
 }
 
+/* ---- What the keeper writes down ------------------------------------------------------------ */
+
+#[tokio::test]
+async fn a_row_is_written_before_the_request_leaves_and_names_the_sign_in() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    rig.service.watches(Arc::clone(&rig.record));
+    let sent_at = rig.timer.unix_ms();
+    rig.run();
+    rig.waits(1).await;
+
+    let seen = rig.service.rows_at_the_requests();
+    assert_eq!(seen.len(), 1, "one request left");
+    let at_the_request = seen[0]
+        .clone()
+        .expect("the row stood when the request left");
+    assert_eq!(at_the_request.sign_in, "one");
+    assert_eq!(at_the_request.service, "https://account.example");
+    assert_eq!(
+        (at_the_request.first_sent_ms, at_the_request.last_sent_ms),
+        (sent_at, sent_at)
+    );
+    assert_eq!(
+        (at_the_request.last_result, at_the_request.last_accepted_ms),
+        (None, None),
+        "nothing was confirmed before the service answered"
+    );
+    let after = rig.row("one");
+    assert_eq!(after.last_result, Some(Confirmed::Listed));
+    assert_eq!(after.last_accepted_ms, Some(sent_at));
+}
+
+#[tokio::test]
+async fn the_first_time_is_kept_and_a_request_that_was_cut_leaves_what_the_service_confirmed() {
+    let rig = rig(vec![Err(cut()), Ok(PublishState::Listed)]);
+    let first = rig.timer.unix_ms();
+    rig.run();
+    let (asked, release) = within("a timed wait", rig.timer.next_wait()).await;
+    assert_eq!(asked, STANDING_RETRY);
+    let after_the_cut = rig.row("one");
+    assert_eq!(
+        (after_the_cut.first_sent_ms, after_the_cut.last_sent_ms),
+        (first, first)
+    );
+    assert_eq!(
+        (after_the_cut.last_result, after_the_cut.last_accepted_ms),
+        (None, None),
+        "a request that went unanswered confirms nothing"
+    );
+
+    rig.timer.advance(asked);
+    rig.timer.advance_day(asked);
+    release.notify_one();
+    rig.waits(2).await;
+    let later = rig.row("one");
+    assert_eq!(later.first_sent_ms, first, "the first time never changes");
+    assert_eq!(
+        later.last_sent_ms,
+        first + u64::try_from(asked.as_millis()).expect("a small number")
+    );
+    assert_eq!(later.last_result, Some(Confirmed::Listed));
+}
+
+#[tokio::test]
+async fn a_request_whose_row_could_not_be_written_is_not_sent() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    Connection::open(rig.directory.path().join(record::MACHINE_LISTING_RECORD))
+        .expect("opens the record's file")
+        .execute_batch("DROP TABLE machine_listing;")
+        .expect("takes the table away");
+    rig.run();
+    let (asked, _release) = within("a timed wait", rig.timer.next_wait()).await;
+
+    assert_eq!(asked, STANDING_RETRY);
+    assert_eq!(rig.service.publishes(), 0, "nothing left the computer");
+    assert_eq!(rig.keeper.observed().last, Some(Answer::Failed));
+}
+
+#[tokio::test]
+async fn a_row_goes_when_the_host_neither_holds_its_sign_in_nor_owes_an_ending_for_it() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    record
+        .sending("gone", "https://account.example", 5)
+        .expect("a row");
+    record
+        .sending("owed", "https://account.example", 6)
+        .expect("a row");
+    let account = Account::holding(GrantMark::of_sign_in("one"));
+    account.owes_an_ending_for("owed");
+    let rig = rig_with(account, vec![Ok(PublishState::Listed)], directory, record);
+    rig.run();
+    rig.waits(1).await;
+
+    assert_eq!(rig.keeper.row_of("gone").expect("reads"), None);
+    assert_eq!(
+        rig.row("owed").first_sent_ms,
+        6,
+        "its ending is not acknowledged"
+    );
+    assert!(rig.row("one").last_accepted_ms.is_some());
+}
+
+#[tokio::test]
+async fn a_host_that_is_signed_out_keeps_the_row_of_a_sign_in_it_still_owes_an_ending_for() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    record
+        .sending("owed", "https://account.example", 6)
+        .expect("a row");
+    record
+        .sending("acknowledged", "https://account.example", 7)
+        .expect("a row");
+    let account = Account::holding(GrantMark::signed_out());
+    account.owes_an_ending_for("owed");
+    let rig = rig_with(account, Vec::new(), directory, record);
+    rig.run();
+    rig.waits(1).await;
+
+    assert_eq!(rig.service.publishes(), 0);
+    assert!(rig.keeper.row_of("owed").expect("reads").is_some());
+    assert_eq!(rig.keeper.row_of("acknowledged").expect("reads"), None);
+}
+
+#[tokio::test]
+async fn what_this_computer_told_the_service_is_listed_from_its_first_request() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    assert_eq!(
+        privacy_item(&rig.record).expect("reads"),
+        None,
+        "nothing has left before a request"
+    );
+    let first = rig.timer.unix_ms();
+    rig.run();
+    rig.waits(1).await;
+    rig.record
+        .sending("later", "https://account.example", first + 1000)
+        .expect("a row of a later sign-in");
+
+    let item = privacy_item(&rig.record)
+        .expect("reads")
+        .expect("a request has left");
+    assert_eq!(item.kind, "account list");
+    assert_eq!(item.reference, "this computer");
+    assert_eq!(
+        item.left_at_ms,
+        kr_protocol::scalars::TimestampMs::new(first)
+    );
+    assert!(!item.deletable);
+}
+
+#[test]
+fn a_mark_names_the_sign_in_it_is_of() {
+    assert_eq!(GrantMark::of_sign_in("one").sign_in(), Some("one"));
+    assert_eq!(GrantMark::signed_out().sign_in(), None);
+}
+
 /* ---- What leaves the computer --------------------------------------------------------------- */
 
 /// What one request carried: its address, its body and its headers.
@@ -604,11 +852,13 @@ async fn the_request_that_leaves_the_computer_has_exactly_the_published_fields()
     ));
     let account = Arc::new(Account::holding(GrantMark::of_sign_in("one")));
     let timer = HeldTimer::held();
+    let directory = tempfile::tempdir().expect("a directory");
     let keeper = Keeper::new(
         Arc::new(ManagedMachineService::new(relay)),
         "https://account.example".to_owned(),
         Arc::clone(&account) as Arc<dyn SignIn>,
         Arc::clone(&timer) as Arc<dyn Timer>,
+        Arc::new(Record::open(directory.path()).expect("a new record opens")),
     );
     let endpoint = EndpointKey::from_bytes([7; 32]);
     keeper.run(endpoint);

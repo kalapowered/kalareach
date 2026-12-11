@@ -939,6 +939,26 @@ pub fn table() -> Vec<Store> {
             levels: None,
             writers: Writers::Daemon,
             entry: entry(
+                "machine-listing",
+                StoreScope::Environment,
+                "machine-listing.sqlite3",
+                sqlite_table("machine_listing_schema"),
+                version(kr_controller::machine_listing::record::SCHEMA_VERSION),
+                version(kr_controller::machine_listing::record::OLDEST_SCHEMA_VERSION),
+            ),
+            owned: Vec::new(),
+            kept: vec![Kept::Words(
+                "the results a listing is stored with",
+                kr_controller::machine_listing::record::RESULTS
+                    .iter()
+                    .map(|result| (*result).to_owned())
+                    .collect(),
+            )],
+        },
+        Store {
+            levels: None,
+            writers: Writers::Daemon,
+            entry: entry(
                 "workflows",
                 StoreScope::Environment,
                 "workflows.db",

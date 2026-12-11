@@ -3170,6 +3170,35 @@ impl SignedInAccount {
         Ok(queued + in_memory)
     }
 
+    /// The generation of every grant this device holds or still owes the service an ending for: the
+    /// stored sign-in, each queued revocation, and each token kept in memory that waits to be
+    /// ended. A grant is in this list from the moment its sign-out is queued until the service has
+    /// acknowledged the revocation, or the queue let it go.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the store cannot be read.
+    pub async fn generations_held(&self) -> Result<Vec<String>> {
+        let _held = self.hold().await?;
+        let mut grants: Vec<String> = self
+            .read_grant()?
+            .into_iter()
+            .map(|grant| grant.grant_id)
+            .collect();
+        grants.extend(self.read_pending()?.into_iter().map(|entry| entry.grant_id));
+        grants.extend(
+            self.unsettled
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(grant_id, _, _)| grant_id.clone()),
+        );
+        Ok(grants
+            .iter()
+            .map(|grant_id| generation_of(grant_id))
+            .collect())
+    }
+
     /// What the account has used, or none when this sign-in was not granted usage.
     ///
     /// # Errors
@@ -3319,7 +3348,12 @@ pub struct GrantUsage {
 /// A grant's generation: a digest of its identifier, which names the grant and can be presented
 /// nowhere.
 fn generation(grant: &StoredGrant) -> String {
-    let digest = sha2::Sha256::digest(grant.grant_id.as_bytes());
+    generation_of(&grant.grant_id)
+}
+
+/// The generation of the grant that `grant_id` names.
+fn generation_of(grant_id: &str) -> String {
+    let digest = sha2::Sha256::digest(grant_id.as_bytes());
     digest[..8]
         .iter()
         .map(|byte| format!("{byte:02x}"))

@@ -2101,8 +2101,10 @@ impl crate::service::Controller {
                 report = later;
             }
         }
-        kr_protocol::envelope::ParamsValue::from_typed(&self.with_viewer_copies(report))
-            .map_err(|error| ControllerError::InvalidArgument(error.to_string()))
+        kr_protocol::envelope::ParamsValue::from_typed(
+            &self.with_listing(self.with_viewer_copies(report)),
+        )
+        .map_err(|error| ControllerError::InvalidArgument(error.to_string()))
     }
 
     /// Answers `privacy.status`.
@@ -2125,7 +2127,7 @@ impl crate::service::Controller {
             .map_err(|_| ControllerError::RegistryUnavailable {
                 detail: "privacy mode's report could not be made".to_owned(),
             })?;
-        Ok(self.with_viewer_copies(report))
+        Ok(self.with_listing(self.with_viewer_copies(report)))
     }
 
     /// What `privacy.retained.delete` answers: the report of the copies privacy mode lists, which
@@ -2457,6 +2459,27 @@ impl crate::service::Controller {
                         deletable: false,
                     }),
             );
+        report
+    }
+}
+
+impl crate::service::Controller {
+    /// Adds what this computer told the account service about its own listing, as one copy that
+    /// is not deletable here: the sign-out ends it. A record this host cannot read is named among
+    /// what could not be listed, and the report is not shorter without saying so.
+    fn with_listing(&self, mut report: PrivacyReport) -> PrivacyReport {
+        match crate::machine_listing::privacy_item(&self.machine_listing_record) {
+            Ok(Some(item)) => report.exported.push(item),
+            Ok(None) => {}
+            Err(error) => report
+                .unlisted
+                .push(kr_protocol::privacy::PrivacyUnavailable {
+                    subsystem: "account list".to_owned(),
+                    reason: format!(
+                        "what this computer told the account service could not be read: {error}"
+                    ),
+                }),
+        }
         report
     }
 }

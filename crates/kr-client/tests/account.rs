@@ -2193,6 +2193,75 @@ async fn recovery_keeps_a_later_sign_in_while_an_earlier_revocation_is_pending()
     ));
 }
 
+/// A grant is held from its sign-in until the service has acknowledged its revocation: the stored
+/// sign-in names its generation, a sign-out the service has not been told of keeps naming it, and
+/// a restart that tells the service lets it go.
+#[tokio::test]
+async fn the_generations_held_name_the_stored_sign_in_and_each_revocation_not_yet_acknowledged() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::new());
+    let store = Arc::new(MemoryStore::new());
+    let signed_in = account(&stub, &store);
+    assert!(
+        signed_in
+            .generations_held()
+            .await
+            .expect("a read")
+            .is_empty(),
+        "a device that never signed in holds no grant"
+    );
+    signed_in
+        .commit(
+            issued_for("account-1", "grant-a", &["openid"]),
+            "a-nonce",
+            || Some(()),
+        )
+        .await
+        .expect("A");
+    let first = generation_of(&signed_in);
+    assert_eq!(
+        signed_in.generations_held().await.expect("a read"),
+        std::slice::from_ref(&first)
+    );
+
+    stub.revoke_works.store(false, Ordering::SeqCst);
+    let out = signed_in
+        .sign_out(|| Ok::<(), ()>(()))
+        .await
+        .expect("a sign-out")
+        .expect("nothing refuses it");
+    assert!(out.was_signed_in && !out.service_told);
+    assert_eq!(
+        signed_in.generations_held().await.expect("a read"),
+        std::slice::from_ref(&first),
+        "the service has not acknowledged the ending, so the grant is still owed one"
+    );
+
+    signed_in
+        .commit(
+            issued_for("account-1", "grant-b", &["openid"]),
+            "b-nonce",
+            || Some(()),
+        )
+        .await
+        .expect("B");
+    let second = generation_of(&signed_in);
+    let mut held = signed_in.generations_held().await.expect("a read");
+    held.sort();
+    let mut both = [first, second.clone()];
+    both.sort();
+    assert_eq!(held, both);
+
+    stub.revoke_works.store(true, Ordering::SeqCst);
+    let restarted = account(&stub, &store);
+    assert_eq!(restarted.recover().await.expect("a recovery"), 0);
+    assert_eq!(
+        restarted.generations_held().await.expect("a read"),
+        [second]
+    );
+}
+
 /// Recovery: a grant whose own revocation is pending was being signed out when the last run
 /// stopped, so it is removed.
 #[tokio::test]

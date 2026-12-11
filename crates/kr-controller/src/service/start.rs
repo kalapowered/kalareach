@@ -1156,12 +1156,18 @@ impl Controller {
         };
         // What lists this computer in the account the host signs in at. It signs as the host, goes
         // through the proxy this daemon started with, and asks nothing until the network is up and
-        // the host is signed in.
+        // the host is signed in. The record of what it has told the service is opened whether or
+        // not the host can sign in, so the environment's stored formats do not depend on the
+        // configuration, and the privacy report can read it.
+        let machine_listing_record = Arc::new(crate::machine_listing::record::Record::open(
+            setup.paths.state_dir(),
+        )?);
         let machine_keeper = crate::machine_listing::Keeper::managed(
             &account,
             &device_keys.authorisation,
             &Self::outbound_of(&started)?,
             Arc::clone(&timer),
+            Arc::clone(&machine_listing_record),
         );
         // The mailbox this host reads: a remote owner's announcement that the authority feed
         // changed is placed in the mailbox of the service that holds the feed, so the host reads
@@ -1657,6 +1663,7 @@ impl Controller {
             feed_runtime,
             relay_keeper,
             machine_keeper,
+            machine_listing_record,
             mailbox_reader,
             release_matrix,
             release_matrix_closed,

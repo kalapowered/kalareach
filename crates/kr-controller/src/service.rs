@@ -685,6 +685,9 @@ pub struct Controller {
     relay_keeper: Option<crate::relay_leases::RelayKeeper>,
     /// What lists this computer in the account the host signs in at, when the host can sign in.
     machine_keeper: Option<crate::machine_listing::Keeper>,
+    /// What this host has told the account service about its own listing, kept whether or not the
+    /// host can sign in, and read by the privacy report.
+    pub(crate) machine_listing_record: Arc<crate::machine_listing::record::Record>,
     /// What reads this host's own mailbox, when its configuration document selects an authority
     /// feed, whose service holds that mailbox.
     mailbox_reader: Option<crate::mailbox_reader::MailboxReader>,

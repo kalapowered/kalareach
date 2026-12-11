@@ -681,6 +681,17 @@ impl GrantMark {
         matches!(self.0, Some(AccountStatus::SignedIn { .. }))
     }
 
+    /// The name of the sign-in the mark is of, the one that [`TokenOfAccount::generation`] and
+    /// [`HostAccount::sign_ins_held`] name it by: none for a host signed out, a sign-in that ended
+    /// or a store that cannot be read.
+    #[must_use]
+    pub fn sign_in(&self) -> Option<&str> {
+        match &self.0 {
+            Some(AccountStatus::SignedIn { generation, .. }) => Some(generation),
+            _ => None,
+        }
+    }
+
     /// The mark of a host that is signed out, for a suite that stands the account in.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
@@ -1086,6 +1097,21 @@ impl HostAccount {
         held.signed_in
             .token_of_account(MACHINE_PUBLISH_SCOPE, false)
             .await
+    }
+
+    /// The name of every sign-in this host holds or still owes the service an ending for: the one
+    /// it is signed in with, and each one whose sign-out the service has not acknowledged. A copy
+    /// of what the host told the service under such a sign-in may still stand there. Empty for a
+    /// host that signs in nowhere.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the store cannot be read.
+    pub async fn sign_ins_held(&self) -> kr_client::Result<Vec<String>> {
+        match &self.inner.held {
+            Some(held) => held.signed_in.generations_held().await,
+            None => Ok(Vec::new()),
+        }
     }
 
     /// A signal that changes each time a change of the account begins or ends: a sign-in that was
