@@ -2113,12 +2113,29 @@ export function fakeHost(
     carried.push({ command, sessionId, opening })
     if (opening === undefined) return
     const held = openings.get(sessionId)
+    // As the native side's `opened_link` does (`src-tauri/src/standing.rs`), which is the law: a token that is not the
+    // session's current opening is stale; an open or a closed session is served; a reconnecting one has no link to
+    // use now; an ended one is a share that has ended; a refused one answers with its own code and words; a
+    // superseded one is stale.
     if (held?.token !== opening) {
-      refuse('STALE_SESSION', 'This screen was replaced by another opening of the session.')
+      refuse(
+        'STALE_SESSION',
+        'This screen was replaced by another opening of the session. Go back and open it again.'
+      )
     }
-    const state = held.standing.state
-    if (state === 'ended' || state === 'closed' || state === 'refused' || state === 'superseded') {
-      refuse('PERMISSION_DENIED', 'This session is no longer open to this screen.')
+    const standing = held.standing
+    switch (standing.state) {
+      case 'open':
+      case 'closed':
+        return
+      case 'reconnecting':
+        return refuse('RESOURCE_UNAVAILABLE', 'Contact with this session was lost. It is being reached again.')
+      case 'ended':
+        return refuse('PERMISSION_DENIED', 'This share has ended.')
+      case 'refused':
+        return refuse(standing.code, standing.message)
+      case 'superseded':
+        return refuse('STALE_SESSION', 'This screen was replaced by another opening of the session.')
     }
   }
 
