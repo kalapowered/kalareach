@@ -136,32 +136,20 @@ impl Controller {
                 .map_or(&[][..], |snapshot| snapshot.left_out.as_slice());
             let installed = standings
                 .into_iter()
-                .map(|standing| {
-                    let manifest = reading.as_ref().and_then(|reading| {
-                        reading
-                            .packages
-                            .iter()
-                            .find(|(package, _)| {
-                                package.plugin_id.as_str() == standing.plugin_id.as_str()
-                            })
-                            .and_then(|(_, read)| read.as_ref().ok())
-                            .map(|read| read.manifest().clone())
-                    });
-                    Installed {
-                        integration: integrations::state_of(
-                            reading.as_ref(),
-                            left_out,
-                            &enabled,
-                            &standing.plugin_id,
-                        ),
-                        admission: snapshot.as_ref().and_then(|snapshot| {
-                            admission_of(snapshot, &standing.plugin_id, standing.package_digest)
-                        }),
-                        plugin_id: standing.plugin_id,
-                        manifest,
-                        enabled: standing.enabled,
-                        grant_held: standing.grant_held,
-                    }
+                .map(|standing| Installed {
+                    integration: integrations::state_of(
+                        reading.as_ref(),
+                        left_out,
+                        &enabled,
+                        &standing.plugin_id,
+                    ),
+                    admission: snapshot.as_ref().and_then(|snapshot| {
+                        admission_of(snapshot, &standing.plugin_id, standing.package_digest)
+                    }),
+                    plugin_id: standing.plugin_id,
+                    manifest: standing.manifest,
+                    enabled: standing.enabled,
+                    grant_held: standing.grant_held,
                 })
                 .collect();
             let walk = agent_programs::Walk::of_this_host();

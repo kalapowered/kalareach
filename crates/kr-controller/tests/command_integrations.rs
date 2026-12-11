@@ -121,6 +121,9 @@ async fn daemon_declaring(enabled: Option<&[&str]>, flags: &[&str]) -> Daemon {
 enum Install<'a> {
     /// From a repository the owner enrolled, on the owner's confirmation, granted these capabilities.
     Granted(&'a [PluginCapability]),
+    /// As `Granted`, and left disabled: the installation stands and holds its grant, and nothing
+    /// switches it on.
+    GrantedLeftDisabled(&'a [PluginCapability]),
     /// By the seed of a bundled generation, which grants nothing.
     Seeded,
 }
@@ -155,7 +158,12 @@ async fn daemon_of(
     // Granted: enrolled, synchronised and installed with the capabilities named, on the owner's
     // confirmation of this exact installation. Seeded: nothing is made here, and the daemon's own
     // seed installs the package once the daemon runs.
-    let granted_digest = if let Install::Granted(grant) = how {
+    let (granted, switched_on) = match how {
+        Install::Granted(grant) => (Some(grant), true),
+        Install::GrantedLeftDisabled(grant) => (Some(grant), false),
+        Install::Seeded => (None, false),
+    };
+    let granted_digest = if let Some(grant) = granted {
         let mut catalogue = Catalogue::open(
             &environment.state_dir().join("catalogue"),
             Arc::new(RepositoryTransport::local_only(
@@ -200,10 +208,12 @@ async fn daemon_of(
             )
             .await
             .expect("installed");
-        catalogue
-            .set_enabled(environment_id, plugin, true)
-            .await
-            .expect("enabled");
+        if switched_on {
+            catalogue
+                .set_enabled(environment_id, plugin, true)
+                .await
+                .expect("enabled");
+        }
         drop(catalogue);
         Some(digest)
     } else {
@@ -909,6 +919,78 @@ async fn kr_req_07_45_the_list_of_agent_programs_puts_no_edited_document_into_fo
         accepted_revision(&daemon),
         accepted,
         "the list recorded the edited document as accepted"
+    );
+}
+
+/// KR-REQ-07.45: the list looks for an installed package by the rules of the release the
+/// installation holds, whatever the admissions say of it. An installation that is left disabled and
+/// whose own rule names `tadgemini` is not found by a program called `gemini`, which the compiled
+/// release's rule names, standing in a reported directory; and where the installation's stored
+/// manifest is gone the look is unknown, and the compiled release's rule is not used in its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_07_45_the_list_of_agent_programs_looks_for_an_installed_release_by_its_own_rules() {
+    use kr_protocol::agent_programs::{AgentProgram, ProgramLookup};
+
+    let daemon = daemon_of(
+        &fixture::Shape {
+            executable: "tadgemini",
+            ..fixture::Shape::gemini_cli(&[])
+        },
+        &gemini(),
+        Install::GrantedLeftDisabled(INTEGRATION_GRANT),
+        None,
+    )
+    .await;
+    let reported = daemon._temp.root().join("own-rules-bin");
+    std::fs::create_dir_all(&reported).expect("a directory");
+    kr_ipc::testing::place_script(&reported.join("gemini"), "#!/bin/sh\nexit 0\n");
+    daemon
+        .controller
+        .catalogue()
+        .search_path()
+        .report_at(&[reported.display().to_string()], std::time::Instant::now())
+        .expect("a report within the bounds is kept");
+    let row_of =
+        |answer: kr_protocol::agent_programs::HostAgentProgramsListResult| -> AgentProgram {
+            let mut rows: Vec<AgentProgram> = answer
+                .packages
+                .into_iter()
+                .filter(|package| package.plugin_id == gemini())
+                .collect();
+            assert_eq!(rows.len(), 1, "one row stands for the package: {rows:?}");
+            rows.remove(0)
+        };
+
+    let own = row_of(agent_programs(&daemon).await);
+    assert!(
+        own.installed && !own.enabled,
+        "the installation stands and is disabled: {own:?}"
+    );
+    assert_eq!(
+        own.program,
+        ProgramLookup::NotFound,
+        "the program that only the compiled release's rule names was taken for the installed one: {own:?}"
+    );
+
+    // The installation's stored manifest is gone: its rules cannot be read.
+    {
+        let catalogue = daemon.controller.catalogue().catalogue().lock().await;
+        let installation = catalogue
+            .installation(daemon.environment_id, &gemini())
+            .expect("the record is readable")
+            .expect("the package is installed");
+        let manifest = catalogue
+            .store_of(&installation)
+            .package_dir(installation.package_digest)
+            .join(kr_plugin_sdk::package::MANIFEST_FILE);
+        std::fs::remove_file(&manifest).expect("the stored manifest is removed");
+    }
+    let unread = row_of(agent_programs(&daemon).await);
+    assert!(unread.installed, "{unread:?}");
+    assert_eq!(
+        unread.program,
+        ProgramLookup::Unknown,
+        "the compiled release's rules were used for an installation whose own cannot be read: {unread:?}"
     );
 }
 

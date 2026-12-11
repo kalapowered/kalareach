@@ -159,6 +159,10 @@ pub struct Standing {
     pub enabled: bool,
     /// Whether the installation holds the grant the package's command integration needs.
     pub grant_held: bool,
+    /// The manifest of the installed release, read from the copy the installation holds by the hash
+    /// above, whatever the admissions say of it; none where that copy is gone, altered or cannot be
+    /// read.
+    pub manifest: Option<PluginManifest>,
 }
 
 /// One installed agent package, as the daemon's records and the admissions in force give it.
@@ -166,7 +170,8 @@ pub struct Standing {
 pub struct Installed {
     /// The package.
     pub plugin_id: PluginId,
-    /// Its manifest, where the admissions could be read as far as this package.
+    /// The manifest of the installed release, whose rules the look uses; none where it cannot be
+    /// read, and the package is then unknown.
     pub manifest: Option<PluginManifest>,
     /// Whether the installation is enabled.
     pub enabled: bool,
@@ -252,7 +257,13 @@ pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
     };
     let mut packages: BTreeMap<String, AgentProgram> = BTreeMap::new();
     for compiled in inputs.generation {
-        if !is_agent(Some(&compiled.manifest)) {
+        // An installed package has its one row below, whatever its own rules are.
+        if !is_agent(Some(&compiled.manifest))
+            || inputs
+                .installed
+                .iter()
+                .any(|installed| installed.plugin_id == compiled.plugin_id)
+        {
             continue;
         }
         let (build_catalogue_id, build_version, build_package_digest) = compiled.release();
@@ -282,12 +293,9 @@ pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
             .generation
             .iter()
             .find(|compiled| compiled.plugin_id == installed.plugin_id);
-        // An installation the admissions could not be read for is looked for by the manifest the
-        // generation holds for the same package, where it holds one.
-        let manifest = installed
-            .manifest
-            .as_ref()
-            .or_else(|| compiled.map(|compiled| &compiled.manifest));
+        // The installation is looked for by the rules of its own release only: where they cannot be
+        // read the lookup is unknown, and the compiled release's rules are not put in their place.
+        let manifest = installed.manifest.as_ref();
         if !is_agent(manifest) {
             continue;
         }
@@ -444,6 +452,104 @@ mod recognition {
                 "{other} is recognised though no rule names it"
             );
         }
+    }
+}
+
+/// The rules an installed package is looked for by, which need no file and so run on every
+/// platform.
+#[cfg(test)]
+mod installed_rules {
+    use std::time::Instant;
+
+    use kr_plugin_sdk::plugin::PluginManifest;
+    use kr_protocol::agent_programs::{HostAgentProgramsListResult, ProgramLookup};
+    use kr_protocol::hostinfo::CommandIntegrationState;
+
+    use super::fixture::manifest_of;
+    use super::{Compiled, Inputs, Installed, assemble};
+    use crate::search_path::SearchPath;
+
+    /// An installation of the package `release` names, with the manifest read for it or none.
+    fn installed(release: &Compiled, manifest: Option<PluginManifest>) -> Installed {
+        Installed {
+            plugin_id: release.plugin_id.clone(),
+            manifest,
+            enabled: false,
+            admission: None,
+            grant_held: false,
+            integration: CommandIntegrationState::Off,
+        }
+    }
+
+    /// The answer where a search path was reported and holds no directory, so that a package whose
+    /// rules were read finds nothing.
+    fn answer_of(
+        generation: &[Compiled],
+        installed: Vec<Installed>,
+    ) -> HostAgentProgramsListResult {
+        assemble(&Inputs {
+            installed,
+            generation,
+            trusts_a_signing_root: true,
+            search_path: &SearchPath::of(Vec::new()),
+            walk: None,
+            now: Instant::now(),
+        })
+    }
+
+    /// An installed package that names no program is no agent package, and the compiled release's
+    /// row, which says that the package is not installed, does not stand in its place.
+    #[test]
+    fn an_installed_package_with_no_rules_leaves_no_row_of_the_compiled_release() {
+        let generation = [manifest_of("k/one", &[("tad-no-such-program", &[])])];
+        let release = manifest_of("k/one", &[]);
+        let answer = answer_of(
+            &generation,
+            vec![installed(&release, Some(release.manifest.clone()))],
+        );
+        assert!(
+            answer.packages.is_empty(),
+            "a row stands for an installed package that names no program: {answer:?}"
+        );
+        let control = answer_of(
+            &generation,
+            vec![installed(
+                &generation[0],
+                Some(generation[0].manifest.clone()),
+            )],
+        );
+        assert_eq!(control.packages.len(), 1, "{control:?}");
+        assert!(control.packages[0].installed, "{control:?}");
+    }
+
+    /// Where the installed release's rules cannot be read the package has ONE row and the look is
+    /// unknown: the rules of the compiled release are not put in their place.
+    #[test]
+    fn an_installed_package_whose_rules_cannot_be_read_is_unknown_with_one_row() {
+        let generation = [manifest_of("k/one", &[("tad-no-such-program", &[])])];
+        let read = answer_of(
+            &generation,
+            vec![installed(
+                &generation[0],
+                Some(generation[0].manifest.clone()),
+            )],
+        );
+        assert_eq!(
+            read.packages[0].program,
+            ProgramLookup::NotFound,
+            "control: rules that were read, a search path and no program"
+        );
+        let unread = answer_of(&generation, vec![installed(&generation[0], None)]);
+        assert_eq!(unread.packages.len(), 1, "{unread:?}");
+        let package = &unread.packages[0];
+        assert!(package.installed && package.in_this_build, "{package:?}");
+        assert_eq!(
+            package.program,
+            ProgramLookup::Unknown,
+            "the compiled release's rules were used: {package:?}"
+        );
+        assert_eq!(package.label, "k/one", "{package:?}");
+        assert_eq!(package.command.0, None, "{package:?}");
     }
 }
 
@@ -845,6 +951,47 @@ mod tests {
         assert!(outside.build_catalogue_id.0.is_none());
         assert!(outside.build_version.0.is_none());
         assert!(outside.build_package_digest.0.is_none());
+    }
+
+    /// An installed release is looked for by the rules of its own manifest: a program that only the
+    /// compiled release's rule names is no hit for it, and a program its own rule names is found.
+    #[test]
+    fn an_installed_release_is_looked_for_by_its_own_rules_and_not_the_compiled_ones() {
+        let top = Top::new();
+        let bin = top.folder("bin");
+        let marker = top.0.join("marker");
+        program(&bin, "tadcompiled", 0o755, &marker);
+        let generation = [manifest_of("k/one", &[("tadcompiled", &[])])];
+        let own = manifest_of("k/one", &[("tadown", &[])]);
+        let search_path = SearchPath::of(vec![bin.clone()]);
+        let walk = top.walk();
+        let looked_for_by_its_own_rules = || {
+            let answer = assemble(&Inputs {
+                installed: vec![Installed {
+                    plugin_id: own.plugin_id.clone(),
+                    manifest: Some(own.manifest.clone()),
+                    enabled: false,
+                    admission: None,
+                    grant_held: false,
+                    integration: CommandIntegrationState::Off,
+                }],
+                generation: &generation,
+                trusts_a_signing_root: true,
+                search_path: &search_path,
+                walk: Some(&walk),
+                now: Instant::now(),
+            });
+            assert_eq!(answer.packages.len(), 1, "{answer:?}");
+            program_of(&answer, "k/one")
+        };
+        assert_eq!(
+            looked_for_by_its_own_rules(),
+            ProgramLookup::NotFound,
+            "the program that only the compiled release names was taken for the installed one"
+        );
+        program(&bin, "tadown", 0o755, &marker);
+        assert_eq!(looked_for_by_its_own_rules(), ProgramLookup::Found);
+        assert!(!marker.exists(), "the look ran a program");
     }
 
     #[test]

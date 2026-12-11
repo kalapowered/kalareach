@@ -1228,13 +1228,27 @@ impl CatalogueModule {
                 .map_err(ProtocolError::from)?
                 .into_iter()
                 .filter(|installation| installation.environment_id == environment_id)
-                .map(|installation| agent_programs::Standing {
-                    grant_held: installation
-                        .grant
-                        .holds(PluginCapability::CommandIntegrationLaunch),
-                    package_digest: installation.package_digest,
-                    plugin_id: installation.plugin_id,
-                    enabled: installation.enabled,
+                .map(|installation| {
+                    // The copy of the package this installation holds, by the hash it was installed
+                    // under; a copy that is gone, altered or unreadable is none.
+                    let manifest = catalogue
+                        .store_of(&installation)
+                        .installed_manifest(installation.package_digest)
+                        .ok()
+                        .flatten()
+                        .and_then(|bytes| {
+                            serde_json::from_slice::<kr_plugin_sdk::plugin::PluginManifest>(&bytes)
+                                .ok()
+                        });
+                    agent_programs::Standing {
+                        grant_held: installation
+                            .grant
+                            .holds(PluginCapability::CommandIntegrationLaunch),
+                        package_digest: installation.package_digest,
+                        plugin_id: installation.plugin_id,
+                        enabled: installation.enabled,
+                        manifest,
+                    }
                 })
                 .collect())
         })
