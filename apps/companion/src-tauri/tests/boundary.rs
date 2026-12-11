@@ -255,6 +255,8 @@ fn the_account_is_reached_through_its_named_commands() {
             "account_sign_in_cancel",
             "account_sign_out",
             "account_usage",
+            "account_machines",
+            "account_machine_remove",
             "account_services",
             "account_deletion_view",
             "account_deletion_send_code",

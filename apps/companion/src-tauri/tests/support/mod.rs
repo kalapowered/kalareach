@@ -1034,6 +1034,8 @@ impl Companion {
             })
             .invoke_handler(tauri::generate_handler![
                 companion_tauri::commands::account_services,
+                companion_tauri::commands::account_machines,
+                companion_tauri::commands::account_machine_remove,
                 companion_tauri::commands::question_read,
                 companion_tauri::commands::question_answer,
                 companion_tauri::commands::question_kept,

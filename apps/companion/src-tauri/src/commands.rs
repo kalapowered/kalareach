@@ -274,6 +274,11 @@ pub const NAMED_COMMANDS: &[(&str, Option<Method>)] = &[
     ("account_sign_in_cancel", None),
     ("account_sign_out", None),
     ("account_usage", None),
+    // The computers the account lists: a read that gives the page rows with no key, and a remove
+    // by the reference of a row of the latest read. Neither is a host method, neither takes an
+    // address or a key, and no row reaches pairing, a grant, a connection or an owner action.
+    ("account_machines", None),
+    ("account_machine_remove", None),
     ("account_services", None),
     // Deleting the account: the page reads what it would do, asks for the emailed code, confirms
     // with it, learns how the removal goes, can close the step for a confirmation that has no answer,
@@ -826,6 +831,8 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static
         account_sign_in_cancel,
         account_sign_out,
         account_usage,
+        account_machines,
+        account_machine_remove,
         account_services,
         account_deletion_view,
         account_deletion_send_code,
@@ -5057,6 +5064,8 @@ mod tests {
         "account_sign_in_cancel",
         "account_sign_out",
         "account_usage",
+        "account_machines",
+        "account_machine_remove",
         "account_services",
         "account_deletion_view",
         "account_deletion_send_code",
@@ -5238,6 +5247,8 @@ mod tests {
                 "account_sign_out",
                 "account_status",
                 "account_usage",
+                "account_machines",
+                "account_machine_remove",
                 "account_services",
                 "account_deletion_view",
                 "account_deletion_send_code",
@@ -6317,6 +6328,38 @@ pub async fn account_usage(
     account: State<'_, crate::account::AccountSlot>,
 ) -> Result<crate::account::UsageView> {
     Ok(account.get().await?.usage().await)
+}
+
+/// The computers the account lists, as rows with no key, and which of them this computer is
+/// already paired with.
+///
+/// A row is information for the person: it is never a way to a computer, so the answer holds no
+/// key, address or identifier a request could be built from, and no row reaches pairing.
+#[tauri::command]
+pub async fn account_machines(
+    state: State<'_, AppState>,
+    account: State<'_, crate::account::AccountSlot>,
+) -> Result<crate::machines::MachinesView> {
+    let account = account.get().await?;
+    let device = state.device()?;
+    let machines = device.machines(account.offering())?;
+    Ok(machines.read(&account.tokens(), &device.pairings()?).await)
+}
+
+/// Removes a listed computer from the account's list, named by the reference its row had in the
+/// latest read.
+///
+/// A reference that is not among the rows of the latest read, and a sign-in other than the one
+/// that read the row, are refused before any request goes.
+#[tauri::command]
+pub async fn account_machine_remove(
+    state: State<'_, AppState>,
+    account: State<'_, crate::account::AccountSlot>,
+    reference: String,
+) -> Result<crate::machines::RemovalView> {
+    let account = account.get().await?;
+    let machines = state.device()?.machines(account.offering())?;
+    Ok(machines.remove(&account.tokens(), &reference).await)
 }
 
 /// Which managed services this application holds a client of, with what a person can do instead
