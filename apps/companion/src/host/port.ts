@@ -3497,10 +3497,13 @@ export type TerminalWheel = 'reaches' | 'unreported' | 'unwritable'
 /**
  * What the page tells a view of the person: taking control or giving it back, numbered in the order
  * the page asks, or a turn of the program's wheel at a cell of the session's grid, a key, text or a
- * paste, each made under the page's take `take`. `turns` go towards the person when positive.
+ * paste, each made under the page's take `take`. `turns` go towards the person when positive. A take that
+ * names `only_if_free` is made only where native code's own read, on the view's link, shows no holder of the
+ * input: it quotes that read's epoch, so a holder that came in since makes the host refuse it. A take that
+ * leaves it out takes the input from whoever holds it.
  */
 export type TerminalInput =
-  | { readonly kind: 'take'; readonly number: number }
+  | { readonly kind: 'take'; readonly number: number; readonly only_if_free?: true }
   | { readonly kind: 'release'; readonly number: number }
   | ({ readonly take: number } & ProgramInput)
 

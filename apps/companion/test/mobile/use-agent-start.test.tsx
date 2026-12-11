@@ -4,7 +4,9 @@
  * The host takes a launch only from the link that holds the terminal's input, which lives only while the
  * terminal view shows. A press arms one offer and shows the terminal. The take of control waits for the
  * view's own read and is made only where that read says that nobody holds the input; where it says that
- * another holds it, the start ends with no take and no launch, in the holder's words. The same launch is made
+ * another holds it, the start ends with no take and no launch, in the holder's words. The take itself is
+ * conditional: the view reads the lease again and quotes its epoch, so a holder that comes in after the read
+ * makes the host refuse the take, and the start ends with no launch. The same launch is made
  * on the view's link when that link's read says the row is live and still offers the same agent with the
  * same complete command: one launch for one press, within ten seconds.
  */
@@ -13,7 +15,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 
 import recorded from '../../../../fixtures/shell-launch/answers.json'
-import type { LaunchSurfaceReading, TerminalControl } from '../../src/host/port'
+import { fakeHost, type FakeTerminalView } from '../../src/host/fake'
+import type { LaunchSurfaceReading, TerminalControl, TerminalView } from '../../src/host/port'
 import { SURFACE_WORDS, UNVERIFIED_WORDS, type LaunchOffer } from '../../src/model/launch'
 import { unmadeWords } from '../../src/mobile/session/palette-rules'
 import { ARMED_LIFE_MS, useAgentStart, type AgentStartInput } from '../../src/mobile/session/useAgentStart'
@@ -125,6 +128,7 @@ describe('a press of a start in the conversation', () => {
     view.press()
     view.set({ pane: 'terminal', control: WATCHING })
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+    expect(view.calls.takeControl).toHaveBeenCalledWith(true)
     view.set({ control: TAKING })
     view.set({ control: TAKING })
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
@@ -421,6 +425,86 @@ describe('the take waits for the terminal view’s own read', () => {
     expect(view.calls.takeControl).not.toHaveBeenCalled()
     expect(view.calls.say).toHaveBeenCalledWith(SURFACE_WORDS.notServed, 'danger')
     expect(view.hook.result.current.armed).toBeNull()
+  })
+})
+
+/** What the view says of a take that the host refused because the epoch it quoted had moved on. */
+const REFUSED_ON_THE_EPOCH = 'This view cannot take control: the input lease has moved on'
+
+describe('the take is only where the lease was read free', () => {
+  it('asks_the_view_for_a_take_that_is_made_only_where_its_own_read_shows_no_holder', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+    expect(view.calls.takeControl).toHaveBeenLastCalledWith(true)
+  })
+
+  it('ends_the_start_with_no_launch_and_no_second_take_where_the_take_fails_on_its_condition', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    view.set({ control: TAKING })
+    // A holder came in after the view's read: the host refused the quoted epoch, and the view says why.
+    view.set({ control: { number: 2, state: 'watching', ended: REFUSED_ON_THE_EPOCH } })
+    expect(view.hook.result.current.armed).toBeNull()
+    // The row may light afterwards: nothing of this start is made.
+    view.row(true)
+    view.set({ control: { number: 2, state: 'watching', ended: REFUSED_ON_THE_EPOCH } })
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+    // The view's own words stand: the start says no sentence of its own.
+    expect(view.calls.say).not.toHaveBeenCalled()
+  })
+})
+
+describe('the stand-in host honours the condition of a take', () => {
+  const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+  /** A raw terminal view of the stand-in host whose take waits for the test to answer it. */
+  async function opened(): Promise<{ handle: TerminalView; host: FakeTerminalView }> {
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    const handle = await port.openTerminalView(SESSION, { columns: 80, rows: 8 }, () => {}, undefined, null)
+    const host = controls.terminalViews[0]
+    if (host === undefined) throw new Error('the stand-in host opened no view')
+    return { handle, host }
+  }
+
+  it('takes_where_no_holder_is_in_its_read_and_the_host_grants_the_epoch_it_quoted', async () => {
+    const { handle, host } = await opened()
+    await handle.input({ kind: 'take', number: 1, only_if_free: true })
+    expect(host.control.state).toBe('taking')
+    host.grantControl()
+    expect(host.control).toEqual({ number: 1, state: 'controlling', ended: null })
+  })
+
+  it('sends_no_acquire_where_a_holder_is_in_its_read', async () => {
+    const { handle, host } = await opened()
+    host.anotherHolds(true)
+    await handle.input({ kind: 'take', number: 1, only_if_free: true })
+    expect(host.control).toEqual({ number: 1, state: 'watching', ended: REFUSED_ON_THE_EPOCH })
+    // Nothing was asked of the host: a grant has nothing to answer.
+    host.grantControl()
+    expect(host.control.state).toBe('watching')
+  })
+
+  it('refuses_the_take_at_the_host_where_a_holder_came_in_between_the_read_and_the_take', async () => {
+    const { handle, host } = await opened()
+    await handle.input({ kind: 'take', number: 1, only_if_free: true })
+    expect(host.control.state).toBe('taking')
+    host.anotherHolds(true)
+    host.grantControl()
+    expect(host.control).toEqual({ number: 1, state: 'watching', ended: REFUSED_ON_THE_EPOCH })
+  })
+
+  it('takes_the_input_from_a_holder_where_the_take_names_no_condition', async () => {
+    const { handle, host } = await opened()
+    host.anotherHolds(true)
+    await handle.input({ kind: 'take', number: 1 })
+    host.grantControl()
+    expect(host.control).toEqual({ number: 1, state: 'controlling', ended: null })
+    expect(host.inputs).toEqual([{ kind: 'take', number: 1 }])
   })
 })
 

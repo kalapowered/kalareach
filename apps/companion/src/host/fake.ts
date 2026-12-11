@@ -1287,6 +1287,12 @@ export interface FakeTerminalView {
   /** Refuses the take in force, for `reason`, as the session would. */
   refuseControl(reason: string): void
   /**
+   * Sets whether another connection holds the session's input. Each change moves the lease's epoch, so a
+   * take that is only where the lease is free and read it before the change is refused as the host
+   * refuses a stale epoch: grant it after the change and the host's refusal is what it answers.
+   */
+  anotherHolds(holds: boolean): void
+  /**
    * Ends control as a refused write would: another view took it, or the program changed how it reads
    * keys, unless `reason` says otherwise.
    */
@@ -5738,6 +5744,12 @@ function fakeTerminalView(
   let leased = false
   let acquiring = false
   let endedWhy: string | null = null
+  // The session's input lease as the host shows it to this view: whether another connection holds it, and
+  // its epoch, which every change of holder moves. A take that is only where the lease is free reads both
+  // when it is made and quotes the epoch it read, as native code does on the view's own link.
+  let otherHolds = false
+  let leaseEpoch = 1
+  let quoted: number | null = null
   const controlNow = (): TerminalControl => ({
     number: asked,
     state: !wanted ? 'watching' : leased ? 'controlling' : 'taking',
@@ -5779,14 +5791,21 @@ function fakeTerminalView(
   const answerTake = (granted: boolean, reason = '') => {
     if (!acquiring) return
     acquiring = false
+    const quotedEpoch = quoted
+    quoted = null
     if (!wanted) return
-    if (granted) {
+    // The host refuses an acquire that quotes an epoch that has moved on, whatever the test grants.
+    const moved = quotedEpoch !== null && quotedEpoch !== leaseEpoch
+    if (granted && !moved) {
+      // A takeover moves the epoch, and whoever held the lease loses it.
+      leaseEpoch += 1
+      otherHolds = false
       leased = true
       // A view that has ended or been closed took nothing from the computer, whenever its pending take is answered.
       if (!closed && !ended) launch.took()
     } else {
       wanted = false
-      endedWhy = `This view cannot take control: ${reason}`
+      endedWhy = `This view cannot take control: ${granted ? LEASE_MOVED_ON : reason}`
     }
     controlChanged()
   }
@@ -5823,6 +5842,11 @@ function fakeTerminalView(
     },
     refuseControl(reason) {
       answerTake(false, reason)
+    },
+    anotherHolds(holds) {
+      if (otherHolds === holds) return
+      otherHolds = holds
+      leaseEpoch += 1
     },
     loseControl(reason = LOST_CONTROL) {
       if (!leased) return
@@ -5958,7 +5982,15 @@ function fakeTerminalView(
             inputs.push(input)
             controlChanged()
             if (wanted && !leased && !acquiring) {
+              // A take that is only where the lease is free reads it first: a holder in that read ends the take
+              // with no acquire, in the words of the host's refusal of a stale epoch.
+              if (input.kind === 'take' && input.only_if_free === true && otherHolds) {
+                wanted = false
+                endedWhy = `This view cannot take control: ${LEASE_MOVED_ON}`
+                return Promise.resolve()
+              }
               acquiring = true
+              quoted = input.kind === 'take' && input.only_if_free === true ? leaseEpoch : null
               if (!held.holdingControl) {
                 setTimeout(() => {
                   answerTake(true)
@@ -6012,6 +6044,9 @@ function fakeTerminalView(
 
 /** What native code says when control ends at a write the session refused because the lease moved. */
 export const LOST_CONTROL = 'Control ended: another view took it, or the program changed how it reads keys.'
+
+/** What the host says when a take quotes an epoch that has moved on. */
+const LEASE_MOVED_ON = 'the input lease has moved on'
 
 /** The most wheel turns one input carries, as native code reads it. */
 const MAX_TURNS = 1024
@@ -6210,6 +6245,8 @@ interface InputField {
   readonly problem: (value: unknown) => string | null
   /** A field native code takes as none when it is left out or null. */
   readonly optional?: true
+  /** A field native code fills with its default when it is left out, in a map or at the end of a sequence. */
+  readonly defaulted?: true
 }
 
 /** How native code's decoder names a value it did not expect, inside the parameters it reads. */
@@ -6296,7 +6333,10 @@ const turnsOfAWheel: InputField['problem'] = (value) => {
 
 /** The variants of an input, in the order native code declares them, each with its fields in order. */
 const INPUT_VARIANTS: Readonly<Record<string, readonly InputField[]>> = {
-  take: [{ name: 'number', problem: wholeNumber(U64) }],
+  take: [
+    { name: 'number', problem: wholeNumber(U64) },
+    { name: 'only_if_free', problem: aFlag, defaulted: true }
+  ],
   release: [{ name: 'number', problem: wholeNumber(U64) }],
   wheel: [
     { name: 'take', problem: wholeNumber(U64) },
@@ -6369,7 +6409,9 @@ export function readTerminalInput(value: unknown): TerminalInput | string {
     if (problem !== null) return problem
   }
   for (const field of declared) {
-    if (!(field.name in fields) && field.optional !== true) return `missing field \`${field.name}\``
+    if (!(field.name in fields) && field.optional !== true && field.defaulted !== true) {
+      return `missing field \`${field.name}\``
+    }
   }
   return inputOf(kind, (name) => fields[name])
 }
@@ -6383,6 +6425,7 @@ function readInputSequence(sequence: readonly unknown[]): TerminalInput | string
   if (declared === undefined) return `unknown variant \`${kind}\`, expected ${listed(INPUT_KINDS)}`
   for (const [index, field] of declared.entries()) {
     if (index >= rest.length) {
+      if (field.defaulted === true) continue
       return `invalid length ${rest.length}, expected struct variant Input::${kind[0]?.toUpperCase() ?? ''}${kind.slice(1)} with ${elements(declared.length)}`
     }
     const problem = field.problem(rest[index])
@@ -6400,6 +6443,10 @@ function inputOf(kind: string, field: (name: string) => unknown): TerminalInput 
   const whole = (name: string) => field(name) as number
   switch (kind) {
     case 'take':
+      // Left out when the page asks for no condition, as the page writes it.
+      return flag('only_if_free') === true
+        ? { kind, number: whole('number'), only_if_free: true }
+        : { kind, number: whole('number') }
     case 'release':
       return { kind, number: whole('number') }
     case 'wheel':

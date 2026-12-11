@@ -102,8 +102,11 @@ export interface TerminalViewing {
    * first state and once the view has ended.
    */
   readonly control: TerminalControl | null
-  /** Takes control: brings a window in the history back to the live screen, and asks for control. */
-  readonly takeControl: () => void
+  /**
+   * Takes control: brings a window in the history back to the live screen, and asks for control. With
+   * `onlyWhereFree` the take is made only where the view's own read shows no holder of the input.
+   */
+  readonly takeControl: (onlyWhereFree?: boolean) => void
   /** Gives control back, and sends the program nothing more from this moment. */
   readonly lookAround: () => void
   /**
@@ -516,13 +519,16 @@ export function useTerminalView(
   }, [send])
 
   /** Makes the person's next control request, and sends it. */
-  const ask = useCallback((take: boolean) => {
+  const ask = useCallback((take: boolean, onlyWhereFree = false) => {
     const open = opening.current
     if (open?.view == null || open.ended) return
     const asked = { number: open.asked.number + 1, take }
     open.asked = asked
     setAskedControl({ sessionId: open.sessionId, attempt: open.attempt, asked })
-    void inTurn(open, open.view, { kind: take ? 'take' : 'release', number: asked.number }).catch(() => {
+    const input: TerminalInput = take
+      ? { kind: 'take', number: asked.number, ...(onlyWhereFree ? { only_if_free: true as const } : {}) }
+      : { kind: 'release', number: asked.number }
+    void inTurn(open, open.view, input).catch(() => {
       // A failed call is a view that has gone; its end says so.
     })
   }, [])
@@ -534,12 +540,15 @@ export function useTerminalView(
     mayNow.current = mayControl
   }, [mayControl])
 
-  const takeControl = useCallback(() => {
-    if (!mayNow.current) return
-    // Control mode shows the program's live screen: a window in the history comes back first.
-    live()
-    ask(true)
-  }, [live, ask])
+  const takeControl = useCallback(
+    (onlyWhereFree = false) => {
+      if (!mayNow.current) return
+      // Control mode shows the program's live screen: a window in the history comes back first.
+      live()
+      ask(true, onlyWhereFree === true)
+    },
+    [live, ask]
+  )
 
   const lookAround = useCallback(() => {
     ask(false)

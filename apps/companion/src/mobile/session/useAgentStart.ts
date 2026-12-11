@@ -10,11 +10,11 @@
  * still offers the same agent with the same complete command. The palette's own read (the session link's,
  * made before the press) can be old and decides only whether a start is lit; it never decides a take.
  *
- * The take itself is not conditional on the lease. The interval between the terminal view's read and the
- * host's acquire is longer than one round trip, the read carries no epoch for the take to quote, and nothing
- * tells a holder that lost its input. A holder that comes in that interval loses its input to the take, as it
- * does where the person turns the switch on. A conditional take, made on the view's link with the epoch of
- * the lease that the read saw (the host's snapshot carries it), is the way to close the interval.
+ * An armed start takes the input only from a lease that it saw free: the take asks the terminal view to
+ * read the lease on its own link and to take it only where that read shows no holder, quoting the epoch
+ * that it read. A holder that comes in after that read makes the host refuse the take, and the start
+ * ends with no launch. The interval that stays is the host's own handling of one acquire, in which the
+ * host decides. The person's own switch still takes the input from whoever holds it.
  *
  * No view is kept open under the conversation, and no launch is made that needs no control. The offer is
  * armed for ten seconds; one that cannot be made in that time says the surface's reason, where it has
@@ -54,8 +54,8 @@ export interface AgentStartInput {
   readonly inputsSubmitted: number
   /** The row's state, read on the terminal view's own link. */
   readonly chips: LaunchChipsState
-  /** Takes control of the terminal. */
-  readonly takeControl: () => void
+  /** Takes control of the terminal; with `onlyWhereFree`, only where the view's own read shows no holder. */
+  readonly takeControl: (onlyWhereFree: boolean) => void
   /** Shows the terminal. */
   readonly showTerminal: () => void
   /** Told once when the armed start has begun its launch: the focus goes to the program's keyboard. */
@@ -166,13 +166,16 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
           if (reading.state === 'served' && reading.surface.input === 'held_here') return 'wait'
           if (reading.state !== 'served' || reading.surface.input !== 'free') return 'unmade'
           took.current = true
-          takeControl()
+          // The take reads the lease again on the view's link and quotes its epoch, and only where that read
+          // shows no holder: a holder that came in since is refused at the host, and the take takes nothing.
+          takeControl(true)
           return 'wait'
         } else {
           return 'wait'
         }
       } else if (control.state === 'watching') {
-        // Control was asked for and is not held: it was refused or it ended, and the view says why where it has a reason.
+        // Control was asked for and is not held: it was refused or it ended, and the view says why where it has a
+        // reason. A take that failed on its condition is such a refusal: no launch, and the view's words stand.
         return 'spent'
       }
       if (control.state !== 'controlling' || chips.drawing.kind !== 'row' || !chips.lit) return 'wait'
