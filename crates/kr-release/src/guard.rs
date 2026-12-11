@@ -8,14 +8,24 @@
 //! manifest included. A tester tree's controller holds every one of them, and one built without the
 //! feature does not.
 //!
+//! A production tree is read at two points. `check` and `sign` read the files of the tree and its
+//! `release.json` as they stand, the manifest as a file of its own because the lister leaves it out.
+//! `sign` then reads the text that it is about to save as `release.json`, before it writes, because
+//! it writes the manifest again from its members and adds the signatures, which carry the signers'
+//! key identifiers. That second reading is [`saved`].
+//!
+//! The reading of a manifest as it stands is a reading of bytes. A path written with a JSON escape
+//! holds no identifier text there, so `check` alone passes it, and `sign` refuses it, because the
+//! text that `sign` writes spells the path in one form.
+//!
 //! The check matches the exact bytes of each identifier as 64 lower-case hexadecimal digits of text,
 //! and refuses a root file that holds one in another form. A program that held a key in another
 //! form, as raw bytes or in another case, would escape the production side of this check. The tester
 //! side holds the product to the same form: the controller of a tester tree must hold every
 //! identifier as this text, so that check fails as soon as the product's form changes.
 //!
-//! No message here carries an identifier: a refusal that matches identifiers names a file and a
-//! count.
+//! The matcher reports paths and counts and never what it matched. A path that itself holds an
+//! identifier is printed as a path.
 //!
 //! The same module holds the last check of a seal: the update root a tree carries is not a root that
 //! the checkout commits for a channel other than the cut's own.
@@ -63,13 +73,7 @@ pub fn held(tree: &Path, checkout: &Path, cut: Cut, target: &str) -> Result<Opti
                 }
             }
             if !holding.is_empty() {
-                refuse!(
-                    "a production tree holds none of the tester catalogue root's {} key \
-                     identifiers, and {} of its files hold some: {}",
-                    needles.len(),
-                    holding.len(),
-                    holding.join(", ")
-                );
+                return Err(holds_some(needles.len(), &holding));
             }
             None
         }
@@ -88,6 +92,45 @@ pub fn held(tree: &Path, checkout: &Path, cut: Cut, target: &str) -> Result<Opti
         }
     };
     Ok(controller)
+}
+
+/// Holds the text that `sign` is about to save as `release.json` to what a production cut may carry.
+///
+/// `sign` writes the manifest again from its members and adds the signatures, which carry the
+/// identifier of each signer's key, so the text it saves is not the file that [`held`] read. A
+/// production cut whose text holds an identifier is refused in the form of [`held`]'s refusal, naming
+/// `release.json` and a count, and the caller writes nothing. A tester cut is not held to this.
+///
+/// # Errors
+///
+/// Returns a refusal when the tester bundle's root file cannot be read as identifiers, or when the
+/// text of a production cut holds one.
+pub fn saved(checkout: &Path, cut: Cut, text: &[u8]) -> Result<()> {
+    match cut {
+        Cut::Tester => Ok(()),
+        Cut::Production => {
+            let needles = identifiers(checkout)?;
+            let found = count_in(text, &needles);
+            if found > 0 {
+                return Err(holds_some(
+                    needles.len(),
+                    &[format!("{MANIFEST_FILE} holds {found}")],
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The refusal of a production tree whose files hold identifiers, which names each file and its
+/// count and no value. Both scans of a production tree refuse in this one form.
+fn holds_some(needles: usize, holding: &[String]) -> Refusal {
+    Refusal(format!(
+        "a production tree holds none of the tester catalogue root's {needles} key identifiers, \
+         and {} of its files hold some: {}",
+        holding.len(),
+        holding.join(", ")
+    ))
 }
 
 /// Holds the update root a tree carries to the cut that made it: a root that the checkout commits
