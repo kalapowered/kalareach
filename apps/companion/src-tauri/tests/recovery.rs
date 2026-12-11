@@ -4590,6 +4590,10 @@ async fn a_failed_write_is_retried_at_the_end_of_the_window_and_saved_shows_only
     let bundle = bundle_of(&computer, &page).await;
     if before.elapsed() < window {
         assert_eq!(colour_in(&bundle), None, "nothing was saved");
+    } else {
+        eprintln!(
+            "a_failed_write_is_retried_at_the_end_of_the_window_and_saved_shows_only_after_a_confirmed_write: the window had ended before the read returned, so 'nothing was saved' was not asked"
+        );
     }
 
     let seen_saved_early = std::cell::Cell::new(false);
@@ -5168,6 +5172,10 @@ async fn every_trigger_shares_one_deadline_and_a_change_in_the_window_stays_sche
             colour_in(&bundle).as_deref(),
             Some("dark"),
             "no trigger wrote the settings before the window ended"
+        );
+    } else {
+        eprintln!(
+            "every_trigger_shares_one_deadline_and_a_change_in_the_window_stays_scheduled: the window had ended before the read returned, so 'no trigger wrote the settings before the window ended' was not asked"
         );
     }
 
