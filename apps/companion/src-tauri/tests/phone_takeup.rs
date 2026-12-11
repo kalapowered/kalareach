@@ -871,6 +871,48 @@ async fn a_choice_that_is_unknown_at_the_open_is_decided_once_without_being_aske
     host.stop().await;
 }
 
+/// On a computer whose choice is known when the records open, the open does not wake the decision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_that_is_known_at_the_open_does_not_wake_the_decision() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &host, "Studio");
+    let chosen = UseState {
+        in_use: Some(Mark::of(&PairingId::of(&record))),
+        seen: marks_of(std::slice::from_ref(&record)),
+    };
+    std::fs::write(data.path().join("command-host"), chosen.to_bytes()).expect("the file is made");
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+
+    let state = companion.app.state::<companion_tauri::AppState>();
+    assert!(
+        !companion_tauri::decides_at_the_open(&state),
+        "a known choice does not wake the decision at the open"
+    );
+    host.stop().await;
+}
+
+/// On a computer whose choice is known to be none when the records open, the open does not wake
+/// the decision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_known_absence_of_a_choice_at_the_open_does_not_wake_the_decision() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+
+    let state = companion.app.state::<companion_tauri::AppState>();
+    assert!(
+        !companion_tauri::decides_at_the_open(&state),
+        "a known absence of a choice does not wake the decision at the open"
+    );
+    host.stop().await;
+}
+
 /// A forget whose first write fails removes nothing: the host stays listed and in use, its
 /// connection stays, and the words say why. Once the write can be made the forget goes through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1123,7 +1165,9 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
     let mut waiting = state.hold_the_choice_at(ChoicePoint::BeforeGate);
     let handle = companion.app.handle().clone();
     let asked = tokio::spawn(async move { companion_tauri::hosts::take_up_now(&handle).await });
-    waiting.reached().await;
+    tokio::time::timeout(TAKEN_WITHIN, waiting.reached())
+        .await
+        .expect("the decision reaches the gate");
     let reference = reference_for(companion, &a);
     companion
         .call("hosts_forget", json!({ "reference": reference }))
@@ -2835,9 +2879,14 @@ async fn two_decisions_asked_for_at_once_start_one_keeper() {
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    list_without_an_application(data.path(), &host, "Studio");
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(paired_with(&host, "Studio"))
+        .expect("the host is listed");
     let state = companion.app.state::<companion_tauri::AppState>();
     let before = state.contact_owner().stand().choice;
 
@@ -2858,12 +2907,10 @@ async fn two_decisions_asked_for_at_once_start_one_keeper() {
         Some(declared_by(&host))
     );
     until_no_choice_is_under_way(companion).await;
-    // The device's own wake at its start can take the pairing before the case asks: then the two
-    // decisions choose nothing, and otherwise they choose once.
     let made = state.contact_owner().stand().choice - before;
-    assert!(
-        made <= 1,
-        "no more than one choice was made for the two decisions: {made}"
+    assert_eq!(
+        made, 1,
+        "exactly one keeper was made for the two decisions: {made}"
     );
     host.stop().await;
 }
