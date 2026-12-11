@@ -17,8 +17,8 @@
 //! No message here carries an identifier: a refusal that matches identifiers names a file and a
 //! count.
 //!
-//! The same module holds the last check of a seal: the update root a tree carries is not the root
-//! of the other kind's channel.
+//! The same module holds the last check of a seal: the update root a tree carries is not a root that
+//! the checkout commits for a channel other than the cut's own.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -85,9 +85,10 @@ pub fn held(tree: &Path, checkout: &Path, cut: Cut, target: &str) -> Result<()> 
     Ok(())
 }
 
-/// Holds the update root a tree carries to the cut that made it: a root that is the committed root
-/// of a channel is the root of the cut's own channel, and a root that none of the checkout's
-/// channels commits is a root of the run's own, which this does not judge.
+/// Holds the update root a tree carries to the cut that made it: a root that the checkout commits
+/// for a channel other than the cut's own is refused. A checkout carries one channel folder, so only
+/// a Windows tree can meet this. A root that the checkout does not commit is not judged: it may be a
+/// root of the run's own.
 ///
 /// # Errors
 ///

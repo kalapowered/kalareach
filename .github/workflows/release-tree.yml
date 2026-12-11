@@ -226,9 +226,10 @@ jobs:
       - name: Build the release tool
         run: cargo build --locked --release -p kr-release
 
-      # The kind of this cut, tester or production, is read by the tool from the channel folder that
-      # the checkout carries, in this step alone, and the steps after it read it from here. No input,
-      # variable or secret sets it.
+      # The kind of this cut, tester or production, is read by the tool from the target and from the
+      # channel folder that the checkout carries. This step gives the kind to the build; each later
+      # command reads the kind again, and the record holds the tree to it. No variable and no secret
+      # sets it.
       - name: Settle the kind of this cut
         run: |
           cut="$(target/release/kr-release cut --checkout . --target "$TARGET")"

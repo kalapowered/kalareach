@@ -1,10 +1,10 @@
 //! The kind of a release cut, and the bundled catalogue that kind compiles in.
 //!
-//! A release is cut for the tester channel or for the production channel. The kind is read from
-//! what the checkout carries and from nothing else: a checkout's `release/` folder holds one
-//! channel folder with a `root.json`, and a Windows target is a production release whatever the
-//! folder says. No flag, variable or secret sets it, so no step of a workflow can make a cut
-//! another kind than its checkout says.
+//! A release is cut for the tester channel or for the production channel. The kind is read from the
+//! target and from the checkout's channel folder: a Windows target is a production release whatever
+//! the folder says, and for any other target the checkout's `release/` folder holds one channel
+//! folder with a `root.json`, which gives the kind. No variable and no secret sets it. The target
+//! can make a cut the production kind, and never the tester kind.
 //!
 //! The kind selects the bundled catalogue in ONE place, [`Cut::bundle`]: a tester cut reads
 //! `bundled-plugins-tester/` and its lock, a production cut reads `bundled-plugins/` and its lock.
@@ -41,8 +41,8 @@ impl Cut {
     ///
     /// # Errors
     ///
-    /// Returns a refusal when the checkout holds no channel folder, more than one, or one that
-    /// is neither of the two.
+    /// For a target that is not a Windows one, returns a refusal when the checkout holds no channel
+    /// folder, more than one, or one that is neither of the two.
     pub fn of(checkout: &Path, target: &str) -> Result<Self> {
         if target.contains("windows") {
             return Ok(Self::Production);

@@ -15,8 +15,9 @@
 #   2. `kr-release manifest`, `check` and `sign`: the manifest is made from the tree, the tree is
 #      held to what a release is, and the manifest is signed by each key;
 #   3. `kr-release verify` over the signed tree against <root.json>, as a host does;
-#   4. `kr-release channel`: the root the release carries is not the root committed for the other
-#      kind's channel (a root that no channel commits, a run's own, is not judged);
+#   4. `kr-release channel`: the root the release carries is not a root that the checkout commits
+#      for a channel other than the cut's own (a root that the checkout does not commit, a run's
+#      own, is not judged);
 #   5. the tree is scanned for a private key;
 #   6. the tree is packed into <out>/<top directory>.tar.gz with no extended attributes, and
 #      <out>/SHA256SUMS names that one archive;
