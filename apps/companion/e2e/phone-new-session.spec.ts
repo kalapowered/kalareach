@@ -369,7 +369,7 @@ for (const surface of ['ios', 'android'] as const) {
       }
     })
 
-    // The launch cases: a press on a start of the palette ends in the terminal with the agent started. A palette that
+    // The launch cases: a press on a start of the palette ends in the terminal with one launch requested. A palette that
     // comes where nothing of it stood takes no press for its settle time, so each case waits that time out once the
     // starts are live.
     test(`launches once from a press on the palette and ends in the terminal, ${size.name}, ${surface}`, async ({ page }) => {

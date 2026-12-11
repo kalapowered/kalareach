@@ -143,7 +143,9 @@ describe("the phone's output is the grant the screen opened the session under (K
       capacity: false
     })
     render(screenOn(port, SHARE))
-    // The opening is not open, so no view is decided: the way into the output stands beside the sentence.
+    // The screen opens on the conversation. The person shows the terminal, which cannot be shown while the opening is
+    // not open: the way into the output stands beside the sentence.
+    await person.click(await screen.findByRole('tab', { name: 'Terminal' }))
     await person.click(await screen.findByRole('button', { name: 'Open the output' }))
     expect(await screen.findByText('Not in contact with this host')).toBeInTheDocument()
     expect(controls.standings.carried.filter((call) => call.command === 'historyPage')).toEqual([])

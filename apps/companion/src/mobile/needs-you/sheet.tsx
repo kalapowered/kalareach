@@ -39,6 +39,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
+import { useApp } from '../../app/state'
 import type { Frame } from '../../components/resting'
 import { Button, Sheet } from '../../components/ui'
 import { prefersReducedMotion } from '../../motion'
@@ -314,6 +315,7 @@ export function AnswerSheet({
   /** Given, the sheet offers the session's terminal where the request cannot be answered here. */
   readonly onOpenTerminal?: (sessionId: string) => void
 }): ReactNode {
+  const { sessions } = useApp()
   // The last item stays drawn, out of reach, while the sheet leaves: a sheet that emptied as it went
   // would change its height under the finger that dismissed it.
   const [last, setLast] = useState<CardFacts | null>(facts)
@@ -441,7 +443,14 @@ export function AnswerSheet({
             disabled={facts === null}
             onClick={() => {
               onClose()
-              onOpenSession(sessionId)
+              // The request is answered in the terminal, so where no conversation of the session was read the
+              // footer asks for the terminal; where one was, the session opens as every session does, on the
+              // conversation, which holds the way to the terminal.
+              if (onOpenTerminal !== undefined && sessions.get(sessionId).agent.binding === null) {
+                onOpenTerminal(sessionId)
+              } else {
+                onOpenSession(sessionId)
+              }
             }}
           >
             Open the session

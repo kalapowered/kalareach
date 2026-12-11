@@ -2,7 +2,7 @@
  * The phone's sessions place and computers place at the size of an ordinary phone, light and dark:
  * a session row says its title, one status and its number and folder; a computer card says its
  * state in plain words and keeps Forget behind its details, where nothing is removed by one press;
- * a session opened from the list shows its terminal first, where no conversation is read from its agent.
+ * a session opened from the list opens on the conversation, and the switch to the terminal already stands.
  * Every screenshot goes under the test artefact directory, named for the screen, the scheme and the
  * engine.
  */

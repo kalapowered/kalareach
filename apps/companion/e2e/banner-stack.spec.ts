@@ -1047,8 +1047,8 @@ for (const phone of PHONES) {
 
   // A second notice that arrives over the whole one closes the stack to its row, and the whole notice is there again
   // when the second notice leaves. The scene is in the conversation: in the terminal view the loss of contact is said
-  // by the status line under the screen and is no notice of the stack (a refused opening leaves the view at the
-  // terminal), so the notice of an opening that is over stands alone there, with the conversation in front.
+  // by the status line under the screen and is no notice of the stack, so the notice of an opening that is over
+  // stands alone there, with the conversation in front.
   test(`a second notice closes the whole notice to its row, and the whole notice comes back when it leaves, on ${phone.label}`, async ({
     page
   }) => {

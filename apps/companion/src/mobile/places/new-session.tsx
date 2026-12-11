@@ -359,7 +359,7 @@ export function NewSessionSheet({
     setFailure(null)
     const press = ++presses.current
     const mine = sitting.current
-    // The switch as it is at the press: the request carries it, and so does the route that opens.
+    // The switch as it is at the press: the request carries it.
     const windowed = windowOpen
     // Whether the request has left, and whether the sheet has stopped waiting for its answer.
     let sent = false

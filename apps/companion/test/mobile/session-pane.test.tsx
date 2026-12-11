@@ -298,7 +298,7 @@ describe('the view the phone session screen opens on', () => {
     await waitFor(() => {
       expect(paneShown()).toBe('terminal')
     })
-    // The switch is there, with the terminal chosen: the route decided, and the host's answer only added the row.
+    // The route names the terminal, so it is shown; the switch already stands, and the host's answer changes nothing.
     await screen.findByRole('tablist', { name: 'Session view' })
     expect(screen.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
   })

@@ -617,14 +617,17 @@ describe('a draft that came back is bound again when the host has said where it 
         Promise.reject({ code: 'UNKNOWN_SESSION', message: 'No worker holds that session.', user_action: 'none' })
     }
     render(shell(closed, storage))
-    await openMainSession(person)
+    // The session opens on the conversation, where no field or Send stands for a session with no agent bound.
+    await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
+    await openRow(person)
 
     await waitFor(() => {
       expect(screen.getByText(/1 lost its session/)).toBeInTheDocument()
     })
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(screen.queryByLabelText('Message this session')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
     // The text is kept where it was, and nothing was sent to anywhere on its account.
-    expect(screen.getByLabelText('Message this session')).toHaveValue('for a session that closed')
+    expect(device.all().map((draft) => draft.text)).toEqual(['for a session that closed'])
     expect(second.controls.submissions).toBe(0)
   })
 })
