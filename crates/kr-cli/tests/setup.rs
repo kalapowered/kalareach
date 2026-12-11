@@ -7978,6 +7978,75 @@ fn keys_in_the_keyring_beside_a_recorded_boot_start_name_no_boot_command() {
     }
 }
 
+#[test]
+fn a_boot_start_that_is_on_beside_each_file_word_and_each_record_is_reported_by_one_step() {
+    let world = World::new();
+    for word in ["changed", "missing", "outdated"] {
+        let document =
+            written_startup("service", Some(("directory", Manager::Answers)), word, true);
+        for earlier in [
+            &[][..],
+            &["boot", "linger"][..],
+            &["boot"][..],
+            &["linger"][..],
+        ] {
+            for on in [false, true] {
+                let name = format!("{word} / record {earlier:?} / lingering on {on}");
+                let mut stand = Stand::new().replying("kr host startup --set standalone", document);
+                if on {
+                    stand = stand.holding("linger");
+                }
+                let results = execute(
+                    &linux(&world, false, false),
+                    &only(&[Step::Startup, Step::Boot, Step::Linger], false),
+                    &stand,
+                    &mut record_of(earlier),
+                );
+                let left_off = (earlier.contains(&"boot") && word == "missing")
+                    || (earlier.contains(&"linger") && !on);
+                let start = outcome(&results, Step::Startup);
+                let boot = outcome(&results, Step::Boot);
+                assert_eq!(
+                    matches!(boot, Outcome::LeftOff(_)),
+                    left_off,
+                    "{name}: {boot:?}"
+                );
+                let by_hand = !left_off && word == "changed";
+                assert_eq!(
+                    matches!(boot, Outcome::Pending(_)),
+                    by_hand,
+                    "{name}: {boot:?}"
+                );
+                let cured = !left_off && !by_hand;
+                assert_eq!(matches!(boot, Outcome::Done), cured, "{name}: {boot:?}");
+                assert_eq!(
+                    stand.actions().contains(&Call::StartupBoot),
+                    cured,
+                    "{name}: {:?}",
+                    stand.actions()
+                );
+                let reports = |found: &Outcome| {
+                    found.detail().map(ToString::to_string).as_deref()
+                        == Some(
+                            "the service definition needs a fix. Run `kr host startup` to see why",
+                        )
+                };
+                assert_eq!(
+                    usize::from(reports(start)) + usize::from(boot.tells_the_definition()),
+                    1,
+                    "{name}: {results:?}"
+                );
+                assert!(!definition_unreported(&results), "{name}");
+                assert_eq!(
+                    next_commands(&results).is_empty(),
+                    cured,
+                    "{name}: {results:?}"
+                );
+            }
+        }
+    }
+}
+
 /// How a run of the service-start table goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StartRun {
@@ -8218,10 +8287,7 @@ fn a_service_start_whose_definition_is_not_right_is_reported_by_exactly_one_step
             && start.detail().map(ToString::to_string).as_deref()
                 == Some("the service definition needs a fix. Run `kr host startup` to see why");
         let boot = outcome(&results, Step::Boot);
-        let boot_reports = matches!(
-            boot,
-            Outcome::Pending(_) | Outcome::Done | Outcome::Failed(_)
-        );
+        let boot_reports = boot.tells_the_definition();
         assert_eq!(
             usize::from(start_reports) + usize::from(boot_reports),
             1,
@@ -8252,10 +8318,11 @@ fn a_service_start_whose_definition_is_not_right_is_reported_by_exactly_one_step
         // in the directory: the writer refuses it there.
         if row.keys != "directory" {
             for (step, found) in &results {
-                if found.unfinished() {
-                    let words = found.detail().map(ToString::to_string).unwrap_or_default();
-                    assert!(!words.contains("--boot"), "{name}: {step:?}: {words}");
-                }
+                let words = found.detail().map(ToString::to_string).unwrap_or_default();
+                assert!(!words.contains("--boot"), "{name}: {step:?}: {words}");
+            }
+            for line in stand.said() {
+                assert!(!line.contains("--boot"), "{name}: {line}");
             }
             assert!(
                 next_commands(&results)
