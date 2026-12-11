@@ -25,7 +25,7 @@
  * "the next `popstate`" without knowing which entry went. Two traversals at once (the settings
  * closing beside a sheet; a reload with a sheet's entry in the history) can be told apart by neither.
  * One owner of the history for places, settings and sheets is a part of its own, which needs a design
- * first, and has to land before the application is released for Android. Nothing of it is here.
+ * first, and has to land before the first tester build for Android. Nothing of it is here.
  */
 import { useEffect, useRef } from 'react'
 
