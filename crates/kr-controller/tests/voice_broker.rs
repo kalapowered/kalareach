@@ -743,6 +743,25 @@ async fn settled(host: &net_support::Host) -> AccountReport {
     .expect("the sign-in settles")
 }
 
+/// Waits until the host has read which scopes `broker` offers, which its keeper of the account's
+/// list does once when a sign-in is held, and returns everything the stand-in has seen by then.
+async fn seen_after_the_scopes_were_read(broker: &Broker) -> Vec<Seen> {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let seen = broker.seen();
+            if seen
+                .iter()
+                .any(|request| request.path == OFFERED_SCOPES_PATH)
+            {
+                return seen;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the host reads which scopes the service offers")
+}
+
 /// The browser coming back to the daemon with `code`, as the service sends it on to the address
 /// the sign-in named. Returns the page the daemon answered with.
 async fn browser_answers(redirect_address: &str, authorise_url: &str, code: &str) -> String {
@@ -1006,11 +1025,16 @@ async fn a_host_whose_document_names_a_broker_brokers_a_call_through_it() {
         .iter()
         .find(|request| request.path == "/api/voice/sessions")
         .expect("the start request");
+    // The host's keeper of the account's list reads which scopes the service offers when the host
+    // signs in, from the service's public metadata and with no token. Every other request carries
+    // the signed-in account's token.
+    let token = format!("Bearer {}", broker.access(1));
     for request in &seen {
+        let expected = (request.path != OFFERED_SCOPES_PATH).then_some(token.as_str());
         assert_eq!(
             request.authorization.as_deref(),
-            Some(format!("Bearer {}", broker.access(1)).as_str()),
-            "{} carried the signed-in account's token",
+            expected,
+            "{} carried the signed-in account's token, and the public metadata none",
             request.path
         );
     }
@@ -4001,6 +4025,10 @@ async fn an_account_signed_in_at_one_service_is_reached_only_through_that_servic
     let host =
         net_support::Host::start_with_document(&owner, &document_naming(&first.origin)).await;
     sign_in_with(&host, first.issue_grant(600)).await;
+    // The host's keeper of the account's list reads which scopes the first service offers, once,
+    // with no token, as soon as it holds the sign-in. That read is the whole of what the service
+    // is sent while the host is configured for it.
+    let sent_to_the_first = seen_after_the_scopes_were_read(&first).await;
 
     let stopped = host.shut_down().await;
     net_support::write_document(stopped.tree(), &document_naming(&second.origin));
@@ -4027,7 +4055,19 @@ async fn an_account_signed_in_at_one_service_is_reached_only_through_that_servic
             "the second service was sent the first's credentials: {text}"
         );
     }
-    assert!(first.seen().is_empty() && first.revoked().is_empty());
+    assert!(
+        first
+            .seen()
+            .iter()
+            .all(|request| request.path == OFFERED_SCOPES_PATH && request.authorization.is_none()),
+        "the first service was sent nothing but a read of its public metadata"
+    );
+    assert_eq!(
+        first.seen().len(),
+        sent_to_the_first.len(),
+        "the first service was sent nothing after the host left it"
+    );
+    assert!(first.revoked().is_empty());
 
     let stopped = host.shut_down().await;
     net_support::write_document(stopped.tree(), &document_naming(&first.origin));
