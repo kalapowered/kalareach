@@ -7,12 +7,14 @@
 
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { App } from '../src/App'
 import { AppProvider } from '../src/app/state'
 import { fakeHost, type FakeHostControls } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
+import { ListedComputers } from '../src/pairing/ListedComputers'
 import { listedOn, type AccountView, type ListedComputer, type MachinesView } from '../src/model/account'
 
 afterEach(() => {
@@ -64,6 +66,73 @@ function start(controls: FakeHostControls, port: HostPort): void {
     </AppProvider>
   )
 }
+
+describe('two reads of the account’s computers that overlap', () => {
+  it('keeps the rows of the read that started last when the older read answers after it', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.set(SIGNED_IN)
+    controls.account.holdMachines()
+    const shown = (pairings: string): ReactNode => (
+      <AppProvider port={port}>
+        <ListedComputers pairings={pairings} onGone={() => undefined} />
+      </AppProvider>
+    )
+    const { rerender } = render(shown('one'))
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(1)
+    })
+    // A change of what this computer is paired with reads the list again, while the first read is out.
+    rerender(shown('two'))
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(2)
+    })
+    const later: ListedComputer = { ...OTHER, reference: 'listed-reference-2', platform: 'Windows' }
+    act(() => {
+      controls.account.answerMachines(1, listing([later]))
+    })
+    expect(await screen.findByTestId('listed-host')).toHaveTextContent('Windows · Not paired on this computer')
+    // The older read answers last, with another row: it changes nothing.
+    act(() => {
+      controls.account.answerMachines(0, listing([OTHER]))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.getAllByTestId('listed-host')).toHaveLength(1)
+    expect(screen.getByTestId('listed-host')).toHaveTextContent('Windows · Not paired on this computer')
+  })
+
+  it('keeps the rows of the read that started last when the older read fails after it', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.set(SIGNED_IN)
+    controls.account.holdMachines()
+    const shown = (pairings: string): ReactNode => (
+      <AppProvider port={port}>
+        <ListedComputers pairings={pairings} onGone={() => undefined} />
+      </AppProvider>
+    )
+    const { rerender } = render(shown('one'))
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(1)
+    })
+    rerender(shown('two'))
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(2)
+    })
+    act(() => {
+      controls.account.answerMachines(1, listing([OTHER]))
+    })
+    expect(await screen.findByTestId('listed-host')).toBeInTheDocument()
+    act(() => {
+      controls.account.answerMachines(0, { state: 'could_not_read' })
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('listed-host')).toBeInTheDocument()
+    expect(screen.queryByTestId('listed-read-failed')).toBeNull()
+  })
+})
 
 describe('the computers the account lists, on a computer', () => {
   it('draws a listed computer with no pairing at all, in the words for a computer', async () => {

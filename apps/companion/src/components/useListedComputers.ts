@@ -5,7 +5,8 @@
  * pairing, a grant, a connection or an owner action, and the rows hold no key. Each read belongs to
  * one sign-in, which the backend names in the view and in the list it reads. A list is kept only
  * while that sign-in is still the one the view shows, so rows read for one sign-in are never shown
- * for another, however late they arrive.
+ * for another, however late they arrive. Reads are counted too, and only the answer of the latest
+ * read is kept: an older read that ends later changes nothing.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -50,6 +51,7 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
   } | null>(null)
   const [removals, setRemovals] = useState<ReadonlyMap<string, Removal>>(new Map())
   const current = useRef<string | null>(null)
+  const reads = useRef(0)
 
   // Where the device stands is read once the listener is registered, so no change falls between the
   // two, and a change heard before the read answers is the newer one.
@@ -74,8 +76,12 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
   const read = useCallback(() => {
     const asked = current.current
     if (asked === null) return
+    // Reads are counted: an answer that is not the latest read's is an older read ending late, and
+    // it changes nothing, whether it lists rows or fails.
+    reads.current += 1
+    const mine = reads.current
     const keep = (view: MachinesView): void => {
-      if (asked !== current.current) return
+      if (asked !== current.current || mine !== reads.current) return
       if (view.state === 'listed' && view.generation !== asked) return
       setKept({ generation: asked, view })
     }
