@@ -84,9 +84,9 @@ impl<P: serde::Serialize + Sync + ?Sized> ForwardedCall<'_, P> {
     }
 }
 
-/// The methods that go over the forwarded read path. A method is listed only after its worker's
-/// handler was read: a second arrival of it changes nothing and leaves nothing on the connection.
-pub(crate) const FORWARDED_READS: &[Method] = &[Method::SessionGlance];
+/// The methods that go over the forwarded read path. A method may be listed only where a second
+/// arrival of it at its worker changes nothing and leaves nothing on the connection.
+pub(super) const FORWARDED_READS: &[Method] = &[Method::SessionGlance];
 
 /// Whether an exchange over a read link ended with an error after which a read that used a kept
 /// link is sent once more on a fresh one: the peer closed, a frame was cut short, or the client
