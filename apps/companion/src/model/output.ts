@@ -8,7 +8,8 @@
  * far end so it never holds more than its bound. It decodes the pages in order, so a character or
  * an escape sequence that a page boundary cuts in two is read whole, and it shows what the session
  * printed rather than what it asked a terminal to do: colours, titles, cursor moves and clipboard
- * writes are left out, a carriage return starts a new line, and nothing is ever acted on.
+ * writes are left out, a carriage return that is not part of a line end starts a new line, and
+ * nothing is ever acted on.
  *
  * Where the host no longer keeps output, the page says so and the window keeps what it said.
  */
@@ -148,12 +149,13 @@ export function placed(
 }
 
 /**
- * Reads retained output as the text it printed.
+ * The kept text of what the session wrote, with the terminal's moves left out: a line that the
+ * session wrote over reads as each version that it wrote.
  *
- * It keeps its place between pages: a UTF-8 sequence or an escape sequence that ends in the next
- * page is finished there. Printable text, tabs and line ends are kept; every escape sequence and
- * every other control is left out; a carriage return that is not part of a line end starts a new
- * line, so a line the session wrote over itself reads as each version it wrote.
+ * It keeps its place between pages: a UTF-8 sequence, an escape sequence or a carriage return that
+ * ends in the next page is finished there. Printable text, tabs and line ends are kept; every
+ * escape sequence and every other control is left out; a carriage return that is not part of a
+ * line end starts a new line, and a run of them, with nothing printed between, starts one.
  */
 export class OutputReader {
   readonly #text = new TextDecoder('utf-8', { fatal: false })
@@ -196,21 +198,22 @@ export class OutputReader {
         this.#escape = 'escape'
         continue
       }
+      // A return that follows a return starts no line: the pending one stands for both.
+      if (character === '\r') {
+        this.#returned = true
+        continue
+      }
+      // A control that prints nothing is left out before it can end a pending return, so a run of
+      // returns with only such controls and escape sequences between them is one line end. The NUL
+      // that the host puts in place of a string it withholds is one of them.
+      const control = code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)
+      if (control && character !== '\n' && character !== '\t') continue
       if (this.#returned) {
         this.#returned = false
         // A carriage return and a line feed are one line end; a lone return starts another line.
         out += '\n'
         if (character === '\n') continue
       }
-      if (character === '\r') {
-        this.#returned = true
-        continue
-      }
-      if (character === '\n' || character === '\t') {
-        out += character
-        continue
-      }
-      if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue
       out += character
     }
     return out
