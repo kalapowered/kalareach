@@ -771,6 +771,70 @@ async fn kr_req_07_45_the_list_of_agent_programs_says_the_grant_and_the_integrat
     }
 }
 
+/// The revision of the configuration document that this daemon's registry records as accepted.
+fn accepted_revision(daemon: &Daemon) -> u64 {
+    let environment = daemon._temp.environment();
+    kr_controller::registry::Registry::open(
+        environment.registry_database(),
+        environment.environment_id(),
+    )
+    .expect("the registry of the daemon")
+    .accepted_configuration()
+    .expect("the accepted record")
+    .revision
+}
+
+/// KR-REQ-07.45: the list of agent programs reads what is in force and puts nothing into force. A
+/// configuration document edited by hand since the daemon accepted its own is not accepted by a
+/// list: the integration still reads as the document in force says, and the revision that the
+/// registry records as accepted is the one it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_07_45_the_list_of_agent_programs_puts_no_edited_document_into_force() {
+    use kr_protocol::hostinfo::CommandIntegrationState;
+    use kr_protocol::hostinfo::configuration::{ConfigurationDocument, contents, document_path};
+
+    let daemon = daemon_of(
+        &fixture::Shape::gemini_cli(&[]),
+        &gemini(),
+        Install::Granted(INTEGRATION_GRANT),
+        Some(&["kalareach/gemini-cli"][..]),
+    )
+    .await;
+    let accepted = accepted_revision(&daemon);
+
+    // Edited by hand under a revision of its own, to leave the integration out.
+    let environment = daemon._temp.environment();
+    let mut edited = ConfigurationDocument::empty();
+    edited.revision = accepted + 7;
+    edited.preferences.command_integrations = Nullable::some(Vec::new());
+    std::fs::write(
+        document_path(
+            environment.state_dir(),
+            environment.state_root(),
+            daemon.environment_id,
+        ),
+        contents(&edited),
+    )
+    .expect("the document is edited");
+
+    let answer = agent_programs(&daemon).await;
+    let package = answer
+        .packages
+        .iter()
+        .find(|package| package.plugin_id == gemini())
+        .unwrap_or_else(|| panic!("the package is listed: {answer:?}"));
+    assert_eq!(
+        package.integration,
+        CommandIntegrationState::On,
+        "the list put the edited document into force: {package:?}"
+    );
+    assert_eq!(
+        accepted_revision(&daemon),
+        accepted,
+        "the list recorded the edited document as accepted"
+    );
+}
+
 /// One long flag: an owner is shown what the integration does whole, and that is at most
 /// `MAX_STATEMENT_CHARS` characters, the flag and the rest of the statement together, so a flag
 /// this long takes most of it.

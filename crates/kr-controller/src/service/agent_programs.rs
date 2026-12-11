@@ -99,12 +99,9 @@ impl Controller {
                     error.message
                 ),
             })?;
-        let enabled = self
-            .accept_configuration()
-            .await
-            .resolver
-            .command_integrations()
-            .value;
+        // What is in force, as the last acceptance put it. A document edited since is not put into
+        // force by a read, which would write records.
+        let enabled = self.in_force().command_integrations;
         let integrations_read = Arc::clone(&self.integrations);
         let search_path = self.catalogue.search_path();
         let answered = tokio::task::spawn_blocking(move || {
