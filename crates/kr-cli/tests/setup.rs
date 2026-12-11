@@ -4956,7 +4956,28 @@ fn the_opening_has_no_boot_start_where_the_boot_start_or_lingering_is_skipped() 
             said.contains(&"  - start KalaReach now".to_owned()),
             "{skipped}: {said:?}"
         );
+        let calls = stand.calls();
+        assert!(
+            !calls.contains(&Call::StartupBoot) && !calls.contains(&Call::LingerEnable),
+            "{skipped}: neither half runs alone: {calls:?}"
+        );
     }
+    // The control: where neither half is skipped and the boot line stands, the opening names the
+    // boot start and the run takes both halves of it, lingering with the boot start.
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new().holding("keys-directory");
+    let said = said_before_the_first_prompt(&host, &asking(), &stand);
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("  - ") && line.contains("this computer starts")),
+        "{said:?}"
+    );
+    let calls = stand.calls();
+    assert!(
+        calls.contains(&Call::StartupBoot) && calls.contains(&Call::LingerEnable),
+        "{calls:?}"
+    );
 }
 
 #[test]
