@@ -212,21 +212,31 @@ test('a slot with nothing in it takes no room of its own: the view starts where 
   expect(Math.abs(view[1] - body[1] - (row[3] + margin)), 'the view starts where the switch row and its margin end').toBeLessThanOrEqual(2)
 })
 
-/** Resolves once the page has drawn `count` frames. */
+/** The most that the page gets to draw `count` frames in, in milliseconds. */
+const FRAMES_BOUND_MS = 5000
+
+/** Resolves once the page has drawn `count` frames, and fails with the count drawn where it has not within its bound. */
 function framesDrawn(page: Page, count: number): Promise<void> {
   return page.evaluate(
-    (wanted) =>
-      new Promise<void>((resolve) => {
+    ([wanted, bound]) =>
+      new Promise<void>((resolve, reject) => {
+        let drawn = 0
+        const timer = setTimeout(() => {
+          reject(new Error(`the page drew ${String(drawn)} of ${String(wanted)} frames within ${String(bound)} ms`))
+        }, bound)
         const next = (left: number): void => {
-          if (left === 0) resolve()
-          else
+          if (left === 0) {
+            clearTimeout(timer)
+            resolve()
+          } else
             requestAnimationFrame(() => {
+              drawn += 1
               next(left - 1)
             })
         }
         next(wanted)
       }),
-    count
+    [count, FRAMES_BOUND_MS] as const
   )
 }
 
@@ -324,9 +334,11 @@ test('the switch row stands from the first drawing and nothing moves when the ho
   await page.evaluate(() => {
     ;(window as unknown as { krHeld?: { readonly count: number; release(): void } }).krHeld = window.krTestHost?.hold('sessionConversation')
   })
-  // A session in which no conversation is served and no agent is bound: it opens on its conversation with the switch row drawn.
+  // A session in which no agent is bound: it opens on its conversation with the switch row drawn. The stand-in computes a
+  // held answer when the read is made, so the conversation that the host will say it serves is set before the read is.
   const working = await page.evaluate(() => {
     const added = window.krTestHost?.addWorkingSession() ?? ''
+    if (added !== '') window.krTestHost?.records.setConversation(added, 'served')
     document.dispatchEvent(new Event('visibilitychange'))
     return added
   })
@@ -361,12 +373,11 @@ test('the switch row stands from the first drawing and nothing moves when the ho
     ;(window as unknown as { krSwitchMotion?: string[] }).krSwitchMotion?.splice(0)
   })
 
-  // The host's answer to the read of the conversation, let go now, says it serves one: the row stays, and the terminal
-  // stays chosen.
-  await page.evaluate((session) => {
-    window.krTestHost?.records.setConversation(session, 'served')
+  // The host's answer to the read of the conversation, let go now, says it serves one (it was computed when the read was
+  // made, with the conversation served): the row stays, and the terminal stays chosen.
+  await page.evaluate(() => {
     ;(window as unknown as { krHeld?: { release(): void } }).krHeld?.release()
-  }, working)
+  })
   await expect(row, 'the switch row stays once the host serves a conversation').toHaveCount(1)
   await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')

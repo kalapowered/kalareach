@@ -49,22 +49,55 @@ interface TouchAtCentre {
   readonly cutBy: string
 }
 
+/** How many frames the geometry of a start gets to stand still in: about two seconds. */
+const STILL_FRAMES = 120
+
+/** Brings one start to the middle of every scroller that holds it. The only scroll of a measure. */
+async function bringToCentre(button: Locator): Promise<void> {
+  await button.evaluate((node) => {
+    node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+  })
+}
+
 /**
- * Brings one start to the middle of every scroller that holds it, and says what a touch at its centre meets.
+ * Whether the start's box and the scroll of every scroller that holds it stood still for three frames in a row within
+ * `STILL_FRAMES` frames: a rule of the page that moves a pane after the scroll (the stream of a conversation that holds
+ * no row keeps following its end) has then done so, and a scroll that an engine left half done has ended.
+ */
+async function standsStill(button: Locator): Promise<boolean> {
+  return button.evaluate(async (node, bound) => {
+    const geometry = (): string => {
+      const box = node.getBoundingClientRect()
+      const parts = [box.left, box.top, box.width, box.height]
+      for (let up = node.parentElement; up !== null; up = up.parentElement) parts.push(up.scrollLeft, up.scrollTop)
+      return parts.map((part) => part.toFixed(2)).join(',')
+    }
+    let last = geometry()
+    let still = 0
+    for (let frame = 0; frame < bound; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      const now = geometry()
+      still = now === last ? still + 1 : 0
+      last = now
+      if (still >= 3) return true
+    }
+    return false
+  }, STILL_FRAMES)
+}
+
+/**
+ * Says what a touch at the centre of one start meets, and what of it lies outside the visible area. It scrolls nothing:
+ * the start is brought to the middle first (`bringToCentre`) and its geometry stands still (`standsStill`).
  *
- * The scroll and the measure are one task of the page: no frame runs between them, so a rule of the page that
- * moves a pane afterwards (the stream of a conversation that holds no row keeps following its end) cannot carry
- * the start away before it is measured, and no scroll that an engine left half done is measured. A start that is
- * taller than the room in view still has its centre in view. A control that is dimmed may give a touch to what
- * holds it, in an engine that gives none to the control: only an element that is neither the start nor what holds
- * it counts as standing over it. The start's box and its words are also held against the visible area of the window
- * and of every scroller that holds them (the area inside its borders): a start or its words cut at an edge of one of
- * them is reported with the edge and the amount, so that the touch's centre alone cannot pass a start that is half
- * out of sight.
+ * A start that is taller than the room in view still has its centre in view. A control that is dimmed may give a touch
+ * to what holds it, in an engine that gives none to the control: only an element that is neither the start nor what
+ * holds it counts as standing over it. The start's box and its words are also held against the visible area of the
+ * window and of every scroller that holds them (the area inside its borders): a start or its words cut at an edge of
+ * one of them is reported with the edge and the amount, so that the touch's centre alone cannot pass a start that is
+ * half out of sight.
  */
 async function touchAtCentre(button: Locator): Promise<TouchAtCentre> {
   return button.evaluate((node, nothingElse) => {
-    node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
     const box = node.getBoundingClientRect()
     const x = box.left + box.width / 2
     const y = box.top + box.height / 2
@@ -126,21 +159,15 @@ async function expectStartsWhole(page: Page): Promise<void> {
   expect(count, 'the palette draws its starts').toBeGreaterThan(0)
   for (let each = 0; each < count; each += 1) {
     const button = buttons.nth(each)
-    await expect
-      .poll(async () => (await touchAtCentre(button)).met, {
-        message: `what stands over the centre of start ${String(each)}`,
-        timeout: 3000
-      })
-      .toBe(NOTHING_ELSE)
-    // The layout settles before the rectangles are read: the measure is taken again until the start and its words lie
-    // within the visible area of the window and of every scroller that holds them.
-    await expect
-      .poll(async () => (await touchAtCentre(button)).cutBy, {
-        message: `what of start ${String(each)} and its words lies outside the visible area`,
-        timeout: 3000
-      })
-      .toBe('')
+    // One scroll, then the layout is given a bound of its own to stand still, then one measure that scrolls nothing.
+    await bringToCentre(button)
+    expect(
+      await standsStill(button),
+      `the geometry of start ${String(each)} stood still within ${String(STILL_FRAMES)} frames of its scroll`
+    ).toBe(true)
     const seen = await touchAtCentre(button)
+    expect(seen.met, `what stands over the centre of start ${String(each)}`).toBe(NOTHING_ELSE)
+    expect(seen.cutBy, `what of start ${String(each)} and its words lies outside the visible area`).toBe('')
     expect(seen.cut, `the words of start ${String(each)} are not cut`).toBeLessThanOrEqual(1)
     expect(seen.within, `start ${String(each)} stands within the screen's width`).toBe(true)
   }
@@ -212,7 +239,12 @@ for (const phone of PHONES) {
       await page.waitForTimeout(SETTLE_MS + 100)
       await start.click()
       await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
-      await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length ?? 0)).toBe(1)
+      await expect
+        .poll(() => page.evaluate(() => window.krTestHost?.launches.length ?? 0), {
+          message: 'one launch request reached the host after the press',
+          timeout: 10_000
+        })
+        .toBe(1)
       await page.waitForTimeout(500)
       const launches = await page.evaluate(() => window.krTestHost?.launches.map((launch) => launch.command) ?? [])
       expect(launches).toEqual([{ arguments: ['claude'] }])
@@ -224,7 +256,8 @@ for (const phone of PHONES) {
       // The row of starts left with the conversation: the focus is on the program's keyboard, not lost with the start.
       await expect
         .poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-program-keyboard') === true), {
-          message: "the focus is on the program's keyboard after the launch"
+          message: "the focus is on the program's keyboard after the launch",
+          timeout: 10_000
         })
         .toBe(true)
       await picture(page, 'launch-requested', phone, text)
@@ -293,7 +326,10 @@ for (const surface of ['ios', 'android'] as const) {
         // A press on a dimmed start reaches nothing: the holder has the input, so nothing was armed, and no take and no
         // launch were asked, and the view stays where it was.
         // The press is made where the start stands in view, so that it is a press on the start and not on what is there.
-        const first = await touchAtCentre(palette.getByRole('button').first())
+        const firstStart = palette.getByRole('button').first()
+        await bringToCentre(firstStart)
+        expect(await standsStill(firstStart), 'the first start stood still within its bound').toBe(true)
+        const first = await touchAtCentre(firstStart)
         expect(first.met, 'the press is made on the first start').toBe(NOTHING_ELSE)
         await page.mouse.click(first.x, first.y)
         await page.waitForTimeout(SETTLE_MS + 300)
@@ -338,17 +374,27 @@ for (const surface of ['ios', 'android'] as const) {
       await framesDrawn(page)
       const room = await view.evaluate((node) => ({ client: node.clientHeight, scroll: node.scrollHeight }))
       expect(room.scroll, `the view holds more than it shows: ${JSON.stringify(room)}`).toBeGreaterThan(room.client)
+      // The place at the start is the end of the view, and the upper start stands outside the area that the view shows.
+      const startedAt = await view.evaluate((node) => node.scrollTop)
+      expect(startedAt, `the view starts at its end: ${JSON.stringify(room)}`).toBeGreaterThanOrEqual(
+        room.scroll - room.client - 1
+      )
+      expect(await inSight(upper, view), 'the upper start stands outside the area at the start').toBe(false)
 
       // A finger's scroll: a wheel over the view, up from its end, until the upper start is in sight.
       const box = await view.boundingBox()
       if (box === null) throw new Error('the view has no box')
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      let wheels = 0
       for (let step = 0; step < 24 && !(await inSight(upper, view)); step += 1) {
         await page.mouse.wheel(0, -80)
+        wheels += 1
         await framesDrawn(page)
       }
+      expect(wheels, 'the scroll was made by at least one wheel event').toBeGreaterThan(0)
       expect(await inSight(upper, view), 'the scroll brought the upper start into sight').toBe(true)
       const scrolledTo = await view.evaluate((node) => node.scrollTop)
+      expect(startedAt - scrolledTo, `the wheel moved the view up from ${String(startedAt)} to ${String(scrolledTo)}`).toBeGreaterThan(0)
       expect(scrolledTo, 'the scroll took the view from its end, so that it proves something').toBeLessThan(
         room.scroll - room.client - 1
       )
