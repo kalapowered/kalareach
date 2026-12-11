@@ -753,14 +753,40 @@ describe('a press on a control of the row', () => {
     expect(host.pressed).toEqual([])
   })
 
-  it('starts nothing where the prompt moved on within one press', async () => {
+  // The prompt moves on in one of its two values at a time: each alone is another prompt.
+  it('starts nothing where the prompt’s generation moved on within one press', async () => {
     const host = scripted()
     const view = draw(host.link)
     const control = await screen.findByRole('button', { name: 'Start Claude Code' })
     settle()
     down(control)
-    host.now.reading = later('2', '7')
+    host.now.reading = later('2', '1')
     await reread(host, view, 1)
+    up(control)
+    expect(host.pressed).toEqual([])
+  })
+
+  it('starts nothing where the prompt’s buffer revision moved on within one press', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    settle()
+    down(control)
+    host.now.reading = later('1', '7')
+    await reread(host, view, 1)
+    up(control)
+    expect(host.pressed).toEqual([])
+  })
+
+  it('starts nothing where the press began before the deadline and its handler runs after it', async () => {
+    const host = scripted()
+    draw(host.link)
+    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    // The finger went down a moment after the row came: the event is stamped then, and the page was busy.
+    const began = dated('pointerdown')
+    // The deadline passes before the handler runs: a press is dated where it began, not where it is handled.
+    settle()
+    fireEvent(control, began)
     up(control)
     expect(host.pressed).toEqual([])
   })
