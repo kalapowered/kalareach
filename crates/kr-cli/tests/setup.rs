@@ -4318,21 +4318,19 @@ fn closing_rows(world: &World) -> Vec<ClosingRow> {
         Stand::new(),
         vec!["kr setup"],
     ));
-    // A startup file that cannot be written: the same command. The superuser can write any file.
-    if kr_ipc::paths::current_uid() != 0 {
-        let mut bash = world.with_everything();
-        bash.shell = Some("bash".to_owned());
-        let locked = world.home().join(".bash_profile");
-        fs::write(&locked, "").expect("a file");
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).expect("a mode");
-        rows.push((
-            "a startup file that cannot be written: the setup again",
-            bash,
-            only(&[Step::Path], false),
-            Stand::new(),
-            vec!["kr setup"],
-        ));
-    }
+    // A startup file that cannot be written: the same command.
+    let mut bash = world.with_everything();
+    bash.shell = Some("bash".to_owned());
+    let full = world.home().join(".bash_profile");
+    let size = usize::try_from(path::READ_LIMIT).expect("a size") - 1;
+    fs::write(&full, vec![b'#'; size]).expect("a file");
+    rows.push((
+        "a startup file that cannot be written: the setup again",
+        bash,
+        only(&[Step::Path], false),
+        Stand::new(),
+        vec!["kr setup"],
+    ));
     rows
 }
 
@@ -7570,10 +7568,10 @@ enum Manager {
 /// that the definition belongs to carries the boot choice.
 ///
 /// The writer prints the words `earlier`, `unrecorded` and `foreign` only where the record has no
-/// boot section, and prints `boot` and `boot_enabled` only beside a boot section. It prints
-/// `unrecorded` only where a service start is selected, since with neither a record nor that
-/// selection it has no definition to inspect. A shape that it cannot print stops the case that asks
-/// for it.
+/// boot section, and prints `boot`, `boot_enabled`, `boot_enabled_unread` and `boot_keys_moved`
+/// only beside a boot section. It prints `unrecorded` and `foreign` only where a service start is
+/// selected, since with neither a record nor that selection it has no definition to inspect. A
+/// shape that it cannot print stops the case that asks for it.
 fn written_startup(
     controller: &str,
     boot_start: Option<(&str, Manager)>,
@@ -7585,8 +7583,8 @@ fn written_startup(
         "the writer prints no boot section beside {state}"
     );
     assert!(
-        controller == "service" || state != "unrecorded",
-        "the writer prints unrecorded only where a service start is chosen"
+        controller == "service" || !matches!(state, "unrecorded" | "foreign"),
+        "the writer prints {state} only where a service start is chosen"
     );
     let boot_start = boot_start.map_or_else(String::new, |(keys, manager)| {
         let (manager, unread) = match manager {
@@ -7602,7 +7600,7 @@ fn written_startup(
     });
     let recorded = !matches!(state, "unrecorded" | "foreign");
     let boot = if boot {
-        r#","boot":true,"boot_enabled":true"#
+        r#","boot":true,"boot_enabled":true,"boot_enabled_unread":null,"boot_keys_moved":false"#
     } else {
         ""
     };
@@ -7639,14 +7637,7 @@ fn on_a_mac_a_service_start_whose_definition_is_not_right_is_not_done_yet_and_is
     // On a Mac no later step of the run owns the definition: the login item reads its own document
     // and runs its own install. The start choice ends 'not done yet' with the one command, which
     // stands in the closing list, so the run does not end as ready.
-    for word in [
-        "missing",
-        "changed",
-        "foreign",
-        "outdated",
-        "earlier",
-        "unrecorded",
-    ] {
+    for word in ["missing", "changed", "foreign", "outdated", "unrecorded"] {
         let mut mac = linux(&world, true, false);
         mac.macos = true;
         let stand = Stand::new().replying(
@@ -8118,13 +8109,15 @@ fn start_rows() -> Vec<StartRow> {
     ];
     let mut rows = Vec::new();
     for word in words {
-        rows.push(StartRow {
-            word,
-            run: StartRun::Mac,
-            keys: "",
-            manager: Manager::NotAsked,
-            left_off: false,
-        });
+        if word != "earlier" {
+            rows.push(StartRow {
+                word,
+                run: StartRun::Mac,
+                keys: "",
+                manager: Manager::NotAsked,
+                left_off: false,
+            });
+        }
         for (keys, manager) in keys_and_manager {
             for run in [StartRun::Terminal, StartRun::Yes] {
                 for left_off in [false, true] {
@@ -8352,11 +8345,11 @@ fn a_start_that_the_person_chose_while_the_prompt_waited_is_not_replaced() {
 /// `kr host startup --json` of a host whose boot start is recorded and enabled, with the keys in
 /// the owner-only directory, and the definition's file in the writer's word `state`. The writer
 /// prints the words `earlier`, `unrecorded` and `foreign` only where the record has no boot
-/// section, so no boot member stands beside them, and `unrecorded` only where a service start is
-/// chosen.
+/// section, so no boot member stands beside them, and `unrecorded` and `foreign` only where a
+/// service start is chosen.
 fn startup_with_the_definition_in(state: &str) -> &'static str {
     let boot = !matches!(state, "earlier" | "unrecorded" | "foreign");
-    let controller = if state == "unrecorded" {
+    let controller = if matches!(state, "unrecorded" | "foreign") {
         "service"
     } else {
         "standalone"
