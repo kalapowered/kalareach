@@ -16,7 +16,7 @@ import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { LaunchPress, LaunchSurfaceReading } from '../../src/host/port'
 import { chipsDrawing, chipsPlace } from '../../src/mobile/session/launch-chips'
-import { LaunchChips } from '../../src/mobile/session/LaunchChips'
+import { LaunchChips, type TerminalRoom } from '../../src/mobile/session/LaunchChips'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 import type { LaunchChipsInput, LaunchLink } from '../../src/mobile/session/useLaunchChips'
 
@@ -161,7 +161,11 @@ const HELD: LaunchChipsInput = {
 }
 
 /** What a drawing of the row may change: its input, whether a keyboard stands over the page, and whether the session is low on room. */
-type Drawn = Partial<LaunchChipsInput> & { readonly keyboardUp?: boolean; readonly lowRoom?: boolean }
+type Drawn = Partial<LaunchChipsInput> & {
+  readonly keyboardUp?: boolean
+  readonly lowRoom?: boolean
+  readonly terminalRoom?: () => TerminalRoom | null
+}
 
 /** Draws the row with the host stand-in's port around it. */
 function draw(link: LaunchLink, given: Drawn = {}): { redraw: (next?: Drawn) => void } {
@@ -170,6 +174,8 @@ function draw(link: LaunchLink, given: Drawn = {}): { redraw: (next?: Drawn) => 
     <AppProvider port={host.port}>
       {/* The session screen: the row stands in it, and so does the terminal's own keyboard. */}
       <div className="m-session">
+        {/* The session's pane, which the row's fit observes: its height changes where a notice comes above the body. */}
+        <div className="m-pane ms-view" data-testid="pane" />
         <textarea data-program-keyboard="" aria-label="Type to the program" />
         <LaunchChips
           {...HELD}
@@ -562,6 +568,55 @@ describe('the row of agent controls', () => {
     draw(host.link, { lowRoom: true })
     await surfaceRead(host)
     expect(row()).toBeNull()
+  })
+
+  it('weighs its fit again where the pane changes size and the session’s and the row’s boxes do not', async () => {
+    // The notices above the body change the pane's height with no change of the session's box or of the row's: only a
+    // watch on the pane tells the row. The observer here records what it watches, and the case tells it.
+    const watchers: { readonly targets: Set<Element>; readonly callback: () => void }[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        readonly targets = new Set<Element>()
+        constructor(readonly callback: () => void) {
+          watchers.push(this)
+        }
+        observe(target: Element): void {
+          this.targets.add(target)
+        }
+        unobserve(target: Element): void {
+          this.targets.delete(target)
+        }
+        disconnect(): void {
+          this.targets.clear()
+        }
+      }
+    )
+    // A phone's window made short, where the row's fit weighs the terminal's room.
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined
+    }))
+    try {
+      const host = scripted()
+      const room = vi.fn((): TerminalRoom | null => null)
+      draw(host.link, { terminalRoom: room })
+      await screen.findByRole('button', { name: 'Start Claude Code' })
+      const before = room.mock.calls.length
+      expect(before, 'the fit was weighed when the row was drawn').toBeGreaterThan(0)
+      // The pane's height changes; the boxes of the session and of the row are the same, so nothing that watches them
+      // is told. What watches the pane is.
+      const pane = screen.getByTestId('pane')
+      act(() => {
+        for (const watcher of watchers) {
+          if (watcher.targets.has(pane)) watcher.callback()
+        }
+      })
+      expect(room.mock.calls.length, 'the fit was weighed again').toBeGreaterThan(before)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('has no place in the low-room state or with a keyboard up, before control and after it alike', async () => {
