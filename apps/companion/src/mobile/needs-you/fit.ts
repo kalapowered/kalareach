@@ -51,7 +51,10 @@ function floorOf(sheet: HTMLElement): number {
  * it is the bottom of the host's frame, where the last line and its registrable domain end, read as the
  * press guard reads it (`frameOfElement`): the host is seen only above the block (`roomOfPart`), so the form
  * that leaves the block over it is not chosen, and the fit never takes a form at a height where the guard
- * finds the host under the block. For that to
+ * finds the host under the block. This has one limit: the fit reads the block's height in whole pixels, so in
+ * a band under half a pixel of height it takes the form that fits where the guard still finds the host under
+ * the block. There the guard refuses the first press and scrolls, and the next press passes, so nothing opens
+ * unseen. For that to
  * stand whole above the block when the sheet opens, the room must hold this and the block. Null where the
  * body draws no request (it has ended, or nothing is held): `floorOf` is the least it keeps then.
  */

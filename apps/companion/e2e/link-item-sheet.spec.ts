@@ -311,7 +311,8 @@ test('the block that commits is never left over the lines of a host that the she
     forms.add(state.fit)
     const where = `at ${String(height)} points high, with ${spare.toFixed(1)} points of room left over: ${JSON.stringify(state)}`
     if (state.fit === 'fits') {
-      // The fit's own tolerance is a point; a height that is rounded may add a half of one.
+      // The check allows two points: the fit's own tolerance is a point, a height that is rounded may add a half
+      // of one, and half a point is to spare.
       expect(
         state.hostBottom <= state.blockTop + 2,
         `the block stays at the sheet's lower edge and the whole host is above it, ${where}`
