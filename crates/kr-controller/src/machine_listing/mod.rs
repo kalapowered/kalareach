@@ -641,6 +641,9 @@ fn changed(before: &Reading, now: &Reading) -> bool {
 ///   an entry that left the queue by its age or by the limit of sixteen, a write to the secret
 ///   store that took effect and reported a failure, a publish whose own read failed, and a store
 ///   that could not be read.
+/// - The keeper reads the gate's latest value, so a fall that a new rise follows before it reads
+///   is not seen: a gate that is up again means a change that is still open, and the fall of that
+///   change wakes the keeper.
 /// - The wait after a look is one sleep, set at the look's end and no longer than the standing
 ///   retry. A state published again with the same value, an address or a name that arrives
 ///   later, and a gate that rises do not move it; a timer that fires late gives one look. A try
@@ -720,10 +723,11 @@ async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
             // The held sign-ins or the mark could not be read: no try, and nothing is changed.
             _ => STANDING_RETRY,
         };
+        // The one sleep of this wait is set here, at the look's end, before anything else of the
+        // wait runs: what the wait reads of the account does not move it.
+        let sleeping = shared.timer.sleep(left);
         #[cfg(any(test, feature = "testing"))]
         shared.looks.send_modify(|looks| *looks += 1);
-        // The one sleep of this wait.
-        let sleeping = async { shared.timer.sleep(left).await };
         // (2) and (3): the account's signals are read, and only a change of standing or the fall
         // of the change gate ends the wait.
         let account_moved = async {

@@ -1317,7 +1317,40 @@ async fn a_change_during_a_try_is_seen_by_the_wait_after_it() {
         1,
         "the second sign-in waits for the gap"
     );
-    assert_eq!(rig.timer.asked_for(), [MIN_ASK_GAP]);
+    assert_eq!(
+        rig.timer.asked_for(),
+        [STANDING_RETRY, MIN_ASK_GAP],
+        "the first look's wait is set at its end, though the change already stood, and that change \
+         ended it at once; the second look asks for the gap"
+    );
+}
+
+#[tokio::test]
+async fn a_fall_of_the_gate_during_a_look_gives_one_more_look() {
+    let rig = signed_out_owing("owed");
+    let (mut reached, answer) = rig.account.holds_the_answer_of_the_next_read();
+    rig.run();
+    within("the look's read", reached.wait_for(|reached| *reached))
+        .await
+        .expect("the gate lives");
+
+    // The read has listed the ending. While the look is under way the send of a sign-out reaches
+    // the service, which takes the ending, and the change gate rises and falls.
+    rig.account.begins_a_sign_out("owed");
+    rig.account.ends_the_sign_out("owed");
+    answer.release.notify_one();
+    rig.waits(1).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(
+        rig.account.reads(),
+        2,
+        "the fall of the gate during the look gave no look"
+    );
+    assert_eq!(
+        rig.keeper.row_of("owed").expect("reads"),
+        None,
+        "the second look read no ending that is owed"
+    );
 }
 
 #[tokio::test]
