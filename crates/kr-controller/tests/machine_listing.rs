@@ -582,11 +582,11 @@ async fn a_storage_sign_in_asks_as_the_desktop_and_reads_no_offered_scopes() {
     host.stop().await;
 }
 
-/// The publish token is the signed-in host's, for the publish scope, with the account and the
-/// sign-in it was read under; it is the same sign-in's name on every read, and it is asked for by
-/// that scope.
+/// The publish token is the signed-in host's, for the publish scope. It carries the account and a
+/// name of the sign-in (sixteen characters) that is the same on every read, and it is asked for by
+/// that scope. The case holds one sign-in: a sign-in that is replaced during a read is not shown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_publish_token_names_the_account_and_the_sign_in_it_was_read_under() {
+async fn the_publish_token_carries_the_account_and_one_sign_in_name_for_the_publish_scope() {
     let managed = AccountServer::start(Offers::These(vec![
         "openid",
         "voice",
