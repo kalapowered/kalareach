@@ -596,8 +596,8 @@ impl WorkerLinks {
     /// under a share, and its ambient link, which acts under the pairing. A link a call is still
     /// opening is not held yet and has no book, so nothing waits for it.
     pub(crate) fn held_for(&self, state: &AppState, session_id: SessionId) -> Vec<Arc<Link>> {
-        // This only reads which links are held: it opens no route, so a choice that is not known
-        // holds the links of this machine, as none in use does.
+        // A choice that is not known reads here as this machine's own links, as none in use does:
+        // that is the safe direction, since this only reads which links are held and opens none.
         let paired = state
             .paired_context()
             .is_ok_and(|context| context.is_some())
@@ -715,7 +715,8 @@ impl WorkerLinks {
     /// A link opened for a session screen is not let go here. Its connection ending is what its
     /// watch reaches the host again for, and closing it says so.
     pub(crate) fn forget(&self, state: &AppState, session_id: SessionId, link: &Arc<Link>) {
-        // This lets go of a link that is held: it opens no route.
+        // A choice that is not known reads here as this machine's own links, as none in use does:
+        // that is the safe direction, since a close can only end a link.
         if state
             .paired_context()
             .is_ok_and(|context| context.is_some())
