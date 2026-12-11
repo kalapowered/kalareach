@@ -1863,7 +1863,9 @@ async fn a_forget_that_the_attempt_keeps_waiting_fails_and_keeps_the_host_listed
         return;
     };
     assert!(
-        refusal.to_string().contains("has not ended yet"),
+        refusal
+            .to_string()
+            .contains("Could not forget yet: a pairing is still stopping. Try again."),
         "the forget says why: {refusal}"
     );
     assert!(

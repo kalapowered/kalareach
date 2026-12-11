@@ -391,6 +391,7 @@ pub struct Device {
     sources: Mutex<Sources>,
     running: Mutex<Running>,
     /// How long a forget waits for the attempt to end.
+    #[cfg(feature = "testing")]
     forget_wait: Mutex<Duration>,
     progress: watch::Sender<AttemptState>,
     contact: Mutex<BTreeMap<DeviceId, Contact>>,
@@ -915,6 +916,7 @@ impl Device {
             intake_number: watch::channel(0).0,
             sources: Mutex::new(Sources::default()),
             running: Mutex::new(Running::default()),
+            #[cfg(feature = "testing")]
             forget_wait: Mutex::new(FORGET_WAITS_FOR_ATTEMPT),
             progress: watch::channel(AttemptState::Idle).0,
             contact: Mutex::new(BTreeMap::new()),
@@ -1968,14 +1970,19 @@ impl Device {
         let Some(mut over) = self.end_attempt_for_forget() else {
             return Ok(order);
         };
+        #[cfg(feature = "testing")]
         let bound = *lock(&self.forget_wait);
+        #[cfg(not(feature = "testing"))]
+        let bound = FORGET_WAITS_FOR_ATTEMPT;
         // The outcome is cloned out of the channel's guard in the same expression: the guard is not
         // `Send` and must not be held across a later wait.
         let told = tokio::time::timeout(bound, over.wait_for(Option::is_some))
             .await
             .map(|told| told.map(|told| (*told).clone()));
         match told {
-            Err(_elapsed) => Err(CommandError::refused(NOT_ENDED)),
+            Err(_elapsed) => Err(CommandError::refused(
+                "Could not forget yet: a pairing is still stopping. Try again.",
+            )),
             Ok(Ok(Some(Ended::Cleared | Ended::Refused(_) | Ended::Unconfirmed))) => Ok(order),
             Ok(Ok(Some(Ended::Unended) | None) | Err(_)) => {
                 Err(CommandError::local_failure(UNENDED))
