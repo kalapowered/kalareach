@@ -43,9 +43,28 @@ const NETWORK_LIFETIME: DurationMs = DurationMs::new(120_000);
 /// One request the stand-in broker received.
 #[derive(Clone, Debug)]
 struct Seen {
+    method: String,
     path: String,
     authorization: Option<String>,
+    /// The names of the request's headers, in lower case.
+    headers: Vec<String>,
     body: serde_json::Value,
+    /// How many bytes the request's body held.
+    body_bytes: usize,
+}
+
+/// Whether `request` is the one read of the service's public metadata that the host's keeper of the
+/// account's list makes when the sign-in was not given the scope that lists computers: a GET, with
+/// no body, no authorization and no signature.
+fn is_the_public_read(request: &Seen) -> bool {
+    request.method == "GET"
+        && request.path == OFFERED_SCOPES_PATH
+        && request.body_bytes == 0
+        && request.authorization.is_none()
+        && !request
+            .headers
+            .iter()
+            .any(|name| name.contains("signature"))
 }
 
 /// What the stand-in account service has issued, and what it will do next.
@@ -422,6 +441,18 @@ async fn answer(mut stream: TcpStream, shared: &Shared) {
         .and_then(|line| line.split_whitespace().nth(1))
         .unwrap_or("")
         .to_owned();
+    let method = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or("")
+        .to_owned();
+    let headers = head
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, _)| name.trim().to_lowercase())
+        .collect();
     let authorization = head.lines().find_map(|line| {
         let (name, value) = line.split_once(':')?;
         name.eq_ignore_ascii_case("authorization")
@@ -443,9 +474,12 @@ async fn answer(mut stream: TcpStream, shared: &Shared) {
         serde_json::from_slice(raw).unwrap_or_default()
     };
     shared.seen.lock().expect("what was seen").push(Seen {
+        method,
         path: path.clone(),
         authorization: authorization.clone(),
+        headers,
         body: body.clone(),
+        body_bytes: raw.len(),
     });
     // A request the suite holds waits here, after it is recorded, whichever service it is for.
     let held = shared
@@ -1025,16 +1059,23 @@ async fn a_host_whose_document_names_a_broker_brokers_a_call_through_it() {
         .iter()
         .find(|request| request.path == "/api/voice/sessions")
         .expect("the start request");
-    // The host's keeper of the account's list reads which scopes the service offers when the host
-    // signs in, from the service's public metadata and with no token. Every other request carries
-    // the signed-in account's token.
+    // The host's keeper of the account's list makes one read of the service's public metadata
+    // when the host signs in, to learn which scopes the service offers: a GET with no body, no
+    // authorization and no signature. Every other request carries the signed-in account's token.
     let token = format!("Bearer {}", broker.access(1));
-    for request in &seen {
-        let expected = (request.path != OFFERED_SCOPES_PATH).then_some(token.as_str());
+    let (reads, others): (Vec<&Seen>, Vec<&Seen>) =
+        seen.iter().partition(|request| is_the_public_read(request));
+    assert!(
+        reads.len() <= 1,
+        "the host read the service's public metadata {} times",
+        reads.len()
+    );
+    for request in others {
         assert_eq!(
             request.authorization.as_deref(),
-            expected,
-            "{} carried the signed-in account's token, and the public metadata none",
+            Some(token.as_str()),
+            "{} {} carried the signed-in account's token",
+            request.method,
             request.path
         );
     }
@@ -3293,6 +3334,9 @@ async fn a_start_that_meets_an_account_being_changed_waits_and_is_refused_when_t
     listen_for_sign_ins(&host);
     sign_in_with(&host, broker.issue_grant(600)).await;
     let (_device, session, session_id, prepared) = ready(&host, &owner).await;
+    // The keeper's try under this sign-in is over before the account is changed, so the request for
+    // a token that waits below is the start's.
+    seen_after_the_scopes_were_read(&broker).await;
     let (url, address) = start_sign_in(&host).await;
     broker.expect_sign_in(&url);
     broker.name_another_account();
@@ -3360,6 +3404,9 @@ async fn a_start_that_meets_an_account_being_changed_waits_and_is_made_under_the
     listen_for_sign_ins(&host);
     sign_in_with(&host, broker.issue_grant(600)).await;
     let (_device, session, session_id, prepared) = ready(&host, &owner).await;
+    // The keeper's try under this sign-in is over before the account is changed, so the request for
+    // a token that waits below is the start's.
+    seen_after_the_scopes_were_read(&broker).await;
     let (url, address) = start_sign_in(&host).await;
     broker.expect_sign_in(&url);
     let identity = broker.hold("/auth/oauth2/userinfo");
@@ -4029,6 +4076,10 @@ async fn an_account_signed_in_at_one_service_is_reached_only_through_that_servic
     // with no token, as soon as it holds the sign-in. That read is the whole of what the service
     // is sent while the host is configured for it.
     let sent_to_the_first = seen_after_the_scopes_were_read(&first).await;
+    assert!(
+        sent_to_the_first.len() == 1 && is_the_public_read(&sent_to_the_first[0]),
+        "the first service was sent one read of its public metadata and nothing else: {sent_to_the_first:?}"
+    );
 
     let stopped = host.shut_down().await;
     net_support::write_document(stopped.tree(), &document_naming(&second.origin));
@@ -4055,17 +4106,11 @@ async fn an_account_signed_in_at_one_service_is_reached_only_through_that_servic
             "the second service was sent the first's credentials: {text}"
         );
     }
+    let sent_to_the_first_in_the_end = first.seen();
     assert!(
-        first
-            .seen()
-            .iter()
-            .all(|request| request.path == OFFERED_SCOPES_PATH && request.authorization.is_none()),
-        "the first service was sent nothing but a read of its public metadata"
-    );
-    assert_eq!(
-        first.seen().len(),
-        sent_to_the_first.len(),
-        "the first service was sent nothing after the host left it"
+        sent_to_the_first_in_the_end.len() == 1
+            && is_the_public_read(&sent_to_the_first_in_the_end[0]),
+        "the first service was sent the one read of its public metadata and nothing after it: {sent_to_the_first_in_the_end:?}"
     );
     assert!(first.revoked().is_empty());
 
