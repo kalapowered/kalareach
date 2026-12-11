@@ -39,7 +39,7 @@
  * the soft edges and their size, and the inert part.
  */
 
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import { AnnouncementScope } from '../../components/announcements'
 import { StandingStatusPlace } from '../../components/StandingBanner'
@@ -70,10 +70,13 @@ function controlWords(found: number, whole: boolean, overflows: boolean): string
 
 export function BannerStack({
   lead,
+  fallback,
   children
 }: {
   /** The notice of lost contact, when there is one: it stands first, whole. */
   readonly lead?: ReactNode
+  /** Where the focus goes when no part of the stack can take it: a target outside the stack that the session already has. */
+  readonly fallback?: RefObject<HTMLElement | null>
   readonly children: ReactNode
 }): ReactNode {
   const box = useRef<HTMLDivElement | null>(null)
@@ -110,7 +113,11 @@ export function BannerStack({
     let shown = ''
     let counted: number | null = null
     let held: Element | null = null
-    const drawn = (each: Element) => each.getClientRects().length > 0 || outer.getClientRects().length === 0
+    // A control in the inert part is not drawn, whatever boxes it has.
+    const drawn = (each: Element) =>
+      each.closest('[inert]') === null && (each.getClientRects().length > 0 || outer.getClientRects().length === 0)
+    // Whether a control can still take the focus: it is in the page and drawn, and the stack's own box only while it is a region.
+    const holds = (each: Element) => each.isConnected && drawn(each) && (each !== outer || outer.hasAttribute('tabindex'))
     // The gap under the notices is the end of the box that draws them.
     const gapUnder = () => parseFloat(getComputedStyle(inner).paddingBlockEnd) || 0
     // What the notices need, without the stack's control: the foot of the lowest of the notice of lost contact and the
@@ -161,16 +168,21 @@ export function BannerStack({
       if (standingLead !== null && hasSomething(standingLead)) return standingLead
       return Array.from(element.children).find(hasSomething) ?? null
     }
-    // A control that the person had the focus on and that is now gone, or not drawn, leaves the focus on nothing: the
-    // first notice takes it, by script, and is no tab stop. A control that is still drawn was let go of by the person.
+    // A part that the person had the focus on and that can no longer take it (gone, not drawn, inert, or a box that is
+    // no region any more) leaves the focus on nothing. Where the stack has room the first notice takes it, by script, and
+    // is no tab stop; where the stack has no room, or no notice stands, the session's own target outside it does.
+    // A part that still can take the focus was let go of by the person.
     const rescueFocus = () => {
       const was = held
-      if (was === null || (was.isConnected && drawn(was))) return
+      if (was === null || holds(was)) return
       held = null
       const active = document.activeElement
       if (active !== null && active !== document.body && active !== was) return
-      const banner = bannerOf(findFirst())
-      if (banner === null) return
+      const banner = inner.hasAttribute('inert') ? null : bannerOf(findFirst())
+      if (banner === null) {
+        fallback?.current?.focus({ preventScroll: true })
+        return
+      }
       banner.setAttribute('tabindex', '-1')
       banner.focus({ preventScroll: true })
     }
@@ -217,7 +229,7 @@ export function BannerStack({
       // Focus that the person moved, or let go of, is theirs. A control that went or was hidden under the focus keeps it
       // here until the stack has looked, and a browser may or may not say that it let go.
       queueMicrotask(() => {
-        if (held === was && was instanceof Element && was.isConnected && drawn(was)) held = null
+        if (held === was && was instanceof Element && holds(was)) held = null
       })
     }
     outer.addEventListener('focusin', taken)
@@ -241,7 +253,7 @@ export function BannerStack({
       rescue.current = null
       outer.style.removeProperty('--ms-fade')
     }
-  }, [])
+  }, [fallback])
 
   // A change of form is a change of what the box holds, which no observer of the box has seen yet.
   useLayoutEffect(() => {

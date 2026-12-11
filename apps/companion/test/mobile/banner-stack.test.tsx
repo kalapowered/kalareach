@@ -12,7 +12,7 @@
  * closed row hides included, and a standing notice's words are said from outside what the row hides.
  */
 
-import { type ReactNode } from 'react'
+import { createRef, type ReactNode, type RefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -448,10 +448,10 @@ describe('the stack with no height shows nothing and is inert, and it is a regio
   })
 })
 
-/** The notices `shown` (by title), each with a control of its own. */
-function Pile({ shown }: { readonly shown: readonly string[] }): ReactNode {
+/** The notices `shown` (by title), each with a control of its own, and the target outside the stack, if the session has one. */
+function Pile({ shown, fallback }: { readonly shown: readonly string[]; readonly fallback?: RefObject<HTMLElement | null> }): ReactNode {
   return (
-    <BannerStack>
+    <BannerStack fallback={fallback}>
       {shown.map((title) => (
         <Banner
           key={title}
@@ -572,6 +572,125 @@ describe('the form follows the count, and the focus is never lost to a change of
       expect(screen.queryByRole('button', { name: /, notices$/ })).toBeNull()
     })
     expect(document.activeElement).toBe(elsewhere)
+  })
+
+  /** The session's own target outside the stack. */
+  const outside = createRef<HTMLDivElement>()
+  function Session({ shown }: { readonly shown: readonly string[] }): ReactNode {
+    return (
+      <>
+        <div ref={outside} tabIndex={-1} data-testid="outside" />
+        <Pile shown={shown} fallback={outside} />
+      </>
+    )
+  }
+
+  /** The layout's observers, which a case calls itself where the box changes (a keyboard, the foot, the group). */
+  function watchSizes(): () => void {
+    const calls: Array<() => void> = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(call: () => void) {
+          calls.push(call)
+        }
+        observe = vi.fn()
+        unobserve = vi.fn()
+        disconnect = vi.fn()
+      }
+    )
+    return () => {
+      act(() => {
+        calls.forEach((call) => {
+          call()
+        })
+      })
+    }
+  }
+
+  describe('where no part of the stack can take the focus', () => {
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+
+    it('moves the focus to the session’s target outside the stack when the stack turns inert under a focused control', async () => {
+      const resized = watchSizes()
+      lay(100, 80, 44)
+      render(<Session shown={['First']} />)
+      const own = await control('Act on First')
+      act(() => {
+        own.focus()
+      })
+      lay(0, 80, 44)
+      resized()
+      await waitFor(() => {
+        expect(document.activeElement).toBe(outside.current)
+      })
+    })
+
+    it('moves the focus to the session’s target outside the stack when the one notice goes under the focus', async () => {
+      const { rerender } = render(<Session shown={['First']} />)
+      const own = await control('Act on First')
+      act(() => {
+        own.focus()
+      })
+      rerender(<Session shown={[]} />)
+      await waitFor(() => {
+        expect(document.activeElement).toBe(outside.current)
+      })
+    })
+
+    it('moves the focus to the first notice when the stack that held it stops being a region', async () => {
+      const resized = watchSizes()
+      lay(40, 120)
+      render(<Session shown={['First']} />)
+      await control('Less, notices')
+      expect(stack().getAttribute('tabindex')).toBe('0')
+      act(() => {
+        stack().focus()
+      })
+      lay(200, 120)
+      resized()
+      const first = screen.getByText('First').closest('.banner')
+      await waitFor(() => {
+        expect(document.activeElement).toBe(first)
+      })
+      expect(stack().hasAttribute('tabindex')).toBe(false)
+    })
+
+    it('moves the focus to the first notice when the closed row hides the control that held it and does not remove it', async () => {
+      lay(100, 80)
+      render(<Session shown={['First', 'Second']} />)
+      fireEvent.click(await control('1 more, notices'))
+      const own = screen.getByText('Act on Second')
+      act(() => {
+        own.focus()
+      })
+      vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+        return (this === own ? [] : [{}]) as unknown as DOMRectList
+      })
+      fireEvent.click(await control('Less, notices'))
+      const first = screen.getByText('First').closest('.banner')
+      await waitFor(() => {
+        expect(document.activeElement).toBe(first)
+      })
+      expect(own.isConnected).toBe(true)
+    })
+
+    it('keeps the first notice as the target where the stack has room, though the session has a target outside it', async () => {
+      const { rerender } = render(<Session shown={['First', 'Second']} />)
+      fireEvent.click(await control('1 more, notices'))
+      act(() => {
+        screen.getByText('Act on Second').focus()
+      })
+      rerender(<Session shown={['First']} />)
+      const first = screen.getByText('First').closest('.banner')
+      await waitFor(() => {
+        expect(document.activeElement).toBe(first)
+      })
+      expect(document.activeElement).not.toBe(outside.current)
+    })
   })
 })
 

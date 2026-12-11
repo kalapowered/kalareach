@@ -2026,6 +2026,7 @@ export function MobileSession({
       <div className="ms-notices">
         <BannerStack
           lead={contact && !contactInLine ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}
+          fallback={paneRef}
         >
         <StandingBanner
           record={opened}
