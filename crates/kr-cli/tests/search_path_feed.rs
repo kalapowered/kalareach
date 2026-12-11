@@ -1,0 +1,296 @@
+//! The search path `kr` reports to the control daemon, run the way a person runs it, against a real
+//! daemon.
+//!
+//! The daemon is this test's own: the real `kr-controller` service on a host tree of the test's own,
+//! with a supervisor that starts no worker. `kr` is the real binary, copied to the internal disk and
+//! run with that tree's directories and a `PATH` of the case's own. Each command is given an
+//! argument that ends it with a usage failure right after it has sent its report, so none of them
+//! reaches a service manager, a shell profile or a session. A relay between `kr` and the daemon
+//! counts the reports that pass. The suite runs on Unix: the relay is a Unix socket.
+
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use kr_controller::service::{Controller, ControllerSetup};
+use kr_controller::supervision::{LaunchOutcome, WorkerLaunch, WorkerSupervisor};
+use kr_crypto::store::{StoreSelection, open_store_in};
+use kr_ipc::endpoint::Listener;
+use kr_ipc::verify::ControllerIdentity;
+use kr_protocol::agent_programs::MAX_SEARCH_PATH_ENTRIES;
+use kr_protocol::ids::BuildId;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+mod support;
+
+/// The name the protocol gives the report, which stands in the bytes of the request that carries it.
+const REPORT_NAME: &str = "host.search_path.report";
+
+/// The directories every case's `PATH` ends with, so that nothing `kr` itself looks for is lost.
+const SYSTEM: &str = "/usr/bin:/bin";
+
+fn build() -> BuildId {
+    BuildId::new("kr-test/0").expect("a build identifier")
+}
+
+/// A supervisor that starts nothing. None of these commands needs a worker.
+#[derive(Debug)]
+struct NoWorkers;
+
+impl WorkerSupervisor for NoWorkers {
+    fn start(&self, _launch: &WorkerLaunch) -> LaunchOutcome {
+        LaunchOutcome::NotStarted {
+            detail: "this test starts no workers".to_owned(),
+        }
+    }
+
+    fn describe(&self) -> &'static str {
+        "a supervisor that starts nothing"
+    }
+}
+
+/// Carries one connection between `kr` and the daemon in both directions, and counts each chunk
+/// that `kr` sends which holds the name of the report.
+async fn carry(
+    client: tokio::net::UnixStream,
+    daemon: &Path,
+    reports: Arc<AtomicUsize>,
+) -> std::io::Result<()> {
+    let server = tokio::net::UnixStream::connect(daemon).await?;
+    let (mut from_client, mut to_client) = client.into_split();
+    let (mut from_server, mut to_server) = server.into_split();
+    let up = tokio::spawn(async move {
+        let mut buffer = vec![0_u8; 16 * 1024];
+        loop {
+            let read = match from_client.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => read,
+            };
+            if buffer[..read]
+                .windows(REPORT_NAME.len())
+                .any(|window| window == REPORT_NAME.as_bytes())
+            {
+                reports.fetch_add(1, Ordering::SeqCst);
+            }
+            if to_server.write_all(&buffer[..read]).await.is_err() {
+                break;
+            }
+        }
+    });
+    let carried = tokio::io::copy(&mut from_server, &mut to_client)
+        .await
+        .map(|_| ());
+    up.abort();
+    carried
+}
+
+/// Accepts connections on `front` and carries each to `daemon`.
+async fn relay(front: tokio::net::UnixListener, daemon: PathBuf, reports: Arc<AtomicUsize>) {
+    while let Ok((client, _)) = front.accept().await {
+        let (daemon, reports) = (daemon.clone(), Arc::clone(&reports));
+        tokio::spawn(async move {
+            let _ = carry(client, &daemon, reports).await;
+        });
+    }
+}
+
+/// A host tree, its running daemon and the relay in front of it.
+struct Host {
+    controller: Arc<Controller>,
+    clients: tokio::task::JoinHandle<kr_controller::error::Result<()>>,
+    relay: tokio::task::JoinHandle<()>,
+    reports: Arc<AtomicUsize>,
+    // Declared last: the directory is removed after every field above has let go of its files.
+    temp: kr_ipc::testing::TempHost,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.clients.abort();
+        self.relay.abort();
+    }
+}
+
+impl Host {
+    async fn start() -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = temp.environment();
+        let environment_id = temp.environment_id();
+        let secrets = environment.secrets_dir();
+        let controller = Controller::start(ControllerSetup {
+            paths: environment.clone(),
+            environment_id,
+            identity: Box::new(move || {
+                let store = open_store_in(&secrets).expect("a secret store in the test tree");
+                Ok(
+                    ControllerIdentity::open(store.store.as_ref(), environment_id, false)
+                        .expect("an identity"),
+                )
+            }),
+            secret_store: StoreSelection::File,
+            boot_identity: kr_ipc::identity::boot_identity().expect("a boot identity"),
+            supervisor: Box::new(NoWorkers),
+            worker_program: PathBuf::from("/nonexistent/kr-worker"),
+            build_id: build(),
+            release: "0".to_owned(),
+            shell_packages: None,
+            terminal: Box::new(kr_controller::supervision::NoTerminal),
+        })
+        .await
+        .expect("the daemon starts");
+        // The daemon listens beside the endpoint `kr` finds, and the relay listens on that one.
+        let endpoint = environment.controller_endpoint().expect("an endpoint");
+        let served =
+            kr_ipc::paths::Endpoint::from_path(endpoint.as_path().with_file_name("daemon.sock"))
+                .expect("an endpoint");
+        let front = tokio::net::UnixListener::bind(endpoint.as_path()).expect("the relay binds");
+        std::fs::set_permissions(endpoint.as_path(), std::fs::Permissions::from_mode(0o600))
+            .expect("an owner-only relay");
+        let reports = Arc::new(AtomicUsize::new(0));
+        let relay = tokio::spawn(relay(
+            front,
+            served.as_path().to_path_buf(),
+            Arc::clone(&reports),
+        ));
+        let listener = Listener::bind(&served).expect("binds the endpoint");
+        let clients = tokio::spawn(Arc::clone(&controller).serve_clients(listener));
+        Self {
+            temp,
+            controller,
+            clients,
+            relay,
+            reports,
+        }
+    }
+
+    /// `kr` with `path` for its `PATH`, on plain pipes with this tree's directories, from the root
+    /// directory.
+    fn kr(&self, path: &str, line: &[&str]) -> Output {
+        run(&self.temp, path, line)
+    }
+
+    /// How many reports the daemon has been sent.
+    fn reports(&self) -> usize {
+        self.reports.load(Ordering::SeqCst)
+    }
+
+    /// The directories the daemon holds, which are the record's where one stands.
+    fn directories(&self) -> Vec<PathBuf> {
+        self.controller.catalogue().search_path().directories()
+    }
+}
+
+/// Runs `kr` against the tree of `temp`, with `path` for its `PATH`.
+fn run(temp: &kr_ipc::testing::TempHost, path: &str, line: &[&str]) -> Output {
+    Command::new(support::kr())
+        .args(line)
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", temp.root())
+        .env("KR_RUNTIME_DIR", temp.paths().runtime_root())
+        .env("KR_STATE_DIR", temp.paths().state_root())
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .output()
+        .expect("kr runs")
+}
+
+/// What a run exited with, and what it wrote on standard output and on standard error.
+fn said(output: &Output) -> (Option<i32>, String, String) {
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// The `PATH` of one case: two directories of its own, then the system's.
+fn path_of(name: &str) -> (String, Vec<PathBuf>) {
+    let (one, two) = (format!("/feed/{name}/one"), format!("/feed/{name}/two"));
+    let directories = [one.as_str(), two.as_str(), "/usr/bin", "/bin"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    (format!("{one}:{two}:{SYSTEM}"), directories)
+}
+
+/// Each of `kr setup`, `kr doctor` and a bare `kr` sends the `PATH` of its own environment to the
+/// daemon once, at its start: the daemon holds those directories in that order after each, and was
+/// sent one report by each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_of_the_three_commands_sends_its_own_search_path_once() {
+    let host = Host::start().await;
+    let bundle = host.temp.root().join("support.tar");
+    let bundle = bundle.to_str().expect("a path that is text");
+    // Each line ends in a usage failure that comes right after the report: setup with no terminal
+    // and no `--yes` says it needs one, a bare `kr` with no terminal asks for a presentation, and a
+    // content bundle with no terminal and no digest is refused before any host is asked.
+    let commands: [(&str, &[&str]); 3] = [
+        ("setup", &["setup"]),
+        (
+            "doctor",
+            &["doctor", "--bundle", bundle, "--include-content"],
+        ),
+        ("new", &["new"]),
+    ];
+    for (name, line) in commands {
+        let (path, directories) = path_of(name);
+        let before = host.reports();
+        host.kr(&path, line);
+        assert_eq!(
+            host.reports(),
+            before + 1,
+            "`kr {}` sends one report",
+            line.join(" ")
+        );
+        assert_eq!(
+            host.directories(),
+            directories,
+            "`kr {}` sends its own `PATH`",
+            line.join(" ")
+        );
+    }
+}
+
+/// A report that cannot be made changes nothing and is not mentioned: a daemon that refuses it
+/// keeps the record it held, and a host with no daemon listening has none started and hears of
+/// nothing. In both, the command says what it says without any feed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_feed_that_fails_changes_nothing_and_says_nothing() {
+    let host = Host::start().await;
+    let (path, directories) = path_of("first");
+    let said_with_a_feed = said(&host.kr(&path, &["new"]));
+    assert_eq!(host.directories(), directories, "the first report is kept");
+
+    // A report over the bound is refused whole: the record stands, and the command says the same.
+    let many = (0..=MAX_SEARCH_PATH_ENTRIES)
+        .map(|index| format!("/feed/d{index}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let said_when_refused = said(&host.kr(&many, &["new"]));
+    assert_eq!(host.reports(), 2, "the refused report was sent");
+    assert_eq!(
+        host.directories(),
+        directories,
+        "a refused report changed the record"
+    );
+    assert_eq!(said_when_refused, said_with_a_feed);
+
+    // A host with no daemon: nothing is started and nothing is said.
+    let alone = kr_ipc::testing::TempHost::create();
+    let said_alone = said(&run(&alone, &path, &["new"]));
+    assert_eq!(said_alone, said_with_a_feed);
+    let endpoint = alone
+        .environment()
+        .controller_endpoint()
+        .expect("an endpoint");
+    assert!(
+        !endpoint.as_path().exists(),
+        "a report started a daemon, or left a socket"
+    );
+}
