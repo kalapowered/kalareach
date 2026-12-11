@@ -1199,6 +1199,43 @@ impl CatalogueModule {
         .await
     }
 
+    /// Returns what each installation in this environment holds that the list of agent programs
+    /// tells, waiting for the catalogue no later than `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RESOURCE_UNAVAILABLE` when the catalogue stays busy past `deadline`, and the refusal
+    /// the catalogue decided when a record cannot be read.
+    pub async fn standings_within(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Answer<Vec<agent_programs::Standing>> {
+        let environment_id = self.environment_id;
+        self.read_within(deadline, move |catalogue| {
+            Ok(catalogue
+                .installations()
+                .map_err(ProtocolError::from)?
+                .into_iter()
+                .filter(|installation| installation.environment_id == environment_id)
+                .map(|installation| agent_programs::Standing {
+                    grant_held: installation
+                        .grant
+                        .holds(PluginCapability::CommandIntegrationLaunch),
+                    plugin_id: installation.plugin_id,
+                    enabled: installation.enabled,
+                })
+                .collect())
+        })
+        .await
+    }
+
+    /// The search path this daemon looks for programs on, as the native bridges hold it. A clone
+    /// shares its record.
+    #[must_use]
+    pub fn search_path(&self) -> crate::search_path::SearchPath {
+        self.bridges.search_path()
+    }
+
     /// Returns true when this daemon serves the method.
     #[must_use]
     pub fn serves(method: Method) -> bool {

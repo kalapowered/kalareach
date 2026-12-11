@@ -533,6 +533,56 @@ async fn kr_req_11_42_the_doctor_carries_the_check_of_the_native_bridges() {
     assert_eq!(check.status, DoctorStatus::NotApplicable, "{check:?}");
 }
 
+/// KR-REQ-07.45: once the daemon holds a search path that a `kr` command reported, the doctor looks
+/// for an integration's executable on that path and on no other: a program that stands only in a
+/// reported directory is the one it names, and the same program standing in a directory the report
+/// does not hold is not found, whatever the daemon's own `PATH` holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_07_45_the_doctor_looks_for_an_executable_on_the_search_path_it_was_told() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let daemon = daemon(Some(&["kalareach/gemini-cli"])).await;
+    let reported = daemon._temp.root().join("reported-bin");
+    let other = daemon._temp.root().join("other-bin");
+    for directory in [&reported, &other] {
+        std::fs::create_dir_all(directory).expect("a directory");
+    }
+    let program = reported.join("gemini");
+    std::fs::write(&program, [0x7f, b'E', b'L', b'F', 2, 1, 1, 0]).expect("a program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("runnable");
+    let search_path = daemon.controller.catalogue().search_path();
+    let executable_named = |result: &kr_protocol::hostinfo::HostDoctorResult| {
+        result
+            .command_integrations
+            .iter()
+            .find(|report| report.plugin_id == "kalareach/gemini-cli")
+            .expect("the integration is reported")
+            .executable
+            .0
+            .clone()
+    };
+
+    search_path
+        .report_at(&[reported.display().to_string()], std::time::Instant::now())
+        .expect("a report within the bounds is kept");
+    let named = executable_named(&doctor(&daemon).await);
+    assert!(
+        named
+            .as_deref()
+            .is_some_and(|path| path.ends_with("reported-bin/gemini")),
+        "the doctor finds the program in the reported directory: {named:?}"
+    );
+
+    search_path
+        .report_at(&[other.display().to_string()], std::time::Instant::now())
+        .expect("a report within the bounds is kept");
+    assert_eq!(
+        executable_named(&doctor(&daemon).await),
+        None,
+        "a program in a directory the report does not hold is not found"
+    );
+}
+
 /// One long flag: an owner is shown what the integration does whole, and that is at most
 /// `MAX_STATEMENT_CHARS` characters, the flag and the rest of the statement together, so a flag
 /// this long takes most of it.

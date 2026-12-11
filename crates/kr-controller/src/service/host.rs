@@ -1341,9 +1341,7 @@ impl Controller {
             return Vec::new();
         };
         let integrations = Arc::clone(&self.integrations);
-        let search_path: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).collect())
-            .unwrap_or_default();
+        let search_path = self.catalogue.search_path().directories();
         let directory = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
         let probed = tokio::task::spawn_blocking(move || {
             let reading = integrations.read(&snapshot.packages);
@@ -1385,9 +1383,7 @@ impl Controller {
         .await
         .unwrap_or(Some("the check of them did not finish"));
         let host = crate::catalogue::integrations::Host {
-            search_path: std::env::var_os("PATH")
-                .map(|path| std::env::split_paths(&path).collect())
-                .unwrap_or_default(),
+            search_path: self.catalogue.search_path().directories(),
             backends: backends_failure.is_none(),
             backends_failure,
             // A worker runs an integrated invocation through the launcher beside it, held to the

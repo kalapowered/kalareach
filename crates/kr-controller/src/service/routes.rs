@@ -43,7 +43,7 @@ use super::{Controller, encode, error_reply, net, parse, respond};
 /// missing runs while the fence is owed. `every_local_write_in_the_method_table_has_one_route`
 /// walks the registry and fails for a local write that has no route, and for a method here that
 /// has none.
-pub(super) const NO_ADMISSION: [Method; 14] = [
+pub(super) const NO_ADMISSION: [Method; 15] = [
     Method::HostPolicyConfirm,
     Method::EnvironmentEnrol,
     Method::EnvironmentForget,
@@ -58,6 +58,7 @@ pub(super) const NO_ADMISSION: [Method; 14] = [
     Method::AccountStorageSignOut,
     Method::ShellLaunchCommandsSave,
     Method::ShellLaunchCommandsRemove,
+    Method::HostSearchPathReport,
 ];
 
 impl Controller {
@@ -408,6 +409,18 @@ impl Controller {
             }
             Method::BackupCheckpoint => self.backup_checkpoint(&request.params).await,
             Method::DescriptionSetup => self.description_setup(),
+            // The list tells which programs of the owner's agents are found on this host: the
+            // owner at their own machine reads it, and a paired device only by the right to manage
+            // the host. The registry asks the device's decision for that right first; this is the
+            // second layer, so a caller this host has no name for is refused as well.
+            Method::HostAgentProgramsList if !owner && !device_manages_host => {
+                Err(ControllerError::PermissionDenied {
+                    detail: "the agent programs found on this host are read by the owner at this \
+                             machine and by a paired device that may manage the host"
+                        .to_owned(),
+                })
+            }
+            Method::HostAgentProgramsList => self.host_agent_programs_list().await,
             _ => Err(ControllerError::InvalidArgument(format!(
                 "{} is not a read this daemon serves",
                 method.as_str()
@@ -1082,6 +1095,35 @@ impl Controller {
                 ),
                 None => refused(window_passed()),
             },
+            // The person's own terminal at this machine tells the daemon its search path, so that
+            // the daemon looks for agent programs where the person's shell does. The registry
+            // gives it the local ingress alone and the daemon's own user; the actor is checked
+            // again here, and a request that came over a process bridge is refused. The daemon
+            // keeps the report in memory, writes nothing, and keeps no record of the request: a
+            // repeat replaces the report with the same one.
+            (LocalWrite::Unrecorded(_), Method::HostSearchPathReport) => {
+                if !is_owners_own_socket(actor_id) {
+                    return refused(ControllerError::PermissionDenied {
+                        detail: "this control daemon takes a search path report only on its own \
+                                 local socket, and this request did not arrive there"
+                            .to_owned(),
+                    });
+                }
+                if origin.is_some() {
+                    return refused(ControllerError::PermissionDenied {
+                        detail: "this control daemon takes a search path report only on its own \
+                                 local socket, and this request came over a process bridge"
+                            .to_owned(),
+                    });
+                }
+                match accepted.filter(|accepted| self.clock.now() < accepted.deadline) {
+                    Some(_) => unrecorded_write(
+                        request_id,
+                        self.host_search_path_report(mutation, &carried),
+                    ),
+                    None => refused(window_passed()),
+                }
+            }
             // The person at this machine confirms the policy this host found restored, which ends
             // the wait that refuses every other grant. It changes no policy and no grant, so it
             // takes no admission, and the daemon keeps no record of the action: asked again it

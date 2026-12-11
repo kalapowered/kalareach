@@ -1,0 +1,169 @@
+//! `host.search_path.report` and `host.agent_programs.list`: the search path a `kr` command in the
+//! person's own terminal tells this daemon, and what the daemon finds of the agent programs on it.
+//!
+//! The report is kept in the daemon's memory and written nowhere. The read starts no program and
+//! writes nothing, and its answer holds no path.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use kr_protocol::agent_programs::{
+    AgentAdmission, HostAgentProgramsListResult, HostSearchPathReportParams,
+    HostSearchPathReportResult,
+};
+use kr_protocol::envelope::{MutationRequest, ParamsValue};
+use kr_protocol::ids::PluginId;
+use kr_protocol::scalars::U64;
+
+use super::workers::WORKER_EXCHANGE;
+use super::{Controller, encode, parse};
+use crate::authority::AdmittedMutation;
+use crate::catalogue::admissions::Snapshot;
+use crate::catalogue::agent_programs::{self, Inputs, Installed};
+use crate::catalogue::integrations;
+use crate::error::{ControllerError, Result};
+
+/// How long the read of the installed packages and the look for their programs may take before the
+/// answer is given up. The thread that does it goes on to its end.
+const READS: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether the admissions in force let new bindings use `plugin_id`, and why not where they do not;
+/// none for a package they do not name.
+fn admission_of(snapshot: &Snapshot, plugin_id: &PluginId) -> Option<AgentAdmission> {
+    if snapshot
+        .packages
+        .iter()
+        .any(|package| package.plugin_id.as_str() == plugin_id.as_str())
+    {
+        return Some(AgentAdmission::Admitted);
+    }
+    snapshot
+        .left_out
+        .iter()
+        .find(|left| left.plugin_id == *plugin_id)
+        .map(|left| AgentAdmission::LeftOut {
+            reason: left.reason,
+        })
+}
+
+/// A count as the protocol writes one.
+fn counted(count: usize) -> U64 {
+    U64::new(u64::try_from(count).unwrap_or(u64::MAX))
+}
+
+impl Controller {
+    /// Answers `host.search_path.report`: keeps the directories of the request in place of the
+    /// record the daemon held, under the registration the request was admitted under. Nothing is
+    /// written to disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid argument for a request that does not parse and for a report over a bound,
+    /// and the refusal of the registration check.
+    pub(super) fn host_search_path_report(
+        &self,
+        mutation: &MutationRequest,
+        carried: &AdmittedMutation,
+    ) -> Result<ParamsValue> {
+        let params: HostSearchPathReportParams = parse(&mutation.params)?;
+        let search_path = self.catalogue.search_path();
+        let kept = self
+            .under_registration(carried, || {
+                search_path.report_at(&params.directories, Instant::now())
+            })?
+            .map_err(|refused| ControllerError::InvalidArgument(refused.to_string()))?;
+        encode(&HostSearchPathReportResult {
+            kept: counted(kept.kept),
+            dropped: counted(kept.dropped),
+        })
+    }
+
+    /// Answers `host.agent_programs.list`: for each agent package the daemon holds or its build
+    /// carries, whether a program of the package is found in the known search paths, and what
+    /// stands of the package. It starts no program and writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a registry error when the catalogue's records cannot be read, and a supervision
+    /// error when the read of the installed packages does not finish in time.
+    pub(super) async fn host_agent_programs_list(self: &Arc<Self>) -> Result<ParamsValue> {
+        let start = tokio::time::Instant::now();
+        let snapshot = self.current_snapshot(start).await;
+        let standings = self
+            .catalogue
+            .standings_within(start + WORKER_EXCHANGE)
+            .await
+            .map_err(|error| ControllerError::RegistryUnavailable {
+                detail: format!(
+                    "the catalogue's records could not be read: {}",
+                    error.message
+                ),
+            })?;
+        let enabled = self
+            .accept_configuration()
+            .await
+            .resolver
+            .command_integrations()
+            .value;
+        let integrations_read = Arc::clone(&self.integrations);
+        let search_path = self.catalogue.search_path();
+        let answered = tokio::task::spawn_blocking(move || {
+            let reading = snapshot
+                .as_ref()
+                .map(|snapshot| integrations_read.read(&snapshot.packages));
+            let left_out = snapshot
+                .as_ref()
+                .map_or(&[][..], |snapshot| snapshot.left_out.as_slice());
+            let installed = standings
+                .into_iter()
+                .map(|standing| {
+                    let manifest = reading.as_ref().and_then(|reading| {
+                        reading
+                            .packages
+                            .iter()
+                            .find(|(package, _)| {
+                                package.plugin_id.as_str() == standing.plugin_id.as_str()
+                            })
+                            .and_then(|(_, read)| read.as_ref().ok())
+                            .map(|read| read.manifest().clone())
+                    });
+                    Installed {
+                        integration: integrations::state_of(
+                            reading.as_ref(),
+                            left_out,
+                            &enabled,
+                            &standing.plugin_id,
+                        ),
+                        admission: snapshot
+                            .as_ref()
+                            .and_then(|snapshot| admission_of(snapshot, &standing.plugin_id)),
+                        plugin_id: standing.plugin_id,
+                        manifest,
+                        enabled: standing.enabled,
+                        grant_held: standing.grant_held,
+                    }
+                })
+                .collect();
+            let walk = agent_programs::Walk::of_this_host();
+            agent_programs::assemble(&Inputs {
+                installed,
+                generation: agent_programs::compiled_generation(),
+                trusts_a_signing_root: kr_plugin_catalogue::SeedTrust::compiled().names_a_root(),
+                search_path: &search_path,
+                walk: walk.as_ref(),
+                now: Instant::now(),
+            })
+        });
+        let answer: HostAgentProgramsListResult = match tokio::time::timeout(READS, answered).await
+        {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(error)) => return Err(ControllerError::supervision(error.to_string())),
+            Err(_) => {
+                return Err(ControllerError::supervision(
+                    "the look for agent programs did not finish in time".to_owned(),
+                ));
+            }
+        };
+        encode(&answer)
+    }
+}

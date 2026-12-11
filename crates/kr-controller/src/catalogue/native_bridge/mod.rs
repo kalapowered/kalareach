@@ -78,6 +78,7 @@ use self::journal::{
 use self::tree::{Child, Dir, Entry, Fetched, Identity, Unstaged, Walk};
 use crate::catalogue::files;
 use crate::error::{ControllerError, Result};
+use crate::search_path::SearchPath;
 
 /// The forwarder's executable name.
 const FORWARDER: &str = if cfg!(windows) {
@@ -109,8 +110,9 @@ pub struct BridgeHost {
     /// The account's home directory, which every application's directory is placed under. A host
     /// with none applies no bridge.
     pub home: Option<PathBuf>,
-    /// Where an application's executables are looked for.
-    pub search_path: Vec<PathBuf>,
+    /// Where an application's executables are looked for. A clone shares the record the daemon
+    /// keeps of the search path reported to it.
+    pub search_path: SearchPath,
     /// The forwarder this installation's registrations are expected to start: the path an update
     /// keeps current, where the forwarder was there when this host was built. A registration is
     /// planned from it without looking at the file again, which for a path through `current` would
@@ -133,9 +135,7 @@ impl BridgeHost {
         Self {
             journals: state_dir.join("native-bridges"),
             home: files::home_directory(),
-            search_path: std::env::var_os("PATH")
-                .map(|path| std::env::split_paths(&path).collect())
-                .unwrap_or_default(),
+            search_path: SearchPath::new(),
             forwarder: kr_ipc::install::registered_forwarder(),
             #[cfg(feature = "testing")]
             signed_records: Vec::new(),
@@ -428,6 +428,13 @@ impl NativeBridges {
             #[cfg(feature = "testing")]
             testing: Testing::default(),
         }
+    }
+
+    /// The search path this host looks for applications' executables on. A clone shares its
+    /// record.
+    #[must_use]
+    pub fn search_path(&self) -> SearchPath {
+        self.host.search_path.clone()
     }
 
     /// Brings one package's bridge to what its installation wants: the release in `wanted`, or
@@ -989,7 +996,7 @@ impl NativeBridges {
             .map(|rule| rule.executable.file_stem.as_str())
             .collect();
         let mut found = BTreeSet::new();
-        for directory in &self.host.search_path {
+        for directory in self.host.search_path.directories() {
             for stem in &stems {
                 let candidate = directory.join(stem);
                 let recognised = candidate.to_str().is_some_and(|text| {

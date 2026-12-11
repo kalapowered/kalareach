@@ -130,6 +130,10 @@ impl LocalWrite {
                      action",
                 )
             }
+            Method::HostSearchPathReport => Self::Unrecorded(
+                "asked again it replaces the report with the same one and answers the same, and it \
+                 reads no record of the action",
+            ),
             Method::HostStop => Self::Unrecorded(
                 "asked again it finds the stop under way and is taken the same, and it reads no \
                  record of the action",

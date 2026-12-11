@@ -408,6 +408,7 @@ const WITHOUT_A_FIXTURE: &[Method] = &[
     Method::SessionCreate,
     Method::SessionRename,
     Method::ShellLaunchCommandsSave,
+    Method::HostSearchPathReport,
     Method::AgentPromptSubmit,
     Method::AgentPromptQueue,
     Method::DraftUpdate,

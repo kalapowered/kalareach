@@ -186,6 +186,18 @@ async fn a_root_marked_production_is_trusted_for_its_keys_and_never_as_productio
 
 /// The development lineage's key identifiers this repository commits are the ones the published
 /// phrase derives, and are disjoint from the production set.
+/// A build names a signing root when it holds a production key or a development key, and a build
+/// with neither names none, so installs nothing from the generation it was compiled with.
+#[test]
+fn a_build_names_a_signing_root_only_where_it_holds_a_key() {
+    assert!(!SeedTrust::named(Vec::new(), 1, None).names_a_root());
+    assert!(!SeedTrust::named(Vec::new(), 1, Some(Vec::new())).names_a_root());
+    assert!(SeedTrust::named(vec!["a-production-key".to_owned()], 1, None).names_a_root());
+    assert!(
+        SeedTrust::named(Vec::new(), 1, Some(vec!["a-development-key".to_owned()])).names_a_root()
+    );
+}
+
 #[test]
 fn the_committed_development_keys_are_the_ones_the_phrase_derives() {
     use aws_lc_rs::signature::Ed25519KeyPair;

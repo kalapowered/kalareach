@@ -3673,7 +3673,9 @@ mod native_bridges {
             BridgeHost {
                 journals: environment.state_dir().join("native-bridges"),
                 home: Some(self.root.join("home")),
-                search_path: vec![self.root.join("bin")],
+                search_path: kr_controller::search_path::SearchPath::of(vec![
+                    self.root.join("bin"),
+                ]),
                 forwarder: Some(self.root.join("bin/kr-hook")),
                 signed_records: self.signed_records.clone(),
             }

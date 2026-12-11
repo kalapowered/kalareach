@@ -206,7 +206,7 @@ impl Site {
         BridgeHost {
             journals: self.root.join("state/native-bridges"),
             home: Some(self.root.join("home")),
-            search_path: vec![self.root.join("bin")],
+            search_path: kr_controller::search_path::SearchPath::of(vec![self.root.join("bin")]),
             forwarder: Some(self.forwarder()),
             signed_records: Vec::new(),
         }
@@ -4887,7 +4887,7 @@ impl GeminiSite {
         BridgeHost {
             journals: self.root.join("state/native-bridges"),
             home: Some(self.root.join("home")),
-            search_path: vec![self.root.join("bin")],
+            search_path: kr_controller::search_path::SearchPath::of(vec![self.root.join("bin")]),
             forwarder: Some(self.forwarder()),
             signed_records: Vec::new(),
         }
@@ -6110,7 +6110,7 @@ impl QuillSite {
         BridgeHost {
             journals: self.root.join("state/native-bridges"),
             home: Some(self.home()),
-            search_path: vec![self.root.join("bin")],
+            search_path: kr_controller::search_path::SearchPath::of(vec![self.root.join("bin")]),
             forwarder: Some(self.forwarder()),
             signed_records: Vec::new(),
         }

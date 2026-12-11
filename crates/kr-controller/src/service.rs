@@ -51,6 +51,7 @@ mod admission_rounds;
 
 mod account_actions;
 mod admission;
+mod agent_programs;
 mod attention_reach;
 pub(crate) mod authority_changes;
 mod backup_actions;
@@ -2240,6 +2241,11 @@ mod a_footing_over_a_barrier;
 /// question stops.
 #[cfg(test)]
 mod a_frame_is_asked_where_it_lands;
+
+/// The search path a `kr` command reports to the daemon on its local socket, and the list of agent
+/// programs that the daemon finds on it.
+#[cfg(test)]
+mod search_path_reported_on_the_local_socket;
 
 /// The walks over the method table that hold the local door's routes.
 #[cfg(test)]

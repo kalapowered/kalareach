@@ -158,6 +158,7 @@ impl DeviceRead {
             | Method::DeviceList
             | Method::OrganisationList
             | Method::ShellLaunchCommandsList
+            | Method::HostAgentProgramsList
             | Method::PrivacyStatus
             | Method::BackupCheckpoint
             | Method::DescriptionSetup => Self::Daemon,

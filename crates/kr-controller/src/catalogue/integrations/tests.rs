@@ -1678,3 +1678,59 @@ fn the_search_the_doctor_makes_names_the_file_the_shell_finds_first() {
         }
     }
 }
+
+/// The state the list of agent programs gives an installed package is the one the doctor reports
+/// where it reports the package, and a package that declares no integration says so whether or not
+/// the configuration names it.
+#[test]
+fn the_state_of_an_installed_package_is_the_doctors_and_none_declared_where_it_has_none() {
+    let store = Store::new("state-of");
+    let packages = vec![
+        store.admitted(&fixture::Shape::claude_code(), |_| {}),
+        store.admitted(&fixture::Shape::gemini_cli(&[]), |_| {}),
+        store.admitted(&fixture::Shape::qoder_cli(), |source| {
+            source
+                .granted
+                .remove(&PluginCapability::CommandIntegrationLaunch);
+        }),
+        store.admitted(
+            &fixture::Shape {
+                plugin_name: "silent",
+                integration: None,
+                ..fixture::Shape::gemini_cli(&[])
+            },
+            |_| {},
+        ),
+    ];
+    let reading = Integrations::new().read(&packages);
+    let left = LeftOut {
+        plugin_id: plugin("left"),
+        reason: kr_protocol::catalogue::PluginLeftOutReason::Revoked,
+        detail: "kalareach/left at 00 is installed and revoked".to_owned(),
+    };
+    let named = enabled(&["claude-code"]);
+    let state = |name: &str, read: Option<&Reading>| {
+        state_of(read, std::slice::from_ref(&left), &named, &plugin(name))
+    };
+    assert_eq!(
+        state("claude-code", Some(&reading)),
+        CommandIntegrationState::On
+    );
+    assert_eq!(
+        state("gemini-cli", Some(&reading)),
+        CommandIntegrationState::Off
+    );
+    assert_eq!(
+        state("qoder-cli", Some(&reading)),
+        CommandIntegrationState::NotGranted
+    );
+    assert_eq!(
+        state("silent", Some(&reading)),
+        CommandIntegrationState::NoneDeclared
+    );
+    assert_eq!(
+        state("left", Some(&reading)),
+        CommandIntegrationState::NotAdmitted
+    );
+    assert_eq!(state("claude-code", None), CommandIntegrationState::Unknown);
+}

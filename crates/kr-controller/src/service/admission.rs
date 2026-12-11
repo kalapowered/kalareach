@@ -1748,6 +1748,17 @@ impl Controller {
                         parse(&mutation.params)?;
                 }
             }
+            // The search path belongs to this host, not to one session.
+            Method::HostSearchPathReport => {
+                if mutation.target.session_id.as_ref().is_some() {
+                    return Err(ControllerError::InvalidArgument(
+                        "a search path report is for this host and cannot name a session"
+                            .to_owned(),
+                    ));
+                }
+                let _: kr_protocol::agent_programs::HostSearchPathReportParams =
+                    parse(&mutation.params)?;
+            }
             // A stop acts on this environment's daemon, which serves the whole environment, not on
             // a session.
             Method::HostStop => {

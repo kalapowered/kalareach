@@ -280,6 +280,81 @@ pub struct Reported {
     pub backends_failure: Option<&'static str>,
 }
 
+/// What a session created now gets of an admitted connector's integration, or none where there is
+/// nothing to report of it: it declares none and the configuration does not name it.
+fn connector_state(
+    reading: &Reading,
+    connector: &Arc<InstalledConnector>,
+    configured: bool,
+) -> Option<CommandIntegrationState> {
+    let applies = connector.integration().is_some_and(|integration| {
+        reading
+            .sources
+            .for_command(&integration.command)
+            .is_some_and(|resolved| Arc::ptr_eq(&resolved, connector))
+    });
+    if applies && configured {
+        Some(CommandIntegrationState::On)
+    } else if applies {
+        Some(CommandIntegrationState::Off)
+    } else if connector.manifest().command_integration.is_some() {
+        Some(CommandIntegrationState::NotGranted)
+    } else if configured {
+        Some(CommandIntegrationState::NoneDeclared)
+    } else {
+        None
+    }
+}
+
+/// What a session created now gets of the command integration of the installed package
+/// `plugin_id`, whether or not the configuration names it: the state the doctor reports where it
+/// reports the package, and for a package it leaves out, that the package declares none. `reading`
+/// is the admissions in force as a worker reads them, none where they could not be computed.
+#[must_use]
+pub fn state_of(
+    reading: Option<&Reading>,
+    left_out: &[LeftOut],
+    enabled: &[String],
+    plugin_id: &PluginId,
+) -> CommandIntegrationState {
+    let Some(reading) = reading else {
+        return CommandIntegrationState::Unknown;
+    };
+    if left_out.iter().any(|left| left.plugin_id == *plugin_id) {
+        return CommandIntegrationState::NotAdmitted;
+    }
+    let Some((package, read)) = reading
+        .packages
+        .iter()
+        .find(|(package, _)| package.plugin_id.as_str() == plugin_id.as_str())
+    else {
+        return CommandIntegrationState::Unknown;
+    };
+    match read {
+        Ok(ReadPackage::Connector(connector)) => connector_state(
+            reading,
+            connector,
+            enabled.iter().any(|named| named == plugin_id.as_str()),
+        )
+        .unwrap_or(CommandIntegrationState::NoneDeclared),
+        Ok(ReadPackage::Declarative(manifest)) if manifest.command_integration.is_some() => {
+            CommandIntegrationState::Unreadable
+        }
+        Ok(ReadPackage::Declarative(_)) => CommandIntegrationState::NoneDeclared,
+        Err(_) => {
+            if reading
+                .conflicting
+                .iter()
+                .any(|connector| connector.package_digest() == package.package_digest)
+            {
+                CommandIntegrationState::Conflict
+            } else {
+                CommandIntegrationState::Unreadable
+            }
+        }
+    }
+}
+
 /// Every command integration an admitted release declares, and every package the configuration
 /// names, as the doctor reports it, in package order. An installation the admissions leave out is
 /// reported where the configuration names it: a new session gets nothing of it either way.
@@ -305,21 +380,8 @@ pub fn report(
             let version = Some(package.version.as_str());
             match read {
                 Ok(ReadPackage::Connector(connector)) => {
-                    let applies = connector.integration().is_some_and(|integration| {
-                        reading
-                            .sources
-                            .for_command(&integration.command)
-                            .is_some_and(|resolved| Arc::ptr_eq(&resolved, connector))
-                    });
-                    let state = if applies && configured(plugin_id) {
-                        CommandIntegrationState::On
-                    } else if applies {
-                        CommandIntegrationState::Off
-                    } else if connector.manifest().command_integration.is_some() {
-                        CommandIntegrationState::NotGranted
-                    } else if configured(plugin_id) {
-                        CommandIntegrationState::NoneDeclared
-                    } else {
+                    let Some(state) = connector_state(reading, connector, configured(plugin_id))
+                    else {
                         continue;
                     };
                     reports.insert(
