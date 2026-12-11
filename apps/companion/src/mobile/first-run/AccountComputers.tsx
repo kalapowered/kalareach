@@ -120,7 +120,9 @@ export function AccountComputers({
             title: 'This service does not list computers.',
             account: true
           }
-        } else if (read?.state === 'could_not_read') {
+        } else if (read?.state === 'could_not_read' || read?.state === 'signed_out') {
+          // An answer of signed out under a sign-in that stands is a read that did not work: the
+          // account's own view decides who is signed in, and the person can read again.
           shown = {
             key: 'could-not-read',
             title: LISTED_READ_FAILED,

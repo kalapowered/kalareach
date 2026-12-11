@@ -265,6 +265,22 @@ describe('every state of the screen has one line and one way on, and Back', () =
     await heading('Listed in your account')
   })
 
+  it('(6) says a read failed, with Try again, when it answers signed out under a sign-in that stands', async () => {
+    const { controls } = start(SIGNED_IN, { state: 'signed_out' })
+    const user = await open()
+    await heading("Could not read your account's computers.")
+    expect(screen.queryByTestId('account-computers-loading')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(2)
+    })
+    // The same answer again: the screen says it once more and keeps the way on.
+    await heading("Could not read your account's computers.")
+    controls.account.setMachines(listing([ROW]))
+    await user.click(await screen.findByRole('button', { name: 'Try again' }))
+    await heading('Listed in your account')
+  })
+
   it('(6) says a read that was rejected could not be done', async () => {
     const { controls } = start(SIGNED_IN)
     controls.account.failMachines()
