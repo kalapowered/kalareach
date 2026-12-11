@@ -3978,6 +3978,11 @@ test.describe("the phone's room for its terminal", () => {
                 ['Send', page.getByRole('button', { name: 'Send', exact: true })]
               ] as const))
         ]
+        // The file's passing message ("is uploaded and kept with this draft", a card of its own over the top of the
+        // session) stands for its time and lies over the Chat tab and over the group's link while it stands: a hit test
+        // at either finds the card. The giving-way check waits for it only where the floors cannot fit, so every read
+        // below, the sums, the hit tests and the group's reach, is made once no passing message stands.
+        await expect(page.locator('.toast'), 'no passing message stands over the session').toHaveCount(0, { timeout: 20_000 })
         // At 320 by 568 with the largest text and a keyboard of 260 the room above the keyboard is the short one (195 px
         // for the program's field, against floors of about 279 px before the air was trimmed): the branch is the one
         // the measured sum names. Where the floors fit, every control, the Chat tab
@@ -3992,9 +3997,6 @@ test.describe("the phone's room for its terminal", () => {
           `a file on the draft, sending held back, the keyboard up for the ${typing}, text at 312% on ${surface}`
         )
         await expectWholeAndFound(sums.fits ? controls : controls.slice(1), keyboardClosed ? 568 : 568 - covered)
-        // A passing message (the file's, the control's) stands over the group's link until it goes, and a hit test at the
-        // link then finds the message: the group is read once no passing message stands.
-        await expect(page.locator('.toast'), 'no passing message stands over the group').toHaveCount(0, { timeout: 20_000 })
         // While the program's field has the keyboard the group holds the status row alone; while the composer has it the
         // reason and the way past it stand in the group, and they are required.
         await expectGroupAccess(
