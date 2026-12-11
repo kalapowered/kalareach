@@ -493,17 +493,37 @@ impl ViewerScope {
 
     /// How much of the screen a restoration may carry for this viewer.
     ///
-    /// The unrestricted owner is drawn the whole screen. Anybody else is drawn the visible screen
-    /// alone, because that is the most section 10's exception ever reaches and a grant with more
-    /// history still does not gain the buffer that is not showing.
+    /// The unrestricted owner is drawn the whole screen. A grant that holds `session.view`,
+    /// includes the live screen and reaches back to exactly the first moment is drawn the visible
+    /// screen and the rows above it: its history begins at zero, so no row above the screen is
+    /// older than what it may read, and no clock or record is asked. Anybody else is drawn the
+    /// visible screen alone. No grant gains the buffer that is not showing.
     #[must_use]
     pub const fn screen_scope(&self) -> crate::render::Scope {
         if self.unrestricted {
             crate::render::Scope::WholeScreen
+        } else if self.session_view
+            && self.include_live_screen
+            && matches!(self.lower_bound_ms, Some(0))
+        {
+            crate::render::Scope::LiveScreenAndRowsAbove
         } else {
             crate::render::Scope::LiveScreen
         }
     }
+}
+
+/// Whether a pairing grant with this history scope is drawn the rows above the live screen.
+///
+/// The one rule that the worker's choice of an attachment's scope and the daemon's knowledge of it
+/// both read: the daemon holds the grant, not the worker's attachment, and asks this of the grant's
+/// own history scope, as the worker asks [`ViewerScope::screen_scope`] of the same scope. Only a
+/// pairing's attach is drawn it; a share's and an attach that names no basis never are.
+#[must_use]
+pub fn reaches_rows_above(history: &HistoryScope) -> bool {
+    ViewerScope::from_history(history, true)
+        .screen_scope()
+        .shows_the_rows_above()
 }
 
 /// The filter itself: one scope, one decision, nine surfaces.
@@ -1024,14 +1044,82 @@ mod tests {
 
     #[test]
     fn the_owner_is_drawn_the_whole_screen_and_a_grant_never_is() {
+        use crate::render::Scope;
         assert_eq!(
             HistoryFilter::new(ViewerScope::owner()).screen_scope(),
-            crate::render::Scope::WholeScreen
+            Scope::WholeScreen
         );
-        assert_eq!(
-            filter_at(0, true).screen_scope(),
-            crate::render::Scope::LiveScreen
-        );
+        for (what, filter) in [
+            ("a bound of zero with the screen", filter_at(0, true)),
+            ("a later bound with the screen", filter_at(1, true)),
+            ("a bound of zero without the screen", filter_at(0, false)),
+        ] {
+            assert_ne!(filter.screen_scope(), Scope::WholeScreen, "{what}");
+        }
+    }
+
+    /// The scope with the rows above is chosen from the grant's own bound and nothing else: exactly
+    /// zero, with the live screen and `session.view`. A later bound, no bound, no screen and no
+    /// `session.view` are each drawn the live screen alone.
+    #[test]
+    fn the_rows_above_are_chosen_for_a_bound_of_exactly_zero_with_the_screen_and_the_view() {
+        use crate::render::Scope;
+        let scope_of = |bound: Option<u64>, live_screen: bool, session_view: bool| {
+            ViewerScope::from_history(
+                &HistoryScope {
+                    lower_bound_ms: Nullable(bound.map(TimestampMs::new)),
+                    include_live_screen: live_screen,
+                    named_questions: CanonicalSet::from_iter([]),
+                    named_approvals: CanonicalSet::from_iter([]),
+                },
+                session_view,
+            )
+        };
+        for (what, scope, expected) in [
+            (
+                "zero, the screen, the view",
+                scope_of(Some(0), true, true),
+                Scope::LiveScreenAndRowsAbove,
+            ),
+            (
+                "a later bound",
+                scope_of(Some(1), true, true),
+                Scope::LiveScreen,
+            ),
+            (
+                "a bound a long way on",
+                scope_of(Some(u64::MAX), true, true),
+                Scope::LiveScreen,
+            ),
+            ("no bound", scope_of(None, true, true), Scope::LiveScreen),
+            (
+                "zero without the screen",
+                scope_of(Some(0), false, true),
+                Scope::LiveScreen,
+            ),
+            (
+                "zero without the view",
+                scope_of(Some(0), true, false),
+                Scope::LiveScreen,
+            ),
+        ] {
+            assert_eq!(HistoryFilter::new(scope).screen_scope(), expected, "{what}");
+        }
+    }
+
+    /// The daemon asks the rule of the grant's own history scope, and the answer is the worker's.
+    #[test]
+    fn the_daemon_asks_the_same_rule_of_a_grants_history() {
+        let history = |bound: Option<u64>, live_screen: bool| HistoryScope {
+            lower_bound_ms: Nullable(bound.map(TimestampMs::new)),
+            include_live_screen: live_screen,
+            named_questions: CanonicalSet::from_iter([]),
+            named_approvals: CanonicalSet::from_iter([]),
+        };
+        assert!(reaches_rows_above(&history(Some(0), true)));
+        assert!(!reaches_rows_above(&history(Some(1), true)));
+        assert!(!reaches_rows_above(&history(None, true)));
+        assert!(!reaches_rows_above(&history(Some(0), false)));
     }
 
     #[test]
