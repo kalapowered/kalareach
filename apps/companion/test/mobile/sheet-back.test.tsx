@@ -113,7 +113,7 @@ function pressBack(): void {
 /** The Backs of a case that renders sheets with no application around them. */
 const heard = new Set<() => void>()
 const standIn: BackSource = {
-  onBack: (listener) => {
+  onPlatformBack: (listener) => {
     heard.add(listener)
     return () => {
       heard.delete(listener)
@@ -326,7 +326,7 @@ describe('the Back of a sheet', () => {
   it('asks every sheet of the phone to close with no opt-in, and a desktop sheet stands in no stack', async () => {
     // The desktop's shell with a sheet open, and a port that counts those who ask it for the Back.
     const { port, controls } = fakeHost()
-    const subscription = vi.spyOn(port, 'onBack')
+    const subscription = vi.spyOn(port, 'onPlatformBack')
     const person = userEvent.setup()
     const desktop = render(
       <AppProvider port={port} initialPlace={{ view: 'attention' }}>

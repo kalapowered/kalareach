@@ -4,17 +4,17 @@
  * moves, one module asks the framework for the Back event with one call, and one caller subscribes to
  * the host port's Back.
  *
- * This is a FENCE against the ordinary forms, not a proof. It reads syntax, so an alias
- * (`const h = window.history; h.back()`), a computed name (`history[name]()`), an event name held in a
- * variable, a destructured port or a call made through `Reflect` is not seen; that is the known limit,
- * and the cases at the end of this file hold it. The forms that ARE read: a dot or a bracket with a
- * literal name, the bare global call, a template literal as the event's name, every assignment operator
- * on a handler property, a write of the location's hash and its assign call, any call on the navigation
- * interface, and the plugin listener call with the Back event's name.
+ * This is a FENCE against the ordinary forms. The forms that this check does not inspect are listed
+ * once, as `NOT_INSPECTED` below, and the lint rules of `eslint.config.js` and their plants do not
+ * inspect them either; the cases at the end of this file hold each of them unread. The forms that ARE
+ * read: a dot or a bracket with a literal name, the bare global call, a template literal as the event's
+ * name, every assignment operator on a handler property, a write of the location's hash and its assign
+ * call, any call on the navigation interface, and the plugin listener call with the Back event's name.
  *
  * This reads the sources, not a page. The cases below the real reads draw each refused form and a form
  * that is not refused beside it, so the reads cannot pass for nothing. The lint rules of
- * `eslint.config.js` read the same forms, each with a plant in `test/lint-plants/back-owner.ts`.
+ * `eslint.config.js` read the same forms, each branch of a selector with a plant in
+ * `test/lint-plants/back-owner.ts`.
  */
 
 import { readFileSync, readdirSync } from 'node:fs'
@@ -29,10 +29,31 @@ const BACK_EVENT_FILE = 'host/tauri.ts'
 const SUBSCRIBER_FILE = 'components/back-stack.tsx'
 
 const BACK_EVENT_NAME = 'onBackButtonPress'
+/** The host port's member for the Back: a name that no component's prop uses, so a prop can be called freely. */
+const PORT_BACK_MEMBER = 'onPlatformBack'
 const HISTORY_CALLS = new Set(['pushState', 'replaceState', 'go', 'back', 'forward'])
 const BROWSER_MOVES = new Set(['popstate', 'hashchange'])
 const MOVE_HANDLERS = new Set(['onpopstate', 'onhashchange'])
 const LISTENER_CALLS = new Set(['addEventListener', 'removeEventListener'])
+
+/**
+ * The forms that this check does not inspect, listed once: each as its name and a source that has it.
+ * The lint rules of `eslint.config.js` and their plants do not inspect them either. The cases at the end
+ * of this file hold that the read lets each of them pass.
+ */
+const NOT_INSPECTED: readonly (readonly [form: string, text: string])[] = [
+  ['an alias of the history', 'const h = window.history; h.back()'],
+  ['a name that is computed', 'history[name]()'],
+  ['an event name held in a variable', 'window.addEventListener(kind, handler)'],
+  ['a destructured port', 'const { onPlatformBack } = port; onPlatformBack(handler)'],
+  ['a call made through Reflect', 'Reflect.apply(history.back, history, [])'],
+  ['a history call made through call', 'history.pushState.call(history, {}, "")'],
+  ['a write of the location’s address', 'location.href = "#open"'],
+  ['a write of the location’s search', 'location.search = "?q=1"'],
+  ['a write of the location itself', 'location = "#open"'],
+  ['the location’s replace call', 'location.replace("#open")'],
+  ['a link to a fragment', '<a href="#open">Open</a>']
+]
 
 type Kind =
   /** A call that holds a history entry or moves the page: the history's calls, the location, the navigation. */
@@ -43,7 +64,7 @@ type Kind =
   | 'back-event'
   /** A call that asks the framework for the Back event. */
   | 'back-request'
-  /** A call of the host port's `onBack`. */
+  /** A call of the host port's member for the Back. */
   | 'subscription'
 
 interface Found {
@@ -102,8 +123,8 @@ function readCall(call: ts.CallExpression): Found[] {
   if (name === BACK_EVENT_NAME || (name === 'addPluginListener' && namesBackButton)) {
     found.push({ kind: 'back-request', what: name ?? BACK_EVENT_NAME })
   }
-  if (holder !== undefined && name === 'onBack') {
-    found.push({ kind: 'subscription', what: 'onBack' })
+  if (holder !== undefined && name === PORT_BACK_MEMBER) {
+    found.push({ kind: 'subscription', what: PORT_BACK_MEMBER })
   }
   return found
 }
@@ -243,8 +264,8 @@ describe('the read of the sources', () => {
     ['import { onBackButtonPress } from "x"', ['back-event']],
     ['void addPluginListener("app", "back-button", handler)', ['back-request']],
     ['plugins.addPluginListener("app", `back-button`, handler)', ['back-request']],
-    ['port.onBack(handler)', ['subscription']],
-    ['host["onBack"](handler)', ['subscription']]
+    ['port.onPlatformBack(handler)', ['subscription']],
+    ['host["onPlatformBack"](handler)', ['subscription']]
   ] as const)('refuses %s', (text, expected) => {
     expect(kinds(text)).toEqual(expected)
   })
@@ -261,24 +282,21 @@ describe('the read of the sources', () => {
     '// history.pushState is not used here',
     'window.history.length',
     'const here = location.hash',
-    'location.search = "?q=1"',
+    'const query = location.search',
     'location.reload()',
     'const entry = navigation.currentEntry',
     'void addPluginListener("app", "resume", handler)',
+    'onPlatformBack(handler)',
     'onBack(handler)',
+    'props.onBack(handler)',
+    'props["onBack"]()',
     'const props = { onBack: handler }'
   ])('lets %s be', (text) => {
     expect(kinds(text)).toEqual([])
   })
 
-  // The known limit of the fence: forms that only a type-aware or a running check would see.
-  it.each([
-    'const h = window.history; h.back()',
-    'history[name]()',
-    'window.addEventListener(kind, handler)',
-    'const { onBack } = port; onBack(handler)',
-    'Reflect.apply(history.back, history, [])'
-  ])('does not read %s (the known limit)', (text) => {
-    expect(kinds(text)).toEqual([])
+  // The forms that this check does not inspect: the one list above, each read as a page's source.
+  it.each(NOT_INSPECTED)('does not inspect %s', (_form, text) => {
+    expect(readUses('probe.tsx', text)).toEqual([])
   })
 })

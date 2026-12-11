@@ -29,7 +29,7 @@ export const BACK_LAYER = {
 /** What the stack asks of the host: the platform's Back, and leaving the application. */
 export interface BackSource {
   /** Tells `listener` each Back. Returns the function that stops it. */
-  onBack(listener: () => void): () => void
+  onPlatformBack(listener: () => void): () => void
   /** Moves the application to the background; it keeps running. */
   leaveApp(): Promise<void>
 }
@@ -79,7 +79,7 @@ export function BackStackProvider({
   // A layout effect, so that the stack hears a Back from the commit on which it first stands.
   useLayoutEffect(
     () =>
-      source.onBack(() => {
+      source.onPlatformBack(() => {
         // The item on top that no Back has asked yet: a second Back before the screen changes goes to
         // the next one.
         let top: Item | null = null

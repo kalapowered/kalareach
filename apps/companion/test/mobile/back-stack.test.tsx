@@ -24,7 +24,7 @@ function backs() {
   const listeners = new Set<() => void>()
   const leaves = { count: 0 }
   const source: BackSource = {
-    onBack: (listener) => {
+    onPlatformBack: (listener) => {
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
@@ -210,7 +210,7 @@ describe('the stack of open surfaces', () => {
     ] as const) {
       const { port } = fakeHost()
       // The port counts those who ask it for the Back.
-      const subscription = vi.spyOn(port, 'onBack')
+      const subscription = vi.spyOn(port, 'onPlatformBack')
       const { unmount } = render(
         <AppProvider port={port}>
           <Shell surface={surface} firstRun={false} />

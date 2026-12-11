@@ -2978,7 +2978,7 @@ export interface HostPort {
    * each Back gesture of a phone that has them. Returns the function that stops it. A device with no
    * Back never calls it.
    */
-  onBack(listener: () => void): () => void
+  onPlatformBack(listener: () => void): () => void
   /**
    * Moves the application to the background and leaves it running, as the platform's Back does at the
    * first screen. A computer has no such move and does nothing.

@@ -694,7 +694,7 @@ export function tauriPort(): HostPort {
     pairingKeepAwake: (on) => call<undefined>('pairing_keep_awake', { on }),
     cameraAccess: () => call<CameraAccess>('camera_access', {}),
     openAppSettings: () => call<undefined>('app_open_settings', {}),
-    onBack: subscribeBack,
+    onPlatformBack: subscribeBack,
     leaveApp: () => call<undefined>('app_leave', {}),
     pairingStartRead: () => call<undefined>('pairing_start_read', {}),
     pairingStop: () => call<undefined>('pairing_stop', {}),

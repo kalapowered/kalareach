@@ -31,11 +31,11 @@ const noMarkup = [
 // A surface that held a history entry, or a listener of the browser's own moves, would be a second
 // owner of the Back, so none of the interface's sources may.
 //
-// These rules are a FENCE against the ordinary forms, not a proof. They read syntax, so an alias
-// (`const h = window.history; h.back()`), a name that is computed (`history[name]()`), an event name
-// held in a variable, or a call made through `Reflect` is not seen. The plants in
-// `test/lint-plants/back-owner.ts` hold the forms that are read: each stands under a disable comment,
-// and an unused disable comment is an error, so a selector that stops reading its form fails the lint.
+// These rules are a FENCE against the ordinary forms. The forms that this check does not inspect are
+// listed once, in `test/back-history-source.test.ts`, which also reads the sources by the same forms.
+// The plants in `test/lint-plants/back-owner.ts` hold one form for each branch of a selector: each
+// stands under a disable comment, and an unused disable comment is an error, so a selector that stops
+// reading its form fails the lint.
 const HISTORY_CALLS = '/^(pushState|replaceState|go|back|forward)$/'
 const BROWSER_MOVES = '/^(popstate|hashchange)$/'
 const MOVE_HANDLERS = '/^on(popstate|hashchange)$/'
@@ -83,10 +83,11 @@ const noBackEventRequest = [
   }
 ]
 
-// One caller subscribes to the host port's Back: the stack of open surfaces.
+// One caller subscribes to the host port's Back: the stack of open surfaces. The port's member has a
+// name of its own, so that a component's `onBack` prop can be called without meeting this rule.
 const noBackSubscription = [
   {
-    selector: `CallExpression${named('callee.property', '"onBack"')}`,
+    selector: `CallExpression${named('callee.property', '"onPlatformBack"')}`,
     message: 'Only src/components/back-stack.tsx subscribes to the host port’s Back: every surface joins its stack.'
   }
 ]

@@ -3293,7 +3293,7 @@ export function fakeHost(
       settingsOpened.count += 1
       return Promise.resolve()
     },
-    onBack: (listener) => {
+    onPlatformBack: (listener) => {
       backListeners.add(listener)
       return () => {
         backListeners.delete(listener)
