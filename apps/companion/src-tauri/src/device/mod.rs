@@ -1613,7 +1613,10 @@ impl Device {
                     unproved = Some(told);
                     None
                 }
-                Ok(ForgetOutcome::Kept { error, .. }) | Err(error) => Some(failed(&error)),
+                Ok(
+                    ForgetOutcome::Kept { error, .. } | ForgetOutcome::Unprotected { error, .. },
+                )
+                | Err(error) => Some(failed(&error)),
             };
         }
         if let Some(refusal) = refusal {

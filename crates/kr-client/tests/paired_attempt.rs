@@ -869,6 +869,11 @@ fn a_forget_answers_gone_only_where_the_file_on_disk_proves_it() {
             !matches!(refused, ForgetOutcome::Gone { .. }),
             "{what}: a write that failed before its rename proves no forget: {refused:?}"
         );
+        assert_eq!(
+            matches!(refused, ForgetOutcome::Unprotected { .. }),
+            !listed_computer,
+            "{what}: a computer that is not listed and has no mark is unprotected: {refused:?}"
+        );
         assert!(marks(&records).is_empty(), "{what}: no mark is on disk");
         assert_eq!(
             listed(&records).contains(&paired.host_device_id),
@@ -929,6 +934,16 @@ fn a_forget_of_an_unlisted_computer_whose_mark_cannot_be_written_is_neither_kept
         assert!(
             !matches!(outcome, ForgetOutcome::Gone { .. }),
             "{what}: nothing holds the attempt back: {outcome:?}"
+        );
+        assert!(
+            matches!(
+                outcome,
+                ForgetOutcome::Unprotected {
+                    attempt_ended: None,
+                    ..
+                }
+            ),
+            "{what}: the host is absent and the mark is absent too: {outcome:?}"
         );
         assert!(marks(&records).is_empty(), "{what}: no mark is on disk");
         assert!(

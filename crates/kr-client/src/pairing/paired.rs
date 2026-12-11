@@ -401,19 +401,32 @@ pub enum ForgetOutcome {
     /// ended, the mark of the host stands in it. `attempt_ended` is the attempt this call removed,
     /// and `write_error` what kept the end from being proved durable: a failure of the hosts write
     /// after its rename, a failed flush, or, for a host that was not listed, a failed write that
-    /// would only have ended the marks.
+    /// would only have ended the marks. With a `write_error` the forget is written and not
+    /// proved: the file on disk shows it, and nothing shows that it survives a power loss.
     Gone {
         /// The attempt this call removed, if it removed one.
         attempt_ended: Option<AttemptKey>,
         /// What kept the end from being proved durable, if anything did.
         write_error: Option<PairingFailure>,
     },
-    /// The host is still listed, as a read after the failure proved: nothing of the records
-    /// changed. `attempt_ended` says whether the attempt went before the failure.
+    /// The host is listed, as a read of the file after the failure showed: the write did not
+    /// rename. This is the answer only where such a read shows the host listed. `attempt_ended`
+    /// says whether the attempt went before the failure.
     Kept {
         /// The attempt this call removed, if it removed one.
         attempt_ended: Option<AttemptKey>,
         /// Why the host could not be removed.
+        error: PairingFailure,
+    },
+    /// The host is absent from the file, and the mark that holds an attempt back is absent too:
+    /// the attempt of the host could not be read, or its removal was not proved, and the write
+    /// that would have carried the mark failed before its rename. A pairing made from that
+    /// attempt is not refused by a mark. `attempt_ended` says whether the attempt went before the
+    /// failure.
+    Unprotected {
+        /// The attempt this call removed, if it removed one.
+        attempt_ended: Option<AttemptKey>,
+        /// Why the mark could not be written.
         error: PairingFailure,
     },
     /// The write failed and the file could not be read again: the file on disk may hold the
@@ -1087,9 +1100,13 @@ impl PairedHosts {
             },
             // A write that failed before the rename left the old file, and one that failed after it
             // left the new file, which is durable only once its folder is flushed. The file that
-            // stands says which: a host that it no longer lists is forgotten whatever the write
-            // said, where the attempt could not be ended no further than by a mark, and that mark
-            // stands in it. Without the mark the old file stands, and nothing changed.
+            // stands says which. A file that cannot be read says neither: the answer is
+            // `Unproved`. A file that lists the host is the old file: `Kept`. A file that does not
+            // list the host answers by its mark: where the attempt was ended durably, or none
+            // stood, the list says it all, and where it was not, the mark of the host in the file
+            // makes the forget `Gone` with the write's failure beside it. Without that mark no read
+            // shows the host listed, and nothing holds the attempt back: `Unprotected`. A read of
+            // the marks that fails is `Unproved`.
             Err(error) => match self.records_after_failure(&guard) {
                 Records::Unreadable(_) => ForgetOutcome::Unproved {
                     attempt_ended,
@@ -1111,7 +1128,7 @@ impl PairedHosts {
                             attempt_ended,
                             write_error: Some(error),
                         },
-                        Ok(false) => ForgetOutcome::Kept {
+                        Ok(false) => ForgetOutcome::Unprotected {
                             attempt_ended,
                             error,
                         },
