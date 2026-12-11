@@ -5143,6 +5143,13 @@ impl Unwatched {
 /// and fails at the settle, and the three gaps are no shorter than their delays, so that a settle
 /// that failed for want of room is not read as one that settled and waits for a recheck. Once the
 /// host names an archive that the file holds, at a higher generation, the next ask settles.
+///
+/// The rule is a floor, so the case asserts floors: each gap is no shorter than its delay, and the
+/// fourth ask comes within `AWAITED`. No gap has an upper bound. A gap is its delay and the time
+/// that the watcher's task, the host's task and the dial took on top of it, and on a busy runner
+/// that time has no limit that a gap could be held to; a gap that is longer than its delay breaks
+/// no rule. The schedule's own cases prove the delays and their doubling on instants that they
+/// give it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w2_a_settle_that_finds_the_file_full_is_asked_again_at_growing_gaps() {
     let unwatched = Unwatched::start(Step::NothingPublished).await;
@@ -5179,17 +5186,6 @@ async fn w2_a_settle_that_finds_the_file_full_is_asked_again_at_growing_gaps() {
             .zip(BACK_OFF)
             .all(|(gap, delay)| *gap >= delay),
         "a gap is shorter than its delay {BACK_OFF:?}: {spaced:?}"
-    );
-    // A stall check, not a rate: it fails only a watcher that stalls. The first gap has the least
-    // room, 400 ms over its 200 ms delay for the cycle's wait, a dial and the request. A dial on a
-    // loaded debug runner can take up to `DIAL_SLACK`, which that margin does not cover, so a
-    // runner that loaded can fail a correct watcher here.
-    assert!(
-        spaced
-            .iter()
-            .zip(BACK_OFF)
-            .all(|(gap, delay)| *gap <= delay * 3),
-        "a gap is longer than three times its delay {BACK_OFF:?}: {spaced:?}"
     );
     assert_eq!(
         state_of(device, &later),
