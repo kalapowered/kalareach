@@ -127,6 +127,7 @@ function Sends({
       caption={null}
       notes={[]}
       panel={null}
+      foot={null}
       emptyWords={null}
       openLink={() => undefined}
       opening=""

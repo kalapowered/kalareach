@@ -23,7 +23,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { CommitButton } from '../../components/ui'
 import { CHIPS_NAME, chipName } from './launch-chips'
 import { rowGivesWay } from './launch-room'
-import { useLaunchChips, type LaunchChipsInput } from './useLaunchChips'
+import type { LaunchChipsState } from './useLaunchChips'
 import { useStartPress, type RowStands } from './useStartPress'
 import './launch-chips.css'
 
@@ -86,12 +86,20 @@ function showThatMoreFollow(row: HTMLElement): void {
 
 /** The row of controls that start an agent, or nothing where the row has no place. */
 export function LaunchChips({
+  chips,
+  controlNumber,
+  typing,
   target,
   keyboardUp,
   lowRoom,
-  terminalRoom,
-  ...input
-}: LaunchChipsInput & {
+  terminalRoom
+}: {
+  /** The row's state: one owner for it and for the conversation's palette (`useLaunchChips`). */
+  readonly chips: LaunchChipsState
+  /** The number of the control request that the screen shows, or null where there is none. */
+  readonly controlNumber: number | null
+  /** Whether this screen lets the person type to the program now. */
+  readonly typing: boolean
   /** The size of a target on this platform, in points. */
   readonly target: number
   /** Whether a software keyboard stands over the page. */
@@ -101,7 +109,6 @@ export function LaunchChips({
   /** The terminal's room now, or nothing while it cannot be measured. */
   readonly terminalRoom: () => TerminalRoom | null
 }): ReactNode {
-  const chips = useLaunchChips(input)
   const { drawing } = chips
   const row = useRef<HTMLDivElement | null>(null)
   // Whether the row gives way to the terminal's room, what it took of it when it last stood (in pixels,
@@ -121,7 +128,7 @@ export function LaunchChips({
   const guard = useStartPress({
     stands,
     live: stands === 'row' && chips.lit,
-    controlNumber: input.controlNumber,
+    controlNumber,
     drawing,
     offers
   })
@@ -200,7 +207,7 @@ export function LaunchChips({
   if (offers === null || gives) return null
   const size = Math.max(LEAST_TARGET, target)
   // A dimmed start says what it waits for, in the words of the switch that gives the control, where control is not held.
-  const waits = needsControl && !input.typing
+  const waits = needsControl && !typing
   return (
     <div className="launch-chips" data-testid="launch-chips" data-needs-control={needsControl ? '' : undefined}>
       <div className="launch-chips-row" role="group" aria-label={CHIPS_NAME} ref={row}>

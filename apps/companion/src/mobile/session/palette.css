@@ -1,0 +1,16 @@
+/*
+ * The conversation's palette of agent starts. It stands under the history and has no motion of its own:
+ * its starts are the row's own controls (`launch-chips.css`), and it is drawn or it is not.
+ */
+
+.m-palette {
+  display: grid;
+  gap: var(--gap-2, 8px);
+  min-inline-size: 0;
+  padding-block: var(--gap-2, 8px);
+}
+
+/* The act that shows the terminal stands under the line it belongs to, as the captions do, centred. */
+.m-palette > .btn {
+  justify-self: center;
+}

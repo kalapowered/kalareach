@@ -18,7 +18,7 @@ import type { LaunchPress, LaunchSurfaceReading } from '../../src/host/port'
 import { chipsDrawing, chipsPlace } from '../../src/mobile/session/launch-chips'
 import { LaunchChips, type TerminalRoom } from '../../src/mobile/session/LaunchChips'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
-import type { LaunchChipsInput, LaunchLink } from '../../src/mobile/session/useLaunchChips'
+import { useLaunchChips, type LaunchChipsInput, type LaunchLink } from '../../src/mobile/session/useLaunchChips'
 
 /**
  * The clock that a press is dated on, in milliseconds. The row takes no press that begins within the settle time after
@@ -167,6 +167,33 @@ type Drawn = Partial<LaunchChipsInput> & {
   readonly terminalRoom?: () => TerminalRoom | null
 }
 
+/** The row with its state: the screen owns the state, and the row is given it. */
+function RowOf({
+  target,
+  keyboardUp,
+  lowRoom,
+  terminalRoom,
+  ...input
+}: LaunchChipsInput & {
+  readonly target: number
+  readonly keyboardUp: boolean
+  readonly lowRoom: boolean
+  readonly terminalRoom: () => TerminalRoom | null
+}): ReactNode {
+  const chips = useLaunchChips(input)
+  return (
+    <LaunchChips
+      chips={chips}
+      controlNumber={input.controlNumber}
+      typing={input.typing}
+      target={target}
+      keyboardUp={keyboardUp}
+      lowRoom={lowRoom}
+      terminalRoom={terminalRoom}
+    />
+  )
+}
+
 /** Draws the row with the host stand-in's port around it. */
 function draw(link: LaunchLink, given: Drawn = {}): { redraw: (next?: Drawn) => void } {
   const host = fakeHost()
@@ -177,7 +204,7 @@ function draw(link: LaunchLink, given: Drawn = {}): { redraw: (next?: Drawn) => 
         {/* The session's pane, which the row's fit observes: its height changes where a notice comes above the body. */}
         <div className="m-pane ms-view" data-testid="pane" />
         <textarea data-program-keyboard="" aria-label="Type to the program" />
-        <LaunchChips
+        <RowOf
           {...HELD}
           launch={link}
           target={44}

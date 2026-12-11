@@ -797,36 +797,17 @@
 }
 
 .ms-body > .ms-switch,
-.ms-body > .ms-switch-room,
 .ms-body > .ms-chat-notices {
   flex: none;
   min-inline-size: 0;
 }
 
 /*
- * The room of the switch row that the terminal view keeps where no switch is drawn: the row's own markup, so its
- * height is the row's at every text size, with the space under the row that the row carries. Plain space of the
- * page's ground: nothing of it is seen, read or pressed. It stands only where no keyboard does (see MobileSession).
+ * The switch's slot is a flex box, so that the control does not stand on a line of the body's text: that line is
+ * taller than the control at the largest text size, and the row would follow it.
  */
-.ms-body > .ms-switch-room {
-  padding-block-end: var(--gap-2);
-  visibility: hidden;
-  pointer-events: none;
-}
-
-/*
- * The switch's slot and its reserve are flex boxes, so that the control does not stand on a line of the body's text:
- * that line is taller than the control at the largest text size, and the row would follow it. The rule is here and
- * not in the sticky row's selector below, which would outweigh the rule for an empty slot.
- */
-.ms-body > .ms-switch,
-.ms-body > .ms-switch-room {
+.ms-body > .ms-switch {
   display: flex;
-}
-
-/* The switch is drawn only where it has something to show. */
-.ms-body > .ms-switch:empty {
-  display: none;
 }
 
 /* The space under the row is two of the first gap, the second gap's size. */
@@ -845,8 +826,7 @@
  * take, so that the two choices sit side by side on one line at the largest text and the row keeps
  * the height that it has at the default one.
  */
-.ms-body > .ms-switch .segmented button,
-.ms-body > .ms-switch-room .segmented button {
+.ms-body > .ms-switch .segmented button {
   flex: 1 1 auto;
   justify-content: center;
   font-size: min(calc(var(--chrome-unit) * 0.75), 14px);
@@ -1056,7 +1036,7 @@
  * conversation comes back. With no foot to carry it, the session itself keeps clear of the home
  * indicator.
  */
-.m-session:is([data-pane='output'], [data-pane='waiting']) {
+.m-session[data-pane='output'] {
   grid-template-rows: minmax(0, 1fr);
   padding-block-end: var(--safe-bottom);
 }
@@ -1078,7 +1058,7 @@
   max-block-size: none;
 }
 
-.m-session:is([data-pane='output'], [data-pane='waiting']) > .m-composer {
+.m-session[data-pane='output'] > .m-composer {
   display: none;
 }
 

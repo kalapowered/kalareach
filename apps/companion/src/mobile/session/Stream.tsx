@@ -105,6 +105,7 @@ export function Stream({
   caption,
   notes,
   panel,
+  foot,
   emptyWords,
   openLink,
   opening,
@@ -127,6 +128,8 @@ export function Stream({
   readonly notes: readonly string[]
   /** The pictures the host lists for the session, or nothing. */
   readonly panel: ReactNode
+  /** What stands under the history, whatever it holds: the palette of agent starts where no agent runs, or nothing. */
+  readonly foot: ReactNode
   /** What an empty conversation says, or null where something else already says why it is empty. */
   readonly emptyWords: string | null
   readonly openLink: (url: string) => void
@@ -308,6 +311,7 @@ export function Stream({
                 faded={faded}
               />
             ))}
+        {foot}
       </div>
       {fresh > 0 ? (
         <div className="m-new-wrap">

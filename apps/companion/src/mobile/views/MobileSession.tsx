@@ -40,6 +40,7 @@ import { promptTextProblem } from '@kalareach/protocol'
 
 import { useApp, useKeptPlace, useSession, useWaitingHolds } from '../../app/state'
 import { useSessionAgent } from '../../app/agent'
+import { useLaunchSurface } from '../../app/launch-surface'
 import { useSessionImages } from '../../app/session-images'
 import { useSessionOpening } from '../../app/opening'
 import { useHeldConnection } from '../../app/rights'
@@ -130,6 +131,10 @@ import { useCompositionGuard } from '../session/composition-guard'
 import { useAfterRelease } from '../session/use-after-release'
 import { fitField } from '../session/field-fit'
 import { LaunchChips } from '../session/LaunchChips'
+import { Palette } from '../session/Palette'
+import { CONVERSATION_READY_WORDS, NO_LIVE_SCREEN_WORDS, emptyWordsOf, paletteOf } from '../session/palette-rules'
+import { useAgentStart } from '../session/useAgentStart'
+import { useLaunchChips } from '../session/useLaunchChips'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
 import { Stream } from '../session/Stream'
 import { useStreamKeeper } from '../session/stream-keeper'
@@ -163,8 +168,8 @@ import { minimumTarget, type Surface } from '../platform'
 import { ApprovalOffer } from '../../views/Approvals'
 import { RetainedOutput } from '../../views/Output'
 
-/** What the view slot shows: a view, the kept output over it, or the sentence that stands until the first decision. */
-type Pane = 'semantic' | 'terminal' | 'output' | 'waiting'
+/** What the view slot shows: a view, or the kept output over it. */
+type Pane = 'semantic' | 'terminal' | 'output'
 
 /** How long nothing about the keyboard or the page's pan has changed before the field's place is worked out once more. */
 const SETTLE_MS = 150
@@ -180,15 +185,10 @@ const INTERRUPT_LABEL = 'Interrupt the turn'
 const DROPPED_WORDS = 'That press did nothing: the button had just changed.'
 
 /**
- * What the composer says where no agent's conversation is read from the session, in every state of
- * the session that has a switch: the phone cannot tell whether an agent runs there, and the way on is the
- * terminal, by the switch's choice. A session with no switch (the host serves it no conversation: a plain
- * shell) has no choice to name and the person is at the terminal already, so the screen says nothing then.
+ * What a send says where no agent is bound to the session: nothing from the phone reaches it. The screen
+ * draws no field for it, and no hint beside one, so the words are only a send's refusal.
  */
 const NO_BINDING_REASON = 'Messages from the phone do not reach this session. Choose Terminal.'
-
-/** What the conversation says in the same case, where it has nothing to show: it can show only where the chat view exists. */
-const NO_BINDING_PANE_WORDS = 'No conversation to show for this session. Choose Terminal.'
 
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
 let actionsMade = 0
@@ -221,14 +221,6 @@ function isForSession(id: string, sessionId: string): boolean {
   return id.startsWith(`local:${sessionId}:`)
 }
 
-/** How long the mark of a session that this phone started stays, from the screen's first drawing. */
-const START_MARK_LIFE_MS = 10_000
-
-/** What the unseen copy of the switch row does at a press: nothing, it is not there for a reader or a finger. */
-function keepRoom(): void {
-  return undefined
-}
-
 /** The session screen. */
 export function MobileSession({
   sessionId,
@@ -253,19 +245,19 @@ export function MobileSession({
   readonly lifecycle: Lifecycle
   /**
    * The view the route into the screen names: only the terminal can be named. Where it names none,
-   * the first view is decided from what the host says (see `view.ts`).
+   * the conversation shows first (see `view.ts`).
    */
   readonly initialPane?: 'terminal'
   /**
-   * Whether this opening is the one that follows this phone's own applied start. The screen then
-   * takes control once, as a press of the switch does. It is read at the first drawing only.
+   * Whether this opening is the one that follows this phone's own applied start. The first press of
+   * an agent's start in the conversation may then take control from the holder the launch surface
+   * names (see `useAgentStart`). It is read at the first drawing only.
    */
   readonly startedHere?: boolean
   /**
-   * Told once, when the screen has spent that mark: at its first try to take control, at a move to
-   * another pane, when its view ends or the screen leaves before the view was ready, or ten seconds
-   * after the first drawing. The route that holds the mark takes it out, so that a place restored
-   * later opens without it.
+   * Told once, when the screen has spent that mark: at the first press of an agent's start, when the
+   * screen leaves, or ten seconds after the first drawing. The route that holds the mark takes it out,
+   * so that a place restored later opens without it.
    */
   readonly onStartSpent?: () => void
   /** Opens the list of kept drafts, where the shell has one. */
@@ -303,11 +295,9 @@ export function MobileSession({
   )
   const { unread, answered: agentRead } = useSessionAgent(sessionId, { gate })
   // Whether the host serves this session's conversation, read while the screen is open. The view is
-  // decided once, when that is settled, and only the person changes it after that: a route that
-  // names the terminal keeps it. A host that says it serves a conversation decides at once. While the
-  // line `served || bound` of `view.ts` stands, any other answer also waits for the agent's first read
-  // of this visit (or its failure), inside the same bound, so a session that is bound is not first
-  // drawn as a terminal.
+  // the person's press, else the route, else the conversation (`view.ts`): nothing the host says moves
+  // it. What the conversation shows waits for this to settle: the opening, the host's answer, and the
+  // agent's first read of this visit (or the failure of either), inside one bound.
   const bound = session.agent.binding !== null
   const served = useServed(
     sessionId,
@@ -318,18 +308,12 @@ export function MobileSession({
     over || (served.settled && (served.served === 'served' || agentRead || served.waited))
   const {
     view,
-    showsSwitch,
     output,
     change: changeView,
     openOutput: openOutputView,
     closeOutput: closeOutputView
-  } = useSessionView(
-    initialPane,
-    served.served,
-    settled,
-    bound
-  )
-  const pane: Pane = output ? 'output' : (view ?? 'waiting')
+  } = useSessionView(initialPane)
+  const pane: Pane = output ? 'output' : view
   // The pictures the host lists for this session, read only while the person has the list open.
   const images = useSessionImages({ sessionId, token: token ?? null, running: standingOpen && !over })
   const read = session.loaded || unread !== null ? { refusal: unread } : null
@@ -496,7 +480,7 @@ export function MobileSession({
   const target = minimumTarget(surface)
   // One scroll position per view, kept across a switch: coming back to a view you were reading
   // halfway down and finding the top of it is losing your place.
-  const positions = useRef<Record<Pane, number>>({ semantic: 0, terminal: 0, output: 0, waiting: 0 })
+  const positions = useRef<Record<Pane, number>>({ semantic: 0, terminal: 0, output: 0 })
   const paneRef = useRef<HTMLDivElement | null>(null)
   useLinkPress(paneRef)
   useLinkFit(paneRef)
@@ -813,52 +797,7 @@ export function MobileSession({
   useEffect(() => {
     if (controlling && rights !== null && !rights.includes('terminal.input')) lookAround()
   }, [controlling, rights, lookAround])
-  // A session that this phone has just started, with no window of the computer's own, takes control
-  // once, with the call that a press of the switch makes: when the terminal view is ready and this
-  // phone may type. The first try spends the mark, whatever comes of it. So does the person's move to
-  // another pane, the end of the first view or the screen's leaving before the view was ready, and
-  // so do ten seconds after the first drawing: a timer tells the shell, and the take itself tests
-  // the deadline against the clock, which goes on while the application is held and a timer may not.
-  // The route is told each time, so that a place restored later opens without the mark. Nothing asks
-  // again after a refusal, after the view attaches again or after control is given back. This take
-  // does not check who holds the input, so it ends the control of any holder at that moment (another
-  // device, a terminal attached by hand at the computer, the desktop application), from the time the
-  // host makes the session to the time the take is served.
-  const startMark = useRef(startedHere)
-  const [markDeadlineMs] = useState(() => Date.now() + START_MARK_LIFE_MS)
-  const spendMark = useCallback(() => {
-    if (!startMark.current) return
-    startMark.current = false
-    onStartSpent?.()
-  }, [onStartSpent])
-  const viewReady = control !== null
   const viewEnded = terminal?.state === 'ended'
-  useEffect(() => {
-    if (!startMark.current) return
-    if (pane !== 'terminal' || viewEnded) {
-      spendMark()
-      return
-    }
-    if (!viewReady || !canControl) return
-    spendMark()
-    // A mark past its deadline is spent with no take, however late its timer runs.
-    if (Date.now() >= markDeadlineMs) return
-    takeControl()
-  }, [pane, viewEnded, viewReady, canControl, takeControl, spendMark, markDeadlineMs])
-  const screenOpen = useRef(false)
-  useEffect(() => {
-    screenOpen.current = true
-    const timer = startMark.current ? window.setTimeout(spendMark, START_MARK_LIFE_MS) : null
-    return () => {
-      screenOpen.current = false
-      if (timer !== null) window.clearTimeout(timer)
-      // A development rehearsal of this cleanup runs the effect again at once, and the screen stays;
-      // a screen that has gone is told as soon as the commit is over.
-      queueMicrotask(() => {
-        if (!screenOpen.current) spendMark()
-      })
-    }
-  }, [spendMark])
   // While the view controls the program, the field's place holds the program's keyboard.
   const typingToProgram = pane === 'terminal' && controlling && canControl
   // The person types to the program while its field has the focus, with a software keyboard or a hardware one. A field
@@ -1101,6 +1040,57 @@ export function MobileSession({
     const element = paneRef.current
     if (element) positions.current[pane] = element.scrollTop
   }
+
+  const showTerminal = () => {
+    remember()
+    change('terminal')
+  }
+
+  // The row of agent starts in the terminal's foot, read on the terminal view's own link.
+  const chips = useLaunchChips({
+    launch,
+    inputs,
+    stamp,
+    controlState: control?.state ?? null,
+    controlNumber: control?.number ?? null,
+    holdsRight: canControl,
+    typing: typingToProgram,
+    terminal: pane === 'terminal' && !viewEnded && !over,
+    connected: connected === true
+  })
+  // The conversation's palette of agent starts, read on the session's own link while it is wanted. A start
+  // pressed there is made by the terminal: one owner arms it, shows the terminal, takes control and makes
+  // the launch on the view's link, and owns the mark of a session that this phone started.
+  const paletteWanted = pane === 'semantic' && settled && !over && !bound && liveScreen !== false
+  const paletteRead = useCallback(() => port.launchSurface({ session_id: sessionId }), [port, sessionId])
+  const paletteReads = useLaunchSurface(port, paletteWanted ? paletteRead : null, 0)
+  const start = useAgentStart({
+    pane,
+    over,
+    viewEnded,
+    control,
+    canControl,
+    connected: connected === true,
+    inputsSubmitted: inputs.rendered.submitted,
+    chips,
+    takeControl,
+    showTerminal,
+    startedHere,
+    onStartSpent,
+    say
+  })
+  const palette = paletteOf({
+    settled,
+    over,
+    liveScreen,
+    bound,
+    served: served.served,
+    reading: paletteWanted ? paletteReads.reading : null,
+    unread: paletteWanted ? paletteReads.unread : null,
+    holdsRight: canControl,
+    connected: connected === true,
+    marked: start.marked
+  })
 
   const send = useCallback(
     (action: ComposerAction, text: string, anyway = false, quoting: Supersession | null = null) => {
@@ -1489,11 +1479,15 @@ export function MobileSession({
     ? ['Nothing more can be sent to this session from here.']
     : waiting.length > 0
       ? [unconfirmedWords(waiting.length)]
-      : [
-          // The words that send a person to the switch's Terminal are not drawn where there is no switch.
-          submitOffer.offered || (!showsSwitch && submitOffer.reason === NO_BINDING_REASON) ? null : submitOffer.reason,
-          notSubmittableBecause(draft, carriesFiles, connected !== false)
-        ].filter((each): each is string => each !== null)
+      : pane === 'semantic' && liveBinding === null
+        ? // No agent is bound: the conversation draws no field, so it has no reason to give for one.
+          []
+        : [
+            // The words that tell a person that nothing from the phone reaches the session are not a hint: the
+            // conversation draws no field where no agent is bound, and the terminal view is the person's way on.
+            submitOffer.offered || submitOffer.reason === NO_BINDING_REASON ? null : submitOffer.reason,
+            notSubmittableBecause(draft, carriesFiles, connected !== false)
+          ].filter((each): each is string => each !== null)
   // Which of the hints is the draft's own words, the last one when it is there.
   const ownIndex =
     over || waiting.length > 0 || notSubmittableBecause(draft, carriesFiles, connected !== false) === null
@@ -1770,7 +1764,10 @@ export function MobileSession({
           ended: cannotControl || control === null || control.state === 'taking' || controlling ? null : control.ended,
           presentation: presented === null || presented.state === 'direct' ? null : presented.sentence,
           unsent: typingToProgram ? unsent : null,
-          waiting: waitingWords
+          waiting: waitingWords,
+          // An agent started from this screen can be asked its questions here before it is ready; the view does
+          // not change by itself, and the line offers the conversation once it is served.
+          conversation: chips.started && bound && served.served === 'served' ? CONVERSATION_READY_WORDS : null
         })
   // The dock stands under the live screen; where there is none (not reached, opening over, no live screen to
   // share) the line stands at the foot of the body, in the same place for the person.
@@ -1778,7 +1775,11 @@ export function MobileSession({
   // Where the host offers a way to send, the terminal view has the composer above the keys, one draft with the
   // conversation. Where it offers none, the composer's facts stand in the same place without the field: why nothing
   // can be sent, what became of the earlier sends, the actions that remain and the control that opens the whole form.
-  const showsComposer = pane === 'semantic' || (dockStands && (submitOffer.offered || offers.queue.offered || offers.steer.offered))
+  // In the conversation the field stands only where an agent is bound: with none, nothing typed there could be sent.
+  const showsComposer =
+    pane === 'semantic'
+      ? liveBinding !== null
+      : dockStands && (submitOffer.offered || offers.queue.offered || offers.steer.offered)
   const showsFacts = pane === 'semantic' || dockStands
   // The short form is the conversation's with a keyboard up, and the terminal view's until it is opened.
   const shortForm = pane === 'terminal' ? !composerOpen : keyboardUp
@@ -1846,6 +1847,16 @@ export function MobileSession({
             onClick={showConversation}
           >
             {said.words}
+          </button>
+        ) : said.tier === 'conversation' ? (
+          // One control, as the held message's line is: the words and the switch's own act for the conversation.
+          <button
+            type="button"
+            className="ms-thin-line ms-thin-link"
+            data-testid="terminal-conversation"
+            onClick={showConversation}
+          >
+            {said.words} Chat
           </button>
         ) : (
           <span
@@ -2087,22 +2098,14 @@ export function MobileSession({
       </div>
       <div className="ms-body" ref={bodyRef}>
       <div className="ms-switch">
-        {showsSwitch && view !== null ? (
-          <ViewSwitch
-            view={view}
-            onChange={(next) => {
-              remember()
-              change(next)
-            }}
-          />
-        ) : null}
+        <ViewSwitch
+          view={view}
+          onChange={(next) => {
+            remember()
+            change(next)
+          }}
+        />
       </div>
-      {/* Under the terminal the row's room is kept whether or not a switch is drawn, so that a switch which the host serves late moves nothing and tells the host no new grid. A keyboard leaves no room to keep. It is the row's own markup, unseen and hidden from every reader, so its height is the row's at every text size. */}
-      {pane === 'terminal' && !(showsSwitch && view !== null) && !keyboardUp ? (
-        <div className="ms-switch-room" aria-hidden="true">
-          <ViewSwitch view="terminal" onChange={keepRoom} />
-        </div>
-      ) : null}
         {pane === 'semantic' && (approvalNotice !== null || (read !== null && read.refusal !== null)) ? (
           // The approval's notice and the refusal of the read stand here, above the list and outside its scroller, so that
           // the stream opening at its end and moving as it grows does not carry them away.
@@ -2133,21 +2136,28 @@ export function MobileSession({
             earlierRun={lifecycle.earlierRun}
             notes={historyNotes}
             panel={standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
+            // The palette stands under the history where no agent runs, and says its own words.
+            foot={
+              <Palette
+                state={palette}
+                armed={start.armed}
+                target={target}
+                onStart={(offer) => {
+                  start.press(offer)
+                }}
+                onTerminal={showTerminal}
+              />
+            }
             // Before the first answer the conversation is being read, which is not the same as
             // empty: the view says which it knows.
-            emptyWords={
-              read !== null && read.refusal !== null
-                ? null
-                : read
-                  ? liveBinding === null
-                    ? showsSwitch
-                      ? NO_BINDING_PANE_WORDS
-                      : null
-                    : 'No messages to show.'
-                  : over
-                    ? 'None of this conversation was read.'
-                    : 'Reading the conversation…'
-            }
+            emptyWords={emptyWordsOf({
+              read: read !== null,
+              refused: read !== null && read.refusal !== null,
+              over,
+              settled,
+              bound: liveBinding !== null,
+              palette
+            })}
             openLink={openLink}
             opening={token ?? ''}
             over={over}
@@ -2171,15 +2181,9 @@ export function MobileSession({
             </div>
             <RetainedOutput key={sessionId} sessionId={sessionId} gate={gate} />
           </>
-        ) : pane === 'waiting' ? (
-          // Before the first decision: the one sentence, and the ways on that do not wait for it.
-          <div className="m-empty">
-            <p data-testid="terminal-unavailable">Reaching the session…</p>
-            {outputWay}
-          </div>
         ) : liveScreen === false ? (
           <div className="m-empty">
-            <p data-testid="no-live-screen">This share does not include the live screen.</p>
+            <p data-testid="no-live-screen">{NO_LIVE_SCREEN_WORDS}</p>
             {outputWay}
           </div>
         ) : !showsLiveScreen ? (
@@ -2271,15 +2275,9 @@ export function MobileSession({
         {/* The foot's body holds the row of agent starts (where it follows control) and the composer; one box that takes the height of its rows and never scrolls, so a line that stands in it or leaves it moves only what lies above it. */}
         <div className="m-composer-body">
           <LaunchChips
-            launch={launch}
-            inputs={inputs}
-            stamp={stamp}
-            controlState={control?.state ?? null}
+            chips={chips}
             controlNumber={control?.number ?? null}
-            holdsRight={canControl}
             typing={typingToProgram}
-            terminal={pane === 'terminal' && !viewEnded && !over}
-            connected={connected === true}
             target={target}
             keyboardUp={keyboardUp}
             lowRoom={lowRoom}

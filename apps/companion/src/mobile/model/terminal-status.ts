@@ -24,9 +24,19 @@ export interface StatusFacts {
   readonly unsent: string | null
   /** A message that is held, or whose outcome nobody knows, which stands in the conversation. */
   readonly waiting: string | null
+  /** That the conversation of an agent started from here is served, so the person may go to it. It only advises. */
+  readonly conversation: string | null
 }
 
-export type StatusTier = 'lost' | 'limit' | 'cannot-type' | 'ended' | 'unsent' | 'presentation' | 'waiting'
+export type StatusTier =
+  | 'lost'
+  | 'limit'
+  | 'cannot-type'
+  | 'ended'
+  | 'unsent'
+  | 'presentation'
+  | 'waiting'
+  | 'conversation'
 
 export interface StatusLine {
   readonly tier: StatusTier
@@ -38,7 +48,16 @@ export interface StatusLine {
  * view is presented, which only advises: a person who types to the program needs to know what did not
  * reach it first, then where an earlier message stands.
  */
-const ORDER: readonly StatusTier[] = ['lost', 'limit', 'cannot-type', 'ended', 'unsent', 'waiting', 'presentation']
+const ORDER: readonly StatusTier[] = [
+  'lost',
+  'limit',
+  'cannot-type',
+  'ended',
+  'unsent',
+  'waiting',
+  'presentation',
+  'conversation'
+]
 
 function wordsOf(facts: StatusFacts, tier: StatusTier): string | null {
   switch (tier) {
@@ -56,6 +75,8 @@ function wordsOf(facts: StatusFacts, tier: StatusTier): string | null {
       return facts.unsent
     case 'waiting':
       return facts.waiting
+    case 'conversation':
+      return facts.conversation
   }
 }
 

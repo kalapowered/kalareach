@@ -264,15 +264,16 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
       from: { ...current, from: undefined }
     }))
   }, [])
-  // A start opens on the terminal. Only a start with no window of the computer's own carries the
-  // mark: where a window opens, its program takes the input at its own attach, and the keyboard
-  // stays with it until the person's press of the switch takes it. A caller that does not say that a
-  // window stayed closed gets no mark.
+  // A start names no view: the session opens on the conversation. Only a start with no window of the
+  // computer's own carries the mark, which the screen spends at the first press of an agent's start:
+  // where a window opens, its program takes the input at its own attach, and the keyboard stays with
+  // it until the person's press of the switch takes it. A caller that does not say that a window
+  // stayed closed gets no mark.
   const openStarted = useCallback((sessionId: string, windowOpened = true) => {
     setPlace(
       windowOpened
-        ? { tab: 'sessions', sessionId, pane: 'terminal' }
-        : { tab: 'sessions', sessionId, pane: 'terminal', startedHere: true }
+        ? { tab: 'sessions', sessionId }
+        : { tab: 'sessions', sessionId, startedHere: true }
     )
   }, [])
   // The session screen has spent the mark of its start: no place that comes back later carries it.
