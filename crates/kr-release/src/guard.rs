@@ -4,8 +4,9 @@
 //! key identifiers into the program. A production cut builds no program with it. The tool holds
 //! each tree to that, as a second check beside the build step that sets the feature in the tester
 //! cut alone: it reads the root-role key identifiers from the tester bundle's own root file and
-//! looks for their bytes in the tree. A production tree holds none of them in any file. A tester
-//! tree's controller holds every one of them, and one built without the feature does not.
+//! looks for their bytes in the tree. A production tree holds none of them in any file, its
+//! manifest included. A tester tree's controller holds every one of them, and one built without the
+//! feature does not.
 //!
 //! The check reads bytes, so it does not see an identifier that a program holds in another form.
 //! No message here carries an identifier: a refusal names a file and a count.
@@ -15,6 +16,8 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+
+use kr_protocol::update::MANIFEST_FILE;
 
 use crate::assemble::CHANNEL_ROOT;
 use crate::cut::{self, CHANNEL_ROOT_FILE, CHANNELS, Cut};
@@ -29,17 +32,25 @@ const CONTROLLER: &str = "bin/kr-controller";
 /// # Errors
 ///
 /// Returns a refusal naming the files of a production tree that hold an identifier and how many
-/// each holds, or the count of identifiers a tester tree's controller lacks, and when the tester
-/// bundle's root file cannot be read as a root that names key identifiers.
+/// each holds (its manifest is one of its files), or the count of identifiers a tester tree's
+/// controller lacks, and when the tester bundle's root file cannot be read as a root that names key
+/// identifiers.
 pub fn held(tree: &Path, checkout: &Path, cut: Cut, target: &str) -> Result<()> {
     let needles = identifiers(checkout)?;
     match cut {
         Cut::Production => {
+            // The lister leaves the manifest out, and the manifest is read as a file of its own: a
+            // member that the manifest's own check does not look at could hold an identifier.
+            let mut paths: Vec<String> = tree::files(tree, target)?
+                .into_iter()
+                .map(|file| file.path)
+                .collect();
+            paths.push(MANIFEST_FILE.to_owned());
             let mut holding = Vec::new();
-            for file in tree::files(tree, target)? {
-                let found = count_in(&read(&tree.join(&file.path))?, &needles);
+            for path in paths {
+                let found = count_in(&read(&tree.join(&path))?, &needles);
                 if found > 0 {
-                    holding.push(format!("{} holds {found}", file.path));
+                    holding.push(format!("{path} holds {found}"));
                 }
             }
             if !holding.is_empty() {
