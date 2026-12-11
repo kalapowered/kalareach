@@ -4,8 +4,11 @@
 //! The checkouts here are made in a temporary folder with the few files the cases read.
 
 use std::path::Path;
+use std::process::{Command, Output};
 
 use kr_release::cut::Cut;
+use kr_release::guard;
+use serde_json::json;
 
 const MACOS: &str = "aarch64-apple-darwin";
 const LINUX: &str = "x86_64-unknown-linux-gnu";
@@ -110,4 +113,493 @@ fn each_kind_selects_a_bundle_of_its_own() {
     assert_eq!(Cut::Production.name(), "production");
     assert_eq!(Cut::Tester.channel(), "tester-channel");
     assert_eq!(Cut::Production.channel(), "production-channel");
+}
+
+/// The tester bundle's root file, whose root-role key identifiers a tester build compiles in.
+const TESTER_ROOT: &str = "bundled-plugins-tester/metadata/root.json";
+
+/// A key identifier's shape, made up here: 64 hexadecimal digits that belong to no key.
+fn made_up(digit: char) -> String {
+    digit.to_string().repeat(64)
+}
+
+/// A root document whose root role names the identifiers.
+fn root_naming(identifiers: &[String]) -> String {
+    json!({ "signed": { "roles": { "root": { "keyids": identifiers } } } }).to_string()
+}
+
+fn put(root: &Path, path: &str, contents: &[u8]) {
+    let file = root.join(path);
+    std::fs::create_dir_all(file.parent().expect("a parent")).expect("a directory");
+    std::fs::write(file, contents).expect("a file");
+}
+
+/// A checkout whose tester bundle's root file is the text given.
+fn checkout_with_root_text(text: &str) -> tempfile::TempDir {
+    let checkout = tempfile::tempdir().expect("a directory");
+    put(checkout.path(), TESTER_ROOT, text.as_bytes());
+    checkout
+}
+
+/// A checkout whose tester bundle's root file names the identifiers.
+fn checkout_with_tester_root(identifiers: &[String]) -> tempfile::TempDir {
+    checkout_with_root_text(&root_naming(identifiers))
+}
+
+/// The bytes of a stand-in program.
+fn plain() -> Vec<u8> {
+    b"\x7fELF a stand-in program".to_vec()
+}
+
+/// The bytes of a stand-in program that holds the identifiers, among other bytes.
+fn holding(identifiers: &[&str]) -> Vec<u8> {
+    let mut bytes = plain();
+    for identifier in identifiers {
+        bytes.extend_from_slice(b" [");
+        bytes.extend_from_slice(identifier.as_bytes());
+        bytes.extend_from_slice(b"] ");
+    }
+    bytes
+}
+
+/// A tree of stand-in files.
+fn tree_of(files: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
+    let tree = tempfile::tempdir().expect("a directory");
+    for (path, contents) in files {
+        put(tree.path(), path, contents);
+    }
+    tree
+}
+
+fn refused_with(result: kr_release::Result<()>) -> String {
+    result.expect_err("a refusal").to_string()
+}
+
+/// A production tree holds none of the tester catalogue root's key identifiers: one in a program is
+/// refused, and so is one in a file of `share/`, each with the file and the count and no value. The
+/// same tree with none passes, which is the control.
+#[test]
+fn a_production_tree_that_holds_a_tester_identifier_is_refused() {
+    let identifiers = [made_up('a'), made_up('b')];
+    let both = [identifiers[0].as_str(), identifiers[1].as_str()];
+    let checkout = checkout_with_tester_root(&identifiers);
+    let held = |tree: &Path| guard::held(tree, checkout.path(), Cut::Production, LINUX);
+
+    let clean = tree_of(&[
+        ("bin/kr", plain()),
+        ("bin/kr-worker", plain()),
+        ("share/notice.txt", plain()),
+    ]);
+    held(clean.path()).expect("the control: a tree that holds no identifier");
+
+    for (planted_in, planted, count) in [
+        ("bin/kr-worker", &both[..1], 1),
+        ("share/notice.txt", &both[..], 2),
+    ] {
+        let program = if planted_in == "bin/kr-worker" {
+            holding(planted)
+        } else {
+            plain()
+        };
+        let notice = if planted_in == "share/notice.txt" {
+            holding(planted)
+        } else {
+            plain()
+        };
+        let tree = tree_of(&[
+            ("bin/kr", plain()),
+            ("bin/kr-worker", program),
+            ("share/notice.txt", notice),
+        ]);
+        let refused = refused_with(held(tree.path()));
+        assert!(refused.contains(planted_in), "{refused}");
+        assert!(refused.contains(&format!("holds {count}")), "{refused}");
+        for identifier in &identifiers {
+            assert!(!refused.contains(identifier.as_str()), "a value is shown");
+        }
+    }
+}
+
+/// A tester tree's controller holds every identifier of the tester catalogue root. The same bytes in
+/// the controller pass, and in another program they are refused, and so is a controller that holds
+/// some of them or is not there: the check can find the identifiers and miss them. The same tree that
+/// passes as a tester tree is refused as a production tree.
+#[test]
+fn a_tester_tree_needs_every_identifier_in_its_controller() {
+    let identifiers = [made_up('a'), made_up('b')];
+    let both = [identifiers[0].as_str(), identifiers[1].as_str()];
+    let checkout = checkout_with_tester_root(&identifiers);
+    let held = |tree: &Path, cut: Cut| guard::held(tree, checkout.path(), cut, LINUX);
+
+    let built = tree_of(&[
+        ("bin/kr", plain()),
+        ("bin/kr-controller", holding(&both)),
+        ("share/notice.txt", plain()),
+    ]);
+    held(built.path(), Cut::Tester)
+        .expect("the control: a controller built with the tester catalogue root");
+    let refused = refused_with(held(built.path(), Cut::Production));
+    assert!(refused.contains("bin/kr-controller"), "{refused}");
+
+    let moved = tree_of(&[
+        ("bin/kr", holding(&both)),
+        ("bin/kr-controller", plain()),
+        ("share/notice.txt", plain()),
+    ]);
+    let refused = refused_with(held(moved.path(), Cut::Tester));
+    assert!(
+        refused.contains("bin/kr-controller holds 0 of the tester catalogue root's 2"),
+        "{refused}"
+    );
+
+    let short = tree_of(&[
+        ("bin/kr", plain()),
+        ("bin/kr-controller", holding(&both[..1])),
+    ]);
+    let refused = refused_with(held(short.path(), Cut::Tester));
+    assert!(
+        refused.contains("holds 1 of the tester catalogue root's 2"),
+        "{refused}"
+    );
+
+    let none = tree_of(&[("bin/kr", plain())]);
+    let refused = refused_with(held(none.path(), Cut::Tester));
+    assert!(
+        refused.contains("carries no bin/kr-controller"),
+        "{refused}"
+    );
+}
+
+/// The check cannot be made without the tester bundle's root file, and it reads at least one
+/// identifier of 64 hexadecimal digits from it: a checkout without the file, a root that names
+/// none, and one that names a value of another shape each stop the check of either kind, and the
+/// stop is not a tree that holds nothing.
+#[test]
+fn a_tester_root_that_cannot_be_read_as_identifiers_stops_the_check_of_either_kind() {
+    let tree = tree_of(&[("bin/kr", plain()), ("bin/kr-controller", plain())]);
+    let no_file = tempfile::tempdir().expect("a directory");
+    let none = checkout_with_tester_root(&[]);
+    let short = checkout_with_tester_root(&["abc".to_owned()]);
+    let not_text = checkout_with_root_text(
+        &json!({ "signed": { "roles": { "root": { "keyids": [7] } } } }).to_string(),
+    );
+    for (checkout, said) in [
+        (no_file.path(), "cannot be read"),
+        (none.path(), "names no root-role key identifiers"),
+        (short.path(), "not 64 hexadecimal digits"),
+        (not_text.path(), "is not text"),
+    ] {
+        for cut in [Cut::Production, Cut::Tester] {
+            let refused = refused_with(guard::held(tree.path(), checkout, cut, LINUX));
+            assert!(refused.contains(said), "{cut:?}: {refused}");
+        }
+    }
+}
+
+/// A tree sealed under the root committed for the other kind's channel is refused, and one sealed
+/// under the root of its own channel, or under a root that no channel commits (a run's own), is not.
+/// On a checkout that carries the tester channel, a Windows tree is a production tree, and the
+/// tester channel's root is refused for it.
+#[test]
+fn a_tree_sealed_under_the_other_kinds_root_is_refused() {
+    let tester_root = made_up('c');
+    let production_root = made_up('d');
+    let own_root = made_up('e');
+    let checkout = tempfile::tempdir().expect("a directory");
+    put(
+        checkout.path(),
+        "release/tester-channel/root.json",
+        root_naming(std::slice::from_ref(&tester_root)).as_bytes(),
+    );
+    put(
+        checkout.path(),
+        "release/production-channel/root.json",
+        root_naming(std::slice::from_ref(&production_root)).as_bytes(),
+    );
+    let sealed_under = |root: &String| {
+        tree_of(&[(
+            "share/update-root.json",
+            root_naming(std::slice::from_ref(root)).into_bytes(),
+        )])
+    };
+
+    for (cut, own, other, other_channel) in [
+        (
+            Cut::Tester,
+            &tester_root,
+            &production_root,
+            "production-channel",
+        ),
+        (
+            Cut::Production,
+            &production_root,
+            &tester_root,
+            "tester-channel",
+        ),
+    ] {
+        let tree = sealed_under(own);
+        guard::channel(tree.path(), checkout.path(), cut)
+            .unwrap_or_else(|refused| panic!("{cut:?} under its own root: {refused}"));
+        let tree = sealed_under(&own_root);
+        guard::channel(tree.path(), checkout.path(), cut)
+            .unwrap_or_else(|refused| panic!("{cut:?} under a root no channel commits: {refused}"));
+        let tree = sealed_under(other);
+        let refused = refused_with(guard::channel(tree.path(), checkout.path(), cut));
+        assert!(refused.contains(other_channel), "{cut:?}: {refused}");
+        assert!(refused.contains(cut.name()), "{cut:?}: {refused}");
+        assert!(!refused.contains(other.as_str()), "a value is shown");
+    }
+
+    // The checkout of today carries the tester channel only, and a Windows tree is a production tree.
+    let tester_only = checkout_with(&["tester-channel"]);
+    put(
+        tester_only.path(),
+        "release/tester-channel/root.json",
+        root_naming(std::slice::from_ref(&tester_root)).as_bytes(),
+    );
+    let windows = Cut::of(tester_only.path(), WINDOWS).expect("a production cut");
+    let tree = sealed_under(&tester_root);
+    let refused = refused_with(guard::channel(tree.path(), tester_only.path(), windows));
+    assert!(refused.contains("tester-channel"), "{refused}");
+}
+
+fn tool(arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_kr-release"))
+        .args(arguments)
+        .output()
+        .expect("kr-release runs")
+}
+
+fn path_text(path: &Path) -> &str {
+    path.to_str().expect("utf-8")
+}
+
+/// The commands print what the checkout makes: `cut` its kind and `plugins-commit` the commit of the
+/// lock of that kind, which has to be there; `channel` refuses a tree sealed under the root committed
+/// for the other kind's channel.
+#[test]
+fn the_commands_print_what_the_checkout_makes_and_refuse_what_it_does_not() {
+    const COMMIT: &str = "4254aa6e62e585478ff8dcff5518f23c7263f4ce";
+    let lock = json!({ "source": { "commit": COMMIT } }).to_string();
+    let said = |output: &Output| String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let why = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
+
+    let tester = checkout_with(&["tester-channel"]);
+    put(
+        tester.path(),
+        "bundled-plugins-tester.lock",
+        lock.as_bytes(),
+    );
+    let root = path_text(tester.path());
+    let kind = tool(&["cut", "--checkout", root, "--target", LINUX]);
+    assert!(kind.status.success(), "{}", why(&kind));
+    assert_eq!(said(&kind), "tester");
+    let commit = tool(&["plugins-commit", "--checkout", root, "--target", LINUX]);
+    assert!(commit.status.success(), "{}", why(&commit));
+    assert_eq!(said(&commit), COMMIT);
+    // A Windows target is a production cut, which reads the production lock: there is none here.
+    let windows = tool(&["cut", "--checkout", root, "--target", WINDOWS]);
+    assert_eq!(said(&windows), "production");
+    let missing = tool(&["plugins-commit", "--checkout", root, "--target", WINDOWS]);
+    assert!(!missing.status.success());
+    assert!(
+        why(&missing).contains("bundled-plugins.lock"),
+        "{}",
+        why(&missing)
+    );
+
+    // The production channel with only the tester lock: the lock of its own kind is not there.
+    let production = checkout_with(&["production-channel"]);
+    put(
+        production.path(),
+        "bundled-plugins-tester.lock",
+        lock.as_bytes(),
+    );
+    let root = path_text(production.path());
+    let kind = tool(&["cut", "--checkout", root, "--target", LINUX]);
+    assert_eq!(said(&kind), "production");
+    let missing = tool(&["plugins-commit", "--checkout", root, "--target", LINUX]);
+    assert!(!missing.status.success());
+    assert!(
+        why(&missing).contains("bundled-plugins.lock"),
+        "{}",
+        why(&missing)
+    );
+
+    // No channel folder, and no kind.
+    let bare = checkout_with(&[]);
+    let unknown = tool(&[
+        "cut",
+        "--checkout",
+        path_text(bare.path()),
+        "--target",
+        LINUX,
+    ]);
+    assert!(!unknown.status.success());
+    assert!(
+        why(&unknown).contains("no channel folder"),
+        "{}",
+        why(&unknown)
+    );
+
+    // The seal's last step: the tree's update root against the checkout's committed channel roots.
+    let committed = made_up('c');
+    let sealed = |root: &str| {
+        tree_of(&[(
+            "share/update-root.json",
+            root_naming(&[root.to_owned()]).into_bytes(),
+        )])
+    };
+    put(
+        tester.path(),
+        "release/tester-channel/root.json",
+        root_naming(std::slice::from_ref(&committed)).as_bytes(),
+    );
+    let root = path_text(tester.path());
+    for (target, under, passes) in [
+        (LINUX, committed.as_str(), true),
+        (LINUX, made_up('e').as_str(), true),
+        (WINDOWS, committed.as_str(), false),
+        (WINDOWS, made_up('e').as_str(), true),
+    ] {
+        let tree = sealed(under);
+        let output = tool(&[
+            "channel",
+            "--tree",
+            path_text(tree.path()),
+            "--checkout",
+            root,
+            "--target",
+            target,
+        ]);
+        assert_eq!(
+            output.status.success(),
+            passes,
+            "{target}: {}",
+            why(&output)
+        );
+        if !passes {
+            assert!(
+                !why(&output).contains(committed.as_str()),
+                "a value is shown"
+            );
+        }
+    }
+}
+
+/// A tree for Windows, which is a production tree, made by the script a release is built with from
+/// stand-in programs of this checkout, and the directory that holds it and the keys of its run.
+#[cfg(unix)]
+fn windows_tree() -> (tempfile::TempDir, std::path::PathBuf) {
+    const COMMIT: &str = "4254aa6e62e585478ff8dcff5518f23c7263f4ce";
+    let directory = tempfile::Builder::new()
+        .prefix("kr-release-cut-")
+        .tempdir()
+        .expect("a directory");
+    let programs = directory.path().join("programs");
+    std::fs::create_dir_all(&programs).expect("programs");
+    for program in kr_protocol::update::required_programs(WINDOWS) {
+        std::fs::write(programs.join(format!("{program}.exe")), "MZ").expect("a program");
+    }
+    let keys = directory.path().join("keys");
+    let made = tool(&["dev-keys", "--out", path_text(&keys)]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let tree = directory.path().join("release");
+    let built = Command::new("bash")
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("scripts/build-release.sh"),
+        )
+        .args(["--target", WINDOWS, "--release", "0.1.0+4254aa6e62e5"])
+        .args([
+            "--sequence",
+            "3",
+            "--commit",
+            COMMIT,
+            "--floor",
+            "windows=10.0",
+        ])
+        .arg("--programs")
+        .arg(&programs)
+        .arg("--root")
+        .arg(keys.join("root.json"))
+        .arg("--out")
+        .arg(&tree)
+        .arg("--kr-release")
+        .arg(env!("CARGO_BIN_EXE_kr-release"))
+        .output()
+        .expect("the script runs");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    (directory, tree)
+}
+
+/// `check` and `sign` hold a production tree to the tester catalogue root's identifiers, before
+/// they read anything else of the checkout: a tree with an identifier in one program is refused by
+/// both, with the file and the count and no value. The control is the same tree before the
+/// identifier is put in: it goes past this check and stops later, on a file that the stand-in
+/// checkout, which holds the tester bundle's root file and nothing else, does not have.
+#[cfg(unix)]
+#[test]
+fn check_and_sign_refuse_a_production_tree_that_holds_a_tester_identifier() {
+    let (directory, tree) = windows_tree();
+    let keys = directory.path().join("keys");
+    let identifiers = [made_up('a'), made_up('b')];
+    let checkout = checkout_with_tester_root(&identifiers);
+    let why = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    let run = |command: &str| {
+        let mut arguments = vec![
+            command,
+            "--tree",
+            path_text(&tree),
+            "--checkout",
+            path_text(checkout.path()),
+        ];
+        let first = keys.join("targets-1.pk8");
+        let second = keys.join("targets-2.pk8");
+        if command == "sign" {
+            arguments.extend(["--key", path_text(&first), "--key", path_text(&second)]);
+        }
+        tool(&arguments)
+    };
+
+    for command in ["check", "sign"] {
+        let output = run(command);
+        assert!(!output.status.success(), "{command}");
+        assert!(
+            !why(&output).contains("tester catalogue root"),
+            "{command}: {}",
+            why(&output)
+        );
+    }
+
+    let program = kr_protocol::update::required_programs(WINDOWS)
+        .next()
+        .expect("a program");
+    let path = tree.join(format!("bin/{program}.exe"));
+    let mut bytes = std::fs::read(&path).expect("the program");
+    bytes.extend_from_slice(identifiers[0].as_bytes());
+    std::fs::write(&path, bytes).expect("the program holds an identifier");
+    for command in ["check", "sign"] {
+        let output = run(command);
+        assert!(!output.status.success(), "{command}");
+        let refused = why(&output);
+        assert!(
+            refused.contains(&format!("bin/{program}.exe holds 1")),
+            "{command}: {refused}"
+        );
+        assert!(refused.contains("tester catalogue root"), "{refused}");
+        assert!(
+            !refused.contains(identifiers[0].as_str()),
+            "a value is shown"
+        );
+    }
 }

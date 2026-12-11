@@ -24,6 +24,7 @@ mod agents;
 pub mod assemble;
 pub mod cut;
 pub mod dev;
+pub mod guard;
 pub mod notices;
 pub mod pins;
 mod profile;
