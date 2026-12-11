@@ -153,6 +153,7 @@ const HELD: LaunchChipsInput = {
   inputs: undefined,
   stamp: 0,
   controlState: 'controlling',
+  controlNumber: 1,
   holdsRight: true,
   typing: true,
   terminal: true,
@@ -720,8 +721,22 @@ describe('a press on a control of the row', () => {
     const control = await screen.findByRole('button', { name: 'Start Claude Code' })
     settle()
     down(control)
-    view.redraw({ controlState: 'viewing' })
-    view.redraw({ controlState: 'controlling' })
+    view.redraw({ controlState: 'viewing', controlNumber: 2 })
+    view.redraw({ controlState: 'controlling', controlNumber: 3 })
+    up(control)
+    expect(host.pressed).toEqual([])
+  })
+
+  it('starts nothing where the control was asked for again within one press and ends in the same word', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    settle()
+    down(control)
+    // Two requests (given back, taken again) that one render combines: the word is 'controlling' before and after,
+    // and the control's number is another. A count of the words' changes sees none.
+    view.redraw({ controlState: 'controlling', controlNumber: 3 })
+    expect(control).toBeEnabled()
     up(control)
     expect(host.pressed).toEqual([])
   })

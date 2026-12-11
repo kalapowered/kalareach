@@ -40,6 +40,8 @@ export interface LaunchChipsInput {
   readonly stamp: number
   /** Who holds the program's input: taking or giving it back is read at once. */
   readonly controlState: string | null
+  /** The number of the newest control request that the view shows, the one the program's input names: null while there is none. */
+  readonly controlNumber: number | null
   /** Whether this device holds the right that a launch needs. */
   readonly holdsRight: boolean
   /** Whether this screen lets the person type to the program now. */

@@ -2261,6 +2261,7 @@ export function MobileSession({
             inputs={inputs}
             stamp={stamp}
             controlState={control?.state ?? null}
+            controlNumber={control?.number ?? null}
             holdsRight={canControl}
             typing={typingToProgram}
             terminal={pane === 'terminal' && !viewEnded && !over}
