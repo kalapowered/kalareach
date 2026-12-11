@@ -364,6 +364,9 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
 
     // The host refuses the opening and the person opens the session again: a new opening.
     await say(page, { state: 'refused', code: 'PERMISSION_DENIED', message: 'This share may not do that.' })
+    // Two notices stand now, the refusal and the notice of the action nobody confirmed, so the stack is closed to its row
+    // until the person opens it: the control that opens it comes first, then the refusal's own control.
+    await page.getByRole('button', { name: '1 more, notices' }).click()
     await page.getByRole('button', { name: 'Try again' }).click()
     await expect(page.getByTestId('standing-banner')).toBeHidden()
     await page.getByLabel('Message this session').fill('the next thing')
