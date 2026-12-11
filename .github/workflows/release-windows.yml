@@ -355,11 +355,14 @@ jobs:
         run: cargo build --locked --release -p kr-release
 
       # The plugins repository at the commit the bundled catalogue was taken from, to read the
-      # records the release cites from it.
+      # records the release cites from it. A Windows release is a production release, and the tool
+      # names the commit from the lock of that kind's bundle.
       - name: Name the plugins commit the bundled catalogue was taken from
         id: plugins
         shell: bash
-        run: echo "commit=$(python -c 'import json; print(json.load(open("bundled-plugins.lock"))["source"]["commit"])')" >> "$GITHUB_OUTPUT"
+        run: |
+          commit="$(target/release/kr-release.exe plugins-commit --checkout . --target "$TARGET")"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Check out the plugins repository at that commit
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0

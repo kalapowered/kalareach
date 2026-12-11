@@ -222,17 +222,37 @@ jobs:
           python3 scripts/check-update-pointer-build.py check-install-script --script scripts/install.sh --address-file "$address_file"
           python3 scripts/check-update-pointer-build.py check-workflow --workflow .github/workflows/release-tree.yml
 
+      # The release tool is built before any program, because it says which kind of release this is.
+      - name: Build the release tool
+        run: cargo build --locked --release -p kr-release
+
+      # The kind of this cut, tester or production, is read by the tool from the channel folder that
+      # the checkout carries, in this step alone, and the steps after it read it from here. No input,
+      # variable or secret sets it.
+      - name: Settle the kind of this cut
+        run: |
+          cut="$(target/release/kr-release cut --checkout . --target "$TARGET")"
+          echo "CUT=$cut" >> "$GITHUB_ENV"
+          echo "This is a $cut cut."
+
       # Each executable is built by a command of its own, as the release-baselines run builds them,
       # so each one's dependencies are resolved exactly as they are for the release. This step alone
       # gives the builds the address, read from the file, and it writes the stamp that the step after
-      # it holds the program and the compiler's record to be newer than.
+      # it holds the program and the compiler's record to be newer than. It is also the one place
+      # that sets the feature which compiles the tester catalogue root into a program: the
+      # controller of a tester cut gets it, and no other program and no other cut does.
       - name: Build the host executables
         run: |
+          : "${CUT:?the kind of this cut is not settled}"
           KR_TESTER_POINTER_ADDRESS="$(cat release/tester-channel/pointer-address)"
           export KR_TESTER_POINTER_ADDRESS
           : > "$RUNNER_TEMP/host-build-started"
           for executable in $EXECUTABLES; do
-            cargo build --locked --release --target "$TARGET" -p "${executable%/*}" --bin "${executable#*/}"
+            features=()
+            if [ "$CUT" = tester ] && [ "$executable" = kr-controller/kr-controller ]; then
+              features=(--features kr-plugin-catalogue/tester-trust)
+            fi
+            cargo build --locked --release --target "$TARGET" -p "${executable%/*}" --bin "${executable#*/}" "${features[@]}"
           done
 
       # This check reads `kr` and starts nothing: the program's doctor needs a host that runs, and the
@@ -273,9 +293,6 @@ jobs:
           cat "$log"
           grep -qxF "test $case_name ... ok" "$log"
           grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
-
-      - name: Build the release tool
-        run: cargo build --locked --release -p kr-release
 
       - name: Find out whether this machine enforces the hardened runtime
         id: enforce
@@ -385,11 +402,14 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # The plugins repository at the commit the bundled catalogue was taken from, to read the
-      # records the release cites from it.
+      # The plugins repository at the commit the bundled catalogue of this cut was taken from, to
+      # read the records the release cites from it. The tool names the commit from the lock of the
+      # cut's own bundle.
       - name: Name the plugins commit the bundled catalogue was taken from
         id: plugins
-        run: echo "commit=$(python3 -c 'import json; print(json.load(open("bundled-plugins.lock"))["source"]["commit"])')" >> "$GITHUB_OUTPUT"
+        run: |
+          commit="$(target/release/kr-release plugins-commit --checkout . --target "$TARGET")"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Check out the plugins repository at that commit
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -589,9 +609,12 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           cargo build --locked --release -p kr-release
 
+      # The four trees are of one kind, so the commit is named for one of their targets.
       - name: Name the plugins commit the bundled catalogue was taken from
         id: plugins
-        run: echo "commit=$(python3 -c 'import json; print(json.load(open("bundled-plugins.lock"))["source"]["commit"])')" >> "$GITHUB_OUTPUT"
+        run: |
+          commit="$(target/release/kr-release plugins-commit --checkout . --target x86_64-unknown-linux-gnu)"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Check out the plugins repository at that commit
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
