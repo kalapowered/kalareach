@@ -5,14 +5,17 @@
 
 import { act, cleanup, render } from '@testing-library/react'
 import { StrictMode, useState, type ReactNode } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { AppProvider } from '../../src/app/state'
 import {
   BACK_LAYER,
   BackStackProvider,
   useBackItem,
   type BackSource
 } from '../../src/components/back-stack'
+import { fakeHost } from '../../src/host/fake'
+import { Shell } from '../../src/mobile/entry'
 
 afterEach(cleanup)
 
@@ -199,7 +202,27 @@ describe('the stack of open surfaces', () => {
     expect(listening()).toBe(0)
   })
 
-  it('registers nothing where no stack is provided, as on the desktop', () => {
+  it('subscribes to the port’s Back on a phone and not at all on the desktop, whose shell has no stack', () => {
+    for (const [surface, listens] of [
+      ['desktop', false],
+      ['ios', true],
+      ['android', true]
+    ] as const) {
+      const { port } = fakeHost()
+      // The port counts those who ask it for the Back.
+      const subscription = vi.spyOn(port, 'onBack')
+      const { unmount } = render(
+        <AppProvider port={port}>
+          <Shell surface={surface} firstRun={false} />
+        </AppProvider>
+      )
+      if (listens) expect(subscription, surface).toHaveBeenCalled()
+      else expect(subscription, surface).not.toHaveBeenCalled()
+      unmount()
+    }
+  })
+
+  it('stands in no stack, and breaks nothing, where a surface renders with no stack around it', () => {
     const calls: string[] = []
     expect(() => render(<Item layer={BACK_LAYER.sheet} name="sheet" calls={calls} />)).not.toThrow()
     expect(calls).toEqual([])

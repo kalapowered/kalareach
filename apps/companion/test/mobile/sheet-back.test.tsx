@@ -19,6 +19,7 @@ import { BackStackProvider, type BackSource } from '../../src/components/back-st
 import { Sheet } from '../../src/components/ui'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
+import { Shell } from '../../src/mobile/entry'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { ANSWER_BOUND_MS, NewSessionSheet } from '../../src/mobile/places/new-session'
 import type { Connection } from '../../src/mobile/places/reach'
@@ -323,18 +324,22 @@ describe('the sheet that starts a session, while the host is asked', () => {
 
 describe('the Back of a sheet', () => {
   it('asks every sheet of the phone to close with no opt-in, and a desktop sheet stands in no stack', async () => {
-    const plain = vi.fn()
+    // The desktop's shell with a sheet open, and a port that counts those who ask it for the Back.
+    const { port, controls } = fakeHost()
+    const subscription = vi.spyOn(port, 'onBack')
+    const person = userEvent.setup()
     const desktop = render(
-      <Sheet open title="Plain" closeLabel="Close plain" onClose={plain}>
-        <p>Body</p>
-      </Sheet>
+      <AppProvider port={port} initialPlace={{ view: 'attention' }}>
+        <Shell surface="desktop" />
+      </AppProvider>
     )
-    await screen.findByRole('dialog', { name: 'Plain' })
-    press = () => {
-      for (const listener of [...heard]) listener()
-    }
-    pressBack()
-    expect(plain).not.toHaveBeenCalled()
+    await person.click(screen.getByRole('button', { name: /^Account/ }))
+    await screen.findByRole('dialog', { name: 'Account' })
+    act(() => {
+      controls.pressBack()
+    })
+    expect(subscription).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog', { name: 'Account' })).toBeInTheDocument()
     desktop.unmount()
 
     const onClose = vi.fn()

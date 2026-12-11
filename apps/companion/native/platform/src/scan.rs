@@ -227,14 +227,15 @@ pub async fn keep_awake<R: Runtime>(app: &AppHandle<R>, on: bool) -> Result<(), 
 }
 
 /// Moves the application to the background and leaves it running, which is what a Back does that no
-/// open surface takes. Only Android asks for it: its Back key has no other end. A desktop has nothing
-/// to leave.
+/// open surface takes. Only Android asks for it: its Back key has no other end. Every other platform
+/// does nothing: a desktop has nothing to leave, and the phone of Apple has no Back key and no native
+/// half that could answer.
 ///
 /// # Errors
 ///
 /// Returns an error when the platform cannot do it.
 pub async fn leave<R: Runtime>(app: &AppHandle<R>) -> Result<(), PlatformError> {
-    #[cfg(mobile)]
+    #[cfg(target_os = "android")]
     {
         use tauri::Manager as _;
 
@@ -242,7 +243,7 @@ pub async fn leave<R: Runtime>(app: &AppHandle<R>) -> Result<(), PlatformError> 
         let _: serde_json::Value = platform.call("leave", ()).await?;
         Ok(())
     }
-    #[cfg(not(mobile))]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = app;
         Ok(())

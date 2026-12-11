@@ -105,29 +105,34 @@ describe('settings without leaving a live session', () => {
   })
 
   it('closes with its own button, Escape or the scrim, each back in the same session', async () => {
-    for (const route of ['button', 'escape', 'scrim'] as const) {
-      const { person, controls } = start('android')
-      await inSession(person)
-      await person.click(screen.getByRole('button', { name: 'Settings' }))
-      const sheet = await screen.findByRole('dialog', { name: 'Settings' })
-      await waitFor(() => {
-        expect(sheet).toHaveAttribute('data-presentation', 'here')
-      })
-      if (route === 'button') await person.click(within(sheet).getByRole('button', { name: 'Close settings' }))
-      else if (route === 'escape') await person.keyboard('{Escape}')
-      else await person.click(screen.getByTestId('sheet-scrim'))
-      await waitFor(() => {
-        expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
-      })
-      expect(screen.getByLabelText('Message this session'), route).toBeInTheDocument()
-      expect(screen.getByRole('heading', { level: 1 }), route).toHaveTextContent('Session')
-      // The next press of the system's back leaves the session, as it always did.
-      pressBack(controls)
-      await waitFor(() => {
-        expect(screen.queryByLabelText('Message this session'), route).toBeNull()
-      })
-      expect(controls.appLeft.count, route).toBe(0)
-      cleanup()
+    for (const surface of SURFACES) {
+      for (const route of ['button', 'escape', 'scrim'] as const) {
+        const where = `${route} on ${surface}`
+        const { person, controls } = start(surface)
+        await inSession(person)
+        await person.click(screen.getByRole('button', { name: 'Settings' }))
+        const sheet = await screen.findByRole('dialog', { name: 'Settings' })
+        await waitFor(() => {
+          expect(sheet).toHaveAttribute('data-presentation', 'here')
+        })
+        if (route === 'button') await person.click(within(sheet).getByRole('button', { name: 'Close settings' }))
+        else if (route === 'escape') await person.keyboard('{Escape}')
+        else await person.click(screen.getByTestId('sheet-scrim'))
+        await waitFor(() => {
+          expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
+        })
+        expect(screen.getByLabelText('Message this session'), where).toBeInTheDocument()
+        expect(screen.getByRole('heading', { level: 1 }), where).toHaveTextContent('Session')
+        // Only Android has a system Back: its next press leaves the session, as it always did.
+        if (surface === 'android') {
+          pressBack(controls)
+          await waitFor(() => {
+            expect(screen.queryByLabelText('Message this session'), where).toBeNull()
+          })
+          expect(controls.appLeft.count, where).toBe(0)
+        }
+        cleanup()
+      }
     }
   })
 
