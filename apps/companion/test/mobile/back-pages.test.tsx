@@ -1,7 +1,9 @@
 /**
  * The pages that have a Back control of their own answer the platform's Back with that control: the
- * pairing flow of the Computers place, the first run's typed-code page, the account's deletion flow
- * and the terminal's key tray. A page stands in the stack of open surfaces only while it shows.
+ * pairing flow of the Computers place, the first run's typed-code page, the first run's page of the
+ * account's computers, the account's deletion flow and the terminal's key tray. A page stands in the
+ * stack of open surfaces only while it shows. The question that a listed computer's Remove asks is
+ * answered by a Back as Keep it answers it.
  *
  * The stand-in host delivers the Back, as the native side does on Android.
  */
@@ -20,6 +22,8 @@ import { MobileApp } from '../../src/mobile/MobileApp'
 import { FirstRun } from '../../src/mobile/first-run/FirstRun'
 import { NO_LATCH } from '../../src/mobile/model/accessory'
 import { TerminalDock } from '../../src/mobile/session/TerminalDock'
+import type { AccountView, ListedComputer, MachinesView } from '../../src/model/account'
+import { MobileHosts } from './with-reader'
 
 afterEach(() => {
   cleanup()
@@ -93,6 +97,123 @@ describe('the first run’s typed-code page', () => {
     // The first page holds no item: a Back there leaves the application.
     pressBack(controls)
     expect(controls.appLeft.count).toBe(1)
+  })
+})
+
+const SIGNED_IN: AccountView = {
+  state: 'signed_in',
+  email: 'sam@example.com',
+  name: null,
+  usage_readable: false,
+  machines_readable: true,
+  generation: 'grant-1',
+  mark: 'an-account-mark',
+  outcome: null
+}
+
+const LISTED: ListedComputer = {
+  reference: 'listed-reference-1',
+  platform: 'macOS',
+  mark: '90c1-77aa-02ee-5d13',
+  here: false,
+  listed_at_ms: new Date(new Date().getFullYear(), 11, 3, 12).getTime()
+}
+
+const LISTING: MachinesView = { state: 'listed', generation: 'grant-1', rows: [LISTED] }
+
+describe('the first run’s page of the account’s computers', () => {
+  /** The first page of a phone with no computer paired, under the stack, signed in to an account that lists one. */
+  function firstPage(): FakeHostControls {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ sources: { camera: true, photo: true } })
+    controls.account.set(SIGNED_IN)
+    controls.account.setMachines(LISTING)
+    render(
+      <AppProvider port={port}>
+        <BackStackProvider source={port}>
+          <FirstRun surface="android">
+            <div data-testid="the-application">The application</div>
+          </FirstRun>
+        </BackStackProvider>
+      </AppProvider>
+    )
+    return controls
+  }
+
+  it('returns to the first page on a Back, as its Back control does, and the next Back leaves', async () => {
+    const controls = firstPage()
+    await userEvent.click(await screen.findByTestId('see-computers'))
+    await screen.findByRole('heading', { name: 'Listed in your account' })
+
+    pressBack(controls)
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Listed in your account' })).toBeNull()
+    expect(controls.appLeft.count).toBe(0)
+
+    // The first page holds no item: a Back there leaves the application.
+    pressBack(controls)
+    expect(controls.appLeft.count).toBe(1)
+  })
+
+  it('returns on a Back while the list is still read, as its Back control does', async () => {
+    const controls = firstPage()
+    controls.account.holdMachines()
+    await userEvent.click(await screen.findByTestId('see-computers'))
+    await screen.findByTestId('account-computers-loading')
+
+    pressBack(controls)
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    expect(screen.queryByTestId('account-computers-loading')).toBeNull()
+    expect(controls.appLeft.count).toBe(0)
+  })
+
+  it('closes the question of a Remove with the first Back, and the page with the next', async () => {
+    const controls = firstPage()
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('see-computers'))
+    await user.click(await screen.findByTestId('listed-details-toggle'))
+    await user.click(await screen.findByTestId('remove-listed'))
+    await screen.findByTestId('remove-listed-ask')
+
+    pressBack(controls)
+    expect(screen.queryByTestId('remove-listed-ask')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Listed in your account' })).toBeInTheDocument()
+    expect(controls.account.machineRemovals).toEqual([])
+    expect(controls.appLeft.count).toBe(0)
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('remove-listed'))
+    })
+
+    // The question is gone, so the next Back is the page's own.
+    pressBack(controls)
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    expect(controls.appLeft.count).toBe(0)
+  })
+})
+
+describe('the Computers place’s listed rows', () => {
+  it('closes the question of a Remove on a Back, and sends nothing', async () => {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [{ ...STUDIO, in_use: true, owner: true, in_contact: true }] })
+    controls.account.set(SIGNED_IN)
+    controls.account.setMachines(LISTING)
+    render(
+      <AppProvider port={port}>
+        <BackStackProvider source={port}>
+          <MobileHosts surface="android" connected environmentId={null} />
+        </BackStackProvider>
+      </AppProvider>
+    )
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('listed-details-toggle'))
+    await user.click(await screen.findByTestId('remove-listed'))
+    await screen.findByTestId('remove-listed-ask')
+
+    pressBack(controls)
+    expect(screen.queryByTestId('remove-listed-ask')).toBeNull()
+    expect(screen.getByTestId('remove-listed')).toBeInTheDocument()
+    expect(controls.account.machineRemovals).toEqual([])
+    expect(controls.appLeft.count).toBe(0)
   })
 })
 
