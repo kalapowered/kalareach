@@ -1,6 +1,7 @@
 /**
  * The phone's terminal: the session's screen as cells drawn as text, zoomed by a pinch, moved by a
- * one-finger drag in view mode and, with control, turning the program's wheel by a one-finger drag.
+ * one-finger drag in view mode and, with control, turning the program's wheel by a one-finger drag
+ * (or moving the window by it while the program reports no mouse).
  * The grid's own cell is measured from a probe of its font, so the page can tell the host how many
  * cells the surface shows.
  */
@@ -14,7 +15,8 @@ import type { TerminalRoom, TerminalScreen, TerminalWheel } from '../../host/por
 import { stretchesOf, styleOf } from '../../terminal/cells'
 import { cursorColourOf, placedCursor, selectionRule, type PlacedCursor } from '../../terminal/frame'
 import { cellUnder, dragRows, heldTurns, type TerminalCell } from '../../terminal/input'
-import { ZOOM_STEPS, type ViewMode } from '../../terminal/modes'
+import { Button } from '../../components/ui'
+import { LIVE, LIVE_NAME, ZOOM_STEPS, type ViewMode } from '../../terminal/modes'
 import {
   beginDrag,
   dragTo,
@@ -103,7 +105,8 @@ export function PhoneTerminal({
   controlling,
   programWheel,
   onProgramWheel,
-  onTap
+  onTap,
+  onLive
 }: {
   readonly screen: TerminalScreen | null
   readonly busy: boolean
@@ -127,6 +130,11 @@ export function PhoneTerminal({
   readonly onProgramWheel: (at: TerminalCell, turns: number) => void
   /** A tap (a press and release within a few pixels) while the view controls the program: it shows or hides the keyboard. It sends nothing and asks for nothing. */
   readonly onTap: () => void
+  /**
+   * Brings the window back to the live screen, or null where this control does not stand on the
+   * screen: the window is not above the live screen, or the tray holds it beside the place words.
+   */
+  readonly onLive: (() => void) | null
 }): ReactNode {
   // The fingers down in the gesture in progress, each where it is now. An event of any other finger
   // belongs to no gesture and is ignored.
@@ -167,7 +175,9 @@ export function PhoneTerminal({
       watching.disconnect()
     }
   }, [probeRef, zoom, screen])
-  const draggable = mode === 'view' && !ended
+  // The window moves with the finger in view mode, and in control mode while the program reports no
+  // mouse: it has no wheel to turn, and the window's place never changes who holds the input.
+  const draggable = (mode === 'view' || (controlling && programWheel === 'unreported')) && !ended
 
   /** Draws the part of the drag not sent. */
   const drawDrag = (at: Point) => {
@@ -246,7 +256,7 @@ export function PhoneTerminal({
       layer.style.transform = ''
       layer.style.transformOrigin = ''
     }
-  }, [openingKey, mode, ended])
+  }, [openingKey, mode, ended, draggable])
   // A new cell size: a drag begins again from where the finger is, and its part not sent is dropped.
   const cellWidth = cell?.width
   const cellHeight = cell?.height
@@ -418,6 +428,8 @@ export function PhoneTerminal({
         if (held?.pointer === event.pointerId) {
           // A lifted finger sends only the cells rounding adds.
           dropDrag()
+          // A tap in control mode is the program's keyboard's alone: it moves no window.
+          if (wasTap && mode === 'control') return
           const room = roomNow()
           if (room === null) return
           sendDragged(releaseDrag(held.drag, { x: event.clientX, y: event.clientY }, held.cell, room))
@@ -503,6 +515,26 @@ export function PhoneTerminal({
           )}
         </pre>
       </div>
+      {/* The way back, in the thumb's corner, while the window is above the live screen and the tray is shut.
+          The press is its own: no drag begins under it and the program's field keeps the focus, as for the
+          tray's buttons. It covers the last row's end only while the window is above. */}
+      {onLive === null ? null : (
+        <span className="m-terminal-live">
+          <Button
+            data-testid="terminal-live"
+            aria-label={LIVE_NAME}
+            onPointerDown={(event) => {
+              event.stopPropagation()
+            }}
+            onMouseDown={(event) => {
+              event.preventDefault()
+            }}
+            onClick={onLive}
+          >
+            {LIVE}
+          </Button>
+        </span>
+      )}
     </div>
   )
 }

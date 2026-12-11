@@ -9,6 +9,8 @@ import { Badge, Button } from '../../components/ui'
 import type { TerminalNote, TerminalRoom } from '../../host/port'
 import {
   ATTACHING,
+  LIVE,
+  LIVE_NAME,
   noteWords,
   ZOOM_STEPS,
   type Presentation,
@@ -32,6 +34,7 @@ export function TerminalTray({
   note,
   warnings,
   position,
+  onLive,
   modeWords,
   contact,
   unsent,
@@ -52,6 +55,8 @@ export function TerminalTray({
   readonly note: TerminalNote | null
   readonly warnings: readonly ScreenWarning[]
   readonly position: string | null
+  /** Brings a window in the history back to the live screen, or null while the window is not above it. */
+  readonly onLive: (() => void) | null
   /** The mode, in words. */
   readonly modeWords: string
   /** The whole of what the status line says of the contact with the host, or null where it says nothing of it. */
@@ -119,6 +124,21 @@ export function TerminalTray({
               </Badge>
             ))}
             {position === null ? null : <span data-testid="terminal-position">{position}</span>}
+            {/* The way back, beside the place words: the view's `live()` alone. The press takes no focus, as the
+                tray's other presses take none: the program's field keeps it, and the keyboard stays up. */}
+            {onLive === null ? null : (
+              <Button
+                data-testid="terminal-live"
+                aria-label={LIVE_NAME}
+                style={{ marginInlineStart: 'var(--gap-2)', verticalAlign: 'middle' }}
+                onMouseDown={(event) => {
+                  event.preventDefault()
+                }}
+                onClick={onLive}
+              >
+                {LIVE}
+              </Button>
+            )}
           </p>
         ) : null}
         <p>

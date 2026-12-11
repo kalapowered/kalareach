@@ -14,7 +14,9 @@
  * Control mode is the person's own take of the session's input, labelled as that, and brings a
  * window in the history back to the live screen. Then the program owns the touch, exactly as it owns
  * the wheel on a desktop: a one-finger drag turns its wheel once for each row the finger crosses, at
- * the session's cell under the finger, while it reads the wheel, and the terminal keys and the
+ * the session's cell under the finger, while it reads the wheel (while it reports no mouse the drag
+ * moves the window instead, which never changes who holds the input, and a key sent from a window in
+ * the history brings it back to the live screen first, as Live does alone), and the terminal keys and the
  * program's keyboard reach it: while the view controls the program the field is the program's
  * keyboard (`keyboard.ts`), the draft kept for when control ends. Only a pinch zooms, because
  * nothing on the wire carries a pinch, so zooming takes nothing from anyone. A finger that is down
@@ -110,6 +112,7 @@ import { useLinkPress } from '../../markdown/link-press'
 import { portUnderMark } from '../../host/stamped'
 import { leftBlankOnPhone } from '../../terminal/cells'
 import {
+  aboveLive,
   ASKING,
   modeOf,
   placeOf,
@@ -755,6 +758,7 @@ export function MobileSession({
     movingSlow,
     roomNow,
     pan,
+    live,
     control,
     takeControl,
     lookAround,
@@ -2263,6 +2267,9 @@ export function MobileSession({
               }}
               controlling={controlling}
               onTap={toggle}
+              // The way back stands on the screen while the window is above the live screen and the tray is shut;
+              // an open tray holds it beside the place words.
+              onLive={aboveLive(frame) && !trayOpen ? live : null}
               programWheel={frame?.wheel ?? null}
               onProgramWheel={(at, turns) => {
                 toProgram({
@@ -2586,6 +2593,7 @@ export function MobileSession({
                   note={note}
                   warnings={terminalWarnings}
                   position={terminalPosition}
+                  onLive={aboveLive(frame) ? live : null}
                   modeWords={modeWords}
                   contact={
                     contactInLine && contact !== null ? `${contact.title.replace(/\.$/, '')}. ${contact.detail}` : null
