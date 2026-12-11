@@ -1407,6 +1407,25 @@ pub fn committed_bundle_cut_to(
     (serde_json::to_string_pretty(&lock).expect("a lock"), files)
 }
 
+/// The tester bundle that the repository commits beside its own: its lock, as the file holds it, and
+/// every file of its folder by the path the lock names.
+pub fn committed_tester_bundle() -> (String, std::collections::BTreeMap<String, Vec<u8>>) {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let directory = repository.join("bundled-plugins-tester");
+    let lock = std::fs::read_to_string(repository.join("bundled-plugins-tester.lock"))
+        .expect("the tester lock");
+    let mut files = std::collections::BTreeMap::new();
+    for path in read_tree(&directory) {
+        let relative = path
+            .strip_prefix(&directory)
+            .expect("inside the bundle")
+            .to_string_lossy()
+            .replace('\\', "/");
+        files.insert(relative, std::fs::read(&path).expect("readable"));
+    }
+    (lock, files)
+}
+
 /// What a test trusts when the root of a bundle's files is the tester root: its root role's keys
 /// as the tester set, no other set, and a pin that names each package of the bundle's index that
 /// `ids` name, with the version, the manifest digest and the build records of its entry.
