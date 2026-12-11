@@ -143,7 +143,8 @@ struct Account {
     mark: Mutex<GrantMark>,
     changes: watch::Sender<bool>,
     refusals: Mutex<VecDeque<ClientError>>,
-    tokens: AtomicUsize,
+    /// How many tokens the keeper has asked for, which a case can wait on.
+    tokens: watch::Sender<usize>,
     offers: Mutex<Option<bool>>,
     /// The sign-ins the host owes the service an ending for, beside the one it holds.
     owed: Mutex<Vec<String>>,
@@ -183,7 +184,7 @@ impl Account {
             mark: Mutex::new(mark),
             changes: watch::channel(false).0,
             refusals: Mutex::default(),
-            tokens: AtomicUsize::new(0),
+            tokens: watch::channel(0).0,
             offers: Mutex::new(Some(true)),
             owed: Mutex::default(),
             gate: Mutex::default(),
@@ -270,7 +271,18 @@ impl Account {
     }
 
     fn tokens(&self) -> usize {
-        self.tokens.load(Ordering::SeqCst)
+        *self.tokens.borrow()
+    }
+
+    /// Waits until the keeper has asked for the `count`th token.
+    async fn asks(&self, count: usize) {
+        let mut asked = self.tokens.subscribe();
+        within(
+            "the keeper's ask for a token",
+            asked.wait_for(|asked| *asked >= count),
+        )
+        .await
+        .expect("the stand-in lives");
     }
 }
 
@@ -296,7 +308,7 @@ impl SignIn for Account {
 
     fn token<'a>(&'a self, _origin: &'a str) -> ServiceFuture<'a, TokenOfAccount> {
         Box::pin(async move {
-            self.tokens.fetch_add(1, Ordering::SeqCst);
+            self.tokens.send_modify(|asked| *asked += 1);
             let gate = self
                 .gate
                 .lock()
@@ -1542,9 +1554,12 @@ async fn a_configuration_that_names_no_account_service_leaves_the_record_to_spea
         rig.timer.asked_for()
     );
 
-    // A change of the sign-in is asked as any other.
+    // A change of the sign-in is asked as any other: once the gap since the first try has passed,
+    // the keeper asks for a token at the change. The case waits for that ask, which a look that
+    // only waits out the gap would not make.
+    rig.timer.advance(MIN_ASK_GAP);
     rig.account.signs_in_as("two");
-    rig.waits(2).await;
+    rig.account.asks(2).await;
     assert_eq!(rig.account.tokens(), 2);
 }
 
