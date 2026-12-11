@@ -385,9 +385,14 @@ fn told(answer: &ControlFrame) -> Result<Vec<SessionGlanceEntry>, ErrorCode> {
     }
 }
 
-/// Asserts that `answer` is a whole refusal: its code is `code`, it has words, and the words name
-/// none of `sessions`.
-fn assert_refused_naming_none(answer: &ControlFrame, code: ErrorCode, sessions: &[SessionId]) {
+/// Asserts that `answer` is a whole refusal: its code is `code`, its words are exactly `words`, and
+/// the words name none of `sessions`.
+fn assert_refused_naming_none(
+    answer: &ControlFrame,
+    code: ErrorCode,
+    words: &str,
+    sessions: &[SessionId],
+) {
     let ControlFrame::Response(Response {
         outcome: Outcome::Error(error),
         ..
@@ -396,6 +401,7 @@ fn assert_refused_naming_none(answer: &ControlFrame, code: ErrorCode, sessions: 
         panic!("the call was not refused: {answer:?}");
     };
     assert_eq!(error.code, code, "the refusal's code: {answer:?}");
+    assert_eq!(error.message, words, "the refusal's words: {answer:?}");
     assert!(
         !error.message.is_empty(),
         "the refusal has its words: {answer:?}"
@@ -1430,6 +1436,8 @@ async fn a_share_revoked_while_its_worker_answers_refuses_the_whole_call() {
         assert_refused_naming_none(
             &refused,
             ErrorCode::PermissionDenied,
+            "the authority this connection was admitted under has been withdrawn; open a new \
+             connection",
             &[guest.shared, guest.other],
         );
         guest.end();
@@ -1464,6 +1472,7 @@ async fn a_share_that_runs_out_while_its_worker_answers_refuses_the_whole_call()
         assert_refused_naming_none(
             &refused,
             ErrorCode::PermissionDenied,
+            "this grant has expired",
             &[guest.shared, guest.other],
         );
         guest.end();
