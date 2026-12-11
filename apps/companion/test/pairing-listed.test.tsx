@@ -418,6 +418,39 @@ describe('what a computer says after a remove that did not go', () => {
     elsewhere.remove()
   })
 
+  it('does not move the focus for a row that stayed when another sign-in’s list answered and the row later leaves', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setRemoval({ state: 'failed' })
+    await startHeld(controls, port, [OTHER])
+    await removeOnly(controls)
+    // The focus stands in the row when the list of another sign-in answers; that list is not drawn.
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('remove-listed'))
+    })
+    act(() => {
+      controls.account.answerMachines(1, { state: 'listed', generation: 'grant-2', rows: [OTHER] })
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('listed-host')).not.toHaveAttribute('data-removing')
+    })
+    expect(screen.getByTestId('listed-host')).toBeInTheDocument()
+    // The person moves on, and the row then leaves for another reason: the account signs out.
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    elsewhere.focus()
+    act(() => {
+      controls.account.set({ state: 'signed_out', outcome: 'signed_out' })
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('listed-section')).toBeNull()
+    })
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    })
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
+  })
+
   it('says nothing after a row that was not listed, whose fresh list does not hold it', async () => {
     const { port, controls } = fakeHost()
     controls.account.setRemoval({ state: 'not_listed' })

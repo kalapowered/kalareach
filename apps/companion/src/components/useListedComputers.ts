@@ -91,15 +91,19 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
   )
 
   // A read that answers settles the rows that waited on it: a row the fresh list still holds under
-  // its reference did not go, so it says so; a row that is not in it needs nothing said.
-  const settle = useCallback((standing: ReadonlySet<string>): void => {
+  // its reference did not go, so it says so; a row that is not in it needs nothing said. `drawn` says
+  // whether the screen goes on to draw this list: only then does a row that the list lacks vanish.
+  const settle = useCallback((standing: ReadonlySet<string>, drawn: boolean): void => {
     if (checking.current.size === 0) return
     const waited = [...checking.current]
     checking.current.clear()
     // A row that the fresh list no longer holds is still on the screen here: its caller looks at the
-    // focus now, before the screen is drawn without the row.
-    for (const [reference, vanished] of waited) {
-      if (!standing.has(reference)) vanished?.()
+    // focus now, before the screen is drawn without the row. A list that is not drawn takes no row
+    // away, so nothing is told.
+    if (drawn) {
+      for (const [reference, vanished] of waited) {
+        if (!standing.has(reference)) vanished?.()
+      }
     }
     setRemovals((held) => {
       const copy = new Map(held)
@@ -121,12 +125,13 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
     const keep = (view: MachinesView): void => {
       if (asked !== current.current || mine !== reads.current) return
       if (view.state === 'listed' && view.generation !== asked) {
-        settle(new Set())
+        // A list of another sign-in is not drawn: the rows stay, and none of them vanishes.
+        settle(new Set(), false)
         return
       }
       // The rows that waited on this read are settled before the screen is told of the list, so that
       // a row it takes away is still on the screen when its caller looks at the focus.
-      settle(new Set(view.state === 'listed' ? view.rows.map((row) => row.reference) : []))
+      settle(new Set(view.state === 'listed' ? view.rows.map((row) => row.reference) : []), true)
       setKept({ generation: asked, view })
     }
     port
