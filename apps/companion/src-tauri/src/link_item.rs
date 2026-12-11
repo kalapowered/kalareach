@@ -441,6 +441,20 @@ fn address_of(question: &Question) -> Option<&str> {
     }
 }
 
+/// Whether the item the computer lists now is the one that was kept: at the same revision, with an
+/// address that parses to the kept value, on the computer it was read on. Nothing opens otherwise.
+fn is_the_item_kept(
+    held: &Kept,
+    revision: QuestionRevision,
+    address: Option<&str>,
+    computer: Option<EnvironmentId>,
+) -> bool {
+    let same_address = address
+        .and_then(|text| read_link(text).ok())
+        .is_some_and(|fresh| fresh == held.parsed);
+    revision == held.revision && same_address && computer == Some(held.environment_id)
+}
+
 /// Reads one item again on the computer, on the route the connection gives: the item, still pending,
 /// or why it is not.
 async fn one_question(
@@ -565,12 +579,8 @@ pub async fn open<R: tauri::Runtime>(
             Ok(question) => question,
             Err(kind) => return refused(kind),
         };
-    let same_address = address_of(&question)
-        .and_then(|text| read_link(text).ok())
-        .is_some_and(|fresh| fresh == held.parsed);
-    let same_computer =
-        state.questions().environment_of(params.question_id) == Some(held.environment_id);
-    if question.revision != held.revision || !same_address || !same_computer {
+    let computer = state.questions().environment_of(params.question_id);
+    if !is_the_item_kept(&held, question.revision, address_of(&question), computer) {
         return refused(LinkRefusalKind::Changed);
     }
     // A refusal here leaves the item as it is: the claim is given back, nothing is ended, and the
@@ -758,6 +768,46 @@ mod tests {
 
     fn held_by(desk: &LinkDesk) -> usize {
         desk.kept.lock().expect("the desk").len()
+    }
+
+    /// The item that the computer lists at the open is the kept one only where its revision, its
+    /// address and its computer all agree: each part alone refuses, and so does a missing one.
+    #[test]
+    fn an_item_is_the_kept_one_only_where_revision_address_and_computer_all_agree() {
+        let held = kept_entry();
+        let address = Some("https://sentinelhost.example.com/sentinelpath?q=sentinelquery");
+        let computer = Some(held.environment_id);
+        assert!(is_the_item_kept(&held, held.revision, address, computer));
+        assert!(
+            !is_the_item_kept(&held, QuestionRevision::new(5), address, computer),
+            "a revision that moved"
+        );
+        assert!(
+            !is_the_item_kept(
+                &held,
+                held.revision,
+                Some("https://sentinelhost.example.com/other"),
+                computer
+            ),
+            "another address"
+        );
+        assert!(
+            !is_the_item_kept(&held, held.revision, Some("not an address"), computer),
+            "an address that does not parse"
+        );
+        assert!(
+            !is_the_item_kept(&held, held.revision, None, computer),
+            "no address"
+        );
+        let other = Some(EnvironmentId::new(Uuid::from_bytes([9; 16])));
+        assert!(
+            !is_the_item_kept(&held, held.revision, address, other),
+            "another computer"
+        );
+        assert!(
+            !is_the_item_kept(&held, held.revision, address, None),
+            "a computer that is not known"
+        );
     }
 
     /// Keeping an item again answers what its open stands in, so that a view of an item whose open
