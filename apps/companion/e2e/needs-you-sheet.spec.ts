@@ -290,6 +290,44 @@ type QuestionLooks = Awaited<ReturnType<typeof questionLooks>>
 const within = (box: { top: number; bottom: number }, frame: { top: number; bottom: number }): boolean =>
   box.top >= frame.top - 0.5 && box.bottom <= frame.bottom + 0.5
 
+/**
+ * Waits until the sheet's own scroll has stood still for two frames in a row, and says how many frames it
+ * saw. While a field has the focus the sheet keeps the line that holds the caret inside the part of its
+ * scroll that a person sees: at the focus, in the frame after it, and when the sheet first reports its size.
+ * The last two run only when the page draws a frame, and a runner that has just taken a screenshot can go a
+ * few hundred milliseconds without one. A scroll that a case makes before then is undone by them, as the
+ * caret's line is brought back into view. Two frames at rest mean that both have run. Gives up after
+ * `PRESENTATION_DEADLINE`, and then says it saw none that stood still.
+ */
+const sheetScrollStill = (page: Page) =>
+  page.evaluate(
+    (bound) =>
+      new Promise<{ still: boolean; frames: number }>((done) => {
+        const sheet = document.querySelector<HTMLElement>('.sheet')
+        if (sheet === null) throw new Error('the sheet is not drawn')
+        let frames = 0
+        let steady = 0
+        let last = sheet.scrollTop
+        let next = 0
+        const gaveUp = setTimeout(() => {
+          cancelAnimationFrame(next)
+          done({ still: false, frames })
+        }, bound)
+        const look = (): void => {
+          frames += 1
+          const now = sheet.scrollTop
+          steady = Math.abs(now - last) <= 0.5 ? steady + 1 : 0
+          last = now
+          if (steady >= 2) {
+            clearTimeout(gaveUp)
+            done({ still: true, frames })
+          } else next = requestAnimationFrame(look)
+        }
+        next = requestAnimationFrame(look)
+      }),
+    PRESENTATION_DEADLINE
+  )
+
 // On a screen 320 by 568 a keyboard of 270 leaves 298 above it. The sheet is one scroll above the
 // keyboard, with the head's words whole (the heading is cut by nothing and still the sheet's name):
 // 'Send answer' is reached by that scroll and lies whole above the keyboard, the line of the field that
@@ -340,6 +378,13 @@ for (const scale of [1, 1.5, LARGEST]) {
         { message: "the caret's line lies whole inside the room that a person sees" }
       )
       .toBe('whole')
+    // The sheet reveals the caret's line again in the frame after the focus (`sheetScrollStill`): the case
+    // scrolls away from that line only after the sheet's own scroll has come to rest.
+    const placed = await sheetScrollStill(page)
+    expect(
+      placed.still,
+      `the sheet's own scroll stands still for two frames once the caret's line is placed (${String(placed.frames)} frames seen)`
+    ).toBe(true)
     const caret = await questionLooks(page)
     await page.screenshot({
       path: screenshotPath(`needs-you-question-keyboard-${String(Math.round(scale * 100))}-light-${info.project.name}`)
