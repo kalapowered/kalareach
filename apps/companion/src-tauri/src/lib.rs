@@ -660,10 +660,10 @@ fn tell_the_page_the_records_are_open(app: &tauri::AppHandle) {
     }
 }
 
-/// Whether the decision is woken once when the pairing records open. A phone decides at its start. A
-/// computer decides at no start, so a choice that the open could not read would stay unknown, and
-/// with no connection every local command would be refused: it is woken where the choice is
-/// unknown, and a failed decision is tried again by itself.
+/// Whether the open of the pairing records wakes the decision. The start's first change of the
+/// pairing's sources wakes it once on every platform. A phone is woken at the open too. A computer is
+/// woken at the open only where the choice could not be read: with no connection every local command
+/// would be refused. A failed decision is tried again by itself.
 #[must_use]
 pub fn decides_at_the_open(state: &AppState) -> bool {
     cfg!(mobile)

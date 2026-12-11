@@ -58,9 +58,8 @@ fn lines_with(needle: &str) -> Vec<(String, String)> {
 
 /// The start asks for the decision where the law wants it, and so does every change of the pairing:
 /// the one on a phone that has just paired, and the end of an attempt that a stop or a start leaves.
-/// The start asks on a phone always, and on a computer only where the choice of host could not be
-/// read at the open, so that it is not left unknown. All of them only wake the slot; the decision
-/// reads the records itself.
+/// The open asks on a phone always, and on a computer only where the choice of host could not be
+/// read. All of them only wake the slot; the decision reads the records itself.
 #[test]
 fn the_start_and_each_change_of_a_pairing_ask_for_the_decision() {
     let lib = source("lib.rs");

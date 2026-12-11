@@ -264,16 +264,18 @@ struct HostsFile {
     hosts: Vec<PairedHost>,
     /// The computers whose forget could not read the attempt that waited for them, or could not
     /// prove its removal durable: the attempt file may still stand, and a pairing made from it must
-    /// not record the computer again. A mark lives only in the write that removes the record, so
-    /// the removal and the mark are one rename, and it ends with the attempt file that it guards.
-    /// It is left out while empty, so a file with no mark is byte for byte what it was before the
-    /// member existed.
+    /// not record the computer again. Where the host is listed, the write that removes its record
+    /// also writes the mark, so the removal and the mark are one rename; for a host that is not
+    /// listed, a write of its own carries the mark. A mark ends when the next attempt is created or
+    /// when a removal of the attempt file is proved; where that end fails, or other hands remove
+    /// the file, the mark stays until the next attempt or clear. It is left out while empty, so a
+    /// file with no mark is byte for byte what it was before the member existed.
     ///
     /// Two limits. A build without this member reads a file that holds a mark as an error (some
-    /// views show that as no computers) for as long as a mark stands, which is the life of one
-    /// attempt file: the next attempt that is created, or the next removal of the attempt file,
-    /// ends every mark. And one instance of the application works on one data folder: nothing here
-    /// claims that an older writer beside a newer one keeps a mark.
+    /// views show that as no computers) for as long as a mark stands, until the next attempt that
+    /// is created, or the next removal of the attempt file that is proved, ends every mark. And one
+    /// instance of the application works on one data folder: nothing here claims that an older
+    /// writer beside a newer one keeps a mark.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     forgotten: Vec<DeviceId>,
 }
@@ -397,8 +399,9 @@ pub enum ForgetOutcome {
     Changed,
     /// The host is no longer paired, and the file on disk says so: where the attempt could not be
     /// ended, the mark of the host stands in it. `attempt_ended` is the attempt this call removed,
-    /// and `write_error` the failure of the write that came after its rename, or of a flush: the
-    /// new file stands, and it is durable only once its folder is flushed.
+    /// and `write_error` what kept the end from being proved durable: a failure of the hosts write
+    /// after its rename, a failed flush, or, for a host that was not listed, a failed write that
+    /// would only have ended the marks.
     Gone {
         /// The attempt this call removed, if it removed one.
         attempt_ended: Option<AttemptKey>,
@@ -674,10 +677,12 @@ impl PairedHosts {
     /// # Errors
     ///
     /// Returns [`FailureKind::StoreFailed`] when the paired-host file cannot be read, and then
-    /// nothing is written: at this step nothing has gone to the host, and a pairing that began with
-    /// a file that no later write could use would fail at its record. Returns it too when the
-    /// attempt cannot be written, and when the marks of forgotten computers cannot be ended after
-    /// it was: the attempt is then written, and the marks stand.
+    /// nothing is written: at this step no proof and no finish of the pairing has gone to the host,
+    /// and a pairing that began with a file that no later write could use would fail at its record.
+    /// Returns it too when the attempt cannot be written, and when the marks of forgotten computers
+    /// cannot be ended after it was: the attempt is then written, and the marks stand. Where the
+    /// marks cannot be ended, the new attempt file stands and its run fails; the next launch
+    /// resumes it.
     pub fn keep_attempt(&self, attempt: &PendingAttempt) -> Result<(), PairingFailure> {
         let _writing = self.lock();
         // Before anything is written, so a file that cannot be read stops the keep with the earlier
@@ -685,8 +690,9 @@ impl PairedHosts {
         read_hosts_file(&self.directory)?;
         self.write_attempt(attempt)?;
         // That rename replaced the file that the marks guarded, and the write flushed the folder,
-        // so every mark ends here, for every computer: this attempt began after them. A failed
-        // write leaves them, and the keep says so.
+        // so every mark ends here, for every computer: this attempt began after them. A write that
+        // fails before its rename leaves them, and one that fails after it has ended them without
+        // proof; the keep says the failure either way.
         self.drop_marks()
     }
 
@@ -705,7 +711,8 @@ impl PairedHosts {
     /// With the writer lock held, once the attempt file is removed or found absent: the marks
     /// guarded that file, so they end once the removal is durable. The folder is flushed, and then
     /// the marks go in one write. A file with no mark costs no flush and no write. A failed flush
-    /// or write leaves the marks, and the removal says so.
+    /// leaves the marks, and so does a write that fails before its rename; a write that fails after
+    /// it has ended them without proof; the removal says the failure either way.
     fn end_marks_after_removal(&self) -> Result<(), PairingFailure> {
         if !matches!(self.marks(), Ok(marks) if !marks.is_empty()) {
             return Ok(());
@@ -1008,9 +1015,10 @@ impl PairedHosts {
     ///
     /// The attempt goes first, then the host's record. The answer is [`ForgetOutcome::Gone`] without
     /// an error only after the folder that held the attempt was flushed: by the write of the hosts
-    /// file when the host was listed, and by a flush of its own when it was not, and also when the
-    /// attempt's name was already absent, so a retry after a failed flush proves it. A failure after
-    /// the attempt was removed is part of the answer, never an error that says nothing changed.
+    /// file where one is made (the host was listed, or a mark was written), and by a flush of its
+    /// own where none is, and also when the attempt's name was already absent, so a retry after a
+    /// failed flush proves it. A failure after the attempt was removed is part of the answer, never
+    /// an error that says nothing changed.
     ///
     /// Where the attempt file cannot be read, or its removal could not be flushed, the host's
     /// device identity is written as a mark in the same write that removes the record, listed or

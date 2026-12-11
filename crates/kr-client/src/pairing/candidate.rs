@@ -1587,7 +1587,8 @@ impl Pairing {
     /// meantime ends as removed, and one that a newer pairing replaced ends as overtaken; neither
     /// writes anything. An attempt whose host the person forgot, where the forget could not end the
     /// attempt, ends as removed too, and its file is cleared while it still is this attempt's own: a
-    /// clear that fails leaves the forget's mark, which keeps the computer out.
+    /// clear that fails leaves the forget's mark or has removed the attempt file durably, and each
+    /// keeps the computer out.
     fn first_write(
         &self,
         pending: &PendingAttempt,

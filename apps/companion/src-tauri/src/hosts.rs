@@ -119,8 +119,8 @@ pub(crate) fn target_of(host: &PairedHost) -> Target {
 /// # Errors
 ///
 /// Returns a local failure when this computer's pairing records could not be changed, and then the
-/// host is still listed; and a refusal when the attempt did not end within its bound, and then
-/// nothing has changed. A failure that the records report after the host was removed is returned
+/// host is still listed; and a refusal when the attempt did not end within its bound, and then the
+/// host is still listed and the attempt has been stopped. A failure that the records report after the host was removed is returned
 /// when all of the forgetting is done: the host is gone from the list, and the failure says that
 /// the change is not yet confirmed saved.
 pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> Result<Publication> {

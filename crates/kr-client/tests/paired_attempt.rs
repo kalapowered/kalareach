@@ -603,8 +603,8 @@ fn a_forget_whose_attempt_removal_cannot_be_flushed_writes_the_mark() {
     );
 }
 
-/// A store that holds `forgotten`'s mark and `kept`'s record, and no attempt file: `forgotten` was
-/// forgotten while its attempt file could not be read, and the file was then removed by hand.
+/// A store that holds `forgotten`'s mark and `kept`'s record, and an attempt file that cannot be
+/// read: `forgotten` was forgotten while its attempt file could not be read.
 fn marked(forgotten: &PairedHost, kept: &PairedHost) -> (tempfile::TempDir, PairedHosts) {
     let (directory, records) = store();
     records.record(forgotten.clone()).expect("recorded");

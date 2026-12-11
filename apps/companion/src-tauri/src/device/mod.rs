@@ -72,7 +72,8 @@ const NOT_ENDED: &str = "the attempt has not ended yet";
 const FORGETTING: &str = "a host is being forgotten: try again when that is done";
 
 /// How long a forget waits for the attempt of this device to end. A forget that the attempt keeps
-/// waiting longer fails and changes nothing.
+/// waiting longer fails: the host stays listed and the choice stays, and the attempt has been
+/// stopped.
 const FORGET_WAITS_FOR_ATTEMPT: Duration = Duration::from_secs(30);
 
 /// What a stop answers when the attempt ended but the clear of what it stored did not finish.
@@ -491,7 +492,8 @@ fn only_declaring(listed: &[PairedHost], host: DeviceId) -> Option<PairingId> {
 /// # Errors
 ///
 /// Returns the words of the failure when the list of hosts could not be read or the file could not
-/// be written, and then the file is as it was.
+/// be written, and then the file is as it was, except where the folder's flush failed after the
+/// rename: the migrated file then stands.
 fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<InUse, NotMigrated> {
     let old = match usefile::read(file) {
         UseRead::State(state) => {
@@ -1465,8 +1467,7 @@ impl Device {
             .map(|each| each.device_id))
     }
 
-    /// Forgets a paired host: this computer's record of it goes, and with it the choice of it, and
-    /// says whether it was the host in use.
+    /// Forgets a paired host: this computer's record of it goes, and with it the choice of it.
     ///
     /// A local action that reaches nothing, so it works for a host that no longer answers this
     /// computer, one that revoked it among them. The host keeps whatever it holds of this device;
@@ -1821,7 +1822,9 @@ impl Device {
         (self.changed)();
     }
 
-    /// Starts pairing with the invitation held from the pasteboard.
+    /// Starts pairing with the invitation held from the pasteboard. A forget that begins between
+    /// this check and the task's start refuses the start after the invitation was taken, and the
+    /// person gives the invitation again.
     ///
     /// # Errors
     ///
@@ -1904,7 +1907,8 @@ impl Device {
     /// start from then on, and the task is ended by the owner that a stop uses: the stored attempt
     /// is marked as stopped, the task is aborted and awaited, and what it stored is cleared. A task
     /// inside a blocking call ends only when the call returns, so the wait has a bound, and a
-    /// forget that the attempt keeps waiting fails, changing nothing.
+    /// forget that the attempt keeps waiting fails: the host stays listed, and the attempt has been
+    /// stopped.
     ///
     /// The caller waits here with no lock held: the owner's own steps take the choice gate and the
     /// records' writer lock, and the task needs them too.

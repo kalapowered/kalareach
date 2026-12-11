@@ -608,9 +608,10 @@ fn read_and_decide<R: Runtime>(
     let mut in_use = file
         .in_use
         .and_then(|mark| ids.iter().position(|id| Mark::of(id) == mark));
-    // A person who pairs again with the host in use gives the list a new pairing of that host in
-    // place of the old one, so the saved choice names no listed pairing. The host stays in use:
-    // its newest pairing takes the choice's place, and the same write sees it.
+    // Where the saved choice names no listed pairing and the list holds another pairing of the same
+    // host, the host stays in use: its newest pairing takes the choice's place, and the same write
+    // sees it. The pairing flows refuse a host that the records list, so only records that were
+    // changed otherwise reach this.
     let mut kept = file.in_use;
     let mut moved = false;
     if in_use.is_none()

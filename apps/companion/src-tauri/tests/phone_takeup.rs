@@ -108,8 +108,8 @@ fn mend_the_list(list: &Path, aside: &Path) {
     std::fs::rename(aside, list).expect("the list is back");
 }
 
-/// Lets every choice that is under way end: each one that reaches the pause inside the gate is let
-/// go, until none has come for [`QUIET`], and then the gate is taken once.
+/// Waits until one second has passed with no decision. It does not prove that no later decision
+/// comes.
 async fn until_no_choice_is_under_way(companion: &Companion) {
     let state = companion.app.state::<companion_tauri::AppState>();
     for _ in 0..SETTLE_ROUNDS {
@@ -267,7 +267,7 @@ async fn a_pairing_is_taken_up_once_the_list_of_hosts_can_be_read() {
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
-    // The helper reads a list that cannot be read as none, so the case asks the file and the memory
+    // The helper expects a choice that is known, so the case asks the file and the memory
     // of the device themselves: nothing was written and nothing is remembered as in use.
     assert_eq!(
         companion.device().use_read(),
@@ -838,8 +838,8 @@ async fn a_file_that_could_not_be_read_at_the_start_and_is_of_the_earlier_form_l
     host.stop().await;
 }
 
-/// A choice that is unknown when the records open is decided once at the open, with no asking: on
-/// a computer no decision runs at the start otherwise, and the choice would stay unknown.
+/// On a computer whose choice is not known when the records open, the open wakes the decision,
+/// with no asking.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_choice_that_is_unknown_at_the_open_is_decided_once_without_being_asked() {
     let owner = DeviceKeys::generate().expect("keys");
@@ -866,7 +866,7 @@ async fn a_choice_that_is_unknown_at_the_open_is_decided_once_without_being_aske
     .await;
     assert!(
         told.is_some(),
-        "a decision ran at the open and told that the file cannot be read"
+        "a decision ran and told that the file cannot be read"
     );
     host.stop().await;
 }
@@ -1170,7 +1170,7 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
 }
 
 /// A pairing that was seen leaves the list by a way that writes nothing to the file (the store
-/// removes it, as when the host ends the pairing). The next decision cuts it from what was seen,
+/// removes it, which only a case can do). The next decision cuts it from what was seen,
 /// even though it takes nothing, so a host that gives the same identities again is owed again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_seen_pairing_that_the_store_removed_is_cut_by_the_next_decision_and_owed_when_it_returns()
@@ -1613,11 +1613,11 @@ async fn a_start_is_refused_while_a_forget_is_under_way_and_allowed_when_it_is_d
     other.stop().await;
 }
 
-/// A forget whose attempt does not end within the bound fails and changes nothing: the host stays
-/// listed. The attempt is held inside a write of the records, where an abort cannot reach it, and a
-/// forget that is asked once it has been let go succeeds.
+/// A forget whose attempt does not end within the bound fails: the host stays listed, and the
+/// attempt is stopped. The attempt is held inside a write of the records, where an abort cannot
+/// reach it, and a forget that is asked once it has been let go succeeds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_forget_that_the_attempt_keeps_waiting_fails_and_changes_nothing() {
+async fn a_forget_that_the_attempt_keeps_waiting_fails_and_keeps_the_host_listed() {
     let owner = DeviceKeys::generate().expect("keys");
     let listed = Host::start(&owner).await;
     let waited_for = Host::start(&owner).await;
@@ -3110,10 +3110,11 @@ async fn a_keeper_that_is_ended_records_its_end_before_the_wake_and_a_new_keeper
 /// the pairing flow, the owner approving each, and the connection is up before the first one is
 /// ended. A host takes no pairing from an endpoint that it still holds one for, so the owner ends
 /// the first pairing at the host, and the flow refuses a host that the records still list, so the
-/// store removes the first record, as it does when a host ends a pairing, before the second
+/// case removes the first record from the store, which no product path does, before the second
 /// pairing begins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_host_paired_with_again_while_connected_stays_in_use_and_is_taken_up_at_the_next_start() {
+async fn a_host_paired_with_again_after_its_first_pairing_was_ended_stays_in_use_and_is_taken_up_at_the_next_start()
+ {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
     let phone = unpaired_phone_controlled(&host, &LinkControl::new());
