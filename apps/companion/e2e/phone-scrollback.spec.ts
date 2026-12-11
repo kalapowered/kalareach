@@ -4,8 +4,10 @@
  * mouse, and the window's place is never who holds the input; Live brings the window back with nothing else;
  * a key sent from the history goes to the program from the live screen; a program that reads the mouse still
  * gets the drag; a device that is not given the rows above is offered no room up. The pictures are for a
- * person's eye (the window above with its place words and Live, and after Live); each case asserts the
- * fact its picture claims before it takes it, and each picture is taken when no animation runs.
+ * person's eye (the window above, the window above with its place words and Live, after Live, and no room
+ * up); each case asserts the fact its picture claims before it takes it, and each picture is taken when no
+ * animation runs. The cases count returns and inputs; the order in which they reach the program is read by
+ * the unit cases.
  */
 
 import { expect, test, type Page } from './page-errors'
@@ -83,7 +85,7 @@ async function dragDown(page: Page, rows: number): Promise<void> {
   await page.mouse.up()
 }
 
-/** What the first view took from the page, by kind, in the order it took it. */
+/** What the newest view took from the page, by kind, in the order it took it. */
 function inputKinds(page: Page): Promise<string[]> {
   return page.evaluate(() => (window.krTestHost?.terminalViews.at(-1)?.inputs ?? []).map((input) => input.kind))
 }
@@ -96,15 +98,22 @@ function movesTaken(page: Page): Promise<{ readonly live: number; readonly all: 
   })
 }
 
-/** Asserts the fact the picture claims, waits until no animation runs and two frames have passed, and takes it. */
+/**
+ * Asserts the fact the picture claims, waits until no animation runs and two frames have passed (for at most five
+ * seconds), and takes it.
+ */
 async function take(page: Page, name: string, fact: () => Promise<void>): Promise<void> {
   await fact()
   await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0)
   await page.evaluate(
     () =>
-      new Promise<void>((done) => {
+      new Promise<void>((done, fail) => {
+        const limit = setTimeout(() => {
+          fail(new Error('two frames did not pass within five seconds'))
+        }, 5000)
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
+            clearTimeout(limit)
             done()
           })
         })
@@ -144,8 +153,35 @@ for (const screen of SCREENS) {
       // The window's place is not who holds the input: one take, no release, control kept, nothing sent.
       expect(await inputKinds(page)).toEqual(['take'])
       await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+      // The control that stands on the screen lies wholly inside the terminal's box, at this size and text.
+      const boxes = await page.evaluate(() => {
+        const terminal = document.querySelector('[data-testid="mobile-terminal"]')?.getBoundingClientRect()
+        const floating = document.querySelector('.m-terminal-live')?.getBoundingClientRect()
+        if (terminal === undefined || floating === undefined) return null
+        return {
+          terminal: { left: terminal.left, top: terminal.top, right: terminal.right, bottom: terminal.bottom },
+          floating: { left: floating.left, top: floating.top, right: floating.right, bottom: floating.bottom }
+        }
+      })
+      expect(boxes, 'the terminal and the floating control are both drawn').not.toBeNull()
+      const inside =
+        boxes !== null &&
+        boxes.floating.left >= boxes.terminal.left &&
+        boxes.floating.top >= boxes.terminal.top &&
+        boxes.floating.right <= boxes.terminal.right &&
+        boxes.floating.bottom <= boxes.terminal.bottom
+      expect(inside, JSON.stringify(boxes)).toBe(true)
       await take(page, `window-above-${size}`, () => expect(live(page)).toBeVisible())
-      // The tray open: the place words, and Live beside them in place of the one on the screen.
+      // The floating control is pressed once: one return to the live screen, and nothing of control.
+      const floated = await movesTaken(page)
+      await live(page).click()
+      await expect(live(page)).toHaveCount(0)
+      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText(LIVE_ROW)
+      expect((await movesTaken(page)).live).toBe(floated.live + 1)
+      expect(await inputKinds(page)).toEqual(['take'])
+      // Into the history again, the tray open: the place words, and Live beside them in place of the one on the screen.
+      await dragDown(page, 3)
+      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText(HISTORY_ROW)
       await page.getByRole('button', { name: 'More keys and options' }).click()
       await expect(place(page)).toHaveText(historyWords)
       await expect(live(page)).toHaveCount(1)
@@ -163,7 +199,7 @@ for (const screen of SCREENS) {
       await take(page, `after-live-${size}`, () => expect(place(page)).toHaveText(liveWords))
     })
 
-    test(`a key sent from a window in the history goes to the program from the live screen, once at ${screen.name} at ${text.name}`, async ({
+    test(`a key sent from a window in the history is sent once, with one return to the live screen at ${screen.name} at ${text.name}`, async ({
       page
     }) => {
       await open(page, screen.width, screen.height, text.scale, reportsNoMouse)
@@ -172,7 +208,7 @@ for (const screen of SCREENS) {
       await expect(live(page)).toBeVisible()
       const before = await movesTaken(page)
       await page.getByRole('button', { name: 'Escape' }).click()
-      // The press and its release, each once, after one return to the live screen.
+      // The press and its release, each once, and one return to the live screen.
       await expect.poll(() => inputKinds(page)).toEqual(['take', 'key', 'key'])
       expect((await movesTaken(page)).live).toBe(before.live + 1)
       await expect(live(page)).toHaveCount(0)
@@ -194,6 +230,10 @@ for (const screen of SCREENS) {
     })
 
     test(`a device that is not given the rows above is offered no room up at ${screen.name} at ${text.name}`, async ({ page }) => {
+      // The same drag is a move where the rows above are given: the gesture does begin at this size and text.
+      await open(page, screen.width, screen.height, text.scale)
+      await dragDown(page, 3)
+      expect((await movesTaken(page)).all).toBeGreaterThan(0)
       await open(page, screen.width, screen.height, text.scale, async (arranged) => {
         await arranged.evaluate(() => {
           window.krTestHost?.terminalRowsAbove(false)
@@ -211,5 +251,47 @@ for (const screen of SCREENS) {
       await expect(place(page)).toHaveText(liveWords)
       await take(page, `no-room-up-${size}`, () => expect(page.getByRole('button', { name: 'Move the window up' })).toBeDisabled())
     })
+
+    test(`control mode over a program with no mouse and no rows above moves nothing up at ${screen.name} at ${text.name}`, async ({
+      page
+    }) => {
+      // The gesture begins where the rows above are given: the same drag moves the window in control mode.
+      await open(page, screen.width, screen.height, text.scale, reportsNoMouse)
+      await takeControl(page)
+      const taken = await movesTaken(page)
+      await dragDown(page, 3)
+      expect((await movesTaken(page)).all).toBeGreaterThan(taken.all)
+      // Where no rows above are given the same drag moves nothing, and control stays as it was.
+      await open(page, screen.width, screen.height, text.scale, async (arranged) => {
+        await reportsNoMouse(arranged)
+        await arranged.evaluate(() => {
+          window.krTestHost?.terminalRowsAbove(false)
+        })
+      })
+      await takeControl(page)
+      const held = await movesTaken(page)
+      await dragDown(page, 3)
+      expect(await movesTaken(page)).toEqual(held)
+      await expect(live(page)).toHaveCount(0)
+      expect(await inputKinds(page)).toEqual(['take'])
+      await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+    })
   }
 }
+
+test('the floating Live brings the window back in one step, with reduced motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const screen = SCREENS[0]
+  const text = TEXTS[0]
+  if (screen === undefined || text === undefined) throw new Error('no phone size to try')
+  await open(page, screen.width, screen.height, text.scale, reportsNoMouse)
+  await takeControl(page)
+  await dragDown(page, 3)
+  await expect(live(page)).toBeVisible()
+  const before = await movesTaken(page)
+  await live(page).click()
+  await expect(live(page)).toHaveCount(0)
+  expect((await movesTaken(page)).live).toBe(before.live + 1)
+  // No animated run through the rows: nothing animates once the press is over.
+  await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0)
+})

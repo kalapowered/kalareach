@@ -4754,7 +4754,8 @@ test.describe("the phone's conversation", () => {
 
 // KR-REQ-08.75, KR-REQ-13.18: in view mode the wheel and a drag move the window across the session
 // and into its history, the phone's one-finger drag the same; control mode's wheel and drag are the
-// program's and move nothing, and taking control brings a window in the history back.
+// program's and move nothing while the program reads the mouse (the scene here; a program that reports
+// no mouse has a case of its own), and taking control brings a window in the history back.
 test.describe("moving a raw view's window", () => {
   const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -4784,7 +4785,7 @@ test.describe("moving a raw view's window", () => {
     await page.mouse.up()
   }
 
-  test("view mode's wheel and drag move the window, and control mode's do not", async ({ page }) => {
+  test("view mode's wheel and drag move the window, and control mode's do not while the program reads the mouse", async ({ page }) => {
     await openSession(page)
     await page.getByRole('tab', { name: 'Terminal' }).click()
     const surface = page.getByTestId('terminal-surface')
@@ -5301,10 +5302,15 @@ test.describe('the wheel of a raw view in control mode', () => {
     await expect(live).toHaveText('Live')
     expect((await programInputs(page)).filter((input) => input.kind === 'wheel')).toEqual([])
     await expect(page.getByTestId('terminal-mode')).toHaveText('Control')
+    // The view took the control once and sent nothing else: no release, no take again, no wheel.
+    const kinds = () =>
+      page.evaluate(() => (window.krTestHost?.terminalViews[0]?.inputs ?? []).map((input) => input.kind))
+    expect(await kinds()).toEqual(['take'])
     await live.click()
     await expect(page.getByTestId('terminal-position')).toHaveText('')
     await expect(live).toHaveCount(0)
     await expect(page.getByTestId('terminal-mode')).toHaveText('Control')
+    expect(await kinds()).toEqual(['take'])
   })
 })
 
