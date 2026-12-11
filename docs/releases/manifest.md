@@ -105,6 +105,11 @@ no other target can list an agent. `kr-release` reads the index only when it is 
 metadata pins, by `bundled-plugins.lock` and by the digest in the targets metadata; it checks no
 signature of its own on the index, and the bundled generation is the development one.
 
+The index is the bundle of the cut's kind. A tester cut, which the checkout's
+`release/tester-channel` folder makes, reads `bundled-plugins-tester/` and its lock; a production
+cut, which `release/production-channel` or a Windows target makes, reads `bundled-plugins/` and its
+lock.
+
 ## Dependencies
 
 | Library | Pinned in `Cargo.toml` |
@@ -146,6 +151,10 @@ manifest lists the file, so its signature covers the record. `docs/releases/reco
 the classes are written down. The vendor routes cite the plugins repository at the commit
 `bundled-plugins.lock` names, so synchronising the bundled catalogue to another commit moves the
 citation too, and the record is refused until `records.json` says the new commit and digest.
+
+The record carries the kind of the cut as `cut`, and cites the lock of that kind's bundle in the
+place of `bundled-plugins.lock`. Both locks name one plugins commit, and a checkout whose locks
+differ is refused.
 
 | Class | Cited |
 | --- | --- |
@@ -293,6 +302,9 @@ kr-release check    --tree T --checkout C [--plugins DIR] [--web DIR] [--develop
 kr-release sign     --tree T --checkout C --key KEY... [--plugins DIR] [--web DIR] [--development]
 kr-release verify   --tree T --root ROOT
 kr-release dev-keys --out DIR [--signers N]
+kr-release cut      --checkout C --target TRIPLE
+kr-release plugins-commit --checkout C --target TRIPLE
+kr-release channel  --tree T --checkout C --target TRIPLE
 ```
 
 The tree is complete, and every step that changes a file has run, before the manifest is written:
@@ -310,6 +322,13 @@ store.
 `check` refuses a tree whose `release.json` is not what the tree now makes, without signing.
 `--development` lets the record keep a pending class, which a release does not. `verify` is a host's
 own check of a release: the signatures against the root, then every file against the manifest.
+
+`cut` prints the kind of release a checkout makes and `plugins-commit` the plugins commit of its
+bundle.
+
+`check` and `sign` refuse a production tree that holds a key identifier of the tester catalogue
+root, and a tester tree whose controller lacks one. `channel` refuses a tree sealed under the other
+kind's channel root.
 
 `kr-release dev-keys --out DIR` makes a root and the keys for it (`--signers N` sets how many keys
 must sign and how many are made, two by default): `root-key.pk8`, `snapshot-key.pk8`,
