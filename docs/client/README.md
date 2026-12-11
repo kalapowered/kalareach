@@ -1105,18 +1105,19 @@ module, `wire`. The metadata document's address is the one address of the contra
 there: `services::account` reads it, and `wire` takes from it only the list of offered scopes.
 
 A queue of revocations that holds one entry naming a client this build does not know cannot be
-read, and the error does not say which entry it is. While the queue cannot be read, recovery, a
-send, a sign-out and a sign-in that replaces another each fail with a storage error, and the one
-that failed sends nothing and changes nothing. In an application a token is still handed out from
-the stored grant, and a refresh that the service refuses with a token left over fails too, because
-that token needs the queue. The computer's host settles the queue once in a run of the daemon, and
-again at the next request for a token, sign-in that is finishing, sign-out or look at the sign-ins
-held if that failed, so on a computer each of those fails until the queue can be read. Once it has
-been settled, a request for a token does not settle it again in that run, and neither does a look at
-the sign-ins held; a commit whose outcome the store could not say settles it again. The queue
-itself is not that settlement: it is sent again by each sign-out, by a sign-in that replaces
-another, by a refresh that the service refuses with a token left over and by a sign-in that was
-turned away, and it is read at each look at the sign-ins held.
+read, and the error does not say which entry it is. While the queue cannot be read, four things
+fail with a storage error: recovery, a send, a sign-out, and a sign-in that replaces another. The
+one that failed sends nothing and changes nothing. In an application a token is still handed out
+from the stored grant, and a refresh that the service refuses with a token left over fails too,
+because that token needs the queue. The computer's host settles the queue once in each run of the
+daemon. If that fails, it tries again at the next request for a token, the next sign-in that is
+finishing, the next sign-out, or the next look at the sign-ins held, so on a computer each of those
+fails until the queue can be read. Once the queue is settled, a request for a token does not settle
+it again in that run, and neither does a look at the sign-ins held. However, if the host commits
+changes and the store cannot determine if the commit succeeded, then it does settle the queue
+again. The queue itself is not that settlement. Each sign-out sends it again, and so does a
+sign-in that replaces another, a refresh that the service refuses with a token left over, and a
+sign-in that was turned away. Each look at the sign-ins held reads it.
 
 `SignedInAccount` signs in as one of three clients, `Mobile`, `Desktop` and `Host`, and revokes a
 grant as the client the grant was issued to. While a sign-out has asked for the account's lock and

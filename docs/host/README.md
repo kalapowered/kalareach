@@ -604,15 +604,16 @@ indicates how many paired devices have leases, and when the next refill is due.
 After a sign-in the daemon tells the account service that this computer exists, so that the apps of
 the account can list it. The service is not trusted for admission. A listing never lets a device
 reach this computer: pairing does, and nothing the daemon reads from the list is evidence for it.
-The daemon sends one request, `publish`. Its body has three members: its own endpoint, a word for its
-platform, and the account's identifier that the sign-in's token names. The request also carries the
-daemon's public key, a signature with its time and a nonce, the sign-in's token, and the build's
-version in a header, and the service sees the network address that the request comes from. The
-daemon sends no name, user name, path or relay of this computer. The sign-in asks for the scope
-`machine.publish` where the account service offers it. A sign-in made without that scope sends no
-`publish`: it sends one read of the service's public metadata, with no body and no token, to learn
-whether the service offers the scope. Where the service does not offer the scope, the sign-in asks
-for no such scope, the daemon asks the service for nothing more, and the sign-in is whole.
+The daemon sends one request, `publish`. Its body has three members: the daemon's own endpoint, a
+word for its platform, and the account's identifier that the sign-in's token names. The request
+also carries the daemon's public key, a signature with its time and a nonce, the sign-in's token,
+and the build's version in a header. The service also sees the network address that the request
+comes from. The daemon does not include the name, the user name, the path or the relay of the
+computer it is running on in the request. The sign-in asks for the scope `machine.publish` where
+the account service offers it. A sign-in made without that scope sends no `publish`. It sends one
+read of the service's public metadata, with no body and no token, to learn whether the service
+offers the scope. Where the service does not offer the scope, the sign-in asks for no such scope,
+the daemon asks the service for nothing more, and the sign-in is whole.
 
 The daemon asks when a sign-in finishes, when it starts signed in, and whenever the sign-in it holds
 is another one or has other scopes, and never twice within a minute. After an answer that lists or
@@ -623,23 +624,23 @@ a restart. A sign-out does not wait for a request. It refuses a token that would
 and a refresh that has begun runs on; the daemon then asks again after a minute, if a sign-in is
 still held.
 
-The daemon looks at the sign-ins it holds or owes an ending for at its start; when the sign-in it
-holds changes, which is which one it is or its scopes; when the person's own sign-in or sign-out
-ends; every five minutes, in every state; and at the time that the answer of a request asks for. It
-looks at nothing else. A daemon that is waiting sees a change of the sign-in and the end of a
-sign-in or a sign-out at once; a look or a request that is under way ends first. Everything else is
-seen within five minutes of a daemon that runs and waits: an ending that the service took, an entry
+The daemon looks at the sign-ins it holds, or owes an ending for, at these times: at its start; when
+the sign-in it holds changes (another sign-in, or other scopes); when the person's own sign-in or
+sign-out ends; every five minutes, in every state; and at the time that the answer to a request asks
+for. It looks at nothing else. A daemon that is waiting sees a change of the sign-in, and the end of
+a sign-in or a sign-out, at once; a look or a request that is under way ends first. A daemon that
+runs and waits sees everything else within five minutes: an ending that the service took, an entry
 that left the queue by its age or because the queue holds sixteen others, a write to the secret
 store that took effect and still reported a failure, a publish whose own read failed, and a store
 that could not be read. After a look whose first reading of the sign-in could not be read, only the
-end of the person's own sign-in or sign-out and the five minutes wake the daemon. No listing
-request is made on a timer after a success: the five minutes only make the daemon look, and they
-count the time that the daemon runs. While the recovery that the daemon makes when it starts has
-not succeeded, each look runs it once, and the recovery sends the owed revocations again when it
-reaches the send, which it may fail to do; so they can go to the service again every five minutes
-and at a change of the sign-in. A look has no time limit of its own, because it waits for the
-account's lock and for that recovery. A request goes through the relay's deadlines, which give the
-whole exchange 30 seconds; only the wait for its token has no limit.
+end of the person's own sign-in or sign-out and the five minutes wake the daemon. No listing request
+is made on a timer after a success: the five minutes only make the daemon look, and they count the
+time that the daemon runs. While the recovery that the daemon makes at its start has not succeeded,
+each look runs it once. The recovery sends the owed revocations again when it reaches the send,
+which it may fail to do, so they can go to the service again every five minutes and at a change of
+the sign-in. A look has no time limit of its own, because it waits for the account's lock and for
+that recovery. A request goes through the relay's deadlines, which give the whole exchange 30
+seconds; only the wait for its token has no limit.
 
 The daemon writes down each request in a file called `machine-listing.sqlite3` in its state
 directory, before the request leaves. For each sign-in the file holds the service, when the first
@@ -648,11 +649,11 @@ and the latest request were about to leave, what the service last confirmed (`li
 and holds no token. A request whose row cannot be written is not sent. A row stays while the host
 holds its sign-in or owes the service an ending for it, and goes at the next look of the daemon
 after the service has acknowledged that ending or the queue let it go, after 30 days. The queue of
-endings keeps sixteen and drops the oldest one that the service has not been told when a
-seventeenth comes, so the row of that sign-in then goes while the service may still hold its
-listing; that needs seventeen untold endings on one computer within 30 days, and the service ends
-such a listing with the sign-in's own end. `kr privacy status` lists the listing as "account list"
-from the moment the first request was about to leave, and `kr account sign-out` ends it.
+endings keeps sixteen. When a seventeenth comes, it drops the oldest one that the service has not
+been told, so the row of that sign-in then goes while the service may still hold its listing. That
+needs seventeen untold endings on one computer within 30 days, and the service ends such a listing
+with the sign-in's own end. `kr privacy status` lists the listing as "account list" from the moment
+the first request was about to leave, and `kr account sign-out` ends it.
 
 The `machine-listing` check in `kr doctor` says what the service last confirmed for the sign-in the
 host holds now, and no more. It is not applicable before the first answer of that sign-in, whatever
@@ -858,13 +859,13 @@ sum of those deadlines.
 
 The revocations a sign-in leaves queued are kept in the host's secure store. A queue that holds one
 entry naming a client this build does not know cannot be read, and the error does not say which
-entry it is. The daemon settles the queue once in a run: that is the recovery it makes when it
-starts, which reads the queue, sends the revocations it holds and lets go of the ones the service
-takes. Each of these asks for it again if it failed: a request for a token, a sign-in that is
-finishing, a sign-out, and the look at the sign-ins that the host holds or owes an ending for.
-Until it has succeeded, a request for a token is refused as a storage failure, a sign-in that is
-finishing keeps no grant and spends no code, a sign-out removes no grant and sends nothing, and the
-look at the sign-ins held fails. Once it has succeeded it is not done again in that run of the
+entry it is. The daemon settles the queue once in a run. That is the recovery it makes when it
+starts: it reads the queue, sends the revocations it holds and lets go of the ones the service
+takes. If the recovery failed, each of these asks for it again: a request for a token, a sign-in
+that is finishing, a sign-out, and the look at the sign-ins that the host holds or owes an ending
+for. Until it has succeeded, a request for a token is refused as a storage failure, a sign-in that
+is finishing keeps no grant and spends no code, a sign-out removes no grant and sends nothing, and
+the look at the sign-ins held fails. Once it has succeeded, it is not done again in that run of the
 daemon, except after a commit whose outcome the store could not say. The queue itself is not the
 recovery: it is sent again at each sign-out, at each sign-in that replaces another, at each refresh
 that the service refuses with a token left over and at each sign-in that was turned away, and it is
