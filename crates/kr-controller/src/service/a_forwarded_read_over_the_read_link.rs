@@ -819,12 +819,11 @@ async fn a_call_that_is_not_a_read_is_refused_and_the_worker_sees_nothing() {
                 &always,
                 LONG_PATIENCE,
             )
-            .await
-            .expect_err("a write does not go over the read link");
+            .await;
         assert!(
-            matches!(&refused, ControllerError::InvalidArgument(text)
+            matches!(&refused, Err(ControllerError::InvalidArgument(text))
                 if text == "input.write does not go over the read link"),
-            "{refused}"
+            "a write does not go over the read link: {refused:?}"
         );
         assert_eq!(script.connections(), 0, "no link was opened");
         assert_eq!(script.reads().len(), 0, "nothing was sent");
