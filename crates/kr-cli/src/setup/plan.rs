@@ -131,50 +131,59 @@ pub struct Words {
     next: Vec<Shown>,
     /// Whether the step changed something before it ended as it did.
     changed: bool,
+    /// Whether an act of the step failed while the step went on: the run then fails, whatever word
+    /// the step's outcome has.
+    failed: bool,
+    /// What the run's document adds for the step where the step line adds nothing: which act failed.
+    entry: Option<Shown>,
 }
 
 impl Words {
+    const fn of(text: Option<Shown>, next: Vec<Shown>) -> Self {
+        Self {
+            text,
+            next,
+            changed: false,
+            failed: false,
+            entry: None,
+        }
+    }
+
     /// Words that name no command to run.
     #[must_use]
     pub const fn plain(text: Shown) -> Self {
-        Self {
-            text: Some(text),
-            next: Vec::new(),
-            changed: false,
-        }
+        Self::of(Some(text), Vec::new())
     }
 
     /// The words that [`named!`] made, with the commands that they name.
     #[doc(hidden)]
     #[must_use]
     pub const fn made(text: Shown, next: Vec<Shown>) -> Self {
-        Self {
-            text: Some(text),
-            next,
-            changed: false,
-        }
+        Self::of(Some(text), next)
     }
 
     /// The outcome of a step whose lines each said their own words and commands: the step line adds
     /// `text`, where it adds any, and the commands are those that the lines named.
     #[must_use]
     pub const fn of_lines(text: Option<Shown>, next: Vec<Shown>) -> Self {
-        Self {
-            text,
-            next,
-            changed: false,
-        }
+        Self::of(text, next)
+    }
+
+    /// Words that say what is wrong, with the setup again as the one command to run once it is put
+    /// right.
+    #[must_use]
+    pub fn then_setup(text: Shown) -> Self {
+        Self::of(Some(text), vec![Shown::said("kr setup")])
     }
 
     /// The words of a step that needs a running host and has none: the host's restart, then the
     /// setup again.
     #[must_use]
     pub fn host_waiting() -> Self {
-        Self {
-            text: Some(Shown::said(NEEDS_A_HOST)),
-            next: vec![Shown::said("kr host restart"), Shown::said("kr setup")],
-            changed: false,
-        }
+        Self::of(
+            Some(Shown::said(NEEDS_A_HOST)),
+            vec![Shown::said("kr host restart"), Shown::said("kr setup")],
+        )
     }
 
     /// These words for a step that changed something before it ended as it did.
@@ -182,6 +191,26 @@ impl Words {
     pub const fn after_a_change(mut self) -> Self {
         self.changed = true;
         self
+    }
+
+    /// These words for a step in which an act failed, with what the run's document says of it.
+    #[must_use]
+    pub fn after_a_failure(mut self, entry: Shown) -> Self {
+        self.failed = true;
+        self.entry = Some(entry);
+        self
+    }
+
+    /// Whether an act of the step failed while the step went on.
+    #[must_use]
+    pub const fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// What the run's document adds for the step where the step line adds nothing.
+    #[must_use]
+    pub const fn entry(&self) -> Option<&Shown> {
+        self.entry.as_ref()
     }
 
     /// What the step line says after the outcome's word.
@@ -259,6 +288,10 @@ pub enum Outcome {
     /// and the notice follow it, and 'ready' does not stand. The commands are those for the other
     /// part.
     PartlyDone(Words),
+    /// The step needs an act that setup can never see done, so it cannot tell when the work stands:
+    /// the words say the act. The step is no unfinished step of the closing, which names no command
+    /// for it and takes no ready line away.
+    ByHand(Words),
     /// The step could not finish yet, and says what to run later. The run still succeeds.
     Pending(Words),
     /// The step could not finish, and something else must be put right first: the words name that
@@ -285,7 +318,7 @@ impl Outcome {
             Self::LeftOff(_) => "left off",
             Self::CouldNotRead(_) => "could not read",
             Self::PartlyDone(_) => "partly done",
-            Self::Pending(_) | Self::Blocked(_) => "not done yet",
+            Self::ByHand(_) | Self::Pending(_) | Self::Blocked(_) => "not done yet",
             Self::Failed(_) => "failed",
             Self::Refused(_) => "refused",
         }
@@ -298,6 +331,7 @@ impl Outcome {
             Self::LeftOff(words)
             | Self::CouldNotRead(words)
             | Self::PartlyDone(words)
+            | Self::ByHand(words)
             | Self::Pending(words)
             | Self::Blocked(words)
             | Self::Failed(words) => Some(words),
@@ -317,10 +351,30 @@ impl Outcome {
         }
     }
 
-    /// Whether the outcome fails the run.
+    /// What the run's document says of the step: the step line's words, or, where the line adds
+    /// none, which act failed.
+    #[must_use]
+    pub const fn entry(&self) -> Option<&Shown> {
+        match self.detail() {
+            Some(detail) => Some(detail),
+            None => match self.words() {
+                Some(words) => words.entry(),
+                None => None,
+            },
+        }
+    }
+
+    /// Whether the outcome fails the run: a step that failed, a run that was refused, and a step
+    /// that went on in part while an act of it failed.
     #[must_use]
     pub const fn fails(&self) -> bool {
-        matches!(self, Self::Failed(_) | Self::Refused(_))
+        match self {
+            Self::Failed(_) | Self::Refused(_) => true,
+            _ => match self.words() {
+                Some(words) => words.failed(),
+                None => false,
+            },
+        }
     }
 
     /// Whether the step's work stands after this outcome.
@@ -343,7 +397,8 @@ impl Outcome {
     }
 
     /// Whether the step is left unfinished: it could not finish, could not read its state, or failed.
-    /// A step that was skipped, kept, left off or not applicable is not.
+    /// A step that was skipped, kept, left off, not applicable or done by hand is not. An unfinished
+    /// outcome always carries a command, so the closing has a line for it.
     #[must_use]
     pub const fn unfinished(&self) -> bool {
         matches!(

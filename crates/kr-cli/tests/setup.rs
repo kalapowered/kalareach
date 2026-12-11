@@ -3267,7 +3267,7 @@ fn a_network_configuration_that_cannot_be_read_still_says_that_the_computer_is_s
                 &words,
                 &[
                     "this computer is signed in",
-                    "could not read this host's network configuration",
+                    "could not read the network configuration",
                     "kr host network",
                     "kr account show",
                 ]
@@ -3296,7 +3296,7 @@ fn an_unreadable_network_answer_is_no_relay_that_the_configuration_names() {
     let words = blocked_words(&results);
     assert!(!words.contains("names no relay"), "{words}");
     assert!(
-        words.contains("could not read this host's network configuration"),
+        words.contains("could not read the network configuration"),
         "{words}"
     );
 }
@@ -3546,7 +3546,7 @@ fn the_wait_sentence_stands_after_the_sign_in_and_before_the_pairing_in_every_co
             let wait = if seen {
                 SIGN_IN_SENTENCE
             } else {
-                "Setup goes on when you are signed in, or after ten minutes."
+                "Setup waits up to ten minutes."
             };
             let sentences: Vec<usize> = events
                 .iter()
@@ -3603,10 +3603,7 @@ fn where_no_browser_could_open_setup_says_the_address_that_the_command_gives() {
         said[address].starts_with("Open this address in a browser"),
         "{said:?}"
     );
-    assert_eq!(
-        said[address + 1],
-        "Setup goes on when you are signed in, or after ten minutes."
-    );
+    assert_eq!(said[address + 1], "Setup waits up to ten minutes.");
     assert!(
         said.iter().all(|line| !line.contains("page that opened")),
         "{said:?}"
@@ -4115,7 +4112,7 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
         if name == "failed-command-then-waiting" {
             let occurrences = words
                 .iter()
-                .filter(|line| line.contains("A sign-in is open, but setup has no address for it"))
+                .filter(|line| line.contains("a sign-in is open, but setup has no address for it"))
                 .count();
             assert_eq!(occurrences, 1, "{name}: {words:?}");
         }
@@ -4160,9 +4157,35 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
     }
 }
 
+/// One row of the closing table: what happened, the host, the steps that ran, the stand-in, and the
+/// exact list, in the order of the words of each outcome's own line.
+type ClosingRow = (&'static str, Host, Plan, Stand, Vec<&'static str>);
+
+/// The name that the harness runs the observer of the closing table under.
+const CLOSING_TABLE_OBSERVER_TEST: &str = "the_closing_words_of_each_row_of_the_closing_table";
+
+/// Runs each row of the closing table with the real steps and says its closing words, as
+/// `the_closing_words_of_each_end_of_the_account_step` does for the account step's runs.
 #[test]
-fn the_closing_list_is_what_the_outcomes_carry_in_each_combination_that_a_second_logic_got_wrong() {
+#[ignore = "the observer of the closing words, started by the case that reads them"]
+fn the_closing_words_of_each_row_of_the_closing_table() {
+    if std::env::var_os(CLOSING_OBSERVER).is_none() {
+        return;
+    }
+    println!();
     let world = World::new();
+    for (name, host, plan, stand, _) in closing_rows(&world) {
+        // Each row starts with no record of the one before it.
+        let _ = fs::remove_file(world.state().join("setup.json"));
+        println!("== {name}");
+        let _completion = run_steps(&host, &plan, &stand, false);
+    }
+    println!("== end");
+}
+
+/// The rows of the closing table, in `world`. The list is bounded: it is compared whole, and the run
+/// is finite.
+fn closing_rows(world: &World) -> Vec<ClosingRow> {
     let said = |text: &str| Ran {
         ok: true,
         output: text.as_bytes().to_vec(),
@@ -4170,9 +4193,7 @@ fn the_closing_list_is_what_the_outcomes_carry_in_each_combination_that_a_second
     };
     let claude = "kr skill install --agent claude-code --scope user";
     let codex = "kr skill install --agent codex --scope user";
-    // Each row: what happened, the steps that ran, and the exact list, in the order of the words of
-    // each outcome's own line. The list is bounded: it is compared whole, and the run is finite.
-    let rows: Vec<(&str, Host, Plan, Stand, Vec<&str>)> = vec![
+    let mut rows: Vec<ClosingRow> = vec![
         (
             "the account's read has no answer: the restart comes first",
             world.with_everything(),
@@ -4245,14 +4266,82 @@ fn the_closing_list_is_what_the_outcomes_carry_in_each_combination_that_a_second
             Stand::new(),
             vec!["kr account sign-in", "kr pair"],
         ),
+        (
+            "only the account and the pairing wait for the host: one entry for both",
+            world.with_everything(),
+            only(&[Step::Account, Step::Pair], false),
+            Stand::new().with_identity(Environment::Absent),
+            vec!["kr host restart", "kr setup"],
+        ),
     ];
-    for (name, host, plan, stand, expected) in rows {
+    // A startup file that holds another block of the search path: the words say to run setup
+    // again, and the list holds that command.
+    let another_block = world.with_everything();
+    fs::write(
+        world.zshrc(),
+        format!("{ORIGINAL}{}\necho hello\n{}\n", path::BEGIN, path::END),
+    )
+    .expect("a profile");
+    rows.push((
+        "another block in a startup file: the setup again",
+        another_block,
+        only(&[Step::Path], false),
+        Stand::new(),
+        vec!["kr setup"],
+    ));
+    // A startup file that cannot be written: the same command. The superuser can write any file.
+    if kr_ipc::paths::current_uid() != 0 {
+        let mut bash = world.with_everything();
+        bash.shell = Some("bash".to_owned());
+        let locked = world.home().join(".bash_profile");
+        fs::write(&locked, "").expect("a file");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).expect("a mode");
+        rows.push((
+            "a startup file that cannot be written: the setup again",
+            bash,
+            only(&[Step::Path], false),
+            Stand::new(),
+            vec!["kr setup"],
+        ));
+    }
+    rows
+}
+
+#[test]
+fn the_closing_list_is_what_the_outcomes_carry_in_each_combination_that_a_second_logic_got_wrong() {
+    let world = World::new();
+    let printed = closing_words_of_each_run(CLOSING_TABLE_OBSERVER_TEST);
+    for (name, host, plan, stand, expected) in closing_rows(&world) {
         let results = execute(&host, &plan, &stand, &mut Record::default());
         assert_eq!(next_commands(&results), expected, "{name}: {results:?}");
         // Whatever the list holds, a step is unfinished, and no step ended as ready.
         assert!(
             results.iter().any(|(_, outcome)| outcome.unfinished()),
             "{name}: {results:?}"
+        );
+        // Every unfinished step carries a command, so the closing has a line for it.
+        for (step, found) in &results {
+            assert!(
+                !found.unfinished() || found.words().is_some_and(|words| !words.next().is_empty()),
+                "{name}: {step:?}: {found:?}"
+            );
+        }
+        // The printed closing is the heading and the list, line for line, and never the ready line.
+        let words = printed
+            .get(name)
+            .unwrap_or_else(|| panic!("the observer ran {name}: {printed:?}"));
+        let heading = words
+            .iter()
+            .position(|line| line == "Not done yet. Run:")
+            .unwrap_or_else(|| panic!("{name}: {words:?}"));
+        assert_eq!(
+            &words[heading + 1..],
+            expected.as_slice(),
+            "{name}: {words:?}"
+        );
+        assert!(
+            words.iter().all(|line| !line.contains("is ready")),
+            "{name}: {words:?}"
         );
     }
 }
@@ -4546,8 +4635,10 @@ fn by_hand_words(shell: Option<&str>) -> (String, PathBuf) {
     let stand = Stand::new();
     let results = run_yes(&host, &stand);
     let path_step = outcome(&results, Step::Path);
+    // Setup can never see this fix: it is no unfinished step, so the closing names no command for
+    // it and takes no ready line away.
     assert!(
-        matches!(path_step, Outcome::Pending(_)) && !path_step.fails(),
+        matches!(path_step, Outcome::ByHand(_)) && !path_step.fails() && !path_step.unfinished(),
         "{shell:?}: {path_step:?}"
     );
     let said = stand.said().join("\n");
@@ -4559,7 +4650,7 @@ fn by_hand_words(shell: Option<&str>) -> (String, PathBuf) {
         fs::read_dir(world.home()).expect("home").next().is_none(),
         "{shell:?}: no file is written"
     );
-    let Outcome::Pending(words) = path_step else {
+    let Outcome::ByHand(words) = path_step else {
         panic!("{path_step:?}");
     };
     (words.to_string(), host.kr_directory)
@@ -5837,7 +5928,7 @@ fn a_sign_in_that_ended_without_a_sign_in_ends_the_wait_and_the_run_goes_on() {
 }
 
 /// What setup says where a sign-in is open and it has no address for it.
-const NO_ADDRESS_WORDS: &str = "A sign-in is open, but setup has no address for it. Run `kr account sign-in` for a new one, then `kr setup` again.";
+const NO_ADDRESS_WORDS: &str = "a sign-in is open, but setup has no address for it. Run `kr account sign-in` for a new one, then `kr setup` again";
 
 /// The step's line that carries them: the step's name, its word, and the words.
 fn no_address_line() -> String {
@@ -5885,7 +5976,7 @@ fn a_sign_in_that_is_open_with_no_address_is_not_waited_for_in_any_of_its_three_
             "{name}: {said:?}"
         );
         assert!(
-            said.iter().all(|line| !line.contains("Setup goes on")),
+            said.iter().all(|line| !line.contains("Setup waits")),
             "{name}: {said:?}"
         );
         assert_eq!(stand.waited(), Duration::ZERO, "{name}: no wait");
@@ -5922,8 +6013,7 @@ fn a_sign_in_that_is_finishing_with_no_address_is_still_waited_for() {
     let said = stand.said();
     assert_eq!(
         said.iter()
-            .filter(|line| line.as_str()
-                == "Setup goes on when you are signed in, or after ten minutes.")
+            .filter(|line| line.as_str() == "Setup waits up to ten minutes.")
             .count(),
         1,
         "{said:?}"
@@ -6017,7 +6107,7 @@ fn the_last_network_read_keeps_to_the_limit_of_the_wait() {
             .contains(&Event::Ran(Call::NetworkShow)),
         "no network read with the wait over"
     );
-    assert!(blocked_words(&results).contains("could not read this host's network configuration"));
+    assert!(blocked_words(&results).contains("could not read the network configuration"));
 }
 
 /// Writes the record of an earlier run that did the work of these steps.
@@ -6453,11 +6543,14 @@ fn a_status_answer_that_lacks_a_needed_field_could_not_be_read_and_nothing_is_ch
                 "{} with {document}: {found:?}",
                 step.id()
             );
-            // Nothing was changed by this run, and the words say exactly that.
+            // Nothing was changed by this run, and the words say exactly that. The agents' step
+            // says only that sentence and no command: each agent's own line names its command.
             assert!(
-                found
-                    .detail()
-                    .is_some_and(|words| words.as_str().starts_with("nothing was changed")),
+                found.detail().is_some_and(|words| if step == Step::Agents {
+                    words.as_str() == "nothing was changed"
+                } else {
+                    words.as_str().starts_with("nothing was changed")
+                }),
                 "{} with {document}: {found:?}",
                 step.id()
             );
@@ -8224,6 +8317,45 @@ fn two_written_files_say_to_open_a_new_terminal_once_after_the_file_lines() {
 }
 
 #[test]
+fn the_new_terminal_line_comes_after_every_file_line_the_left_off_ones_too() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.shell = Some("bash".to_owned());
+    let Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos) else {
+        panic!("a shell with files");
+    };
+    assert_eq!(files.len(), 2, "bash has two files");
+    // An earlier run set the first file up and the person took the block out; the second is new.
+    let mut record = Record {
+        version: Record::VERSION,
+        steps: BTreeMap::from([("path".to_owned(), "done".to_owned())]),
+        path_files: vec![files[0].file.clone()],
+    };
+    let stand = Stand::new();
+    let results = execute(&host, &only(&[Step::Path], false), &stand, &mut record);
+    assert!(
+        matches!(outcome(&results, Step::Path), Outcome::Done),
+        "{:?}",
+        outcome(&results, Step::Path)
+    );
+    let said = stand.said();
+    let written = said
+        .iter()
+        .position(|line| line.starts_with("kr is on your search path in "))
+        .unwrap_or_else(|| panic!("the written file's line: {said:?}"));
+    let left = said
+        .iter()
+        .position(|line| line.contains(": left off: "))
+        .unwrap_or_else(|| panic!("the left-off file's line: {said:?}"));
+    let terminal = said
+        .iter()
+        .position(|line| line == "Open a new terminal to use it.")
+        .unwrap_or_else(|| panic!("the new terminal line: {said:?}"));
+    assert!(written < terminal && left < terminal, "{said:?}");
+    assert_eq!(terminal, said.len() - 1, "{said:?}");
+}
+
+#[test]
 fn the_saved_record_names_the_file_of_a_path_step_that_failed_at_its_second_file() {
     if kr_ipc::paths::current_uid() == 0 {
         kr_ipc::testing::stand_down("the superuser can write a file that has no write right");
@@ -8346,6 +8478,43 @@ fn two_agents_with_one_done_and_one_unread_give_each_agent_its_line_and_count_as
         "{:?}",
         next_commands(&results)
     );
+}
+
+#[test]
+fn an_agent_install_that_failed_beside_one_that_connected_fails_the_run_and_keeps_the_record() {
+    let codex = "kr skill install --agent codex --scope user";
+    // The step: partly done in its line, which says only its word; the run fails; the document's
+    // entry says which agent failed; the agent that connected is in the record.
+    let world = World::new();
+    let stand = Stand::new().holding("daemon").failing(codex);
+    let mut record = Record::default();
+    let results = execute(
+        &world.with_everything(),
+        &only(&[Step::Agents], false),
+        &stand,
+        &mut record,
+    );
+    let agents = outcome(&results, Step::Agents);
+    assert_eq!(agents.word(), "partly done", "{agents:?}");
+    assert!(agents.fails(), "{agents:?}");
+    assert!(agents.detail().is_none(), "{agents:?}");
+    let entry = agents.entry().expect("an entry").to_string();
+    assert!(
+        entry.contains("Codex") && !entry.contains("Claude"),
+        "{entry}"
+    );
+    assert!(record.holds(Step::Agents));
+    // The run: it ends with the failure, and the record that it saved holds the agent step.
+    let world = World::new();
+    let stand = Stand::new().holding("daemon").failing(codex);
+    let completion = run_steps(
+        &world.with_everything(),
+        &only(&[Step::Agents], false),
+        &stand,
+        false,
+    );
+    assert!(matches!(completion, Completion::Reported(_)));
+    assert!(found(&world).holds(Step::Agents));
 }
 
 #[test]

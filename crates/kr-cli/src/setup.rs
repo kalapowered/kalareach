@@ -415,7 +415,7 @@ fn report(results: &[(Step, Outcome)], recorded: &Recorded, notes: &[Shown]) -> 
                 let mut document = Document::new()
                     .with("step", step.id())
                     .with("outcome", outcome.word());
-                if let Some(detail) = outcome.detail() {
+                if let Some(detail) = outcome.entry() {
                     document.set("detail", detail.clone());
                 }
                 document
@@ -1100,7 +1100,8 @@ mod closing {
     }
 
     /// A step that could not read its state, or is not done, takes 'ready' away; a step that was
-    /// skipped, kept, left off or not applicable never does.
+    /// skipped, kept, left off, not applicable or done by hand (setup can never see that fix) never
+    /// does.
     #[test]
     fn only_a_step_that_is_not_done_or_could_not_read_takes_ready_away() {
         for step in [
@@ -1117,12 +1118,17 @@ mod closing {
             Outcome::Skipped,
             Outcome::Kept,
             Outcome::LeftOff(Words::plain(Shown::said("off"))),
+            Outcome::ByHand(Words::plain(Shown::said("put it on your path yourself"))),
             Outcome::NotNeeded,
             Outcome::AlreadyDone,
         ] {
             let said = said(&[(Step::Check, Outcome::Done), (Step::Power, step)]);
             assert!(
                 said.iter().any(|line| line.contains("is ready")),
+                "{said:?}"
+            );
+            assert!(
+                said.iter().all(|line| !line.contains("Not done yet")),
                 "{said:?}"
             );
         }
@@ -1146,6 +1152,25 @@ mod closing {
                 "{said:?}"
             );
         }
+    }
+
+    /// A step that went on in part beside an act that failed fails the run, whatever its word, and
+    /// its entry in the document says which act failed.
+    #[test]
+    fn a_step_that_went_on_in_part_beside_a_failed_act_makes_the_run_not_ok_and_says_which() {
+        let words = Words::of_lines(None, Vec::new())
+            .after_a_failure(Shown::said("the install failed for Codex"));
+        let results = vec![
+            (Step::Check, Outcome::Done),
+            (Step::Agents, Outcome::PartlyDone(words)),
+        ];
+        let document = report(&results, &Recorded::Unchanged, &[]).json();
+        assert_eq!(document["ok"], false);
+        assert_eq!(document["steps"][1]["outcome"], "partly done");
+        assert_eq!(
+            document["steps"][1]["detail"],
+            "the install failed for Codex"
+        );
     }
 
     #[test]

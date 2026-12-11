@@ -832,7 +832,8 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
     let (host, surface) = (at.host, at.surface);
     let path::Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
     else {
-        return Outcome::Pending(Words::plain(by_hand(
+        // Setup can never see this fix: its line says the act, and no command stands for it.
+        return Outcome::ByHand(Words::plain(by_hand(
             &host.kr_directory,
             host.shell.as_deref(),
         )));
@@ -844,8 +845,10 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
         match path::held(profile, &host.home, &host.kr_directory) {
             Ok(path::Held::Yes) => {}
             Ok(path::Held::No) => missing.push(profile),
-            Ok(path::Held::Another(words)) => return Outcome::Pending(Words::plain(words)),
-            Err(reason) => return Outcome::Failed(Words::plain(reason)),
+            Ok(path::Held::Another(words)) => {
+                return Outcome::Pending(Words::then_setup(words));
+            }
+            Err(reason) => return Outcome::Failed(Words::then_setup(reason)),
         }
     }
     let here: Vec<PathBuf> = files.iter().map(|profile| profile.file.clone()).collect();
@@ -920,7 +923,7 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
                     "to do it yourself, put {} on your search path",
                     Shown::root(&host.kr_directory)
                 ));
-                let words = Words::plain(reason);
+                let words = Words::then_setup(reason);
                 // A file that this run wrote stands, whatever the next one came to.
                 return Outcome::Failed(if wrote == 0 {
                     words
@@ -938,8 +941,6 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
             all_off()
         };
     }
-    // One line for all the files, after the file lines.
-    surface.say(&Shown::said("Open a new terminal to use it."));
     for profile in named {
         surface.say(&shown!(
             "{}: left off: it was set up before and is off now. Put {} first on your search path yourself to set it up again",
@@ -947,6 +948,8 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
             Shown::root(&host.kr_directory)
         ));
     }
+    // One line for all the files, after every file line, the left-off ones too.
+    surface.say(&Shown::said("Open a new terminal to use it."));
     Outcome::Done
 }
 
@@ -1117,7 +1120,8 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
         return outcome;
     }
     let mut connected = 0_u32;
-    let mut failed = false;
+    // The agents whose install failed, in the agents' order.
+    let mut failed_agents: Vec<&'static str> = Vec::new();
     let mut not_read = false;
     // What each agent's own line told the person to run, in the agents' order.
     let mut next: Vec<Shown> = Vec::new();
@@ -1153,7 +1157,7 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
                     surface.say(text);
                 }
                 next.extend(words.next().iter().cloned());
-                failed = true;
+                failed_agents.push(agent.label());
             }
             _ => {
                 // Codex runs the hooks only after the person has opened it once and trusted them.
@@ -1167,9 +1171,21 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
     }
     // Each agent said its own result above, with its own command; the step line repeats neither.
     // An agent that was connected counts as an act, whatever the others came to (the record and
-    // the notice follow it).
+    // the notice follow it). An install that failed fails the run, whatever word the step has, and
+    // the run's document says which agent failed.
+    let failed = !failed_agents.is_empty();
     if failed || not_read {
-        let words = |text| Words::of_lines(text, next);
+        let words = |text| {
+            let words = Words::of_lines(text, next);
+            if failed {
+                words.after_a_failure(shown!(
+                    "the install failed for {}",
+                    Shown::joined(failed_agents.iter().map(|label| Shown::said(*label)), ", ")
+                ))
+            } else {
+                words
+            }
+        };
         if connected > 0 {
             Outcome::PartlyDone(words(None))
         } else if failed {
@@ -1560,9 +1576,8 @@ fn names_no_relay() -> Outcome {
 /// read the host's network configuration to say why. The computer is signed in first.
 fn network_unread() -> Outcome {
     Outcome::Blocked(named!(
-        "this computer is signed in; setup could not read this host's network configuration, so \
-         it cannot say why the relay will not serve it. `{}` shows the configuration, and `{}` \
-         says which rights the account holds",
+        "this computer is signed in, but setup could not read the network configuration. `{}` \
+         shows it, and `{}` shows the account's rights",
         Call::NetworkShow.retry(),
         Call::AccountShow.shows()
     ))
@@ -1645,8 +1660,8 @@ const SIGN_IN_LEAST_READ: Duration = Duration::from_secs(1);
 /// prints its own address, and then setup again.
 fn no_address() -> Words {
     named!(
-        "A sign-in is open, but setup has no address for it. Run `{}` for a new one, then `{}` \
-         again.",
+        "a sign-in is open, but setup has no address for it. Run `{}` for a new one, then `{}` \
+         again",
         Call::AccountSignIn.retry(),
         "kr setup"
     )
@@ -1658,7 +1673,7 @@ const SIGN_IN_WAIT: &str =
 
 /// What setup says where no browser page opened, after the address that the person opens. Setup also
 /// goes on at its time limit.
-const SIGN_IN_GOES_ON: &str = "Setup goes on when you are signed in, or after ten minutes.";
+const SIGN_IN_GOES_ON: &str = "Setup waits up to ten minutes.";
 
 /// Signs this computer in to a KalaReach account, so that the relay serves it. It starts a sign-in
 /// only for a person who can answer, and never for a computer that is signed in. It waits for the
