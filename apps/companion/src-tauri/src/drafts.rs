@@ -883,6 +883,9 @@ fn stale(id: DraftId, expected: DraftRevision, current: DraftRevision) -> Comman
 /// Maps the store's failure to the one the page reads.
 ///
 /// A draft too large to store says so with the code that means a limit, because no retry helps.
+///
+/// Every caller is a step of the draft store on this device, which sends nothing, so the failure is
+/// not sent whatever the library's classifier says of a draft failure whose stage is lost.
 pub(crate) fn failure(error: ClientError) -> CommandError {
     if let ClientError::Draft(draft) = &error
         && matches!(
@@ -890,9 +893,9 @@ pub(crate) fn failure(error: ClientError) -> CommandError {
             DraftError::TooLarge { .. } | DraftError::TooManyAttachments { .. }
         )
     {
-        return CommandError::too_large(error.to_string());
+        return CommandError::too_large(error.to_string()).not_sent();
     }
-    CommandError::from(error)
+    CommandError::from(error).not_sent()
 }
 
 /// The device that owns this install's drafts: read back from the file made at the first start.
