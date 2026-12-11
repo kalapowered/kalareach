@@ -74,7 +74,9 @@ function OnSession({
 
 /**
  * The port with its terminal views' close held until `release` is called, which ends it, or fails it where `fails`,
- * and with the reads of the launch surface that the session's own link makes counted.
+ * and with the reads of the launch surface that the session's own link makes counted. A close that fails never reaches
+ * the stand-in's view, so that view stays open and holds the input, as a close that did nothing leaves it: a case that
+ * reads the view's own `closed` after it reads the wrapper, and says nothing of the page.
  */
 function withHeldClose(port: HostPort, fails = false) {
   let release: () => void = () => undefined
@@ -789,7 +791,6 @@ describe('the palette read of a session whose terminal view holds the input, on 
     const atNext = palette.reads
     await pass(LAUNCH_SURFACE_CADENCE_MS)
     expect(palette.reads, 'reads started after the close failed').toBeGreaterThan(atNext)
-    expect(controls.terminalViews[0]?.closed, 'the view that holds the input stays open').toBe(false)
     expect(screen.queryByText(HOLDER), 'the holder after the close failed').not.toBeNull()
     for (const start of within(group() ?? document.body).getAllByRole('button')) expect(start).toBeDisabled()
     expect(takes(controls)).toBe(1)

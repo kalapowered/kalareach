@@ -69,7 +69,8 @@ async function bringToCentre(button: Locator): Promise<void> {
  * Whether the start's box and the scroll of every scroller that holds it stood still for three frames in a row within
  * `STILL_FRAMES` frames and `STILL_MS` of real time: a rule of the page that moves a pane after the scroll (the stream of a
  * conversation that holds no row keeps following its end) has then done so, and a scroll that an engine left half done
- * has ended. A frame that does not come is not waited for longer than a tenth of a second.
+ * has ended. Only a frame of the page counts toward standing still: the timer is there to give up, and where no frame
+ * comes within the real time that is left the wait ends false.
  */
 async function standsStill(button: Locator): Promise<boolean> {
   return button.evaluate(async (node, bound) => {
@@ -80,15 +81,21 @@ async function standsStill(button: Locator): Promise<boolean> {
       for (let up = node.parentElement; up !== null; up = up.parentElement) parts.push(up.scrollLeft, up.scrollTop)
       return parts.map((part) => part.toFixed(2)).join(',')
     }
+    // A frame of the page, or false where none comes before the bound ends: a timer's tick is never taken for a frame.
+    const frameDrawn = (): Promise<boolean> =>
+      new Promise<boolean>((resolve) => {
+        const giveUp = setTimeout(() => {
+          resolve(false)
+        }, Math.max(0, until - performance.now()))
+        requestAnimationFrame(() => {
+          clearTimeout(giveUp)
+          resolve(true)
+        })
+      })
     let last = geometry()
     let still = 0
     for (let frame = 0; frame < bound.frames && performance.now() < until; frame += 1) {
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => {
-          resolve()
-        })
-        setTimeout(resolve, 100)
-      })
+      if (!(await frameDrawn())) return false
       const now = geometry()
       still = now === last ? still + 1 : 0
       last = now
