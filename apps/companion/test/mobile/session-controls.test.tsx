@@ -86,7 +86,7 @@ function longPress(send: HTMLElement): void {
     vi.advanceTimersByTime(LONG_PRESS_MS + 1)
   })
   fireEvent.pointerUp(send, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 0, clientY: 0 })
-  fireEvent.click(send)
+  fireEvent.click(send, { detail: 1 })
   vi.useRealTimers()
 }
 

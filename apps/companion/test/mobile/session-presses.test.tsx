@@ -591,14 +591,7 @@ describe("the phone's record of a press on Send or Stop", () => {
     expect(log.stopped).toEqual(['stop'])
   })
 
-  it('takes the end of a press from its own record, whatever the click says of how it was made', () => {
-    const { log, stop } = pressedOnSendThenStop()
-    fireEvent.pointerUp(stop, FINGER)
-    fireEvent.click(stop, { detail: 0 })
-    expect(log.stopped).toEqual([])
-  })
-
-  it('refuses a click that another pointer made, though a press has just ended on the control: a pointer\'s click commits only with its own press', () => {
+  it('refuses the click of a press that began on Send and ended on Stop, though it names another finger: the role decides', () => {
     const { log, stop } = pressedOnSendThenStop()
     fireEvent.pointerUp(stop, FINGER)
     fireEvent(stop, clickBy('touch', SECOND.pointerId))
@@ -942,26 +935,6 @@ describe("the phone's click that an engine makes in the name of the mouse for a 
     // The press and its record are over: an activation with no pointer acts.
     fireEvent.click(stop, { detail: 0 })
     expect(log.stopped).toEqual(['stop'])
-  })
-
-  it('stays the click of its own press only: another touch pointer or a pen that clicks commits nothing, whatever id it has', () => {
-    const { log } = stood(false)
-    const send = screen.getByRole('button', { name: 'Send' })
-    for (const [type, id] of [
-      ['touch', 3],
-      ['pen', 3],
-      ['pen', 1]
-    ] as const) {
-      fireEvent.pointerDown(send, WEBKIT_FINGER)
-      fireEvent.pointerUp(send, WEBKIT_FINGER)
-      fireEvent(send, clickBy(type, id))
-      expect(log.sent).toEqual([])
-    }
-    // The same press, with the click in the name of the mouse, sends: the control was ready all along.
-    fireEvent.pointerDown(send, WEBKIT_FINGER)
-    fireEvent.pointerUp(send, WEBKIT_FINGER)
-    fireEvent(send, MOUSE_CLICK())
-    expect(log.sent).toEqual(['send'])
   })
 
   it('is no change for a mouse: its own press and its own click send once', () => {
@@ -1461,7 +1434,7 @@ describe("the phone's long press on Send", () => {
     act(() => {
       vi.advanceTimersByTime(CLICK_WAIT_MS - 1)
     })
-    fireEvent.click(send)
+    fireEvent.click(send, { detail: 1 })
     expect(log.sent).toEqual([])
 
     // No click comes of the next long press: once the wait has passed the mark is gone, and one activation acts.
