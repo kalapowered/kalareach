@@ -16,7 +16,7 @@ import userEvent from '@testing-library/user-event'
 
 import { App } from '../src/App'
 import { AppProvider } from '../src/app/state'
-import { fakeHost, type FakeHostControls } from '../src/host/fake'
+import { FakeHostError, fakeHost, type FakeHostControls } from '../src/host/fake'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -1163,12 +1163,9 @@ describe('a hand-over whose host cannot be reached for a moment', () => {
         transferAnswered: (reference: string) => {
           if (failures > 0) {
             failures -= 1
-            return Promise.reject({
-              code: 'RESOURCE_UNAVAILABLE',
-              message: 'the host could not be read',
-              user_action: 'none',
-              outcome: 'unknown'
-            })
+            return Promise.reject(
+              new FakeHostError('RESOURCE_UNAVAILABLE', 'the host could not be read', 'unknown', 'none').toPayload()
+            )
           }
           return host.port.transferAnswered(reference)
         }
@@ -1328,12 +1325,14 @@ describe('a hand-over the person cancelled', () => {
           new Promise<never>((_resolve, reject) => {
             rejectAsk = () => {
 
-              reject({
-                code: 'RESOURCE_UNAVAILABLE',
-                message: 'the host did not answer, so it is not known whether an owner device was asked',
-                user_action: 'none',
-                outcome: 'unknown'
-              })
+              reject(
+                new FakeHostError(
+                  'RESOURCE_UNAVAILABLE',
+                  'the host did not answer, so it is not known whether an owner device was asked',
+                  'unknown',
+                  'none'
+                ).toPayload()
+              )
             }
           })
       }
@@ -1434,12 +1433,9 @@ describe('what is left of the sharing page when a control goes', () => {
         ...host.port,
         attemptRemove: () => {
           removes += 1
-          return Promise.reject({
-            code: 'RESOURCE_UNAVAILABLE',
-            message: 'the record could not be removed',
-            user_action: 'none',
-            outcome: 'not_sent'
-          })
+          return Promise.reject(
+            new FakeHostError('RESOURCE_UNAVAILABLE', 'the record could not be removed', 'not_sent', 'none').toPayload()
+          )
         }
       }
     } as typeof host

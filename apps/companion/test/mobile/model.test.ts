@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { AttentionItem, AttentionReadResult, Receipt } from '@kalareach/protocol'
 
+import { FakeHostError } from '../../src/host/fake'
 import { type Keyed, READ_SUPERSEDED, type ReadKey, supersededRead } from '../../src/host/port'
 
 import { connectionLost, edit, startDraft, type Draft } from '../../src/model/drafts'
@@ -160,7 +161,7 @@ describe('reading the whole inbox (KR-REQ-13.09)', () => {
     const whole = await readWholeInbox((after) => {
       reads += 1
       if (after !== null && reads === 2) {
-        return Promise.reject({ code: 'DRAFT_CONFLICT', message: 'gone', user_action: 'retry', outcome: 'refused' })
+        return Promise.reject(new FakeHostError('DRAFT_CONFLICT', 'gone', 'refused', 'retry').toPayload())
       }
       return Promise.resolve({
         key: KEY,

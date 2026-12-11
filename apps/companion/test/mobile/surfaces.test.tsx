@@ -17,7 +17,7 @@ import userEvent from '@testing-library/user-event'
 import type { AttentionItem } from '@kalareach/protocol'
 
 import { AppProvider } from '../../src/app/state'
-import { fakeHost, type FakeHostControls } from '../../src/host/fake'
+import { FakeHostError, fakeHost, type FakeHostControls } from '../../src/host/fake'
 import { FakeDraftStore } from '../../src/host/fake-drafts'
 import { receivedFailure } from '../../src/host/tauri'
 import type { CeremonyKind, ConfirmationRequest, HostPort } from '../../src/host/port'
@@ -739,12 +739,7 @@ describe('local feedback and the receipt (KR-REQ-13.05)', () => {
     const silent: HostPort = {
       ...port,
       sessionRead: () =>
-        Promise.reject({
-          code: 'UNAVAILABLE',
-          message: 'The host did not answer.',
-          user_action: 'retry',
-          outcome: 'unknown'
-        })
+        Promise.reject(new FakeHostError('UNAVAILABLE', 'The host did not answer.', 'unknown', 'retry').toPayload())
     }
     render(
       <AppProvider port={silent}>
@@ -841,12 +836,9 @@ describe('what a build must not let happen twice (KR-ACC-012)', () => {
     const uncertain = {
       ...port,
       composerSubmit: () =>
-        Promise.reject({
-          code: 'OUTCOME_UNKNOWN',
-          message: 'The host did not say what became of it.',
-          user_action: 'ask',
-          outcome: 'unknown'
-        })
+        Promise.reject(
+          new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.', 'unknown', 'ask').toPayload()
+        )
     }
     render(
       <AppProvider port={uncertain}>

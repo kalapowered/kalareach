@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { fakeHost } from '../../src/host/fake'
+import { FakeHostError, fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { connectionLost, edit, startDraft, type Draft } from '../../src/model/drafts'
 import { liveInstance } from '../../src/model/agent'
@@ -103,12 +103,7 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
         return { ...read, session: { ...read.session, state: 'closed' } }
       },
       sessionAgents: () =>
-        Promise.reject({
-          code: 'UNKNOWN_SESSION',
-          message: 'No worker holds that session.',
-          user_action: 'none',
-          outcome: 'refused'
-        })
+        Promise.reject(new FakeHostError('UNKNOWN_SESSION', 'No worker holds that session.', 'refused', 'none').toPayload())
     }
     const seen = await offered(closed, [detached('d-1', SESSION_MAIN, 'app-1', '4')], SESSION_MAIN)
     expect(seen?.[0]).toMatchObject({ draftId: 'd-1', target: null })
@@ -158,7 +153,7 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
       sessionRead: (params) => {
         const asked = (params as { session_id?: string }).session_id
         return asked === SESSION_BUILD
-          ? Promise.reject({ code: 'UNAVAILABLE', message: 'unreachable', user_action: 'retry', outcome: 'unknown' })
+          ? Promise.reject(new FakeHostError('UNAVAILABLE', 'unreachable', 'unknown', 'retry').toPayload())
           : port.sessionRead(params)
       }
     }
@@ -241,12 +236,7 @@ describe('an observation that is no longer wanted (KR-ACC-012)', () => {
     const unknown: HostPort = {
       ...port,
       sessionRead: () =>
-        Promise.reject({
-          code: 'UNKNOWN_SESSION',
-          message: 'That session is not on this host.',
-          user_action: 'none',
-          outcome: 'refused'
-        })
+        Promise.reject(new FakeHostError('UNKNOWN_SESSION', 'That session is not on this host.', 'refused', 'none').toPayload())
     }
     expect(await observeSession(unknown, SESSION_MAIN, () => false)).toBeNull()
   })

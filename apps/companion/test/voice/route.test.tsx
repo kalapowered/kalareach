@@ -14,7 +14,7 @@ import { describe, expect, it, vi } from 'vitest'
 import closures from '../fixtures/voice-stop-closures.json'
 
 import { AppProvider } from '../../src/app/state'
-import { fakeHost, type FakeHostControls } from '../../src/host/fake'
+import { FakeHostError, fakeHost, type FakeHostControls } from '../../src/host/fake'
 import { EVERY_RIGHT } from '../../src/host/fake-state'
 import type { HostPort, VoiceClosure } from '../../src/host/port'
 import { VoiceRoute } from '../../src/voice/VoiceRoute'
@@ -246,12 +246,9 @@ function fakeUnreachable(): HostPort {
   return {
     ...port,
     voicePrepare: () =>
-      Promise.reject({
-        code: 'RESOURCE_UNAVAILABLE',
-        message: 'This host cannot be contacted right now.',
-        user_action: 'retry',
-        outcome: 'not_sent'
-      })
+      Promise.reject(
+        new FakeHostError('RESOURCE_UNAVAILABLE', 'This host cannot be contacted right now.', 'not_sent', 'retry').toPayload()
+      )
   }
 }
 
@@ -433,12 +430,9 @@ describe('starting a call', () => {
     const { controls, port } = start()
     await waitForChoice()
     controls.changeVoiceScope()
-    vi.spyOn(port, 'voicePrepare').mockRejectedValue({
-      code: 'RESOURCE_UNAVAILABLE',
-      message: 'This host cannot be contacted right now.',
-      user_action: 'retry',
-      outcome: 'not_sent'
-    })
+    vi.spyOn(port, 'voicePrepare').mockRejectedValue(
+      new FakeHostError('RESOURCE_UNAVAILABLE', 'This host cannot be contacted right now.', 'not_sent', 'retry').toPayload()
+    )
 
     await user.click(screen.getByRole('button', { name: 'Start voice session' }))
 
@@ -903,12 +897,9 @@ describe('while a call is running', () => {
     })
     await person.click(askToCancel())
 
-    const unreadable = vi.spyOn(port, 'agentCapabilities').mockRejectedValue({
-      code: 'RESOURCE_UNAVAILABLE',
-      message: 'The session’s worker is not answering.',
-      user_action: 'retry',
-      outcome: 'unknown'
-    })
+    const unreadable = vi.spyOn(port, 'agentCapabilities').mockRejectedValue(
+      new FakeHostError('RESOURCE_UNAVAILABLE', 'The session’s worker is not answering.', 'unknown', 'retry').toPayload()
+    )
     await readAgain()
 
     await waitFor(() => {
@@ -969,12 +960,9 @@ describe('while a call is running', () => {
             settle === 'resolve'
               ? () => resolve(answer(...args))
               : () =>
-                  reject({
-                    code: 'DRAFT_CONFLICT',
-                    message: 'the turn named is not the one running',
-                    user_action: 'retry',
-                    outcome: 'refused'
-                  })
+                  reject(
+                    new FakeHostError('DRAFT_CONFLICT', 'the turn named is not the one running', 'refused', 'retry').toPayload()
+                  )
         })
     )
     await person.click(askToCancel())
@@ -1014,12 +1002,9 @@ describe('while a call is running', () => {
             settle === 'resolve'
               ? () => resolve(selected)
               : () =>
-                  reject({
-                    code: 'PERMISSION_DENIED',
-                    message: 'The host will not select context.',
-                    user_action: 'none',
-                    outcome: 'refused'
-                  })
+                  reject(
+                    new FakeHostError('PERMISSION_DENIED', 'The host will not select context.', 'refused', 'none').toPayload()
+                  )
         })
     )
     await person.click(screen.getByRole('button', { name: 'Show what the host selected' }))

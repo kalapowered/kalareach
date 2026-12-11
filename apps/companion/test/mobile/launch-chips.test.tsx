@@ -352,11 +352,7 @@ describe('the row of agent controls', () => {
     const failing: LaunchLink = {
       ...host.link,
       read: () =>
-        Promise.reject({
-          code: 'UPSTREAM_UNAVAILABLE',
-          message: 'The host did not answer.',
-          outcome: 'unknown'
-        })
+        Promise.reject(new FakeHostError('UPSTREAM_UNAVAILABLE', 'The host did not answer.', 'unknown').toPayload())
     }
     draw(failing)
     await waitFor(() => {
@@ -371,11 +367,9 @@ describe('the row of agent controls', () => {
       ...host.link,
       read: () => {
         host.reads.count += 1
-        return Promise.reject({
-          code: 'UPSTREAM_UNAVAILABLE',
-          message: 'The host did not answer.',
-          outcome: 'unknown'
-        })
+        return Promise.reject(
+          new FakeHostError('UPSTREAM_UNAVAILABLE', 'The host did not answer.', 'unknown').toPayload()
+        )
       }
     }
     draw(failing, { holdsRight: false })

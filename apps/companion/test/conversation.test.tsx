@@ -182,12 +182,12 @@ describe('the conversation reads the agent from its worker (KR-REQ-13.02, 11.03)
       ...port,
       agentSnapshot: () => {
         // eslint-disable-next-line @typescript-eslint/only-throw-error -- the refusal's own shape
-        throw {
-          code: 'RESOURCE_UNAVAILABLE',
-          message: 'The host refused before it answered.',
-          user_action: 'retry',
-          outcome: 'refused'
-        }
+        throw new FakeHostError(
+          'RESOURCE_UNAVAILABLE',
+          'The host refused before it answered.',
+          'refused',
+          'retry'
+        ).toPayload()
       }
     })
 
@@ -200,7 +200,7 @@ describe('the conversation reads the agent from its worker (KR-REQ-13.02, 11.03)
     openConversation({
       ...port,
       agentSnapshot: () =>
-        Promise.reject({ code: 'RESOURCE_UNAVAILABLE', message: '', user_action: 'retry', outcome: 'refused' })
+        Promise.reject(new FakeHostError('RESOURCE_UNAVAILABLE', '', 'refused', 'retry').toPayload())
     })
 
     const refusal = await screen.findByTestId('conversation-unread')
@@ -256,12 +256,9 @@ describe('the conversation reads the agent from its worker (KR-REQ-13.02, 11.03)
     openConversation({
       ...port,
       subscribe: () =>
-        Promise.reject({
-          code: 'INTERNAL',
-          message: 'The event stream could not be opened.',
-          user_action: 'retry',
-          outcome: 'refused'
-        })
+        Promise.reject(
+          new FakeHostError('INTERNAL', 'The event stream could not be opened.', 'refused', 'retry').toPayload()
+        )
     })
 
     const refusal = await screen.findByTestId('conversation-unfollowed')
@@ -553,13 +550,9 @@ describe('what the person writes goes where they wrote it (KR-REQ-13.12)', () =>
       composerSubmit: (params) => {
         sent.push(params.text ?? '')
         // The host's word that dispatch may have happened: its category is the protocol's own.
-        return Promise.reject({
-          code: 'OUTCOME_UNKNOWN',
-          message: 'The host did not say what became of it.',
-          user_action: 'ask',
-          retry: 'outcome_unknown',
-          outcome: 'unknown'
-        })
+        return Promise.reject(
+          new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.', 'unknown', 'ask').toPayload()
+        )
       }
     })
     await waitFor(() => {

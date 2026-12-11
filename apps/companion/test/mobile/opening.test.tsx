@@ -15,7 +15,7 @@ import userEvent from '@testing-library/user-event'
 import type { ActionRight, Receipt } from '@kalareach/protocol'
 
 import { AppProvider, useApp } from '../../src/app/state'
-import { fakeHost } from '../../src/host/fake'
+import { FakeHostError, fakeHost } from '../../src/host/fake'
 import type { HostPort, SessionStanding } from '../../src/host/port'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
@@ -487,11 +487,7 @@ describe('an answer that comes after the screen opened the session again', () =>
           new Promise((resolve, reject) => {
             waiting.push((how) => {
               if (how === 'refused') {
-                reject({
-                  code: 'PERMISSION_DENIED',
-                  message: 'This share may not prompt.',
-                  outcome: 'refused'
-                })
+                reject(new FakeHostError('PERMISSION_DENIED', 'This share may not prompt.', 'refused').toPayload())
               } else {
                 void port.composerSubmit(params, opening).then(resolve, reject)
               }
@@ -594,11 +590,9 @@ describe('what a refused read does to what was read', () => {
         ...port,
         agentSnapshot: (params, opening) =>
           refusing
-            ? Promise.reject({
-                code: 'RESOURCE_UNAVAILABLE',
-                message: 'The link failed as it closed.',
-                outcome: 'refused'
-              })
+            ? Promise.reject(
+                new FakeHostError('RESOURCE_UNAVAILABLE', 'The link failed as it closed.', 'refused').toPayload()
+              )
             : port.agentSnapshot(params, opening)
       })
     )
@@ -628,11 +622,9 @@ describe('what a refused read does to what was read', () => {
       ...port,
       sessionAgents: (sessionId, opening) => {
         if (opening !== undefined && opening === known.first && refusing) {
-          return Promise.reject({
-            code: 'RESOURCE_UNAVAILABLE',
-            message: 'The link failed as it closed.',
-            outcome: 'refused'
-          })
+          return Promise.reject(
+            new FakeHostError('RESOURCE_UNAVAILABLE', 'The link failed as it closed.', 'refused').toPayload()
+          )
         }
         // The second opening's own read does not answer, so nothing it read can replace the refusal.
         if (known.first !== undefined && opening !== known.first) return new Promise(() => undefined)

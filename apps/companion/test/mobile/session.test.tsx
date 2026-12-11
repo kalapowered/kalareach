@@ -13,7 +13,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../../src/app/state'
-import { fakeHost, LOST_CONTROL, terminalScreen, type HeldReads } from '../../src/host/fake'
+import { FakeHostError, fakeHost, LOST_CONTROL, terminalScreen, type HeldReads } from '../../src/host/fake'
 import { receivedFailure } from '../../src/host/tauri'
 import { DraftBook } from '../../src/model/draft-book'
 import capacityRefusals from '../fixtures/capacity-refusals.json'
@@ -264,12 +264,9 @@ describe("the phone's session view keeps each read to its own session", () => {
         port={{
           ...port,
           agentSnapshot: () =>
-            Promise.reject({
-              code: 'RESOURCE_UNAVAILABLE',
-              message: 'This host cannot be contacted right now.',
-              user_action: 'retry',
-              outcome: 'refused'
-            })
+            Promise.reject(
+              new FakeHostError('RESOURCE_UNAVAILABLE', 'This host cannot be contacted right now.', 'refused', 'retry').toPayload()
+            )
         }}
       >
         <OnSession sessionId={SESSION_MAIN} />
@@ -319,12 +316,7 @@ describe("the phone's session view keeps each read to its own session", () => {
         port={{
           ...port,
           agentSnapshot: () =>
-            Promise.reject({
-              code: 'RESOURCE_UNAVAILABLE',
-              message: '',
-              user_action: 'retry',
-              outcome: 'refused'
-            })
+            Promise.reject(new FakeHostError('RESOURCE_UNAVAILABLE', '', 'refused', 'retry').toPayload())
         }}
       >
         <OnSession sessionId={SESSION_MAIN} />
@@ -420,12 +412,9 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     const uncertain = {
       ...port,
       composerSubmit: () =>
-        Promise.reject({
-          code: 'OUTCOME_UNKNOWN',
-          message: 'The host did not say what became of it.',
-          user_action: 'ask',
-          outcome: 'unknown'
-        })
+        Promise.reject(
+          new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.', 'unknown', 'ask').toPayload()
+        )
     }
     const field = await sendOn(uncertain, 'ls')
     const reason = await screen.findByText(/no confirmed outcome yet/)
@@ -441,13 +430,15 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     const forNow = {
       ...port,
       composerSubmit: () =>
-        Promise.reject({
-          code: 'RESOURCE_UNAVAILABLE',
-          message: 'The host cannot take that now.',
-          user_action: 'retry',
-          retry: 'transient',
-          outcome: 'refused'
-        })
+        Promise.reject(
+          receivedFailure({
+            code: 'RESOURCE_UNAVAILABLE',
+            message: 'The host cannot take that now.',
+            user_action: 'retry',
+            retry: 'transient',
+            outcome: 'refused'
+          })
+        )
     }
     const field = await sendOn(forNow, 'ls')
     expect(await screen.findByText('Not taken for now')).toBeInTheDocument()
@@ -462,13 +453,15 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     const uncertain = {
       ...port,
       composerSubmit: () =>
-        Promise.reject({
-          code: 'A_CODE_FROM_A_NEWER_HOST',
-          message: 'The host did not say what became of it.',
-          user_action: 'ask',
-          retry: 'outcome_unknown',
-          outcome: 'unknown'
-        })
+        Promise.reject(
+          receivedFailure({
+            code: 'A_CODE_FROM_A_NEWER_HOST',
+            message: 'The host did not say what became of it.',
+            user_action: 'ask',
+            retry: 'outcome_unknown',
+            outcome: 'unknown'
+          })
+        )
     }
     const field = await sendOn(uncertain, 'ls')
     expect(await screen.findByText(/no confirmed outcome yet/)).toBeInTheDocument()

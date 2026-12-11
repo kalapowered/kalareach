@@ -470,7 +470,7 @@ describe('the semantic view', () => {
               finish = () => {
                 if (succeeds) resolve(port.attachmentUpload(path, subject))
                 else {
-                  reject({ code: 'STORAGE_UNAVAILABLE', message: 'Full.', user_action: 'retry', outcome: 'refused' })
+                  reject(new FakeHostError('STORAGE_UNAVAILABLE', 'Full.', 'refused', 'retry').toPayload())
                 }
               }
             })
@@ -611,12 +611,9 @@ describe('the session view reads once it is listening (KR-REQ-13.02)', () => {
       ...port,
       onConnection: (listener) =>
         refusing
-          ? Promise.reject({
-              code: 'INTERNAL',
-              message: 'The shell did not register the listener.',
-              user_action: 'retry',
-              outcome: 'not_sent'
-            })
+          ? Promise.reject(
+              new FakeHostError('INTERNAL', 'The shell did not register the listener.', 'not_sent', 'retry').toPayload()
+            )
           : port.onConnection(listener)
     })
     expect((await screen.findAllByText(LOST)).length).toBeGreaterThan(0)

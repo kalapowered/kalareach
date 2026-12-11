@@ -623,12 +623,9 @@ describe('what a read is taken to say', () => {
             ...port,
             onConnection: (listener) =>
               refusing
-                ? Promise.reject({
-                    code: 'INTERNAL',
-                    message: 'The shell did not register the listener.',
-                    user_action: 'retry',
-                    outcome: 'not_sent'
-                  })
+                ? Promise.reject(
+                    new FakeHostError('INTERNAL', 'The shell did not register the listener.', 'not_sent', 'retry').toPayload()
+                  )
                 : port.onConnection(listener),
             // The shell's own follow of the connection could not be registered either: the rights
             // are not known.

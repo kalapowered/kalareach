@@ -15,7 +15,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
-import { fakeHost } from '../../src/host/fake'
+import { FakeHostError, fakeHost } from '../../src/host/fake'
 import { FakeDraftStore } from '../../src/host/fake-drafts'
 import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
@@ -63,12 +63,7 @@ function unreachableAtFirst(port: HostPort, times: number): { port: HostPort; as
         asked.push((params as { session_id?: string }).session_id ?? '')
         if (failures < times) {
           failures += 1
-          return Promise.reject({
-            code: 'UNAVAILABLE',
-            message: 'The host did not answer.',
-            user_action: 'retry',
-            outcome: 'unknown'
-          })
+          return Promise.reject(new FakeHostError('UNAVAILABLE', 'The host did not answer.', 'unknown', 'retry').toPayload())
         }
         return port.sessionRead(params)
       }
@@ -90,12 +85,7 @@ function unreachableUntilReached(port: HostPort): { port: HostPort; asked: strin
       sessionRead: (params) => {
         asked.push((params as { session_id?: string }).session_id ?? '')
         if (!reached) {
-          return Promise.reject({
-            code: 'UNAVAILABLE',
-            message: 'The host did not answer.',
-            user_action: 'retry',
-            outcome: 'unknown'
-          })
+          return Promise.reject(new FakeHostError('UNAVAILABLE', 'The host did not answer.', 'unknown', 'retry').toPayload())
         }
         return port.sessionRead(params)
       }
@@ -281,12 +271,7 @@ describe('a draft that came back is bound again when the host has said where it 
     const gone: HostPort = {
       ...second.port,
       sessionRead: () =>
-        Promise.reject({
-          code: 'UNKNOWN_SESSION',
-          message: 'That session is not on this host.',
-          user_action: 'none',
-          outcome: 'refused'
-        })
+        Promise.reject(new FakeHostError('UNKNOWN_SESSION', 'That session is not on this host.', 'refused', 'none').toPayload())
     }
     render(shell(gone, storage))
     await openMainSession(person)
@@ -585,12 +570,7 @@ describe('a draft that came back is bound again when the host has said where it 
         return { ...read, session: { ...read.session, state: 'closed' } }
       },
       sessionAgents: () =>
-        Promise.reject({
-          code: 'UNKNOWN_SESSION',
-          message: 'No worker holds that session.',
-          user_action: 'none',
-          outcome: 'refused'
-        })
+        Promise.reject(new FakeHostError('UNKNOWN_SESSION', 'No worker holds that session.', 'refused', 'none').toPayload())
     }
     render(shell(closed, storage))
     await openMainSession(person)
