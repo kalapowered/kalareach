@@ -520,7 +520,7 @@ async fn a_refusal_the_service_makes_shows_none_of_its_words_and_keeps_its_codes
     let envelopes = &vectors["envelopes"];
     let held = held_words(envelopes);
     let refusals = envelopes["refusals"].as_array().expect("refusals");
-    assert!(refusals.len() >= 7, "the vectors");
+    assert!(refusals.len() >= 8, "the vectors");
     for route in ["list", "publish", "remove"] {
         for case in refusals {
             let name = text_of(case, "name");
@@ -534,6 +534,13 @@ async fn a_refusal_the_service_makes_shows_none_of_its_words_and_keeps_its_codes
                 text_of(case, "class"),
                 "{route}, {name}"
             );
+            if let Some(action) = case["action"].as_str() {
+                assert_eq!(
+                    format!("{:?}", error.user_action()),
+                    action,
+                    "{route}, {name}: what a person does about it"
+                );
+            }
             assert_eq!(
                 error.service_code(),
                 case["service_code"].as_str(),
