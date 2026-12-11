@@ -24,9 +24,9 @@
 //! whenever the sign-in the host holds is another one than the last try was made under, or has other
 //! scopes. A sign-in that only gains its address or its name is the same one, and is not tried
 //! again. Two tries are at least [`MIN_ASK_GAP`] apart, whatever woke the keeper. What follows an
-//! answer is
-//! [`next_after`]'s table: nothing until the grant changes after an answer that lists or removes
-//! the computer, so no timer runs after a success and nothing beats like a heartbeat; another try
+//! answer is [`next_after`]'s table: nothing until the sign-in's standing changes after an answer
+//! that lists or removes the computer, so no timer runs after a success and nothing beats like a
+//! heartbeat; another try
 //! after [`STANDING_RETRY`] when the account is full, when the request failed or was cut, and when
 //! the service says the person must sign in; another after [`MIN_ASK_GAP`] when a sign-out
 //! cancelled the try; and nothing when the sign-in was not given the scope, the service does not
@@ -39,10 +39,12 @@
 //! when what matters for a listing changes in the account's state (whether a sign-in stands, which
 //! one it is, and its scopes); when the queue of endings lets one go because the service took it;
 //! and at its timers. It looks at nothing else: not at a state that is published again with the
-//! same value, and not at an address or a name that arrives later for the same sign-in. A look that
-//! could not read what is held does not start the next one: the keeper waits for one of those
-//! four. Its timers are the ones named above: [`STANDING_RETRY`], [`MIN_ASK_GAP`], and the rest of
-//! the gap when a change comes inside it.
+//! same value, and not at an address or a name that arrives later for the same sign-in. A try is
+//! not followed by a look of its own. A look that could not read what is held does not start the
+//! next one, and its wait ends within [`STANDING_RETRY`]; a look that read it adds no timer. Its
+//! timers are the ones named above: [`STANDING_RETRY`], [`MIN_ASK_GAP`], and the rest of the gap
+//! when a change comes inside it. What the keeper does not cover, and does not build, is named at
+//! its loop.
 //!
 //! # What it keeps
 //!
@@ -151,21 +153,22 @@ impl Answer {
 /// When the keeper tries again, once an answer is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
-    /// When the grant the host holds changes, and not before.
+    /// When the standing of the sign-in the host holds changes (another sign-in or other scopes),
+    /// and not before.
     OnChange,
-    /// After this long, or earlier when the grant changes.
+    /// After this long, or earlier when that standing changes.
     After(Duration),
 }
 
 /// What follows each answer: the table of when the keeper asks again.
 ///
 /// - A listed or removed computer, a sign-in without the scope, and a service that does not offer
-///   it: nothing, until the grant changes.
+///   it: nothing, until the sign-in's standing changes.
 /// - A full account, a failed request, and a refusal that asks for a new sign-in: the standing
 ///   retry.
 /// - A try that a sign-out cancelled: the least gap.
-/// - A configuration that names no account service this host signs in at: nothing, until the grant
-///   changes. The daemon reads its configuration when it starts and not again while it runs, so no
+/// - A configuration that names no account service this host signs in at: nothing, until the
+///   sign-in's standing changes. The daemon reads its configuration when it starts and not again while it runs, so no
 ///   wait mends this refusal, and a try at each gap would be refused again.
 #[must_use]
 pub const fn next_after(answer: Answer) -> Next {
@@ -185,12 +188,12 @@ pub const fn next_after(answer: Answer) -> Next {
 enum Step {
     /// Make a try now.
     Try,
-    /// Look again after this long, or when the grant changes; with no time, only then.
+    /// Wait this long, or until the sign-in's standing changes; with no time, only that.
     Wait(Option<Duration>),
 }
 
-/// What to do at `now`. `triggered` says the grant the host holds is not the one the last try was
-/// made under, or no try was made; `due` is when the last answer asked for another try. A try never
+/// What to do at `now`. `triggered` says the standing of the sign-in the host holds is not the one
+/// the last try was made under, or no try was made; `due` is when the last answer asked for another try. A try never
 /// starts before [`MIN_ASK_GAP`] has passed since the last one started.
 fn step(now: Instant, last_try: Option<Instant>, triggered: bool, due: Option<Instant>) -> Step {
     let Some(wanted) = (if triggered { Some(now) } else { due }) else {
@@ -311,9 +314,10 @@ struct Shared {
     timer: Arc<dyn Timer>,
     record: Arc<Record>,
     observed: Mutex<Observed>,
-    /// The sign-ins the host held or owed an ending for at the keeper's last look: none before the
-    /// first look, and none when the last look could not read them.
-    held: Mutex<Option<Vec<String>>>,
+    /// The sign-ins the host owed an ending for at the keeper's last look, kept only from a look made
+    /// while no sign-in stood: a look made while one stood, a look that could not read what is held,
+    /// and the time before the first look leave it empty.
+    owed: Mutex<Vec<String>>,
     wake: Notify,
     stopped: AtomicBool,
     running: OnceLock<()>,
@@ -403,18 +407,25 @@ impl Shared {
     }
 
     /// Lets go of the rows of sign-ins that the host neither holds nor owes the service an ending
-    /// for. A store that cannot be read lets go of nothing.
+    /// for, and keeps for the check what the host owes when no sign-in stood at the look's start
+    /// (`signed_in` says whether one did). A store that cannot be read lets go of nothing and
+    /// leaves nothing owed; the answer says whether it could be read.
     ///
     /// A known limit: the queue of endings keeps sixteen and drops the oldest untold one when a
     /// seventeenth comes, so the row of that sign-in goes here while the service may still hold its
     /// listing; this needs seventeen untold endings on one computer within thirty days, and the
     /// service ends such a listing with the sign-in's own end.
-    async fn forget_ended(&self) {
+    async fn forget_ended(&self, signed_in: bool) -> bool {
         let held = self.account.held().await.ok();
+        let read = held.is_some();
         if let Some(held) = &held {
             let _ = self.record.retain(held);
         }
-        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = held;
+        *self.owed.lock().unwrap_or_else(PoisonError::into_inner) = match held {
+            Some(held) if !signed_in => held,
+            _ => Vec::new(),
+        };
+        read
     }
 
     /// What a token that could not be had comes to.
@@ -505,7 +516,7 @@ impl Keeper {
                 timer,
                 record,
                 observed: Mutex::new(Observed::default()),
-                held: Mutex::new(None),
+                owed: Mutex::new(Vec::new()),
                 wake: Notify::new(),
                 stopped: AtomicBool::new(false),
                 running: OnceLock::new(),
@@ -550,17 +561,17 @@ impl Keeper {
         let present = mark.sign_in();
         // A record that cannot be read gives no row, and the check then has no answer to report.
         let row = present.and_then(|sign_in| self.shared.record.row_of(sign_in).ok().flatten());
-        // The service is not told of an ending when, at the last look, the host held no sign-in
-        // and still owed the service an ending for one. Before the first look, and after a look
-        // that could not read what is held, the check says nothing of it.
+        // The service is not told of an ending when, at the last look, which was made while no
+        // sign-in stood, the host still owed the service an ending. A look made while a sign-in
+        // stood, a look that could not read what is held, and the time before the first look leave
+        // nothing owed, and the check says nothing of it.
         let ending_waits = present.is_none()
-            && self
+            && !self
                 .shared
-                .held
+                .owed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-                .is_some_and(|held| !held.is_empty());
+                .is_empty();
         check::check(
             present,
             &self.shared.observed(),
@@ -609,14 +620,33 @@ fn standing_of(mark: &GrantMark) -> Standing {
 /// rows of the others, and makes a try when one is due. It looks (1) at its start; (2) when what
 /// matters for a listing changes in the account's state, which is whether a sign-in stands, which
 /// sign-in it is, and its scopes; (3) when the queue of endings lets one go because the service
-/// took it, which the queue says by a signal of its own; and (4) at its timers: the standing retry
-/// after a request that failed, was cut, found the account full or asked for a new sign-in, the
-/// least gap after a try that a sign-out cancelled, and the rest of the gap after a try when a
-/// change came inside it. It looks at nothing else. A state that is published again with the same
-/// value is not a change, and neither is an address or a name that arrives later for the same
-/// sign-in. A look that could not read what is held starts no look at once: the keeper waits at
-/// the end of every look for (2), (3) or (4). Dropping the keeper ends the wait, and the keeper
-/// then returns without a look.
+/// took it, which the queue says by a count of its own; and (4) at its timers: what the answer of
+/// a try asks for (the standing retry after a request that failed, was cut, found the account full
+/// or asked for a new sign-in; the least gap after a try that a sign-out cancelled), the rest of
+/// the gap after a try when a change came inside it, and, after a look that could not read what is
+/// held, the standing retry at the latest. It looks at nothing else.
+///
+/// - A try is not followed by a look of its own: the keeper goes to its wait, which sees at once a
+///   change that came during the try or during the look. The wait compares against the standing
+///   that was read before the look read what is held, so a sign-in that ends during a look starts
+///   one more look.
+/// - A state that is published again with the same value is not a change, and neither is an address
+///   or a name that arrives later for the same sign-in.
+/// - A look that read what is held adds no timer: after a success nothing beats. A look that could
+///   not read it, signed in or signed out, with a try due or not, never starts the next look at
+///   once, and its wait ends no later than [`STANDING_RETRY`]. While the start's recovery has not
+///   succeeded each such look runs it again: that is its documented retry, at the standing
+///   retry's pace.
+/// - Dropping the keeper ends the wait, and the keeper then returns without a look.
+///
+/// What this does not cover, and does not build: (a) a write to the secret store that takes
+/// effect and still reports a failure publishes no state, and a publish whose own read fails
+/// sends nothing, so the keeper sees such a change at the next state that differs, at a timer it
+/// has, or at the daemon's next start; (b) an ending that leaves the queue by its age or by the
+/// limit of sixteen gives no count; (c) one look has no time limit of its own, as it waits for the
+/// account's lock and for the start's recovery; (d) a store that cannot be read reads as no
+/// sign-in in the mark, so the keeper looks again within [`STANDING_RETRY`] and then tries anew,
+/// which is one more request after an outage. Nothing beats after a success.
 async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
     let mut changes = shared.account.changes();
     let mut states = shared.account.statuses();
@@ -633,35 +663,43 @@ async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
         let _ = changes.borrow_and_update();
         let _ = states.borrow_and_update();
         let _ = settled.borrow_and_update();
-        shared.forget_ended().await;
+        // The standing is read before the look reads what is held, and the wait compares against
+        // it: a sign-in that ends during the look is a change, and starts one more look.
+        let mark = shared.account.mark();
+        let standing = standing_of(&mark);
+        let signed_in = standing.is_some();
+        let read = shared.forget_ended(signed_in).await;
         // The look's wait may have lasted past the keeper's drop, which starts no new try.
         if shared.stopped() {
             return;
         }
         let now = shared.timer.now();
-        let mark = shared.account.mark();
-        let standing = standing_of(&mark);
-        let signed_in = standing.is_some();
         if !signed_in {
             // A host that is signed out lists nothing, and its next sign-in is a new grant.
             tried = None;
             due = None;
         }
         let triggered = signed_in && tried != standing;
-        let left = match step(now, last_try, triggered, due) {
+        let mut left = match step(now, last_try, triggered, due) {
             Step::Try => {
                 let sign_in = mark.sign_in().map(str::to_owned);
-                tried = standing;
+                tried = standing.clone();
                 last_try = Some(now);
                 let answer = shared.try_once(endpoint, sign_in).await;
                 due = match next_after(answer) {
                     Next::OnChange => None,
                     Next::After(wait) => shared.timer.now().checked_add(wait),
                 };
-                continue;
+                // No look follows the try: the keeper waits for what the answer asks for.
+                due.map(|due| due.saturating_duration_since(shared.timer.now()))
             }
             Step::Wait(left) => left,
         };
+        if !read {
+            // A look that could not read what is held is made again at the standing retry at the
+            // latest, with a try due or not.
+            left = Some(left.map_or(STANDING_RETRY, |left| left.min(STANDING_RETRY)));
+        }
         #[cfg(any(test, feature = "testing"))]
         shared.looks.send_modify(|looks| *looks += 1);
         let sleeping = async {
