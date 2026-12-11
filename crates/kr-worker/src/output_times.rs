@@ -585,7 +585,12 @@ fn write<'a>(
     connection
         .execute_batch("PRAGMA synchronous = NORMAL;")
         .map_err(|error| describe(&error))?;
-    let transaction = connection.transaction().map_err(|error| describe(&error))?;
+    // The write lock is asked for at the begin, where the connection waits for another writer's. A
+    // deferred begin would read the schema row first and ask at the first insert, which a
+    // connection that holds a read is refused at once, with no wait, while another writer works.
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| describe(&error))?;
     let recorded: Option<i64> = transaction
         .query_row("SELECT version FROM times_schema", [], |row| row.get(0))
         .optional()
@@ -883,6 +888,44 @@ mod tests {
         let read = read(&path, 0, 100, 16).expect("reads");
         let spans: Vec<_> = read.marks.iter().map(|m| (m.from, m.to)).collect();
         assert_eq!(spans, vec![(20, 30)]);
+    }
+
+    /// The write asks for the file's write lock when it begins, under the connection's wait, so a
+    /// connection that holds the file for a moment is waited for. A write that read the schema row
+    /// first and asked at its first insert was refused at once, with no wait, by the same holder.
+    #[test]
+    fn a_write_waits_for_a_connection_that_holds_the_file_and_is_not_refused() {
+        const HELD_FOR: std::time::Duration = std::time::Duration::from_millis(300);
+        let (index, path, _kept) = index("held");
+        index.note_at(0, 10, 1_000, true, 5_000);
+        index.flush().expect("writes, and makes the file");
+        index.note_at(20, 10, 2_000, true, 5_000);
+        let (held, holding) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let connection = rusqlite::Connection::open(&path).expect("the index opens");
+                connection
+                    .execute_batch("BEGIN IMMEDIATE")
+                    .expect("the write lock is held");
+                held.send(()).expect("the case waits for the signal");
+                std::thread::sleep(HELD_FOR);
+                connection
+                    .execute_batch("COMMIT")
+                    .expect("the write lock is let go");
+            }
+        });
+        let signalled = holding.recv_timeout(std::time::Duration::from_secs(10));
+        let flushed = signalled.is_ok().then(|| index.flush());
+        let ended = holder.join();
+        assert!(signalled.is_ok(), "the holder took the write lock");
+        assert!(ended.is_ok(), "the holder let the write lock go");
+        assert!(
+            matches!(flushed, Some(Ok(()))),
+            "the write waits for the holder and is made: {flushed:?}"
+        );
+        let read = read(&path, 0, 100, 16).expect("reads");
+        assert_eq!(read.marks.len(), 2, "both intervals are in the file");
     }
 
     #[test]
