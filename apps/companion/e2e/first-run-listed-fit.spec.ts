@@ -1,6 +1,6 @@
 /**
- * Where the first run's listed controls lie against the window and the box that scrolls them, on the
- * narrowest phone, after the screen has scrolled to each one. It prints the rectangles for each
+ * Where the first run's listed controls lie against the window and the element that scrolls them, on
+ * the narrowest phone, after the screen has scrolled to each one. It prints the rectangles for each
  * engine, platform and text size and asserts nothing: it is the measure behind the check that each
  * control lies whole in the window.
  */
