@@ -22,6 +22,7 @@
 
 mod agents;
 pub mod assemble;
+pub mod cut;
 pub mod dev;
 pub mod notices;
 pub mod pins;
