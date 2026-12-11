@@ -57,6 +57,7 @@
 //! | [`digest`] | The mutation payload digest |
 //! | [`project`] | Project repositories, workspaces, inclusion previews and repository operations |
 //! | [`changeset`] | Immutable change-set versions, materialisations and the diff apply contract |
+//! | [`agent_programs`] | The search path a host looks for agent programs on, and what the look found |
 //! | [`launch_commands`] | The launch commands a host saves, and the three methods that list, save and remove them |
 //! | [`limits`] | Protocol defaults |
 //! | [`ordering`] | Which requests on a connection a keystroke goes ahead of, and the order that reading ahead keeps |
@@ -120,6 +121,7 @@ pub mod action;
 pub mod actor;
 pub mod admission;
 pub mod agent;
+pub mod agent_programs;
 pub mod archive;
 pub mod attachment;
 pub mod attention;

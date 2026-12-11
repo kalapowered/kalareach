@@ -656,6 +656,28 @@ methods! {
           withheld, and a stop still ends the daemon. It is served while the local owner's \
           membership lease has lapsed, and it keeps no record of the request.";
 
+    HostSearchPathReport = "host.search_path.report", HostAndEnvironment,
+    effect: Write, ingress: [LocalIpc], rights: [req(HostManage)], selectors: [Host],
+    history: NotApplicable, capability: NO_CAPABILITY, freshness: ActionWindow,
+    confirmation: None, idempotency: keyed("the daemon keeps no record of the request; a report \
+                                            replaces the one before it whole"),
+    doc: "Tell the daemon the search path of the person's own terminal, at the host itself, so \
+          that it looks for agent programs where the person's shell does. The request holds the \
+          directories and nothing else: at most 256 of them and 16,384 bytes in all, an empty or \
+          relative entry is dropped, and a report over either bound is refused whole. The daemon \
+          keeps the report in its memory alone, replaces the earlier one with it, and writes \
+          nothing to disk.";
+
+    HostAgentProgramsList = "host.agent_programs.list", HostAndEnvironment,
+    effect: Read, ingress: [LocalIpc, PairedDevice], rights: [req(HostManage)], selectors: [Host],
+    history: NotApplicable, capability: NO_CAPABILITY,
+    freshness: CurrentAuthority, confirmation: None, idempotency: READ,
+    doc: "For each agent package this host holds or its build carries, whether a program of the \
+          package is found in the known search paths, and what stands of the package: installed, \
+          enabled, admitted, the grant its command integration needs, the integration's state \
+          and whether the build's own generation holds it. The look never runs a program, and \
+          the answer holds no path of any file or directory.";
+
     DescriptionSetup = "description.setup", HostAndEnvironment,
     effect: Read, ingress: [LocalIpc, PairedDevice], rights: [req(HostManage)],
     selectors: [Environment],

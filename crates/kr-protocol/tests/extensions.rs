@@ -237,6 +237,7 @@ fn read_only_metadata_is_reachable_only_from_read_results() {
             "DefaultShellMode",
             "EnvironmentListResult",
             "EnvironmentSummary",
+            "HostAgentProgramsListResult",
             "HostInfoResult",
             "HostPrivacyState",
             "LaunchOffer",

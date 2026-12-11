@@ -294,6 +294,7 @@ pub const fn result_content(method: Method) -> ResultContent {
         | Method::WorkflowRearm
         | Method::HostUpdateHandover
         | Method::HostStop
+        | Method::HostSearchPathReport
         | Method::HostClockEstablish
         | Method::AccountSignIn
         | Method::AccountSignOut

@@ -149,6 +149,9 @@ pub(crate) const fn described_in(method: Method) -> Section {
         | Method::AccountStorageStatus => at(HOST, "Account sign-in"),
         Method::HostUpdateHandover => at(HOST_UPDATES, "The handover"),
         Method::HostStop => at(HOST_UPDATES, "Stopping the daemon on its local socket"),
+        Method::HostSearchPathReport | Method::HostAgentProgramsList => {
+            at(METHOD_REFERENCE, "Finding agent programs")
+        }
         Method::OrganisationEnrol
         | Method::OrganisationList
         | Method::OrganisationPolicyApply

@@ -2097,3 +2097,69 @@ fn the_session_image_list_is_a_read_for_a_paired_device_that_holds_the_view_and_
         "the local socket is refused whatever it holds"
     );
 }
+
+/// The search path of the person's own terminal is reported at the host's local socket alone, under
+/// `host.manage`: a paired device, a workflow, a plugin and a service client are refused by the
+/// table, so no route of theirs has to narrow it.
+#[test]
+fn the_search_path_is_reported_at_the_local_socket_alone() {
+    let name = "host.search_path.report";
+    let entry = lookup(name).expect("host.search_path.report is in the registry");
+    assert_eq!(entry.effect, EffectClass::Write);
+    assert_eq!(entry.group, MethodGroup::HostAndEnvironment);
+    assert_eq!(entry.ingress, &[ActorIngress::LocalIpc]);
+    assert_eq!(
+        entry.required_rights,
+        &[RequiredRight::right(ActionRight::HostManage)]
+    );
+    assert_eq!(entry.confirmation, ConfirmationRequirement::None);
+    for ingress in [
+        ActorIngress::PairedDevice,
+        ActorIngress::UnpairedPeer,
+        ActorIngress::Workflow,
+        ActorIngress::Plugin,
+        ActorIngress::ServiceClient,
+    ] {
+        assert_eq!(
+            decide(name, MethodVersion::V1, ingress),
+            AuthorityDecision::Denied(DenialReason::ForbiddenIngress { ingress }),
+            "{ingress:?} cannot report a search path"
+        );
+    }
+}
+
+/// What a host found of agent programs is read under `host.manage`, by the local owner and by a
+/// paired device that may manage the host, and by nobody else.
+#[test]
+fn the_agent_programs_are_read_under_host_manage_and_by_nobody_else() {
+    let name = "host.agent_programs.list";
+    let entry = lookup(name).expect("host.agent_programs.list is in the registry");
+    assert_eq!(entry.effect, EffectClass::Read);
+    assert_eq!(entry.group, MethodGroup::HostAndEnvironment);
+    assert_eq!(
+        entry.ingress,
+        &[ActorIngress::LocalIpc, ActorIngress::PairedDevice]
+    );
+    assert_eq!(
+        entry.required_rights,
+        &[RequiredRight::right(ActionRight::HostManage)],
+        "it asks for host.manage and for nothing else"
+    );
+    assert_eq!(entry.history_filter, HistoryFilter::NotApplicable);
+    assert_eq!(entry.freshness, FreshnessRequirement::CurrentAuthority);
+    assert_eq!(entry.confirmation, ConfirmationRequirement::None);
+    assert_eq!(entry.idempotency, IdempotencyBehaviour::IdempotentRead);
+    assert_eq!(entry.capability, CapabilityRequirement::None);
+    for ingress in [
+        ActorIngress::UnpairedPeer,
+        ActorIngress::Workflow,
+        ActorIngress::Plugin,
+        ActorIngress::ServiceClient,
+    ] {
+        assert_eq!(
+            decide(name, MethodVersion::V1, ingress),
+            AuthorityDecision::Denied(DenialReason::ForbiddenIngress { ingress }),
+            "{ingress:?} cannot read what was found"
+        );
+    }
+}

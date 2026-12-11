@@ -24,6 +24,11 @@ use crate::agent::{
     AgentConversationResult, AgentMutationResult, AgentPromptParams, AgentSnapshotParams,
     AgentSnapshotResult, AgentSteerParams, PluginActionInvokeParams, PluginActionInvokeResult,
 };
+use crate::agent_programs::{
+    AgentAdmission, AgentProgram, HostAgentProgramsListParams, HostAgentProgramsListResult,
+    HostSearchPathReportParams, HostSearchPathReportResult, ProgramLookup, SearchPathRecord,
+    SearchPathSource,
+};
 use crate::archive::{
     ArchiveDescriptor, BackupGenerationPublication, BackupWriterRecord, RecoveryBundle,
     RecoveryKit, SignedArchiveManifest,
@@ -1065,6 +1070,17 @@ pub fn protocol_schema() -> Value {
         "session_images_params" => SessionImagesParams,
         "session_images_cursor" => SessionImagesCursor,
         "session_images_result" => SessionImagesResult,
+        // Where this host looks for agent programs and what the look found: the report of the
+        // person's search path and the read of each agent package. Appended for the same reason.
+        "agent_admission" => AgentAdmission,
+        "agent_program" => AgentProgram,
+        "host_agent_programs_list_params" => HostAgentProgramsListParams,
+        "host_agent_programs_list_result" => HostAgentProgramsListResult,
+        "host_search_path_report_params" => HostSearchPathReportParams,
+        "host_search_path_report_result" => HostSearchPathReportResult,
+        "program_lookup" => ProgramLookup,
+        "search_path_record" => SearchPathRecord,
+        "search_path_source" => SearchPathSource,
     }
     properties.insert(
         "identifiers".to_owned(),
