@@ -201,10 +201,10 @@ pub enum LinkItemView {
         /// What the page draws.
         facts: LinkFacts,
     },
-    /// The platform took an open of this item on this phone, and its end was not confirmed. The item
-    /// never opens again from here. The answer is this outcome alone: it holds no facts and so no
-    /// address, and the page draws the item with Dismiss alone, also in a sheet that is mounted
-    /// anew.
+    /// The platform took an open of this item on this phone, and its end was not confirmed. While the
+    /// application runs, the item does not open again from here. The answer is this outcome alone: it
+    /// holds no facts and so no address, and the page draws the item with Dismiss alone, also in a
+    /// sheet that is mounted anew.
     Consumed,
     /// It is not.
     Refused {
@@ -245,7 +245,7 @@ pub enum LinkItemDismissed {
 
 /// How many items the desk keeps at most. An item lives for as long as the computer says, and a
 /// session holds few, so the bound is never met by a working computer. Where it is met, only an idle
-/// entry makes room: the desk never forgets an open that runs or that was taken.
+/// entry makes room: no open that runs or that was taken is given up for room.
 const MAX_KEPT: usize = 64;
 
 /// One day. An idle entry stays kept for this long after the end that the computer gave its item, so
@@ -269,8 +269,8 @@ enum Taken {
     Idle,
     /// An open runs.
     Running,
-    /// The platform took the address. The item never opens again from this device, whatever became
-    /// of its end.
+    /// The platform took the address. While the application runs, the item does not open again from
+    /// this device, whatever became of its end.
     Consumed,
 }
 
@@ -293,7 +293,9 @@ struct Kept {
 /// The items this application has parsed for the person to review, by question.
 ///
 /// What an item's address was is kept here, in memory, as the one parsed value: the display and the
-/// opening both come from it. Nothing of it is stored, logged or printed.
+/// opening both come from it. Nothing of it is stored, logged or printed. A restart of the
+/// application empties the desk, and an item whose end was lost and that the computer still lists
+/// can then be opened once more.
 #[derive(Default)]
 pub struct LinkDesk {
     kept: Mutex<HashMap<QuestionId, Kept>>,
@@ -338,7 +340,8 @@ impl LinkDesk {
     }
 
     /// Keeps the parsed value of an item the person is shown, in place of an earlier one for the
-    /// same question. Where an open of it has run, that stands: a lost end never opens it again.
+    /// same question. Where an open of it has run, that stands: while the application runs, a lost
+    /// end does not open it again.
     ///
     /// First the desk lets go of what has aged. An idle entry goes a day after the end that the
     /// computer gave its item. An entry whose open was taken goes a day after its hand-off began, by
@@ -371,6 +374,8 @@ impl LinkDesk {
         kept.retain(|_, held| match held.taken {
             Taken::Idle => held.expires_at_ms.get().saturating_add(KEPT_FOR_MS) > wall_ms,
             Taken::Running => true,
+            // A taken entry has a start on every path of the product (only a claim makes an open
+            // run, and a claim sets the start), and an entry without one is let go.
             Taken::Consumed => held
                 .handed_at
                 .is_some_and(|began| now.saturating_duration_since(began) < KEPT_FOR),
