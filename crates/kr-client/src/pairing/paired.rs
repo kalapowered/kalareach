@@ -378,6 +378,30 @@ pub enum Resumable {
 
 crate::debug_as_name!(Resumable);
 
+/// What the stop of the waiting attempt found of the attempt file and made durable, from one read
+/// and one mark under the records' writer lock.
+pub enum StopOutcome {
+    /// A readable attempt stood, and its file is marked as stopped: the rename of the marked file
+    /// and the flush of its folder both succeeded.
+    Marked(AttemptKey),
+    /// No attempt file stands, and the flush of the folder after that was found succeeded: the
+    /// absence is durable.
+    Absent,
+    /// An attempt file stands and cannot be read. Nothing was written: no key names the file, so it
+    /// is not marked, and it is not absent either.
+    Unreadable(PairingFailure),
+    /// The mark or a flush failed. The attempt file may be marked or absent all the same, and
+    /// neither is proved durable.
+    NotProved {
+        /// The attempt the read found, if it found a readable one: none where no file stood.
+        attempt: Option<AttemptKey>,
+        /// What failed.
+        error: PairingFailure,
+    },
+}
+
+crate::debug_as_name!(StopOutcome);
+
 /// What the paired-host file holds, as one read finds it.
 pub enum Records {
     /// There is no file: this device has recorded no host.
@@ -898,62 +922,70 @@ impl PairedHosts {
         }
     }
 
-    /// Marks the kept attempt as stopped, and says which attempt it was, so that no launch takes it
-    /// up again and the attempt's first write of its pairing and its update are refused. The
-    /// attempt's own clear leaves the file and only the stop's owner clears it, a pairing recorded
-    /// before the mark stays, and the naming of a pairing and the settling of a checkpoint keep
-    /// their own rules. It rewrites
-    /// the file whole with the mark, which is durable once that write, the flush of the folder
+    /// Reads the kept attempt and marks it as stopped, in one hold of the writer lock, so that no
+    /// launch takes it up again and the attempt's first write of its pairing and its update are
+    /// refused. The answer tells four things apart, as [`StopOutcome`] says: a readable attempt
+    /// with a durable mark, an attempt file that is durably absent, an attempt file that cannot be
+    /// read, and a mark or a flush that failed. The attempt's own clear leaves the file and only
+    /// the stop's owner clears it, a pairing recorded before the mark stays, and the naming of a
+    /// pairing and the settling of a checkpoint keep their own rules.
+    ///
+    /// The mark rewrites the file whole, and it is durable once that write, the flush of the folder
     /// included, has succeeded: a removal that is lost afterwards brings back a marked file. A
-    /// file that is absent or cannot be read is not marked and says no attempt. A file that is
-    /// already marked has its folder flushed again before the mark is confirmed, since the rename
-    /// that made it may have been followed by a flush that failed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FailureKind::StoreFailed`] when the mark is refused, or when its write or flush
-    /// failed: the file may then be marked all the same, and the mark is not proved durable.
-    pub fn mark_stopped(&self) -> Result<Option<AttemptKey>, PairingFailure> {
+    /// file that is already marked has its folder flushed again before the mark is confirmed,
+    /// since the rename that made it may have been followed by a flush that failed. A file that is
+    /// absent has the folder flushed before it is said absent, since the removal that made it so
+    /// may not be durable. A file that cannot be read is not marked and is not said absent.
+    pub fn mark_stopped(&self) -> StopOutcome {
         #[cfg(any(test, feature = "testing"))]
         seams::pass(&self.seams.before_stop_mark);
-        let marked = {
+        let outcome = {
             let _writing = self.lock();
-            self.mark_locked()
+            self.read_and_mark()
         };
         #[cfg(any(test, feature = "testing"))]
         seams::pass(&self.seams.after_stop_mark);
-        marked
+        outcome
     }
 
-    /// The mark, with the writer lock held.
-    fn mark_locked(&self) -> Result<Option<AttemptKey>, PairingFailure> {
+    /// The read and the mark of the stop, with the writer lock held.
+    fn read_and_mark(&self) -> StopOutcome {
+        let stored = match self.stored_attempt() {
+            Ok(Some(stored)) => stored,
+            Ok(None) => {
+                return match self.flush_folder_or_fail() {
+                    Ok(()) => StopOutcome::Absent,
+                    Err(error) => StopOutcome::NotProved {
+                        attempt: None,
+                        error,
+                    },
+                };
+            }
+            Err(error) => return StopOutcome::Unreadable(error),
+        };
+        let key = stored.attempt.key();
+        let not_proved = |error| StopOutcome::NotProved {
+            attempt: Some(key),
+            error,
+        };
         #[cfg(any(test, feature = "testing"))]
         if seams::is_on(&self.seams.attempt_mark_fault)
             || seams::take(&self.seams.attempt_mark_fault_once)
         {
-            return Err(store_failed(crate::shown!(
+            return not_proved(store_failed(crate::shown!(
                 "{}: a test made this mark fail",
                 Shown::within(&self.directory, ATTEMPT_FILE)
             )));
         }
-        let Ok(Some(stored)) = self.stored_attempt() else {
-            return Ok(None);
-        };
-        let key = stored.attempt.key();
-        if stored.stopped {
-            kr_flush::flush_directory(&self.directory, kr_flush::NameKind::File).map_err(
-                |error| {
-                    store_failed(crate::shown!(
-                        "{}: {}",
-                        Shown::within(&self.directory, ATTEMPT_FILE),
-                        Shown::io(&error)
-                    ))
-                },
-            )?;
+        let marked = if stored.stopped {
+            self.flush_folder_or_fail()
         } else {
-            self.write_attempt_file(&stored.attempt, true)?;
+            self.write_attempt_file(&stored.attempt, true)
+        };
+        match marked {
+            Ok(()) => StopOutcome::Marked(key),
+            Err(error) => not_proved(error),
         }
-        Ok(Some(key))
     }
 
     /// Forgets the waiting attempt.

@@ -21,7 +21,9 @@ use companion_tauri::device::{HOSTS_DIRECTORY, UseRead};
 use companion_tauri::state::testing::ChoicePoint;
 use kr_client::pairing::candidate::{AttemptState, CandidateRoom};
 use kr_client::pairing::checkpoint::PairingId;
-use kr_client::pairing::paired::{AttemptMode, PairedHost, PairedHosts, PendingAttempt, Resumable};
+use kr_client::pairing::paired::{
+    AttemptMode, PairedHost, PairedHosts, PendingAttempt, Resumable, StopOutcome,
+};
 use kr_crypto::keys::DeviceKeys;
 use kr_crypto::store::{MemoryStore, SecretStore};
 use kr_protocol::ids::{DeviceId, DeviceKeyRevision, GrantId, InvitationId};
@@ -2430,9 +2432,8 @@ async fn a_decision_after_the_stop_mark_and_the_attempts_clear_takes_nothing() {
     records
         .record(record.clone())
         .expect("the pairing is recorded");
-    assert_eq!(
-        records.mark_stopped().ok(),
-        Some(Some(attempt.key())),
+    assert!(
+        matches!(records.mark_stopped(), StopOutcome::Marked(key) if key == attempt.key()),
         "the stop marks the attempt's file"
     );
     records

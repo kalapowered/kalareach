@@ -32,7 +32,7 @@ use kr_client::pairing::checkpoint::{Acquisition, ReadCause, Unsettled, read_che
 use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::FailureKind;
 use kr_client::pairing::owner::{Ceremony, CeremonyKind, CeremonyOutcome, ReviewOutcome};
-use kr_client::pairing::paired::{PairedHost, PairedHosts, PendingAttempt, Resumable};
+use kr_client::pairing::paired::{PairedHost, PairedHosts, PendingAttempt, Resumable, StopOutcome};
 use kr_client::pairing::room::{RoomError, RoomSocket};
 use kr_crypto::keys::DeviceKeys;
 use kr_crypto::store::{MemoryStore, SecretStore, store_device_keys};
@@ -2241,7 +2241,10 @@ async fn a_launch_after_the_stops_mark_keeps_a_pairing_recorded_before_it() {
     hosts
         .record(recorded_before(&pending))
         .expect("the host is recorded");
-    hosts.mark_stopped().expect("the attempt is marked");
+    assert!(
+        matches!(hosts.mark_stopped(), StopOutcome::Marked(_)),
+        "the attempt is marked"
+    );
 
     let (second, control) = relaunched(data.path(), &real);
     tokio::time::sleep(SETTLE).await;
@@ -2398,11 +2401,13 @@ async fn a_late_answer_of_a_stopped_attempt_records_no_pairing() {
 async fn a_launch_finds_a_marked_file_and_ends_it_without_connecting() {
     let data = tempfile::tempdir().expect("a directory");
     let real = real_attempt(data.path()).await;
-    real.device
-        .pairing()
-        .hosts
-        .mark_stopped()
-        .expect("the attempt is marked");
+    assert!(
+        matches!(
+            real.device.pairing().hosts.mark_stopped(),
+            StopOutcome::Marked(_)
+        ),
+        "the attempt is marked"
+    );
     assert!(matches!(
         real.device.pairing().hosts.resumable_attempt(),
         Resumable::Stopped
@@ -2527,11 +2532,13 @@ async fn a_second_start_does_not_end_an_attempt_that_runs_over_a_marked_file() {
     let data = tempfile::tempdir().expect("a directory");
     let real = real_attempt(data.path()).await;
     let device = &real.device;
-    device
-        .pairing()
-        .hosts
-        .mark_stopped()
-        .expect("the attempt is marked");
+    assert!(
+        matches!(
+            device.pairing().hosts.mark_stopped(),
+            StopOutcome::Marked(_)
+        ),
+        "the attempt is marked"
+    );
 
     device.start();
     tokio::time::sleep(SETTLE).await;
@@ -2568,7 +2575,10 @@ async fn a_second_start_does_not_end_a_marked_file_over_a_finished_attempt() {
     hosts
         .keep_attempt(&pending)
         .expect("the file of an earlier run is kept");
-    hosts.mark_stopped().expect("and marked as stopped");
+    assert!(
+        matches!(hosts.mark_stopped(), StopOutcome::Marked(_)),
+        "and marked as stopped"
+    );
     assert!(matches!(hosts.resumable_attempt(), Resumable::Stopped));
 
     second.start();

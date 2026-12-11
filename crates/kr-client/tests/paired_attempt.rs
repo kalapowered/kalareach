@@ -16,6 +16,7 @@ use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::paired::{
     AttemptMode, FirstWrite, ForgetOutcome, PairedHost, PairedHosts, PendingAttempt, Resumable,
+    StopOutcome,
 };
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
@@ -817,7 +818,10 @@ fn the_clear_after_a_refused_first_write_leaves_another_attempt_and_a_stopped_on
         "the mark stands with the file that it guards"
     );
 
-    records.mark_stopped().expect("the attempt is stopped");
+    assert!(
+        matches!(records.mark_stopped(), StopOutcome::Marked(_)),
+        "the attempt is stopped"
+    );
     let stopped = first_answered(records.record_first(forgotten.clone(), newer.key()));
     assert!(
         stopped.starts_with(&format!("{:?}", FailureKind::DidNotFinish)),

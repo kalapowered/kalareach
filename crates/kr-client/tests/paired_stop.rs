@@ -14,6 +14,7 @@
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::paired::{
     AttemptKey, AttemptMode, FirstWrite, PairedHost, PairedHosts, PendingAttempt, Resumable,
+    StopOutcome,
 };
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
@@ -132,12 +133,31 @@ fn is_stopped_refusal(answer: &str) -> bool {
     answer.starts_with(&format!("{:?}", FailureKind::DidNotFinish)) && answer.contains("stopped")
 }
 
+/// Whether `outcome` is a durable mark of the attempt `key`.
+fn marks(outcome: &StopOutcome, key: AttemptKey) -> bool {
+    matches!(outcome, StopOutcome::Marked(marked) if *marked == key)
+}
+
+/// A stop of an attempt's file, as one word with what it carries: the answers tell four things
+/// apart, so a case that expects one fails with the one it got.
+fn stop_said(outcome: &StopOutcome) -> String {
+    match outcome {
+        StopOutcome::Marked(_) => "Marked".to_owned(),
+        StopOutcome::Absent => "Absent".to_owned(),
+        StopOutcome::Unreadable(failure) => format!("Unreadable: {failure:?}"),
+        StopOutcome::NotProved { attempt, error } => {
+            format!("NotProved, attempt read {}: {error:?}", attempt.is_some())
+        }
+    }
+}
+
 fn marked(records: &PairedHosts, attempt: &PendingAttempt) {
     records.keep_attempt(attempt).expect("the attempt is kept");
-    assert_eq!(
-        records.mark_stopped().ok(),
-        Some(Some(attempt.key())),
-        "the mark names the attempt it was made on"
+    let stopped = records.mark_stopped();
+    assert!(
+        marks(&stopped, attempt.key()),
+        "the mark names the attempt it was made on: {}",
+        stop_said(&stopped)
     );
 }
 
@@ -149,33 +169,110 @@ fn kr_req_13_12_a_mark_keeps_the_attempt_whole_and_is_what_a_launch_finds() {
     records.keep_attempt(&attempt).expect("kept");
     assert_eq!(standing(&records), "attempt", "unmarked, it is taken up");
 
-    assert_eq!(records.mark_stopped().ok(), Some(Some(attempt.key())));
+    let first = records.mark_stopped();
+    assert!(marks(&first, attempt.key()), "{}", stop_said(&first));
     assert_eq!(standing(&records), "stopped");
     assert!(
         matches!(records.waiting_attempt(), Ok(Some(each)) if each == attempt),
         "the attempt reads as it did"
     );
     let again = bytes(&records);
-    assert_eq!(
-        records.mark_stopped().ok(),
-        Some(Some(attempt.key())),
-        "a second mark says the same"
+    let second = records.mark_stopped();
+    assert!(
+        marks(&second, attempt.key()),
+        "a second mark says the same: {}",
+        stop_said(&second)
     );
     assert_eq!(bytes(&records), again, "and changes nothing");
 }
 
-/// KR-REQ-13.12: the mark of no attempt, or of one that cannot be read, writes nothing.
+/// KR-REQ-13.12: the mark of no attempt writes nothing and says the file is absent, and the mark
+/// of one that cannot be read writes nothing and says it cannot be read: the two are not told alike.
 #[test]
-fn kr_req_13_12_a_mark_of_an_absent_or_unreadable_file_writes_nothing() {
+fn kr_req_13_12_a_mark_of_an_absent_or_unreadable_file_writes_nothing_and_says_which() {
     let (_directory, records) = store();
-    assert_eq!(records.mark_stopped().ok(), Some(None));
+    let absent = records.mark_stopped();
+    assert!(
+        matches!(absent, StopOutcome::Absent),
+        "no file stands: {}",
+        stop_said(&absent)
+    );
     assert!(!attempt_file(&records).exists(), "no file was made");
     assert_eq!(standing(&records), "nothing");
 
     kr_ipc::paths::write_owner_only_file(&attempt_file(&records), b"not json").expect("written");
-    assert_eq!(records.mark_stopped().ok(), Some(None));
+    let unreadable = records.mark_stopped();
+    assert!(
+        matches!(unreadable, StopOutcome::Unreadable(_)),
+        "a file that cannot be read is not taken for an absent one: {}",
+        stop_said(&unreadable)
+    );
     assert_eq!(bytes(&records), b"not json", "the file is as it was");
     assert_eq!(standing(&records), "nothing", "it is no attempt to take up");
+}
+
+/// KR-REQ-13.12: a file that is absent is said absent only once the folder is flushed after it is
+/// found so; a flush that fails says the absence is not proved, and a flush that works says it is.
+#[test]
+fn kr_req_13_12_an_absent_file_is_said_absent_only_after_a_flush() {
+    let (_directory, records) = store();
+    let flush = records.fail_folder_flush();
+    let refused = records.mark_stopped();
+    drop(flush);
+    assert!(
+        matches!(refused, StopOutcome::NotProved { attempt: None, .. }),
+        "the absence is not proved: {}",
+        stop_said(&refused)
+    );
+    let flushed = records.mark_stopped();
+    assert!(
+        matches!(flushed, StopOutcome::Absent),
+        "the folder was flushed: {}",
+        stop_said(&flushed)
+    );
+}
+
+/// KR-REQ-13.12: a stop whose mark failed and whose removal could not be flushed leaves nothing
+/// that says the stop is durable: the removal that stands is not proved, and the next call is told
+/// so until a flush works.
+#[test]
+fn kr_req_13_12_a_stop_whose_mark_and_removal_flush_both_fail_is_not_proved() {
+    let (_directory, records) = store();
+    let attempt = waiting(&host(1), 1, AttemptMode::Code);
+    records.keep_attempt(&attempt).expect("kept");
+
+    let mark = records.fail_attempt_mark();
+    let unmarked = records.mark_stopped();
+    drop(mark);
+    assert!(
+        matches!(
+            &unmarked,
+            StopOutcome::NotProved { attempt: Some(key), .. } if *key == attempt.key()
+        ),
+        "the mark failed, and the attempt that was read is named: {}",
+        stop_said(&unmarked)
+    );
+    assert_eq!(standing(&records), "attempt", "the file is not marked");
+
+    let flush = records.fail_folder_flush();
+    assert!(
+        records.clear_stopped_attempt_of(&attempt.key()).is_err(),
+        "the removal's flush failed"
+    );
+    assert!(!attempt_file(&records).exists(), "the removal stands");
+    let still = records.mark_stopped();
+    drop(flush);
+    assert!(
+        matches!(still, StopOutcome::NotProved { attempt: None, .. }),
+        "the file is gone, and its absence is not proved: {}",
+        stop_said(&still)
+    );
+    let proved = records.mark_stopped();
+    assert!(
+        matches!(proved, StopOutcome::Absent),
+        "a flush that works proves it: {}",
+        stop_said(&proved)
+    );
 }
 
 /// KR-REQ-13.12: the first write of a stopped attempt records nothing and is refused as the update
@@ -297,7 +394,8 @@ fn kr_req_13_12_only_a_mark_adds_a_member_and_an_older_reader_refuses_it() {
     );
     assert!(serde_json::from_slice::<OlderFile>(&unmarked).is_ok());
 
-    records.mark_stopped().expect("marked");
+    let marked = records.mark_stopped();
+    assert!(marks(&marked, attempt.key()), "{}", stop_said(&marked));
     let stopped = bytes(&records);
     assert!(
         String::from_utf8_lossy(&stopped).contains("\"stopped\":true"),
@@ -352,14 +450,28 @@ fn kr_req_13_12_a_mark_whose_flush_failed_is_confirmed_only_by_a_retry_that_flus
     records.keep_attempt(&attempt).expect("kept");
 
     let refused = kr_flush::testing::refuse_flushes_of(records.directory());
-    assert!(records.mark_stopped().is_err(), "the flush failed");
-    assert_eq!(standing(&records), "stopped", "the rename had been done");
+    let first = records.mark_stopped();
     assert!(
-        records.mark_stopped().is_err(),
-        "the retry asks for the flush again, and it still fails"
+        matches!(
+            &first,
+            StopOutcome::NotProved { attempt: Some(key), .. } if *key == attempt.key()
+        ),
+        "the flush failed: {}",
+        stop_said(&first)
+    );
+    assert_eq!(standing(&records), "stopped", "the rename had been done");
+    let retry = records.mark_stopped();
+    assert!(
+        matches!(
+            &retry,
+            StopOutcome::NotProved { attempt: Some(key), .. } if *key == attempt.key()
+        ),
+        "the retry asks for the flush again, and it still fails: {}",
+        stop_said(&retry)
     );
     drop(refused);
-    assert_eq!(records.mark_stopped().ok(), Some(Some(attempt.key())));
+    let proved = records.mark_stopped();
+    assert!(marks(&proved, attempt.key()), "{}", stop_said(&proved));
 }
 
 /// KR-REQ-13.12: a mark that is refused before it writes leaves the attempt unmarked and whole.
@@ -371,8 +483,16 @@ fn kr_req_13_12_a_refused_mark_leaves_the_attempt_unmarked() {
     let before = bytes(&records);
 
     let fault = records.fail_attempt_mark();
-    assert!(records.mark_stopped().is_err());
+    let refused = records.mark_stopped();
     drop(fault);
+    assert!(
+        matches!(
+            &refused,
+            StopOutcome::NotProved { attempt: Some(key), .. } if *key == attempt.key()
+        ),
+        "the mark is refused, and the attempt that was read is named: {}",
+        stop_said(&refused)
+    );
     assert_eq!(bytes(&records), before);
     assert_eq!(standing(&records), "attempt");
 }

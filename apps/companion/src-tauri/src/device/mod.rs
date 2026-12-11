@@ -35,7 +35,7 @@ use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::invitation::{Invitation, InvitationSummary, origin_host, read_invitation};
 use kr_client::pairing::link::{EndpointPool, HostLink, IrohLink};
 use kr_client::pairing::paired::{
-    AttemptKey, ForgetOutcome, PairedHost, PairedHosts, Records, Resumable,
+    AttemptKey, ForgetOutcome, PairedHost, PairedHosts, Records, Resumable, StopOutcome,
 };
 use kr_client::pairing::room::RoomConnector;
 use kr_client::services::matrix::Pins;
@@ -270,71 +270,64 @@ impl Ending {
     /// yields, and a task inside a blocking call cannot be ended; the hold on starts stays until it
     /// is.
     ///
-    /// The stored attempt is marked as stopped first, so that from then on no launch takes it up
-    /// and the store refuses two writes of the aborted task: the first write of its pairing and
-    /// its update of the attempt. Its own clears leave the file, and this owner's clear removes it
-    /// once the pairing is seen; a pairing recorded before the mark stays, and the naming of a
-    /// pairing and the settling of a checkpoint keep their own rules. The mark waits for the records' writer lock, with no bound, as the task's own writes
-    /// do. An attempt that ended before this mark, by a process end or a mark the store refused,
-    /// is not protected: a launch takes it up. A refused mark does not hold the stop back, and it
-    /// does not let the stop skip what is seen: the mark is made once more after the task has
-    /// ended, and when it is refused again the attempt is read, and its pairing is seen before the
-    /// file is cleared. A file that cannot be read has every listed pairing seen before it is
-    /// cleared, since no key names its pairing.
+    /// The stored attempt is read and marked as stopped in one call first, so that from then on no
+    /// launch takes it up and the store refuses two writes of the aborted task: the first write of
+    /// its pairing and its update of the attempt. Its own clears leave the file, and this owner's
+    /// clear removes it once the pairing is seen; a pairing recorded before the mark stays, and the
+    /// naming of a pairing and the settling of a checkpoint keep their own rules. The call waits
+    /// for the records' writer lock, with no bound, as the task's own writes do. An attempt that
+    /// ended before this call, by a process end or a call that did not mark it, is not protected: a
+    /// launch takes it up. A call that did not mark does not hold the stop back, and it does not
+    /// let the stop skip what is seen: the call is made once more after the task has ended, and
+    /// its answer says which attempt is read, and its pairing is seen before the file is cleared. A
+    /// file that cannot be read has every listed pairing seen before it is cleared, since no key
+    /// names its pairing.
     async fn run(mut self, task: Option<tauri::async_runtime::JoinHandle<()>>) {
         // Inline, as the records' other writes are.
-        let marked = self.device.pairing.hosts.mark_stopped();
+        let first = self.device.pairing.hosts.mark_stopped();
         if let Some(task) = task {
             let _ = task.await;
         }
         self.ended = true;
-        let marked = match marked {
-            Ok(Some(key)) => Ok(Some(key)),
+        let stopped = match first {
+            StopOutcome::Marked(key) => StopOutcome::Marked(key),
             first => {
-                if let Err(failure) = &first {
+                if let StopOutcome::Unreadable(failure)
+                | StopOutcome::NotProved { error: failure, .. } = &first
+                {
                     tracing::warn!(%failure, "the stop could not mark the waiting attempt");
                 }
-                // The task has ended, so only this stop writes the file now: the mark is made once
-                // more before the file is read, because a seen write that is refused after it ends
-                // the stop with the file unmarked, and a restart would take the attempt up.
-                match self.device.pairing.hosts.mark_stopped() {
-                    Ok(Some(key)) => Ok(Some(key)),
-                    second => {
-                        if let Err(failure) = &second {
-                            tracing::warn!(
-                                %failure,
-                                "the stop could not mark the waiting attempt again"
-                            );
-                        }
-                        self.device
-                            .pairing
-                            .hosts
-                            .waiting_attempt()
-                            .map(|waiting| waiting.map(|attempt| attempt.key()))
-                    }
-                }
+                // The task has ended, so only this stop writes the file now: the one call reads
+                // and marks again, because a seen write that is refused after it ends the stop
+                // with the file unmarked, and a restart would take the attempt up.
+                self.device.pairing.hosts.mark_stopped()
             }
         };
-        // The clear is the one of the attempt that the mark named, so a newer attempt that took
-        // the file after the mark keeps it. With no key (no file at the mark, or a file that could
-        // not be read) it clears whatever file stands then: one that the aborted task made after
-        // the mark, or a newer attempt that another instance stored after it. It is inline, as
-        // the records' other writes are: the hold on starts stands until this has returned or
+        // The clear is the one of the attempt that the call named, so a newer attempt that took
+        // the file after the call keeps it. With no key (no file at the call, or a file that
+        // could not be read) it clears whatever file stands then: one that the aborted task made
+        // after the call, or a newer attempt that another instance stored after it. It is inline,
+        // as the records' other writes are: the hold on starts stands until this has returned or
         // unwound, so no clear can be queued behind a hold that was released.
         //
         // Before the clear, under the choice gate, the pairing that the stopped attempt made is
         // seen, so no pass takes a pairing that the person stopped. A write that fails ends the
         // step: the stopped file stands, which says the pairing is not owed, and the next launch
         // does the same two steps. A mark that failed takes the same two steps with the attempt
-        // that is read now: a clear with no write of what was seen would leave the pairing to the
-        // next decision.
-        self.outcome = Some(match marked {
-            Ok(Some(key)) => match self.device.see_stopped(&key) {
+        // that the call read: a clear with no write of what was seen would leave the pairing to
+        // the next decision.
+        self.outcome = Some(match stopped {
+            StopOutcome::Marked(key)
+            | StopOutcome::NotProved {
+                attempt: Some(key), ..
+            } => match self.device.see_stopped(&key) {
                 Ok(()) => cleared(self.device.pairing.hosts.clear_stopped_attempt_of(&key)),
                 Err(refusal) => Ended::Refused(refusal),
             },
-            Ok(None) => self.clear_unnamed(false),
-            Err(_) => self.clear_unnamed(true),
+            StopOutcome::Absent | StopOutcome::NotProved { attempt: None, .. } => {
+                self.clear_unnamed(false)
+            }
+            StopOutcome::Unreadable(_) => self.clear_unnamed(true),
         });
         self.device.progress.send_replace(AttemptState::Idle);
         let device = Arc::clone(&self.device);
