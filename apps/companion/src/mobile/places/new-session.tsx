@@ -300,8 +300,9 @@ export function NewSessionSheet({
   const pressed = useRef(false)
   // The press that is out now: an answer that was given up on does not end a later one's wait.
   const presses = useRef(0)
-  // Which time the sheet has been open: each close, and each removal of the sheet, ends it, so that an
-  // answer which comes after the person has left is told from one that comes while they are here.
+  // Which time the sheet has been open: each close, and each removal of the sheet, ends it (a dismissal
+  // ends it at once), so that an answer which comes after the person has left is told from one that comes
+  // while they are here.
   const sitting = useRef(0)
   useLayoutEffect(() => {
     if (!open) return undefined
@@ -515,6 +516,15 @@ export function NewSessionSheet({
     onOpenComputers()
   }
 
+  // The sheet is dismissed by its cross, by a drag, by the escape key and by the platform's Back. The sitting
+  // ends here, at the dismissal itself: an answer to the first read that comes before the sheet is drawn
+  // closed is already the answer of a sheet that was left, and sends nothing. The cleanup of the layout
+  // effect ends the sitting for any other close of the sheet, and for an unmount.
+  const shut = (): void => {
+    sitting.current += 1
+    onClose()
+  }
+
   return (
     <Sheet
       open={open}
@@ -525,7 +535,7 @@ export function NewSessionSheet({
       // and the outcome is then said in passing.
       held={starting}
       backEntry
-      onClose={onClose}
+      onClose={shut}
       footer={
         <div className="ns-footer">
           <Button
