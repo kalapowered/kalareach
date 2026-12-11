@@ -1343,6 +1343,44 @@
       ],
       "type": "object"
     },
+    "AgentAdmission": {
+      "description": "Whether the admissions in force let new bindings use an installation, without the free text a\ndevice reads in `plugin.list`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "New bindings may use it.",
+          "properties": {
+            "state": {
+              "const": "admitted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The admissions leave it out, so no new binding uses it.",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PluginLeftOutReason",
+              "description": "Why, as a kind a program can act on."
+            },
+            "state": {
+              "const": "left_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "AgentApprovalInspectParams": {
       "additionalProperties": false,
       "description": "Parameters of `agent.approval.inspect`.",
@@ -1969,6 +2007,115 @@
           "type": "string"
         }
       ]
+    },
+    "AgentProgram": {
+      "additionalProperties": false,
+      "description": "One agent package and what stands of it on this host.",
+      "properties": {
+        "admission": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentAdmission"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether the admissions in force let new bindings use the installation; null where the\npackage is not installed or the admissions could not be read."
+        },
+        "build_catalogue_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The id of the catalogue the compiled generation is installed from, as `plugin.install`\ntakes it; null where the compiled generation does not hold the package."
+        },
+        "build_package_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The package hash of that release, as `plugin.install` takes it; null where the compiled\ngeneration does not hold the package. It is the hash of the compiled generation's release,\nand not of a release installed here."
+        },
+        "build_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The version of the release the compiled generation holds, as `plugin.install` takes it; null\nwhere the compiled generation does not hold the package."
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The word a person types to start the agent, where the package gives one."
+        },
+        "enabled": {
+          "description": "Whether the installation is enabled.",
+          "type": "boolean"
+        },
+        "in_this_build": {
+          "description": "Whether the package generation compiled into this build holds the package, so that it can\nbe installed here.",
+          "type": "boolean"
+        },
+        "installed": {
+          "description": "Whether the package is installed here.",
+          "type": "boolean"
+        },
+        "integration": {
+          "$ref": "#/$defs/CommandIntegrationState",
+          "description": "What a session created now gets of the package's command integration."
+        },
+        "integration_grant_held": {
+          "description": "Whether the installation holds the grant the package's command integration needs.",
+          "type": "boolean"
+        },
+        "label": {
+          "description": "The name the package gives the agent.",
+          "type": "string"
+        },
+        "plugin_id": {
+          "$ref": "#/$defs/PluginId",
+          "description": "The package."
+        },
+        "program": {
+          "$ref": "#/$defs/ProgramLookup",
+          "description": "What the look for the package's programs came to."
+        }
+      },
+      "required": [
+        "plugin_id",
+        "label",
+        "command",
+        "program",
+        "installed",
+        "enabled",
+        "admission",
+        "integration_grant_held",
+        "integration",
+        "in_this_build",
+        "build_catalogue_id",
+        "build_version",
+        "build_package_digest"
+      ],
+      "type": "object"
     },
     "AgentPromptParams": {
       "additionalProperties": false,
@@ -19578,6 +19725,45 @@
       ],
       "type": "object"
     },
+    "HostAgentProgramsListParams": {
+      "additionalProperties": false,
+      "description": "The parameters of `host.agent_programs.list`. There are none.",
+      "type": "object"
+    },
+    "HostAgentProgramsListResult": {
+      "description": "The result of `host.agent_programs.list`: where the host looked, and each agent package with\nwhat the look found and what stands of the package.\n\nThis is the only type here that carries read-only metadata, so a later release may add an\noptional member to it without a change of level.",
+      "properties": {
+        "packages": {
+          "description": "The agent packages, in the order of their identifiers.",
+          "items": {
+            "$ref": "#/$defs/AgentProgram"
+          },
+          "type": "array"
+        },
+        "search_path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SearchPathRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The search path record the look used; null where none stands and the look used the\ndaemon's own search path."
+        },
+        "trusts_a_signing_root": {
+          "description": "Whether this build trusts a signing root at all. A build that trusts none installs nothing\nfrom its compiled generation.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "search_path",
+        "trusts_a_signing_root",
+        "packages"
+      ],
+      "type": "object",
+      "x-kalareach-read-only-metadata": true
+    },
     "HostBundle": {
       "additionalProperties": false,
       "description": "The host's key bundle.",
@@ -19957,6 +20143,42 @@
       ],
       "type": "object",
       "x-kalareach-read-only-metadata": true
+    },
+    "HostSearchPathReportParams": {
+      "additionalProperties": false,
+      "description": "The parameters of `host.search_path.report`.",
+      "properties": {
+        "directories": {
+          "description": "The directories of the person's search path in the order they are searched: at most 256, and\nat most 16,384 bytes in all. An empty or relative entry is dropped; a report over either\nbound is refused whole.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "directories"
+      ],
+      "type": "object"
+    },
+    "HostSearchPathReportResult": {
+      "additionalProperties": false,
+      "description": "The result of `host.search_path.report`.",
+      "properties": {
+        "dropped": {
+          "$ref": "#/$defs/U64",
+          "description": "How many entries the host dropped, being empty or relative."
+        },
+        "kept": {
+          "$ref": "#/$defs/U64",
+          "description": "How many directories the host kept."
+        }
+      },
+      "required": [
+        "kept",
+        "dropped"
+      ],
+      "type": "object"
     },
     "HostSelection": {
       "additionalProperties": false,
@@ -24086,6 +24308,16 @@
         {
           "const": "host.stop",
           "description": "Stops this control daemon. It is served on the daemon's local socket alone. It closes the gate to new sessions, waits up to ten seconds for creates that are under way, answers the daemon's process identifier, the count of creates that did not settle and how the daemon was started, and then ends the daemon. No session stops. With `launch_only` set it stops nothing, closes no gate and answers only how the daemon was started. A request states `launch_only`. While the host owes a fence the answer is withheld, and a stop still ends the daemon. It is served while the local owner's membership lease has lapsed, and it keeps no record of the request.",
+          "type": "string"
+        },
+        {
+          "const": "host.search_path.report",
+          "description": "Tell the daemon the search path of the person's own terminal, at the host itself, so that it looks for agent programs where the person's shell does. The request holds the directories and nothing else: at most 256 of them and 16,384 bytes in all, an empty or relative entry is dropped, and a report over either bound is refused whole. The daemon keeps the report in its memory alone, replaces the earlier one with it, and writes nothing to disk.",
+          "type": "string"
+        },
+        {
+          "const": "host.agent_programs.list",
+          "description": "For each agent package this host holds or its build carries, whether a program of the package is found in the known search paths, and what stands of the package: installed, enabled, admitted, the grant its command integration needs, the integration's state and whether the build's own generation holds it, with the catalogue, version and package hash of the release it holds, which `plugin.install` takes. The look never runs a program, and the answer holds no path of any file or directory.",
           "type": "string"
         },
         {
@@ -31293,6 +31525,26 @@
         "detail"
       ],
       "type": "object"
+    },
+    "ProgramLookup": {
+      "description": "What the look for one package's programs came to.",
+      "oneOf": [
+        {
+          "const": "found",
+          "description": "A program one of the package's match rules names is found in the known search paths, and\nnobody but the user and the administrators can write it or the folders on its way.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "A search path was reported, and no program of the package is found in the known search\npaths.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The host cannot say. Either no search path was reported and the daemon's own has no program\nof the package, or a program of the package stands on the path and the host cannot vouch\nfor it: another account can write it or a folder on its way, or this platform has no check.\nThe answer gives no reason and no path.",
+          "type": "string"
+        }
+      ]
     },
     "ProjectAdoptParams": {
       "additionalProperties": false,
@@ -38533,6 +38785,35 @@
         "ciphertext"
       ],
       "type": "object"
+    },
+    "SearchPathRecord": {
+      "additionalProperties": false,
+      "description": "The record of the search path the daemon holds, without its directories.",
+      "properties": {
+        "age_seconds": {
+          "$ref": "#/$defs/U64",
+          "description": "How many seconds ago the host received the record."
+        },
+        "source": {
+          "$ref": "#/$defs/SearchPathSource",
+          "description": "Where the record came from."
+        }
+      },
+      "required": [
+        "source",
+        "age_seconds"
+      ],
+      "type": "object"
+    },
+    "SearchPathSource": {
+      "description": "Where the search path of a record came from.",
+      "oneOf": [
+        {
+          "const": "kr_command",
+          "description": "A `kr` command run in the person's own terminal reported it.",
+          "type": "string"
+        }
+      ]
     },
     "SecretBytes32": {
       "contentEncoding": "base64url",
@@ -47860,6 +48141,9 @@
     "actor_envelope": {
       "$ref": "#/$defs/ActorEnvelope"
     },
+    "agent_admission": {
+      "$ref": "#/$defs/AgentAdmission"
+    },
     "agent_approval_inspect_params": {
       "$ref": "#/$defs/AgentApprovalInspectParams"
     },
@@ -47919,6 +48203,9 @@
     },
     "agent_mutation_result": {
       "$ref": "#/$defs/AgentMutationResult"
+    },
+    "agent_program": {
+      "$ref": "#/$defs/AgentProgram"
     },
     "agent_prompt_params": {
       "$ref": "#/$defs/AgentPromptParams"
@@ -48646,6 +48933,12 @@
     "history_times_result": {
       "$ref": "#/$defs/HistoryTimesResult"
     },
+    "host_agent_programs_list_params": {
+      "$ref": "#/$defs/HostAgentProgramsListParams"
+    },
+    "host_agent_programs_list_result": {
+      "$ref": "#/$defs/HostAgentProgramsListResult"
+    },
     "host_checkpoint": {
       "$ref": "#/$defs/HostCheckpoint"
     },
@@ -48666,6 +48959,12 @@
     },
     "host_policy_confirm_result": {
       "$ref": "#/$defs/HostPolicyConfirmResult"
+    },
+    "host_search_path_report_params": {
+      "$ref": "#/$defs/HostSearchPathReportParams"
+    },
+    "host_search_path_report_result": {
+      "$ref": "#/$defs/HostSearchPathReportResult"
     },
     "host_selection": {
       "$ref": "#/$defs/HostSelection"
@@ -49378,6 +49677,9 @@
     "process_standing": {
       "$ref": "#/$defs/ProcessStanding"
     },
+    "program_lookup": {
+      "$ref": "#/$defs/ProgramLookup"
+    },
     "project_adopt_params": {
       "$ref": "#/$defs/ProjectAdoptParams"
     },
@@ -49680,6 +49982,12 @@
     },
     "sealed_recovery_bundle": {
       "$ref": "#/$defs/SealedRecoveryBundle"
+    },
+    "search_path_record": {
+      "$ref": "#/$defs/SearchPathRecord"
+    },
+    "search_path_source": {
+      "$ref": "#/$defs/SearchPathSource"
     },
     "semantic_change": {
       "$ref": "#/$defs/SemanticChange"
