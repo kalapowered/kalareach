@@ -828,6 +828,15 @@ async function holdMessage(page: Page): Promise<void> {
   await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2)
 }
 
+/** How far the place can scroll: the one reading that no message has to be standing for. */
+function readRoom(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const place = document.querySelector<HTMLElement>('.m-main')
+    if (place === null) throw new Error('the place is not drawn')
+    return place.scrollHeight - place.clientHeight
+  })
+}
+
 /** Where the message, the composer, Send and the top bar lie, and how far the place has scrolled and can scroll. */
 function readScrolled(page: Page) {
   return page.evaluate(() => {
@@ -876,8 +885,12 @@ test('the message stays clear of the composer and of Send when the place scrolls
     document.documentElement.style.setProperty('--keyboard', `${String(covered)}px`)
   }, TALL_KEYBOARD)
   await expect(page.locator('.m-session'), 'the session knows the keyboard is up').toHaveAttribute('data-keyboard', '')
+  // The keyboard moves the message, and the pointer that held it lies where it was: the message goes its time after the
+  // pointer has left it. The pointer is put back on its words before the reading that waits for the room, which reads the
+  // place alone and never needs the message.
+  await holdMessage(page)
   await expect
-    .poll(async () => (await readScrolled(page)).room, {
+    .poll(() => readRoom(page), {
       message: 'with the keyboard up the session is taller than the place, which scrolls',
       timeout: PRESENTATION_DEADLINE
     })
