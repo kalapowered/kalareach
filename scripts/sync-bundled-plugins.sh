@@ -382,6 +382,33 @@ def render_trust(release_keys, threshold, development_keys, metadata_url, target
     )
 
 
+TESTER_KEY_ID = re.compile(r"[0-9a-f]{64}")
+
+
+def tester_root_shape(path, role):
+    """What the root role of a tester root has to be before any of it is written into source: one
+    key identifier of exactly 64 lowercase hexadecimal digits, and a threshold that is the integer 1.
+    Returns one sentence for each refusal, which names the file and the member and never a value."""
+    problems = []
+    keys = role.get("keyids") if isinstance(role, dict) else None
+    if not isinstance(keys, list) or not keys:
+        problems.append(f"{path} names no key in roles.root.keyids, and a tester root names one")
+    else:
+        if len(keys) != 1:
+            problems.append(
+                f"{path} names {len(keys)} keys in roles.root.keyids, and a tester root names one"
+            )
+        if any(not isinstance(key, str) or TESTER_KEY_ID.fullmatch(key) is None for key in keys):
+            problems.append(
+                f"{path} has a key identifier in roles.root.keyids that is not"
+                " 64 lowercase hexadecimal digits"
+            )
+    threshold = role.get("threshold") if isinstance(role, dict) else None
+    if type(threshold) is not int or threshold != 1:
+        problems.append(f"{path} has a roles.root.threshold that is not the integer 1")
+    return problems
+
+
 def render_tester_trust(root_keys, threshold):
     """The tester set a build with the feature trusts: the root role's key identifiers of the highest
     root the bundle ships, and the signatures that root needs."""
@@ -699,16 +726,19 @@ if root_document is not None:
         if path not in contents:
             continue
         try:
-            keys = sorted(json.loads(contents[path])["signed"]["roles"]["root"]["keyids"])
+            role = json.loads(contents[path])["signed"]["roles"]["root"]
+            keys = sorted(role["keyids"])
         except (ValueError, KeyError, TypeError) as error:
             problems.append(f"{path} is not a root document: {error}")
             continue
         if flavour == "tester":
-            # The tester bundle's roots are none of the development set's, which anybody can derive,
-            # and none of the production set's; where a list of the tester roots is at hand, each
-            # root key stands in it.
-            if not keys:
-                problems.append(f"{path} names no root key")
+            # A tester root holds one key identifier and a threshold of 1, in the shape that is
+            # written into source. Its keys are none of the development set's, which anybody can
+            # derive, and none of the production set's; where a list of the tester roots is at
+            # hand, each root key stands in it.
+            shape = tester_root_shape(path, role)
+            if shape:
+                problems.extend(shape)
             elif any(key in development_keys for key in keys):
                 problems.append(
                     f"{path} names a key of the development set, which a tester bundle never trusts"
@@ -819,12 +849,12 @@ if release_scan is not None:
 if generated == "true":
     if flavour == "tester":
         top_role = (root_document or {}).get("roles", {}).get("root", {})
-        wanted = {
-            trust_out: render_tester_trust(
-                sorted(top_role.get("keyids", [])), top_role.get("threshold", 1)
-            ),
-            files_out: render_files(set(declared), flavour),
-        }
+        # A root that is refused above is not rendered: its finding stands, and nothing of it is
+        # put into source even as the text that the held file is compared with.
+        wanted = {}
+        if root_document is not None and not tester_root_shape("", top_role):
+            wanted[trust_out] = render_tester_trust(top_role["keyids"], top_role["threshold"])
+        wanted[files_out] = render_files(set(declared), flavour)
     else:
         wanted = {
             trust_out: render_trust(
@@ -901,6 +931,11 @@ if flavour == "tester":
     if sha256(root_bytes) != lock["trust_root"]["digest"]:
         fail(f"{root_path} is not the root the lock names")
     top_role = json.loads(root_bytes)["signed"]["roles"]["root"]
+    # The bundle was checked before this run, and what it copies into source is held to its shape
+    # here as well, so a writer that is called on its own refuses what it would otherwise write.
+    shape = tester_root_shape(root_path, top_role)
+    if shape:
+        fail("; ".join(shape))
     outputs = {
         trust_out: render_tester_trust(sorted(top_role["keyids"]), top_role["threshold"]),
         files_out: render_files(set(declared), flavour),
@@ -922,6 +957,10 @@ PY
 if [ "$generate_only" = true ]; then
     [ -f "$lock_file" ] || fail "$lock_file is not there, so there is nothing to generate from"
     [ -d "$bundle_root" ] || fail "$bundle_root is not there, so there is nothing to generate from"
+    # The bundle is checked before a file is written, with the generated files left out of the
+    # comparison: a bundle that this script refuses replaces no file, so a refusal never leaves a
+    # trust file that names a key the checks refuse as the root. The comparison follows the write.
+    check_bundle "$lock_file" "$bundle_root" strict false false
     write_generated
     check_bundle "$lock_file" "$bundle_root" strict true false
     exit 0
