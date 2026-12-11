@@ -153,8 +153,8 @@ for (const screen of SCREENS) {
       // The window's place is not who holds the input: one take, no release, control kept, nothing sent.
       expect(await inputKinds(page)).toEqual(['take'])
       await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
-      // The control that stands on the screen lies wholly inside the terminal's box, at this size and text.
-      const boxes = await page.evaluate(() => {
+      // The control that stands on the screen lies wholly inside the terminal's area, at this size and text.
+      const areas = await page.evaluate(() => {
         const terminal = document.querySelector('[data-testid="mobile-terminal"]')?.getBoundingClientRect()
         const floating = document.querySelector('.m-terminal-live')?.getBoundingClientRect()
         if (terminal === undefined || floating === undefined) return null
@@ -163,14 +163,14 @@ for (const screen of SCREENS) {
           floating: { left: floating.left, top: floating.top, right: floating.right, bottom: floating.bottom }
         }
       })
-      expect(boxes, 'the terminal and the floating control are both drawn').not.toBeNull()
+      expect(areas, 'the terminal and the floating control are both drawn').not.toBeNull()
       const inside =
-        boxes !== null &&
-        boxes.floating.left >= boxes.terminal.left &&
-        boxes.floating.top >= boxes.terminal.top &&
-        boxes.floating.right <= boxes.terminal.right &&
-        boxes.floating.bottom <= boxes.terminal.bottom
-      expect(inside, JSON.stringify(boxes)).toBe(true)
+        areas !== null &&
+        areas.floating.left >= areas.terminal.left &&
+        areas.floating.top >= areas.terminal.top &&
+        areas.floating.right <= areas.terminal.right &&
+        areas.floating.bottom <= areas.terminal.bottom
+      expect(inside, JSON.stringify(areas)).toBe(true)
       await take(page, `window-above-${size}`, () => expect(live(page)).toBeVisible())
       // The floating control is pressed once: one return to the live screen, and nothing of control.
       const floated = await movesTaken(page)
