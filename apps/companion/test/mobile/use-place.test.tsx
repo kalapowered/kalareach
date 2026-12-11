@@ -4,9 +4,14 @@
  * mark of that reader belongs to one log: another opening or session is another log.
  */
 
-import { act, renderHook } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { act, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import type { OwnSend } from '../../src/mobile/model/stream'
+import { Stream } from '../../src/mobile/session/Stream'
 import { useStreamKeeper } from '../../src/mobile/session/stream-keeper'
 import { useReaderPlace } from '../../src/mobile/session/use-place'
 
@@ -112,5 +117,72 @@ describe('the place of a reader who has left the end of an empty log', () => {
     stage.moveTo(AWAY)
     stage.hook.rerender({ ids: [], rowsKey: 'none', scope: 'opening-a' })
     expect(stage.top()).toBe(SCROLL)
+  })
+})
+
+/** The stream of a session that holds no row of the host's log, in a pane, drawn under `opening`. */
+function Drawn({ opening, sends }: { readonly opening: string; readonly sends: readonly OwnSend[] }): ReactNode {
+  const keeper = useStreamKeeper()
+  return (
+    <div className="m-pane" data-testid="pane">
+      <Stream
+        items={[]}
+        sends={sends}
+        aim={null}
+        earlierRun={false}
+        caption={null}
+        notes={[]}
+        panel={null}
+        foot={null}
+        emptyWords={null}
+        openLink={() => undefined}
+        session="session-a"
+        opening={opening}
+        over={false}
+        keeper={keeper}
+      />
+    </div>
+  )
+}
+
+/** A message that this device sent, which changes the rows of the stream and adds no row of the host's log. */
+const SENT: OwnSend = {
+  localId: 'sent',
+  text: 'one',
+  state: 'applied',
+  error: null,
+  createdAtMs: 1,
+  shown: { after: null, files: false, queued: false }
+}
+
+describe('the place of a reader in the stream, by the opening that it draws', () => {
+  it('takes_the_reader_to_the_end_at_the_next_settle_where_the_opening_changes_while_the_mark_stands', () => {
+    const { port } = fakeHost()
+    const tree = (opening: string, sends: readonly OwnSend[]): ReactNode => (
+      <AppProvider port={port}>
+        <Drawn opening={opening} sends={sends} />
+      </AppProvider>
+    )
+    const view = render(tree('opening-a', []))
+    // jsdom has no layout: the pane is given the measures that a layout would give it, and a scroll of the reader's.
+    const pane = screen.getByTestId('pane')
+    let top = 0
+    Object.defineProperty(pane, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = value
+      }
+    })
+    Object.defineProperty(pane, 'clientHeight', { configurable: true, get: () => CLIENT })
+    Object.defineProperty(pane, 'scrollHeight', { configurable: true, get: () => SCROLL })
+    top = AWAY
+    act(() => {
+      pane.dispatchEvent(new Event('scroll'))
+    })
+    expect(top, 'the reader is kept where they scrolled to').toBe(AWAY)
+    // Another opening of the session and a message of the device's own, which settles the place: the mark does not go with it.
+    view.rerender(tree('opening-b', [SENT]))
+    expect(top, 'the next settle takes the reader to the end').toBe(SCROLL)
   })
 })
