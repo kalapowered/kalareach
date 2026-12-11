@@ -125,7 +125,7 @@ import {
 import { useFocusWhenControlEnds, useOwnControl } from '../../terminal/focus'
 import { moveFocus, useProgramKeyboard, type Latched } from '../../terminal/keyboard'
 import { focusEscape, readingOf, SENTINEL } from '../../terminal/keys'
-import { useTerminalView } from '../../terminal/view'
+import { LIVE_RETURN_FAILED, LIVE_RETURN_FAILED_WORDS, useTerminalView } from '../../terminal/view'
 import { SessionImagesPanel } from '../components/session-images'
 import { AttachmentPicker } from '../components/picker'
 import { AttachControl } from '../session/AttachControl'
@@ -1730,6 +1730,10 @@ export function MobileSession({
         ))}
       </ul>
     )
+  // The words of a record's state. A send that was not made because the terminal's window did not come back to the
+  // live screen was never sent to the host, so it is not 'Refused by the host': the record carries the page's own code.
+  const stateWords = (submission: Submission): string =>
+    submission.error?.code === LIVE_RETURN_FAILED ? LIVE_RETURN_FAILED_WORDS : describeState(submission.state)
   // What became of the newest action, in one small line: the words of its state, and the earlier opening that it
   // was sent under, if it was. It stands in the flow above the field's line, so that a line that comes or goes moves no
   // control that a finger presses: in the group under the terminal, and in the conversation right after the group of
@@ -1749,7 +1753,7 @@ export function MobileSession({
       data-state={submission.state}
       data-away={stateAway ? '' : undefined}
     >
-      <span>{describeState(submission.state)}</span>
+      <span>{stateWords(submission)}</span>
       {underEarlier(submission) ? (
         // The result of a send made before the screen opened the session again: it settles its own
         // record, and says it was sent under the earlier opening.

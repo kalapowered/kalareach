@@ -25,6 +25,9 @@ const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 /** A move native code refused, as the page's port rejects with it. */
 const REFUSED = { code: 'INVALID_ARGUMENT', message: 'That move was refused.', retry: 'never' }
 
+/** What a person reads of a send that was not made because the window did not come back. */
+const NOT_SENT = 'Not sent: the terminal could not go back to the live screen.'
+
 /** The session view on its own, for one session, as the phone's shell renders it. */
 function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
   const lifecycle = useLifecycle(null)
@@ -234,8 +237,32 @@ describe("what the phone's composer and Stop send from a window above the live s
       // The refused move moved nothing: the window is still above the live screen.
       expect(screen.getByRole('button', { name: 'Back to the live screen' })).toBeInTheDocument()
       expect(screen.getByLabelText('Message this session')).toHaveValue(way.field)
+      // The host was sent nothing, and the line a person reads says that and why: the page's own words,
+      // not 'Refused by the host'.
+      const line = screen.getByTestId('send-state')
+      expect(line).toHaveTextContent(NOT_SENT)
+      expect(line).not.toHaveTextContent('Refused by the host')
     })
   }
+
+  it('says the send was not made, never that its outcome is unknown, where the move to the live screen failed so', async () => {
+    const { person, order, held } = await scene('above, tray shut')
+    await written(person, 'ls')
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      expect(order.length).toBeGreaterThan(0)
+    })
+    expect(order).toEqual(['move'])
+    await act(async () => {
+      held[0]?.refuse({ code: 'OUTCOME_UNKNOWN', message: 'The host could not say.', retry: 'outcome_unknown' })
+    })
+    await quiet()
+    expect(screen.getByTestId('send-state')).toHaveTextContent(NOT_SENT)
+    // The page knows nothing went: the record is no unknown outcome, and what was written stays.
+    expect(screen.getByTestId('send-state')).not.toHaveAttribute('data-state', 'unknown')
+    expect(order).toEqual(['move', 'refused'])
+    expect(screen.getByLabelText('Message this session')).toHaveValue('ls')
+  })
 
   it('sends one interrupt after one move to the live screen where Stop is pressed again while the move waits', async () => {
     const { person, order, held } = await scene('above, tray open')
