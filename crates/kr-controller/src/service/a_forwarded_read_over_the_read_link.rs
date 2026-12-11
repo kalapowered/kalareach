@@ -387,8 +387,7 @@ fn which(read: &SessionReadResult) -> &str {
     &read.session.cwd
 }
 
-/// Passes the read of the world's own session over its read link, as the world's actor, and
-/// asks `still_admitted` immediately before each write.
+/// Sends a glance of the world's own session over its read link, as the world's actor.
 async fn read_within(
     silent: &Silent,
     patience: Duration,
@@ -828,6 +827,15 @@ async fn a_call_that_is_not_a_read_is_refused_and_the_worker_sees_nothing() {
         assert_eq!(script.connections(), 0, "no link was opened");
         assert_eq!(script.reads().len(), 0, "nothing was sent");
         assert!(!slot_holds_a_link(&silent).await, "no link is in the slot");
+        assert!(
+            !silent
+                .controller
+                .read_links
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&silent.session_id),
+            "the table of read links holds no entry for the session"
+        );
 
         let read = read_within(&silent, LONG_PATIENCE, &always)
             .await
@@ -884,6 +892,15 @@ async fn a_read_that_is_not_listed_is_refused_and_the_worker_sees_nothing() {
         assert_eq!(script.connections(), 0, "no link was opened");
         assert_eq!(script.reads().len(), 0, "nothing was sent");
         assert!(!slot_holds_a_link(&silent).await, "no link is in the slot");
+        assert!(
+            !silent
+                .controller
+                .read_links
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&silent.session_id),
+            "the table of read links holds no entry for the session"
+        );
         end(silent).await;
     })
     .await
