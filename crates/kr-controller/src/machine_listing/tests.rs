@@ -596,7 +596,16 @@ async fn a_full_answer_is_asked_again_every_standing_retry_until_the_account_has
 async fn a_cut_request_is_asked_again_after_the_standing_retry_and_leaves_no_acceptance() {
     let rig = rig(vec![Err(cut()), Ok(PublishState::Listed)]);
     rig.run();
-    rig.lets_the_wait_end(STANDING_RETRY).await;
+    let (asked, release) = within("a timed wait", rig.timer.next_wait()).await;
+    assert_eq!(asked, STANDING_RETRY);
+    // Before the retry the cut request has left nothing accepted.
+    assert_eq!(rig.service.publishes(), 1);
+    assert_eq!(rig.keeper.observed().last, Some(Answer::Failed));
+    let before = rig.row("one");
+    assert_eq!((before.last_result, before.last_accepted_ms), (None, None));
+
+    rig.timer.advance(asked);
+    release.notify_one();
     rig.waits(2).await;
     assert_eq!(rig.service.publishes(), 2);
     assert_eq!(rig.keeper.observed().last, Some(Answer::Listed));
@@ -645,10 +654,18 @@ async fn a_try_that_a_sign_out_cancelled_has_no_result_and_is_asked_again_after_
     rig.account
         .refuses_the_next_token(refused(ErrorCode::ResourceUnavailable, None));
     rig.run();
-    rig.lets_the_wait_end(MIN_ASK_GAP).await;
+    let (asked, release) = within("a timed wait", rig.timer.next_wait()).await;
+    assert_eq!(asked, MIN_ASK_GAP);
+    // Before the retry the cancelled try has no result: nothing was sent and nothing is seen.
+    assert_eq!(rig.account.tokens(), 1);
+    assert_eq!(rig.service.publishes(), 0, "the cancelled try sent nothing");
+    assert_eq!(rig.keeper.observed(), Observed::default());
+
+    rig.timer.advance(asked);
+    release.notify_one();
     rig.waits(2).await;
     assert_eq!(rig.account.tokens(), 2);
-    assert_eq!(rig.service.publishes(), 1, "the cancelled try sent nothing");
+    assert_eq!(rig.service.publishes(), 1);
     assert_eq!(rig.keeper.observed().last, Some(Answer::Listed));
 }
 
@@ -854,32 +871,48 @@ async fn a_row_is_written_before_the_request_leaves_and_names_the_sign_in() {
 
 #[tokio::test]
 async fn the_first_time_is_kept_and_a_request_that_was_cut_leaves_what_the_service_confirmed() {
-    let rig = rig(vec![Err(cut()), Ok(PublishState::Listed)]);
+    let rig = rig(vec![
+        Ok(PublishState::Full),
+        Err(cut()),
+        Ok(PublishState::Listed),
+    ]);
     let first = rig.timer.unix_ms();
     rig.run();
+    // The service answers first, so the row holds a confirmed answer before any request is cut.
+    let (asked, release) = within("a timed wait", rig.timer.next_wait()).await;
+    assert_eq!(asked, STANDING_RETRY);
+    let answered = rig.row("one");
+    assert_eq!(
+        (answered.first_sent_ms, answered.last_sent_ms),
+        (first, first)
+    );
+    assert_eq!(answered.last_result, Some(Confirmed::Full));
+    let step = u64::try_from(asked.as_millis()).expect("a small number");
+
+    rig.timer.advance(asked);
+    rig.timer.advance_day(asked);
+    release.notify_one();
     let (asked, release) = within("a timed wait", rig.timer.next_wait()).await;
     assert_eq!(asked, STANDING_RETRY);
     let after_the_cut = rig.row("one");
     assert_eq!(
         (after_the_cut.first_sent_ms, after_the_cut.last_sent_ms),
-        (first, first)
+        (first, first + step),
+        "the cut request was about to leave"
     );
     assert_eq!(
         (after_the_cut.last_result, after_the_cut.last_accepted_ms),
-        (None, None),
-        "a request that went unanswered confirms nothing"
+        (Some(Confirmed::Full), None),
+        "a request that went unanswered leaves what the service confirmed"
     );
 
     rig.timer.advance(asked);
     rig.timer.advance_day(asked);
     release.notify_one();
-    rig.waits(2).await;
+    rig.waits(3).await;
     let later = rig.row("one");
     assert_eq!(later.first_sent_ms, first, "the first time never changes");
-    assert_eq!(
-        later.last_sent_ms,
-        first + u64::try_from(asked.as_millis()).expect("a small number")
-    );
+    assert_eq!(later.last_sent_ms, first + 2 * step);
     assert_eq!(later.last_result, Some(Confirmed::Listed));
 }
 
@@ -1002,7 +1035,23 @@ async fn what_this_computer_told_the_service_is_listed_from_its_first_request() 
         "nothing has left before a request"
     );
     let first = rig.timer.unix_ms();
+    let (mut reached, request) = rig.service.holds_the_next_request();
     rig.run();
+    within("the request's wait", reached.wait_for(|reached| *reached))
+        .await
+        .expect("the gate lives");
+    // The request has left and the service has not answered: the item stands from its first
+    // moment.
+    let before_the_answer = privacy_item(&rig.record)
+        .expect("reads")
+        .expect("a request has left");
+    assert_eq!(
+        before_the_answer.left_at_ms,
+        kr_protocol::scalars::TimestampMs::new(first)
+    );
+    assert_eq!(rig.row("one").last_result, None);
+
+    request.release.notify_one();
     rig.waits(1).await;
     rig.record
         .sending("later", "https://account.example", first + 1000)

@@ -475,10 +475,22 @@ mod tests {
 
     #[test]
     fn the_words_carry_no_name_key_or_address_of_this_computer() {
-        // Every sentence is a literal of this source or a number; none can hold the sign-in's name.
+        // Every sentence is a literal of this source or a number; none can hold the sign-in's name,
+        // which has the form of sixteen hexadecimal digits.
+        const NAME: &str = "3fa9c07d51be2a64";
         let row = row(Some(Confirmed::Listed), Some(0));
-        let check = check(Some("now"), &seen("now", Answer::Listed), Some(&row), NOW);
-        assert!(!check.detail().contains("now"));
-        assert!(!check.detail().contains("account.example"));
+        for last in [
+            Answer::Listed,
+            Answer::Removed,
+            Answer::Full,
+            Answer::Failed,
+            Answer::SignInRefused,
+            Answer::NoScope,
+            Answer::NotOffered,
+        ] {
+            let check = check(Some(NAME), &seen(NAME, last), Some(&row), NOW);
+            assert!(!check.detail().contains(NAME), "{last:?}");
+            assert!(!check.detail().contains("account.example"), "{last:?}");
+        }
     }
 }
