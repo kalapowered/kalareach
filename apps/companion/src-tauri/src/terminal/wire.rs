@@ -21,6 +21,7 @@ use kr_protocol::envelope::{
     ActionTarget, ControlEvent, ControlFrame, MutationRequest, Outcome, ParamsValue, Request,
 };
 use kr_protocol::error::ProtocolError;
+use kr_protocol::frame::{FRAME_LENGTH_PREFIX_LEN, StreamKind};
 use kr_protocol::hello::ActionWindow;
 use kr_protocol::ids::{ActionId, ActionWindowId, GrantId, RequestId};
 use kr_protocol::method::{Method, MethodVersion};
@@ -257,7 +258,26 @@ impl Wire {
         }
     }
 
+    /// The most a frame on this wire may hold: the smaller of the stream kind's ceiling and, on a
+    /// paired connection, what the host negotiated, which is what the writer applies.
+    fn frame_bound(&self) -> usize {
+        let ceiling = StreamKind::Control.max_payload_len();
+        match self {
+            Self::Local(_) => ceiling,
+            Self::Paired(paired) => {
+                usize::try_from(paired.transport.limits().max_control_frame_len.get())
+                    .unwrap_or(usize::MAX)
+                    .saturating_sub(FRAME_LENGTH_PREFIX_LEN)
+                    .min(ceiling)
+            }
+        }
+    }
+
     /// The mutation a view writes for `method`, quoting the current window and naming the share.
+    ///
+    /// The frame is checked against the bound here, where it is built, as a session of the client
+    /// library checks its own: a frame over the bound is not built, so no byte of it is written and
+    /// the request is known not to have been sent.
     pub(super) fn mutation<T: serde::Serialize + ?Sized>(
         &self,
         request_id: RequestId,
@@ -265,7 +285,7 @@ impl Wire {
         target: ActionTarget,
         params: &T,
     ) -> Result<MutationRequest, kr_cbor::CborError> {
-        Ok(MutationRequest {
+        let request = MutationRequest {
             request_id,
             method: method.into(),
             method_version: MethodVersion::V1,
@@ -276,7 +296,12 @@ impl Wire {
             action_window_id: self.window_id(),
             requested_ttl_ms: DurationMs::new(kr_protocol::limits::DEFAULT_MUTATION_TTL.get()),
             params: ParamsValue::from_typed(params)?,
-        })
+        };
+        kr_cbor::to_canonical_vec_within(
+            &ControlFrame::Mutation(Box::new(request.clone())),
+            &kr_cbor::Limits::DEFAULT.with_max_message_len(self.frame_bound()),
+        )?;
+        Ok(request)
     }
 
     /// Writes `frame` and reads until the answer to `request_id`, holding what arrives before it
@@ -499,5 +524,53 @@ mod tests {
             .expect_err("nothing answered the call");
         assert_eq!(lost.0, "the connection ended");
         assert_eq!(wire.kept_refusal(), None);
+    }
+
+    /// A launch whose text puts its frame over the bound is not built, so no byte of it is written:
+    /// the bound is the one the writer applies, and the frame around the text counts against it.
+    /// A text that fits is built.
+    #[tokio::test]
+    async fn a_mutation_whose_frame_is_over_the_bound_is_not_built() {
+        let wire = wire_over(None);
+        let bound = wire.frame_bound();
+        assert_eq!(
+            bound,
+            StreamKind::Control.max_payload_len(),
+            "the stub negotiates no smaller bound than the stream kind's ceiling"
+        );
+        let target = || ActionTarget {
+            environment_id: kr_protocol::ids::EnvironmentId::new(Uuid::from_bytes([1; 16])),
+            session_id: Nullable::null(),
+            session_epoch: Nullable::null(),
+            application_instance_id: Nullable::null(),
+            agent_binding_revision: Nullable::null(),
+        };
+        let launch = |text: usize| serde_json::json!({ "text": "x".repeat(text) });
+        for text in [bound, bound + 1, bound * 2] {
+            assert!(
+                wire.mutation(
+                    RequestId::new(2),
+                    Method::ShellLaunch,
+                    target(),
+                    &launch(text)
+                )
+                .is_err(),
+                "a text of {text} bytes is over the bound"
+            );
+        }
+        wire.mutation(
+            RequestId::new(2),
+            Method::ShellLaunch,
+            target(),
+            &launch(64),
+        )
+        .expect("a short text is built");
+        wire.mutation(
+            RequestId::new(3),
+            Method::ShellLaunch,
+            target(),
+            &launch(bound / 2),
+        )
+        .expect("a text well under the bound is built");
     }
 }
