@@ -2133,6 +2133,42 @@ async fn settle() {
     }
 }
 
+/// How long a case of the leaving signal waits for a task to end before it fails.
+const SIGNAL_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Awaits a task that the signal under test must let end, with a bound: where the signal is wrong
+/// the task never ends, and the case fails here, inside the bound, naming what it waited for.
+async fn ends<T>(task: tokio::task::JoinHandle<T>, what: &str) -> T {
+    match tokio::time::timeout(SIGNAL_BOUND, task).await {
+        Ok(joined) => joined.expect("a task"),
+        Err(_) => panic!("{what} does not end"),
+    }
+}
+
+/// Cuts a task that waits for the lock, as a caller that gives up does, and returns once the task
+/// has been dropped.
+async fn cut<T>(task: tokio::task::JoinHandle<T>, what: &str) {
+    assert!(!task.is_finished(), "{what} waits for the lock");
+    task.abort();
+    match tokio::time::timeout(SIGNAL_BOUND, task).await {
+        Ok(Err(error)) if error.is_cancelled() => {}
+        Ok(_) => panic!("{what} ended without being cut"),
+        Err(_) => panic!("{what} is not dropped"),
+    }
+}
+
+/// Lets the tasks of a case run until `reached` holds, with a bound: where the signal is wrong the
+/// state never comes, and the case fails here, naming what it waited for.
+async fn until(what: &str, reached: impl Fn() -> bool) {
+    for _ in 0..10_000 {
+        if reached() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("{what} does not happen");
+}
+
 /// An account signed in whose token has run out, and a caller whose refresh has begun at the stub
 /// and waits there for `stub.release()`: the lock is held across that refresh.
 async fn with_a_refresh_under_way(
@@ -2156,9 +2192,10 @@ async fn with_a_refresh_under_way(
         let signed_in = Arc::clone(&signed_in);
         tokio::spawn(async move { signed_in.token("voice").await })
     };
-    while stub.refreshes.load(Ordering::SeqCst) == 0 {
-        tokio::task::yield_now().await;
-    }
+    until("the refresh begins at the service", || {
+        stub.refreshes.load(Ordering::SeqCst) > 0
+    })
+    .await;
     (signed_in, refreshing)
 }
 
@@ -2206,12 +2243,11 @@ async fn a_caller_queued_for_a_refresh_is_refused_while_a_sign_out_waits() {
         "the sign-out waits for the refresh"
     );
     stub.release();
-    let token = refreshing
+    let token = ends(refreshing, "the refresh that began")
         .await
-        .expect("a task")
         .expect("the refresh that began runs on");
     assert_eq!(token.expose(), "rotated-1-access");
-    let Err(refused) = asking.await.expect("a task") else {
+    let Err(refused) = ends(asking, "the caller that would renew").await else {
         panic!("a refresh began under a sign-out");
     };
     assert_eq!(refused.code(), ErrorCode::ResourceUnavailable);
@@ -2220,9 +2256,8 @@ async fn a_caller_queued_for_a_refresh_is_refused_while_a_sign_out_waits() {
         1,
         "no second refresh began"
     );
-    let signed_out = signing_out
+    let signed_out = ends(signing_out, "the sign-out")
         .await
-        .expect("a task")
         .expect("a sign-out")
         .expect("nothing refuses it");
     assert!(signed_out.was_signed_in);
@@ -2234,8 +2269,8 @@ async fn a_caller_queued_for_a_refresh_is_refused_while_a_sign_out_waits() {
     rewind();
 }
 
-/// A token that is still fresh is handed out as before while a sign-out waits: only a refresh is
-/// held back.
+/// A control for the leaving signal: this case passes without it. A token that is still fresh is
+/// handed out as before while a sign-out waits: only a refresh is held back.
 #[tokio::test]
 async fn a_fresh_token_is_handed_out_while_a_sign_out_waits() {
     let _clock = CLOCK.lock().await;
@@ -2252,13 +2287,11 @@ async fn a_fresh_token_is_handed_out_while_a_sign_out_waits() {
     settle().await;
     assert!(!asking.is_finished(), "the caller waits for the lock");
     stub.release();
-    refreshing
+    ends(refreshing, "the refresh that began")
         .await
-        .expect("a task")
         .expect("the refresh finished first");
-    let token = asking
+    let token = ends(asking, "the caller that needs no refresh")
         .await
-        .expect("a task")
         .expect("a token that needs no refresh is handed out");
     assert_eq!(token.expose(), "rotated-1-access");
     assert_eq!(
@@ -2266,9 +2299,8 @@ async fn a_fresh_token_is_handed_out_while_a_sign_out_waits() {
         1,
         "no second refresh began"
     );
-    signing_out
+    ends(signing_out, "the sign-out")
         .await
-        .expect("a task")
         .expect("a sign-out")
         .expect("nothing refuses it");
     rewind();
@@ -2288,15 +2320,16 @@ async fn the_signal_of_a_sign_out_that_is_refused_is_cleared() {
     let signing_out = signing_out_unless(&signed_in, Some("not now"));
     settle().await;
     stub.release();
-    refreshing
+    ends(refreshing, "the refresh that began")
         .await
-        .expect("a task")
         .expect("the refresh finished first");
-    let Err(refused) = asking.await.expect("a task") else {
+    let Err(refused) = ends(asking, "the caller that would renew").await else {
         panic!("a refresh began under a sign-out");
     };
     assert_eq!(refused.code(), ErrorCode::ResourceUnavailable);
-    let answer = signing_out.await.expect("a task").expect("the store works");
+    let answer = ends(signing_out, "the sign-out")
+        .await
+        .expect("the store works");
     assert!(
         matches!(answer, Err("not now")),
         "the sign-out is refused and removes nothing"
@@ -2304,9 +2337,8 @@ async fn the_signal_of_a_sign_out_that_is_refused_is_cleared() {
     assert!(stored_refresh(&store).is_some(), "the sign-in stays");
     // The sign-out is over: the next caller that must renew does, and its refresh runs.
     stub.release();
-    renewing(&signed_in)
+    ends(renewing(&signed_in), "the caller that renews after it")
         .await
-        .expect("a task")
         .expect("a refresh the sign-out no longer holds back");
     assert_eq!(stub.refreshes.load(Ordering::SeqCst), 2);
     assert_eq!(stored_refresh(&store).as_deref(), Some("rotated-2"));
@@ -2328,15 +2360,16 @@ async fn a_sign_out_that_finishes_leaves_the_signal_of_another_that_waits() {
     let second = signing_out_unless(&signed_in, Some("not now"));
     settle().await;
     stub.release();
-    refreshing
+    ends(refreshing, "the refresh that began")
         .await
-        .expect("a task")
         .expect("the refresh finished first");
     for refused in [first, second] {
-        let answer = refused.await.expect("a task").expect("the store works");
+        let answer = ends(refused, "a sign-out that is refused")
+            .await
+            .expect("the store works");
         assert!(matches!(answer, Err("not now")));
     }
-    let Err(refused) = asking.await.expect("a task") else {
+    let Err(refused) = ends(asking, "the caller that would renew").await else {
         panic!("a refresh began while a sign-out waited");
     };
     assert_eq!(refused.code(), ErrorCode::ResourceUnavailable);
@@ -2348,11 +2381,73 @@ async fn a_sign_out_that_finishes_leaves_the_signal_of_another_that_waits() {
     rewind();
 }
 
-/// A sign-out that begins while recovery is sending an earlier revocation does not wait for it: it
-/// removes the sign-in at once, and the caller that comes after the recovery finds no sign-in and
-/// starts no refresh.
+/// A sign-out that is cut while it waits for the lock takes its signal back: the caller that
+/// comes after it is not refused, and its refresh runs.
 #[tokio::test]
-async fn a_sign_out_during_recovery_leaves_no_refresh_to_start_after_it() {
+async fn a_sign_out_that_is_cut_while_it_waits_takes_its_signal_back() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::holding());
+    let store = Arc::new(MemoryStore::new());
+    let (signed_in, refreshing) = with_a_refresh_under_way(&stub, &store).await;
+    let signing_out = signing_out_unless(&signed_in, None);
+    settle().await;
+    cut(signing_out, "the sign-out").await;
+    let asking = renewing(&signed_in);
+    settle().await;
+    stub.release();
+    ends(refreshing, "the refresh that began")
+        .await
+        .expect("the refresh finished first");
+    // The cut sign-out is gone: the caller that must renew does, and its refresh runs.
+    stub.release();
+    ends(asking, "the caller that renews after it")
+        .await
+        .expect("a refresh that no sign-out holds back");
+    assert_eq!(stub.refreshes.load(Ordering::SeqCst), 2);
+    assert_eq!(stored_refresh(&store).as_deref(), Some("rotated-2"));
+    rewind();
+}
+
+/// A caller that is cut while it waits for the lock to renew its token leaves the sign-out behind
+/// it its turn: the sign-out ends the token that the refresh stored, and no second refresh began.
+#[tokio::test]
+async fn a_caller_that_is_cut_while_it_waits_to_renew_leaves_the_sign_out_its_turn() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::holding());
+    let store = Arc::new(MemoryStore::new());
+    let (signed_in, refreshing) = with_a_refresh_under_way(&stub, &store).await;
+    let asking = renewing(&signed_in);
+    settle().await;
+    let signing_out = signing_out_unless(&signed_in, None);
+    settle().await;
+    cut(asking, "the caller that would renew").await;
+    stub.release();
+    ends(refreshing, "the refresh that began")
+        .await
+        .expect("the refresh finished first");
+    let signed_out = ends(signing_out, "the sign-out")
+        .await
+        .expect("a sign-out")
+        .expect("nothing refuses it");
+    assert!(signed_out.was_signed_in);
+    assert_eq!(
+        stub.refreshes.load(Ordering::SeqCst),
+        1,
+        "the caller that was cut began no refresh"
+    );
+    assert_eq!(stub.revoked(), ["rotated-1"]);
+    assert_eq!(stored_refresh(&store), None);
+    rewind();
+}
+
+/// A control for the leaving signal: this case passes without it, because the sign-out removes the
+/// sign-in before the caller behind the recovery asks. A sign-out that begins while recovery is
+/// sending an earlier revocation ends both grants, and the caller that comes after the recovery
+/// finds no sign-in and starts no refresh. The host's own order is not shown here.
+#[tokio::test]
+async fn a_sign_out_during_recovery_ends_both_grants_and_leaves_nothing_to_refresh() {
     let _clock = CLOCK.lock().await;
     rewind();
     let stub = Arc::new(Stub::holding_revocations());
@@ -2389,19 +2484,19 @@ async fn a_sign_out_during_recovery_leaves_no_refresh_to_start_after_it() {
             restarted.token_of_account("voice", true).await.map(|_| ())
         })
     };
-    while stub.revokes_started.load(Ordering::SeqCst) == 0 {
-        tokio::task::yield_now().await;
-    }
+    until("the recovery's first revocation begins", || {
+        stub.revokes_started.load(Ordering::SeqCst) > 0
+    })
+    .await;
     let signing_out = signing_out_unless(&restarted, None);
     settle().await;
     stub.release_revocations(8);
-    let Err(refused) = recovering.await.expect("a task") else {
+    let Err(refused) = ends(recovering, "the caller behind the recovery").await else {
         panic!("a token was handed out after the sign-out");
     };
     assert_eq!(refused.code(), ErrorCode::HostNotConfigured);
-    let signed_out = signing_out
+    let signed_out = ends(signing_out, "the sign-out")
         .await
-        .expect("a task")
         .expect("a sign-out")
         .expect("nothing refuses it");
     assert!(signed_out.was_signed_in);
