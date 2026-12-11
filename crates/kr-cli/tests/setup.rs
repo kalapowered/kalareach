@@ -7214,6 +7214,51 @@ fn service_chosen_with_the_definition_in(state: &str) -> &'static str {
 }
 
 #[test]
+fn on_a_mac_a_service_start_whose_definition_is_not_right_is_not_done_yet_and_is_listed() {
+    let world = World::new();
+    // On a Mac no later step of the run owns the definition: the login item reads its own document
+    // and runs its own install. The start choice ends 'not done yet' with the one command, which
+    // stands in the closing list, so the run does not end as ready.
+    for word in [
+        "missing",
+        "changed",
+        "foreign",
+        "outdated",
+        "earlier",
+        "unrecorded",
+    ] {
+        let mut mac = linux(&world, true, false);
+        mac.macos = true;
+        let stand = Stand::new().replying(
+            "kr host startup --set standalone",
+            service_chosen_with_the_definition_in(word),
+        );
+        let results = execute(
+            &mac,
+            &only(
+                &[Step::Startup, Step::Login, Step::Boot, Step::Linger],
+                false,
+            ),
+            &stand,
+            &mut Record::default(),
+        );
+        let found = outcome(&results, Step::Startup);
+        assert!(matches!(found, Outcome::Pending(_)), "{word}: {found:?}");
+        assert!(found.unfinished(), "{word}");
+        assert!(
+            !stand.actions().contains(&Call::StartupStandalone),
+            "{word}: {:?}",
+            stand.actions()
+        );
+        assert!(
+            next_commands(&results).contains(&"kr host startup"),
+            "{word}: {:?}",
+            next_commands(&results)
+        );
+    }
+}
+
+#[test]
 fn a_service_start_whose_definition_is_not_right_never_reads_as_already_done() {
     let world = World::new();
     // Each word of the writer that is not `matches`, and a word that this kr does not know: the
