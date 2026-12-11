@@ -160,6 +160,10 @@ struct Account {
     /// Whether the read of the endings that are owed publishes the account's state again and then
     /// fails, as a recovery does that cannot write what it settled.
     cannot_read_the_endings: AtomicBool,
+    /// How many reads of the sign-ins the host holds or owes an ending for have begun.
+    reads: AtomicUsize,
+    /// Where the next read waits, after it has read, until the case lets it return what it read.
+    answer_gate: Mutex<Option<Arc<TokenGate>>>,
 }
 
 /// Where a token, a request or a read waits until the case lets it go.
@@ -192,6 +196,8 @@ impl Account {
             statuses: watch::channel(AccountStatus::SignedOut).0,
             settled: watch::channel(0).0,
             cannot_read_the_endings: AtomicBool::new(false),
+            reads: AtomicUsize::new(0),
+            answer_gate: Mutex::default(),
         }
     }
 
@@ -199,6 +205,37 @@ impl Account {
     /// the value it has, and then fails.
     fn cannot_read_the_endings(&self) {
         self.cannot_read_the_endings.store(true, Ordering::SeqCst);
+    }
+
+    /// From now on a read of the endings that are owed works again.
+    fn can_read_the_endings(&self) {
+        self.cannot_read_the_endings.store(false, Ordering::SeqCst);
+    }
+
+    /// How many reads of the sign-ins the host holds or owes an ending for have begun.
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    /// The next read reads what the host holds and owes, and then waits for the case before it
+    /// returns that answer, as a read does that the account's lock holds up. The receiver says that
+    /// the read has reached the wait, and the gate lets it return.
+    fn holds_the_answer_of_the_next_read(&self) -> (watch::Receiver<bool>, Arc<TokenGate>) {
+        let gate = TokenGate::new();
+        *self
+            .answer_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&gate));
+        (gate.reached.subscribe(), gate)
+    }
+
+    /// The queue lets go of the ending of the sign-in named `sign_in` by its age, or because it
+    /// holds sixteen others: the service did not take it, and the queue does not count it.
+    fn leaves_the_queue_by_its_age(&self, sign_in: &str) {
+        self.owed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|owed| owed != sign_in);
     }
 
     /// The service takes the ending of the sign-in named `sign_in`, and the queue counts it. The
@@ -343,6 +380,7 @@ impl SignIn for Account {
 
     fn held(&self) -> ServiceFuture<'_, Vec<String>> {
         Box::pin(async move {
+            self.reads.fetch_add(1, Ordering::SeqCst);
             if self.cannot_read_the_endings.load(Ordering::SeqCst) {
                 self.statuses.send_modify(|_| {});
                 return Err(cut());
@@ -377,6 +415,15 @@ impl SignIn for Account {
                     .iter()
                     .cloned(),
             );
+            let answer_gate = self
+                .answer_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(gate) = answer_gate {
+                gate.reached.send_replace(true);
+                within("the answer of the held read", gate.release.notified()).await;
+            }
             Ok(held)
         })
     }
@@ -1109,13 +1156,59 @@ async fn a_look_that_cannot_read_the_held_sign_ins_does_not_start_the_next_one_a
         1,
         "a look that failed to read what is held started the next look at once"
     );
+    assert_eq!(
+        rig.account.reads(),
+        1,
+        "the look read once: neither its failure nor its try started a read"
+    );
 
     // The gap after the failed try ends: one look and one more try, and then the same quiet.
     rig.lets_the_wait_end(STANDING_RETRY).await;
     rig.waits(2).await;
     the_keeper_has_every_turn_it_can_take().await;
     assert_eq!(*looks.borrow(), 2, "one look for the gap, and no more");
+    assert_eq!(rig.account.reads(), 2, "one read for the look at the gap");
     assert_eq!(rig.account.tokens(), 2);
+}
+
+#[tokio::test]
+async fn a_try_is_not_followed_by_a_look_of_its_own() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    rig.run();
+    rig.waits(1).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(rig.service.publishes(), 1);
+    assert_eq!(
+        rig.account.reads(),
+        1,
+        "the keeper read the held sign-ins again after its try"
+    );
+    assert!(rig.timer.asked_for().is_empty());
+}
+
+#[tokio::test]
+async fn a_change_during_a_try_is_seen_by_the_wait_after_it() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    let (mut reached, gate) = rig.account.holds_the_next_token();
+    rig.run();
+    within("the token's wait", reached.wait_for(|reached| *reached))
+        .await
+        .expect("the gate lives");
+    rig.account.signs_in_as("two");
+    gate.release.notify_one();
+    rig.waits(1).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(
+        rig.account.reads(),
+        2,
+        "one look for the start and one for the change that came during its try"
+    );
+    assert_eq!(
+        rig.service.publishes(),
+        1,
+        "the second sign-in waits for the gap"
+    );
+    assert_eq!(rig.timer.asked_for(), [MIN_ASK_GAP]);
 }
 
 #[tokio::test]
@@ -1135,6 +1228,11 @@ async fn a_sign_in_that_gains_its_address_after_its_listing_is_not_listed_again(
         rig.timer.asked_for()
     );
     assert_eq!(rig.service.publishes(), 1);
+    assert_eq!(
+        rig.account.reads(),
+        1,
+        "the state published again for the same sign-in started a look"
+    );
 }
 
 #[tokio::test]
@@ -1153,18 +1251,24 @@ async fn a_row_goes_when_the_service_takes_an_ending_after_the_keeper_looked() {
         rig.keeper
             .doctor_check(rig.timer.unix_ms())
             .detail()
-            .contains("The service is not told of the last sign-out yet.")
+            .contains("The last sign-out is not settled with the service yet.")
     );
 
     // The service takes the ending. The queue counts it, and the account's state is not published.
+    // The keeper takes every turn it can, so a look that the count did not start fails here.
     rig.account.takes_the_ending_of("one");
-    rig.waits(3).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(
+        rig.account.reads(),
+        3,
+        "the count of the queue did not start a look"
+    );
     assert_eq!(rig.keeper.row_of("one").expect("reads"), None);
     assert!(
         !rig.keeper
             .doctor_check(rig.timer.unix_ms())
             .detail()
-            .contains("not told"),
+            .contains("not settled"),
         "{}",
         rig.keeper.doctor_check(rig.timer.unix_ms()).detail()
     );
@@ -1488,9 +1592,160 @@ async fn the_check_of_a_host_signed_out_says_that_the_service_is_not_told_of_the
     assert_eq!(check.status, DoctorStatus::NotApplicable);
     assert_eq!(
         check.detail(),
-        "This computer is not signed in, so it does not list itself. The service is not told of \
-         the last sign-out yet. Until then this computer can stay on your account's list."
+        "This computer is not signed in, so it does not list itself. The last sign-out is not \
+         settled with the service yet. Until then this computer can stay on your account's list."
     );
+}
+
+#[tokio::test]
+async fn the_check_says_nothing_of_an_ending_when_no_row_of_the_record_remains() {
+    let account = Account::holding(GrantMark::signed_out());
+    account.owes_an_ending_for("owed");
+    let rig = rig_over(account, Vec::new());
+    rig.run();
+    rig.waits(1).await;
+
+    // The host owes an ending, but the record holds nothing that could stay on the list.
+    assert_eq!(
+        rig.keeper.doctor_check(rig.timer.unix_ms()).detail(),
+        "This computer is not signed in, so it does not list itself."
+    );
+}
+
+#[tokio::test]
+async fn the_check_says_nothing_of_an_ending_before_the_look_that_sees_the_sign_out() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    record
+        .sending("owed", "https://account.example", 1000)
+        .expect("a row");
+    let account = Account::holding(GrantMark::of_sign_in("one"));
+    account.owes_an_ending_for("owed");
+    let rig = rig_with(account, vec![Ok(PublishState::Listed)], directory, record);
+    rig.run();
+    rig.waits(1).await;
+
+    // The look was made while a sign-in stood, so what it read of the endings that are owed does
+    // not stand for a host that is signed out now. The keeper has not looked since.
+    rig.account.is_ended_by_the_service();
+    assert_eq!(
+        rig.keeper.doctor_check(rig.timer.unix_ms()).detail(),
+        "This computer is not signed in, so it does not list itself."
+    );
+}
+
+#[tokio::test]
+async fn a_sign_in_that_ends_during_a_look_is_seen_by_one_more_look() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    record
+        .sending("one", "https://account.example", 1000)
+        .expect("a row");
+    record
+        .confirmed("one", Confirmed::Listed, 1000)
+        .expect("a result");
+    let account = Account::holding(GrantMark::of_sign_in("one"));
+    let (mut reached, answer) = account.holds_the_answer_of_the_next_read();
+    let rig = rig_with(account, Vec::new(), directory, record);
+    // The try that follows the stale look meets the sign-out.
+    rig.account
+        .refuses_the_next_token(refused(ErrorCode::ResourceUnavailable, None));
+    rig.run();
+    within("the look's read", reached.wait_for(|reached| *reached))
+        .await
+        .expect("the gate lives");
+
+    // The read has found the sign-in held. It ends now, with nothing owed, before the read returns.
+    rig.account.is_ended_by_the_service();
+    answer.release.notify_one();
+    rig.waits(1).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(
+        rig.account.reads(),
+        2,
+        "the sign-in ended during the look, and no look followed"
+    );
+    assert_eq!(
+        rig.keeper.row_of("one").expect("reads"),
+        None,
+        "the row of a sign-in that is neither held nor owed an ending stands"
+    );
+}
+
+#[tokio::test]
+async fn a_look_that_could_not_read_is_made_again_at_the_standing_retry_while_signed_out() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    record
+        .sending("owed", "https://account.example", 1000)
+        .expect("a row");
+    let account = Account::holding(GrantMark::signed_out());
+    account.owes_an_ending_for("owed");
+    account.cannot_read_the_endings();
+    let rig = rig_with(account, Vec::new(), directory, record);
+    rig.run();
+    rig.waits(1).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(
+        rig.account.reads(),
+        1,
+        "the failed read started the next look"
+    );
+    assert_eq!(
+        rig.timer.asked_for(),
+        [STANDING_RETRY],
+        "the wait after a look that could not read ends at the standing retry"
+    );
+
+    // The queue let the ending go by its age, and the read works again: one look at the retry,
+    // which judges the row, and no timer after a read that worked.
+    rig.account.leaves_the_queue_by_its_age("owed");
+    rig.account.can_read_the_endings();
+    rig.lets_the_wait_end(STANDING_RETRY).await;
+    rig.waits(2).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(rig.account.reads(), 2);
+    assert_eq!(rig.keeper.row_of("owed").expect("reads"), None);
+    assert_eq!(rig.timer.asked_for(), [STANDING_RETRY]);
+}
+
+#[tokio::test]
+async fn a_look_that_could_not_read_is_made_again_at_the_standing_retry_while_signed_in() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    rig.run();
+    rig.waits(1).await;
+    assert!(
+        rig.timer.asked_for().is_empty(),
+        "a read that worked adds no timer"
+    );
+
+    // The next look is for the queue's count, and its read fails once.
+    rig.account.cannot_read_the_endings();
+    rig.account.takes_the_ending_of("elsewhere");
+    rig.waits(2).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(
+        rig.account.reads(),
+        2,
+        "the failed read started the next look"
+    );
+    assert_eq!(
+        rig.timer.asked_for(),
+        [STANDING_RETRY],
+        "the wait after a look that could not read ends at the standing retry"
+    );
+
+    rig.account.can_read_the_endings();
+    rig.lets_the_wait_end(STANDING_RETRY).await;
+    rig.waits(3).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(rig.account.reads(), 3);
+    assert_eq!(
+        rig.service.publishes(),
+        1,
+        "the same sign-in is not listed again"
+    );
+    assert_eq!(rig.timer.asked_for(), [STANDING_RETRY]);
 }
 
 #[tokio::test]
