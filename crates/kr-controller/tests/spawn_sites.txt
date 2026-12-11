@@ -148,6 +148,7 @@ crates/kr-controller/src/mailbox_reader/mod.rs | MailboxReader::run | tokio::spa
 crates/kr-controller/src/mailbox_reader/mod.rs | Shared::on_record | tokio::task::spawn_blocking | closure{body} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/net/chunks.rs | DataDoor::serve | .spawn | .serve_stream | 1 | request | - | bound(owned-set at crates/kr-controller/src/net/chunks.rs:479); the serve loop's join set holds every stream task and dropping it aborts them; the connection's guard aborts the loop
 crates/kr-controller/src/net/dispatch/forwarding.rs | RemoteConnection::forwarded_mutation | tokio::spawn | async{.forward_mutation} | 1 | supervised-later | 36 | forwards one mutation through the worker proxy on a task that outlives the connection, because the worker commits the intent before it answers; the request awaits the handle, but that request is dropped when the connection ends and dropping a handle does not abort the task; the task lives until the proxy's two call waits (30 seconds each) are used up
+crates/kr-controller/src/net/dispatch/forwarding.rs | RemoteConnection::forwarded_mutation | tokio::task::spawn_blocking | closure{.now} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/net/dispatch/narrowing.rs | RemoteConnection::check_version | tokio::task::spawn_blocking | closure{.reached} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/net/dispatch/narrowing.rs | RemoteConnection::turn_back | tokio::task::spawn_blocking | closure{.prime} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/net/dispatch/narrowing.rs | RemoteConnection::within_the_grant | tokio::task::spawn_blocking | closure{.prime} | 1 | joined | - | awaited where it stands
@@ -563,6 +564,7 @@ names | kr_worker::history_filter::SourceInterval::at
 names | kr_worker::history_filter::SourceInterval::new
 names | kr_worker::history_filter::ViewerScope::from_grant
 names | kr_worker::history_filter::ViewerScope::from_history
+names | kr_worker::history_filter::reaches_rows_above
 names | kr_worker::history_filter::retained::member
 names | kr_worker::history_filter::retained::result_content
 names | kr_worker::history_filter::retained::shown_receipt
