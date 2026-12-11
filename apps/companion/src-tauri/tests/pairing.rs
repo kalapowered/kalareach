@@ -5271,6 +5271,12 @@ async fn w12_a_checkpoints_file_that_cannot_be_looked_at_sends_no_request_until_
 /// sessions, as `retain_current` of an empty list does. A later change that keeps the sessions over
 /// a failed read ends no connection, and the case then fails with no cycle seen while the watcher
 /// still meets the rule; the case would have to see the failed cycle another way.
+///
+/// The rule is a floor, so the case asserts a floor: the fourth ask is no sooner than its delay
+/// after the third, and it comes within `AWAITED`. The gap has no upper bound. It is the delay and
+/// the time that the watcher's task, the host's task and the dial took on top of it, and on a busy
+/// runner that time has no limit that a gap could be held to; a gap that is longer than its delay
+/// breaks no rule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w12_a_list_of_hosts_that_cannot_be_read_visits_nothing_and_removes_no_delay() {
     let watched = Watched::start(Step::PermissionDenied).await;
@@ -5326,13 +5332,6 @@ async fn w12_a_list_of_hosts_that_cannot_be_read_visits_nothing_and_removes_no_d
         gap >= BACK_OFF[2],
         "the host was asked again {gap:?} after the third ask, sooner than {:?}",
         BACK_OFF[2]
-    );
-    // A stall check, not a rate: it fails only a watcher that stalls, and it leaves 1,600 ms over
-    // the delay.
-    let stalled = BACK_OFF[2] * 3;
-    assert!(
-        gap <= stalled,
-        "the host was asked again {gap:?} after the third ask, later than {stalled:?}"
     );
     assert!(
         watched.stopped().await,
