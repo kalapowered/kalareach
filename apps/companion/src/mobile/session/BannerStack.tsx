@@ -34,8 +34,9 @@
  * stands first is in view, and it goes back to its top when a notice comes or changes. Where the layout
  * leaves it no room it shows nothing and has no tab stop, and its notices and controls are inert and not
  * drawn, while its live region, which stands outside them, still speaks. The stack has room where its
- * box is as tall as the line that it compares: the closed row where the stack is closed, and where it is
- * open the height of its control where one stands, else nothing.
+ * box is as tall as the line that it compares (the closed row where the stack is closed, and where it is
+ * open the height of its control where one stands, else zero) and tall at least by the tolerance: a box
+ * of no height has no room, also where the line has none.
  *
  * What the stack's own box says is written where the box changes, not through a state that commits a
  * frame late: its role, its name and its tab stop (only where it has room and a range to scroll),

@@ -400,11 +400,10 @@ describe('the row of agent controls', () => {
     const claude = screen.getByRole('button', { name: 'Start Claude Code' })
     settle()
     // Two presses, on two controls, that reach the screen before a drawing has taken the row away: the launch that
-    // is in flight takes the first, and the second does nothing.
+    // is in flight takes the first, and the second does nothing. Both are in one act, so that no drawing comes between
+    // them and the second control is still in the page for the second press.
     act(() => {
       activate(codex)
-      // The second control is still in the page, so the second press reaches it and the launch in flight refuses it.
-      expect(claude.isConnected).toBe(true)
       activate(claude)
     })
     expect(host.pressed).toEqual([

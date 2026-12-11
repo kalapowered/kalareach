@@ -302,7 +302,8 @@ function said(room: Room, surface: Surface, screen: Screen, held: boolean): stri
   return (
     `PROGRAM-ROOM ${start}: the body ${fig(room.body.height)} px (it holds ${fig(room.body.holds)}), ` +
     `the switch row ${fig(room.switchRow.height)} px (its frame ${fig(room.frame.bottom - room.frame.top)}, ` +
-    `from ${fig(room.switchRow.top)} to ${fig(room.switchRow.bottom)}), the notices ${fig(room.notices)} px, ` +
+    `from ${fig(room.switchRow.top)} to ${fig(room.switchRow.bottom)}), the notices ${fig(room.notices)} px ` +
+    `(its control's row ${fig(room.control)} px, its notices ${room.drawn ? 'drawn' : 'not drawn'}), ` +
     `the view's floor ${fig(room.floor)} px, the room that is left ${fig(left)} px (the body less the switch row and the floor; the notices stand above it),` +
     `the grid's padding ${fig(room.grid.paddingTop)} over and ${fig(room.grid.paddingBottom)} under its lines (a line ${fig(room.grid.pitch)} px), ` +
     (cell === null || shown === null

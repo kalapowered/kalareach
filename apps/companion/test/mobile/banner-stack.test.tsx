@@ -354,7 +354,10 @@ describe('the stack with no height shows nothing and is inert, and it is a regio
     await screen.findByRole('button', { name: 'Less, notices' })
     lay(0, 120)
     fireEvent.scroll(stack())
-    // The no-room form draws none of the notices, the control among them.
+    // The no-room form draws none of the notices, the control among them. The control is out of the query because the
+    // part that holds it is inert, which the case reads on the attribute itself: the query alone would pass or fail by
+    // whether this run applies the style sheet that hides inert content.
+    expect(drawn().hasAttribute('inert')).toBe(true)
     expect(screen.queryByRole('button', { name: 'Less, notices' })).toBeNull()
     expect(stack().hasAttribute('role')).toBe(false)
     expect(stack().hasAttribute('tabindex')).toBe(false)
@@ -752,6 +755,21 @@ describe('the form follows the count, and the focus moves where a change takes t
         return toggle.call(this, name, force)
       })
       lay(100, 80, 44)
+      // Each control that the stack draws at its end, named by its words, in any drawing: the drawing that brings the first
+      // notice reads the empty box, and a notice that fits its box, as this one does, has no control.
+      const ends: string[] = []
+      const noted = (records: readonly MutationRecord[]): void => {
+        for (const record of records) {
+          for (const added of record.addedNodes) {
+            if (!(added instanceof Element)) continue
+            for (const each of added.matches('.ms-banners-toggle') ? [added] : added.querySelectorAll('.ms-banners-toggle')) {
+              ends.push(each.textContent ?? '')
+            }
+          }
+        }
+      }
+      const watch = new MutationObserver(noted)
+      watch.observe(document.body, { childList: true, subtree: true })
       function Arrival({ arrives }: { readonly arrives: boolean }): ReactNode {
         return (
           <>
@@ -773,8 +791,12 @@ describe('the form follows the count, and the focus moves where a change takes t
         },
         { timeout: WAIT_MS }
       )
+      noted(watch.takeRecords())
+      watch.disconnect()
       // The stack's first marking of the arrival reads the empty box, one pixel tall, against a closed row of 44.
       expect(marks.filter((mark) => mark === 'true at 0')).toEqual([])
+      // It does not judge the notice to overflow there either: the control named Less is never drawn for it.
+      expect(ends, 'the controls that the stack drew at its end').toEqual([])
       expect(document.activeElement).toBe(arrived)
       expect(document.querySelector('.ms-banners-notices')?.hasAttribute('inert')).toBe(false)
     })

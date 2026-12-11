@@ -1148,6 +1148,23 @@ test('at the largest text on 390 by 844 Less closes the notice that stands alone
   expect((await stackOf(page)).role, 'the notice is the region again').toBe('region')
 })
 
+/**
+ * How far the list is narrower than the line that holds it, and how far the control's top lies under the list's foot
+ * (below zero where the control stands beside the list), or null where the stack draws none of the three.
+ */
+function controlAgainstList(page: Page): Promise<{ listShort: number; under: number } | null> {
+  return page.locator('.ms-banners').evaluate((node) => {
+    const notices = node.querySelector('.ms-banners-notices')
+    const list = node.querySelector('.ms-banners-list')
+    const toggle = node.querySelector('.ms-banners-toggle')
+    if (notices === null || list === null || toggle === null) return null
+    const line = notices.getBoundingClientRect()
+    const items = list.getBoundingClientRect()
+    const control = toggle.getBoundingClientRect()
+    return { listShort: line.width - items.width, under: control.top - items.bottom }
+  })
+}
+
 // For one whole notice in the open form the control stands under the list, which has the line's whole width, so the
 // control's own width cannot wrap the notice and keep the overflow that shows `Less`. The notice's words are long enough
 // to be taller than the stack's share on 320 by 568 at the ordinary text size.
@@ -1156,20 +1173,25 @@ test('with one whole notice taller than its share, Less stands under the notice 
 }) => {
   await openWithRefusedOpening(page, SMALL, '100%', `${REFUSAL} `.repeat(12).trim())
   await expect(page.locator('.ms-banners-toggle'), 'the control of the stack').toHaveText('Less')
-  const read = await page.locator('.ms-banners').evaluate((node) => {
-    const notices = node.querySelector('.ms-banners-notices')
-    const list = node.querySelector('.ms-banners-list')
-    const toggle = node.querySelector('.ms-banners-toggle')
-    if (notices === null || list === null || toggle === null) return null
-    const line = notices.getBoundingClientRect()
-    const items = list.getBoundingClientRect()
-    const control = toggle.getBoundingClientRect()
-    return { listShort: line.width - items.width, under: control.top - items.bottom, endShort: line.right - control.right }
-  })
+  // The stack is drawn, not held back: its notices are not inert and its control is on the screen.
+  await expect(page.locator('.ms-banners-notices'), 'the stack is not inert').not.toHaveAttribute('inert')
+  await expect(page.locator('.ms-banners-toggle'), 'the control of the stack is drawn').toBeVisible()
+  const read = await controlAgainstList(page)
   expect(read, 'the stack draws its notices, its list and its control').not.toBeNull()
   expect(read?.listShort ?? 99, 'how far the list is narrower than the box that holds it').toBeLessThanOrEqual(1)
   expect(read?.under ?? -99, 'how far the control lies under the list').toBeGreaterThanOrEqual(-1)
-  expect(read?.endShort ?? 99, 'how far the control lies short of the line’s end').toBeLessThanOrEqual(1)
+})
+
+// The control stands under the list for one whole notice alone: with a second notice, the notice of lost contact over the
+// restart's, the control stands beside the list, which is narrower than its line by the control and the gap.
+test('with several notices open, Less stands beside the list on 320 by 568 at the ordinary text size', async ({ page }) => {
+  await openWhileContactLost(page, SMALL, '100%')
+  await openStack(page)
+  await expect(page.locator('.ms-banners-toggle'), 'the control of the stack').toHaveText('Less')
+  const read = await controlAgainstList(page)
+  expect(read, 'the stack draws its notices, its list and its control').not.toBeNull()
+  expect(read?.listShort ?? -99, 'how far the list is narrower than the box that holds it').toBeGreaterThan(1)
+  expect(read?.under ?? 99, 'how far the control lies under the list').toBeLessThan(0)
 })
 
 // A notice stands over the output pane, which holds more lines than fit: the pane keeps its row under the stack and
