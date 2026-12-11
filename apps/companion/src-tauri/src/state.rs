@@ -13,7 +13,7 @@ use kr_protocol::ids::EnvironmentId;
 
 use crate::connection::{Connection, Standing};
 use crate::contact::{ContactOwner, Publication, Target};
-use crate::device::{Device, InUse};
+use crate::device::{Device, Settle};
 use crate::error::{CommandError, Result};
 use crate::owner::Owner;
 use crate::pairing::IntakePlatform;
@@ -87,20 +87,15 @@ pub struct Started {
 }
 
 /// What an act that can change which computer the commands reach came to, and what the settle step
-/// that ended it saw. The three stay apart: the act's own answer, the state that the step saw, and
-/// whether that state is proved durable.
+/// that ended it read. The two stay apart: the act's own answer, and what the step read after it,
+/// the choice and the list of pairings in one view. A sentence for the person says the act's
+/// result and, of what stands, only what the step read.
 pub struct Settled<T> {
     /// What the act answered, whether it failed or not.
     pub act: Result<T>,
-    /// The pairing in use that the step saw, as the file that keeps the choice and the records say
+    /// What the step read after the act, as the file that keeps the choice and the records say
     /// together; none where no device is open.
-    pub seen: Option<InUse>,
-    /// Whether the act's own writes are proved durable: it did not fail, and nothing it wrote is
-    /// left to a flush that failed.
-    pub proved: bool,
-    /// The number of the choice in force once the step ended. Words that an act leaves for the
-    /// person carry it, and are dropped where a later choice has been made.
-    pub generation: u64,
+    pub read: Option<Settle>,
 }
 
 /// The file chosen for the next run of the disclosed checks, and whether the dialog that may
@@ -229,19 +224,32 @@ impl AppState {
         &self,
         start: impl FnOnce() -> Result<(Started, String)>,
     ) -> Result<()> {
-        self.choosing(|| start().map(Some)).act.map(|_| ())
+        self.choosing(|| start().map(Some), |_| ()).act.map(|_| ())
     }
 
     /// Takes the decision of which computer to use, as [`Self::choose_host_with`] makes a choice:
     /// `start` answers what it makes ready, or none when the decision starts no keeper. The answer
     /// is whether a choice was made.
-    pub fn decide_host(&self, start: impl FnOnce() -> Option<(Started, String)>) -> Settled<bool> {
-        self.choosing(|| Ok(start()))
+    ///
+    /// `tell` runs in the same hold of the choice gate, after the settle step, and is the only place
+    /// that writes the words of a decision: no act that takes them away can come between the step
+    /// and the words, and the words say only what the step read.
+    pub fn decide_host(
+        &self,
+        start: impl FnOnce() -> Option<(Started, String)>,
+        tell: impl FnOnce(&Settled<bool>),
+    ) -> Settled<bool> {
+        self.choosing(|| Ok(start()), tell)
     }
 
     /// The choice gate held, `start` makes a choice ready, or none, and the choice is made; the
-    /// settle step then ends the act, on the error arm as on the good one.
-    fn choosing(&self, start: impl FnOnce() -> Result<Option<(Started, String)>>) -> Settled<bool> {
+    /// settle step then ends the act, on the error arm as on the good one, and `after` runs in the
+    /// same hold.
+    fn choosing(
+        &self,
+        start: impl FnOnce() -> Result<Option<(Started, String)>>,
+        after: impl FnOnce(&Settled<bool>),
+    ) -> Settled<bool> {
         #[cfg(feature = "testing")]
         self.pauses.before_gate.wait();
         let _gate = self.lock_choice_gate();
@@ -265,7 +273,9 @@ impl AppState {
             drop((chosen.disposal, stale));
             true
         });
-        self.settled(act, true)
+        let settled = self.settled(act);
+        after(&settled);
+        settled
     }
 
     /// The settle step, the one thing that ends every act that can change which computer the
@@ -275,32 +285,33 @@ impl AppState {
     /// so its number advances and a keeper that connects late is refused as stale, then the
     /// links. It writes no file. A computer's own host is left as it is.
     ///
-    /// The answer is what the step saw, or none where no device is open.
-    pub fn settle_under_the_gate(&self) -> Option<InUse> {
+    /// The session links follow the pairing: they are let go when a choice ends here, and also
+    /// when the memory no longer names the pairing that it named before the step, whether or not
+    /// a choice stood for it.
+    ///
+    /// The answer is what the step read, or none where no device is open.
+    pub fn settle_under_the_gate(&self) -> Option<Settle> {
         let device = self.device.get()?;
         let settled = device.settle(self.contact.holding());
-        if settled.ends {
-            // The selection changes before the links' generation advances, and nothing awaits.
-            let ended = self
-                .contact
-                .end_choice_unless(settled.seen.pairing().as_ref());
-            if ended.value {
-                self.paired_links.close_all();
-            }
-            drop(ended);
+        // The selection changes before the links' generation advances, and nothing awaits.
+        let ended = settled.ends.then(|| {
+            self.contact
+                .end_choice_unless(settled.seen.pairing().as_ref())
+        });
+        let choice_ended = ended.as_ref().is_some_and(|ended| ended.value);
+        if choice_ended || settled.left_a_pairing() {
+            self.paired_links.close_all();
         }
-        Some(settled.seen)
+        drop(ended);
+        Some(settled)
     }
 
-    /// Ends an act: the settle step runs whatever the act answered, and the three things that came
-    /// of it stay apart. `proved` says whether the act's own writes are proved durable.
-    fn settled<T>(&self, act: Result<T>, proved: bool) -> Settled<T> {
-        let seen = self.settle_under_the_gate();
+    /// Ends an act: the settle step runs whatever the act answered, and what it read stays apart
+    /// from what the act answered.
+    fn settled<T>(&self, act: Result<T>) -> Settled<T> {
         Settled {
-            proved: act.is_ok() && proved,
             act,
-            seen,
-            generation: self.contact.choice(),
+            read: self.settle_under_the_gate(),
         }
     }
 
@@ -361,8 +372,7 @@ impl AppState {
                 self.paired_links.close_all();
             }
         });
-        let proved = matches!(act, Ok(None));
-        self.settled(act, proved)
+        self.settled(act)
     }
 
     /// Installs a live connection with no host in use, for a suite that holds a connection of its

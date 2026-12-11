@@ -452,14 +452,40 @@ pub enum InUse {
     Pairing(PairingId),
 }
 
-/// What a settle step saw, and what it asks of the application's state.
+/// What a settle step read, and what it asks of the application's state. The sentences that follow
+/// an act say of what stands only what is here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settle {
     /// What the step saw of the pairing in use, which the device now remembers.
     pub seen: InUse,
+    /// What the device remembered before the step.
+    pub before: InUse,
+    /// The pairings that the list held when the step read it, or none where the list could not be
+    /// read: an empty list is a list that holds none.
+    pub listed: Option<Vec<PairingId>>,
     /// Whether the choice that the contact owner holds no longer stands: it is a keeper's choice
     /// of a pairing that `seen` does not name.
     pub ends: bool,
+}
+
+impl Settle {
+    /// Whether the memory named a pairing before the step and does not name that one now: the
+    /// session links that were opened for it follow it.
+    #[must_use]
+    pub fn left_a_pairing(&self) -> bool {
+        self.before
+            .pairing()
+            .is_some_and(|before| self.seen.pairing() != Some(before))
+    }
+
+    /// What the list held of the host `host` when the step read it: `Some(true)` when a pairing
+    /// with it was listed, `Some(false)` when none was, and none where the list could not be read.
+    #[must_use]
+    pub fn lists(&self, host: DeviceId) -> Option<bool> {
+        self.listed
+            .as_ref()
+            .map(|listed| listed.iter().any(|id| id.host_device_id == host))
+    }
 }
 
 impl InUse {
@@ -1139,20 +1165,24 @@ impl Device {
             },
             holding,
         );
-        self.publish(answer.memory.clone());
+        let before = self.publish(answer.memory.clone());
         Settle {
             seen: answer.memory,
+            before,
+            listed: listed.ok(),
             ends: answer.ends,
         }
     }
 
     /// The one setter of what this application remembers of the host in use, called by the settle
-    /// step alone. It tells the page when that changes what it shows.
-    fn publish(&self, now: InUse) {
-        let changed = std::mem::replace(&mut *lock(&self.in_use), now.clone()) != now;
-        if changed {
+    /// step alone. It tells the page when that changes what it shows, and answers what was
+    /// remembered before.
+    fn publish(&self, now: InUse) -> InUse {
+        let before = std::mem::replace(&mut *lock(&self.in_use), now.clone());
+        if before != now {
             (self.changed)();
         }
+        before
     }
 
     /// Writes `state` as the file that keeps the host in use, only while the records still list

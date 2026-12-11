@@ -33,7 +33,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use kr_client::pairing::checkpoint::PairingId;
-use kr_client::pairing::owner::shown_host;
 use kr_client::pairing::paired::{PairedHost, PendingAttempt};
 use kr_client::reconnect::ReconnectLoop;
 use tauri::{AppHandle, Manager as _, Runtime};
@@ -41,7 +40,7 @@ use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use crate::device::usefile::{Mark, UseRead, UseState};
-use crate::device::{Device, NotMigrated, UseWrite};
+use crate::device::{Device, InUse, Settle, UseWrite};
 use crate::state::{AppState, Started};
 
 /// What the choice that a take-up makes tells the person.
@@ -55,9 +54,6 @@ const KEEPER_STANDS: Duration = Duration::from_secs(30);
 
 /// How long a failure that goes on is left unsaid in the log.
 const SAID_AGAIN: Duration = Duration::from_secs(60 * 60);
-
-/// The longest a host's name is in a sentence, as in the other texts that name a host.
-const NAME_CHARS: usize = 40;
 
 /// What asks for a decision, and how many have been made.
 #[derive(Debug)]
@@ -252,56 +248,28 @@ struct Failure {
     told: Option<Told>,
 }
 
-/// What the person is told while the decision cannot be made, one sentence for each cause. The
-/// sentence says the true state and the next step in plain words: a status line is read tens of
-/// times a day, so it blames nothing and moves nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What the person is told while the decision cannot be made. Two sentences, and neither names a
+/// host or says which computer stands: the first says the decision's own result, and that the loop
+/// goes on trying; the second needs the settle step's read to say that the choice is not known. A
+/// status line is read tens of times a day, so it blames nothing and moves nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Told {
-    /// The file that keeps the choice could not be brought to its shape, or a choice could not be
-    /// written where no pairing is to be named.
-    NotSaved,
-    /// The list of paired computers could not be read.
-    ListUnread,
-    /// The file that keeps which computer is used could not be read.
-    ChoiceUnread,
+    /// The decision could not choose a computer: a read or a write failed. The loop tries again.
+    Unchosen,
     /// The file that keeps which computer is used holds what no build wrote: a choice by hand
-    /// mends it, so the sentence names no retry.
+    /// mends it, and no retry does, so the sentence names no retry.
     ChoiceDamaged,
-    /// The attempt that may still wait could not be read.
-    LastPairingUnread,
-    /// A pairing is to be chosen, and the file that keeps the choice could not be written.
-    ChoiceNotKept { name: String },
-    /// The choice stands as the file holds it, and the file could not be written with the pairings
-    /// that were seen.
-    SeenNotKept { name: String },
 }
 
 impl Told {
-    /// The sentence, for a phone or for a computer that says `subject`. The clause that says a
-    /// retry follows is in each sentence that a retry follows, and in none that waits for the
-    /// person.
-    fn sentence(&self, subject: &str) -> String {
+    /// The sentence, for a phone or for a computer that says `subject`.
+    fn sentence(self, subject: &str) -> String {
         match self {
-            Self::NotSaved => {
-                format!("{subject} could not save its settings and will try again by itself.")
+            Self::Unchosen => {
+                format!("{subject} could not choose a computer and will try again by itself.")
             }
-            Self::ListUnread => format!(
-                "{subject} could not read its list of computers and will try again by itself."
-            ),
-            Self::ChoiceUnread => format!(
-                "{subject} could not read which computer it uses and will try again by itself."
-            ),
             Self::ChoiceDamaged => format!(
                 "{subject}'s saved choice of computer is damaged: pick the computer in your list to use it."
-            ),
-            Self::LastPairingUnread => {
-                format!("{subject} could not read its last pairing and will try again by itself.")
-            }
-            Self::ChoiceNotKept { name } => format!(
-                "{subject} is paired with {name} but could not save its choice of computer, and will try again by itself."
-            ),
-            Self::SeenNotKept { name } => format!(
-                "{subject} keeps using {name} but could not save which pairings it has seen, and will try again by itself."
             ),
         }
     }
@@ -316,27 +284,33 @@ const fn subject() -> &'static str {
     }
 }
 
-/// A paired host's name as a sentence shows it: cleaned and bounded as every other text that names
-/// a host cleans and bounds it, and the unnamed host's where nothing is left to show.
-fn name_of(name: Option<&str>) -> String {
-    shown_host(name.unwrap_or(""), NAME_CHARS)
-}
-
 /// Puts what a decision came to in the words of the connection's state: why it could not be made,
-/// or nothing when it could. A failure that has no sentence leaves the words as they are. The
-/// words are those of the choice that the decision's settle step ended in, `generation`: a later
-/// choice keeps its own.
-fn tell<R: Runtime>(app: &AppHandle<R>, answer: &Answer, generation: u64) {
-    let words = match answer {
-        Answer::Failed(Failure {
-            told: Some(told), ..
-        }) => Some(told.sentence(subject())),
-        Answer::Failed(_) => return,
-        Answer::Done | Answer::Started => None,
+/// or nothing when it could. It runs in the hold of the choice gate that holds the decision and its
+/// settle step, with `read` what that step read, so no act that takes the words away can come
+/// between the step and the words. A failure that has no sentence leaves the words as they are.
+///
+/// The first sentence says the decision's own result and that the loop tries again, and nothing of
+/// what stands. The second says that the saved choice is damaged, and is said only where the step
+/// read the choice as not known: where it did not, nothing shows that the file is damaged and no
+/// sentence stands.
+fn tell<R: Runtime>(app: &AppHandle<R>, step: &Step, read: Option<&Settle>) {
+    let words = match step {
+        Step::Settled => None,
+        Step::Changed | Step::Failed(Failure { told: None, .. }) => return,
+        Step::Failed(Failure {
+            told: Some(Told::Unchosen),
+            ..
+        }) => Some(Told::Unchosen.sentence(subject())),
+        Step::Failed(Failure {
+            told: Some(Told::ChoiceDamaged),
+            ..
+        }) => read
+            .is_some_and(|read| matches!(read.seen, InUse::Unknown(_)))
+            .then(|| Told::ChoiceDamaged.sentence(subject())),
     };
     app.state::<AppState>()
         .contact_owner()
-        .say_takeup(generation, words.as_deref());
+        .say_takeup(words.as_deref());
 }
 
 /// What the log says about a failure that goes on: the first once, a count at most once an hour,
@@ -380,10 +354,9 @@ async fn run<R: Runtime>(slot: &Slot, app: AppHandle<R>) {
         slot.wake.notified().await;
         loop {
             let number = slot.begun.fetch_add(1, Ordering::AcqRel) + 1;
-            let (answer, generation) = decide(slot, &app).await;
             // The words are in the connection's state before an asker hears that the decision
-            // ended.
-            tell(&app, &answer, generation);
+            // ended: the decision writes them in its own hold of the choice gate.
+            let answer = decide(slot, &app).await;
             slot.ended.send_replace(number);
             match answer {
                 Answer::Done => {
@@ -413,9 +386,8 @@ async fn run<R: Runtime>(slot: &Slot, app: AppHandle<R>) {
     }
 }
 
-/// One decision, on a thread that may wait for the choice gate: its answer, and the number of the
-/// choice that its settle step ended in.
-async fn decide<R: Runtime>(slot: &Slot, app: &AppHandle<R>) -> (Answer, u64) {
+/// One decision, on a thread that may wait for the choice gate: its answer.
+async fn decide<R: Runtime>(slot: &Slot, app: &AppHandle<R>) -> Answer {
     let handle = app.clone();
     let (told, heard) = tokio::sync::oneshot::channel();
     let task = tauri::async_runtime::spawn_blocking(move || {
@@ -439,14 +411,10 @@ async fn decide<R: Runtime>(slot: &Slot, app: &AppHandle<R>) -> (Answer, u64) {
         Ok(answer) => answer,
         Err(error) => {
             tracing::error!(%error, "the decision of which computer to use stopped part of the way");
-            (
-                Answer::Failed(Failure {
-                    words: "the decision of which computer to use stopped part of the way"
-                        .to_owned(),
-                    told: None,
-                }),
-                0,
-            )
+            Answer::Failed(Failure {
+                words: "the decision of which computer to use stopped part of the way".to_owned(),
+                told: None,
+            })
         }
     }
 }
@@ -461,33 +429,35 @@ enum Step {
     Failed(Failure),
 }
 
-/// One decision, with the number of the choice that its settle step ended in.
-fn decide_blocking<R: Runtime>(app: &AppHandle<R>) -> (Answer, u64) {
+/// One decision. Its words are written inside the hold of the choice gate that holds its settle
+/// step.
+fn decide_blocking<R: Runtime>(app: &AppHandle<R>) -> Answer {
     let state = app.state::<AppState>();
     let Ok(device) = state.device() else {
-        return (Answer::Done, 0);
+        return Answer::Done;
     };
     for _ in 0..ATTEMPTS {
-        let mut step = Step::Settled;
-        let chosen = state.decide_host(|| read_and_decide(app, &device, &mut step));
-        let generation = chosen.generation;
+        // The decision reads and writes through `step`, and the words are told from it in the same
+        // hold, after the settle step: two closures share it.
+        let step = std::cell::RefCell::new(Step::Settled);
+        let chosen = state.decide_host(
+            || read_and_decide(app, &device, &mut step.borrow_mut()),
+            |settled| tell(app, &step.borrow(), settled.read.as_ref()),
+        );
         let made = chosen.act.is_ok_and(|made| made);
-        match step {
-            Step::Settled if made => return (Answer::Started, generation),
-            Step::Settled => return (Answer::Done, generation),
-            Step::Failed(failure) => return (Answer::Failed(failure), generation),
+        match step.into_inner() {
+            Step::Settled if made => return Answer::Started,
+            Step::Settled => return Answer::Done,
+            Step::Failed(failure) => return Answer::Failed(failure),
             Step::Changed => {}
         }
     }
     // A list that changes for a moment is no state to tell: the decision is made again at the
     // ladder's pace, and the log counts it.
-    (
-        Answer::Failed(Failure {
-            words: "the list of computers changed while it was read".to_owned(),
-            told: None,
-        }),
-        0,
-    )
+    Answer::Failed(Failure {
+        words: "the list of computers changed while it was read".to_owned(),
+        told: None,
+    })
 }
 
 /// Records why a decision failed, and what the person is told of it, and answers that it starts no
@@ -547,7 +517,6 @@ fn write(
     next: &UseState,
     for_what: UseWrite,
     step: &mut Step,
-    told: Told,
 ) -> bool {
     match device.write_use_if(listed, next, for_what) {
         Ok(true) => true,
@@ -558,7 +527,7 @@ fn write(
         Err(error) => {
             *step = Step::Failed(Failure {
                 words: error.message,
-                told: Some(told),
+                told: Some(Told::Unchosen),
             });
             false
         }
@@ -573,22 +542,18 @@ fn read_and_decide<R: Runtime>(
     step: &mut Step,
 ) -> Option<(Started, String)> {
     if let Err(error) = device.migrate() {
-        let told = match error {
-            NotMigrated::ListUnread(_) => Told::ListUnread,
-            NotMigrated::NotWritten(_) => Told::NotSaved,
-        };
-        return failed(step, error.words().to_owned(), told);
+        return failed(step, error.words().to_owned(), Told::Unchosen);
     }
     let listed = match device.pairing().hosts.list() {
         Ok(listed) => listed,
-        Err(failure) => return failed(step, failure.to_string(), Told::ListUnread),
+        Err(failure) => return failed(step, failure.to_string(), Told::Unchosen),
     };
     let ids: Vec<PairingId> = listed.iter().map(PairingId::of).collect();
     let marks: BTreeSet<Mark> = ids.iter().map(Mark::of).collect();
     let file = match device.use_read() {
         UseRead::State(file) => file,
         UseRead::Absent => absent(&marks),
-        UseRead::Unreadable(words) => return failed(step, words, Told::ChoiceUnread),
+        UseRead::Unreadable(words) => return failed(step, words, Told::Unchosen),
         UseRead::Invalid(words) => return failed(step, words, Told::ChoiceDamaged),
         UseRead::Old(_) => {
             return failed(
@@ -601,7 +566,7 @@ fn read_and_decide<R: Runtime>(
     let attempt = match device.pairing().hosts.waiting_attempt() {
         Ok(attempt) => attempt,
         Err(failure) => {
-            return failed(step, failure.to_string(), Told::LastPairingUnread);
+            return failed(step, failure.to_string(), Told::Unchosen);
         }
     };
 
@@ -652,18 +617,17 @@ fn read_and_decide<R: Runtime>(
             };
             // The choice is kept as the file holds it, unless the pairing moved to the newest of
             // its host: then the choice is what is written.
-            let name = name_of(listed[at].name.as_deref());
-            let (for_what, told) = if moved {
-                (UseWrite::Choice, Told::ChoiceNotKept { name })
+            let for_what = if moved {
+                UseWrite::Choice
             } else {
-                (UseWrite::Seen, Told::SeenNotKept { name })
+                UseWrite::Seen
             };
-            if !write(device, &listed, &next, for_what, step, told) && matches!(step, Step::Changed)
-            {
+            if !write(device, &listed, &next, for_what, step) && matches!(step, Step::Changed) {
                 return None;
             }
         }
-        // A failed write is a failure of the decision, and the keeper stays.
+        // A failed write is a failure of the decision. The settle step that ends the act reads
+        // what stands, and a keeper that the file and the list still name goes on.
         return needs_keeper.then(|| started(app, listed[at].clone()));
     }
 
@@ -673,7 +637,7 @@ fn read_and_decide<R: Runtime>(
                 in_use: None,
                 seen: seen_with_owed,
             };
-            write(device, &listed, &next, UseWrite::Seen, step, Told::NotSaved);
+            write(device, &listed, &next, UseWrite::Seen, step);
         }
         return None;
     }
@@ -683,15 +647,12 @@ fn read_and_decide<R: Runtime>(
             in_use: Some(Mark::of(&ids[at])),
             seen: seen.union(&marks).copied().collect(),
         };
-        let told = Told::ChoiceNotKept {
-            name: name_of(listed[at].name.as_deref()),
-        };
-        return write(device, &listed, &next, UseWrite::Choice, step, told)
+        return write(device, &listed, &next, UseWrite::Choice, step)
             .then(|| started(app, listed[at].clone()));
     }
     if dangling {
         let next = UseState { in_use: None, seen };
-        write(device, &listed, &next, UseWrite::Seen, step, Told::NotSaved);
+        write(device, &listed, &next, UseWrite::Seen, step);
     }
     None
 }
@@ -699,8 +660,6 @@ fn read_and_decide<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-
-    use kr_client::pairing::owner::UNNAMED_HOST;
 
     use super::*;
 
@@ -815,43 +774,19 @@ mod tests {
         assert!(lines[3].contains("failures=1"), "{lines:?}");
     }
 
-    /// Each cause has one sentence that says the true state and the next step in plain words. A
-    /// retry is named where a retry follows, and not where the person's choice mends the state.
+    /// A decision has two sentences, and neither names a host: it could not choose a computer and
+    /// tries again by itself, or the saved choice is damaged and the person picks the computer. A
+    /// retry is named where the loop retries, and not where the person's choice mends the state.
     #[test]
-    fn each_cause_has_one_plain_sentence() {
-        let named = Told::ChoiceNotKept {
-            name: "Studio".to_owned(),
-        };
+    fn a_decision_has_two_sentences_and_neither_names_a_host() {
         let sentences = [
             (
-                Told::NotSaved,
-                "This phone could not save its settings and will try again by itself.",
-            ),
-            (
-                Told::ListUnread,
-                "This phone could not read its list of computers and will try again by itself.",
-            ),
-            (
-                Told::ChoiceUnread,
-                "This phone could not read which computer it uses and will try again by itself.",
+                Told::Unchosen,
+                "This phone could not choose a computer and will try again by itself.",
             ),
             (
                 Told::ChoiceDamaged,
                 "This phone's saved choice of computer is damaged: pick the computer in your list to use it.",
-            ),
-            (
-                Told::LastPairingUnread,
-                "This phone could not read its last pairing and will try again by itself.",
-            ),
-            (
-                named,
-                "This phone is paired with Studio but could not save its choice of computer, and will try again by itself.",
-            ),
-            (
-                Told::SeenNotKept {
-                    name: "Studio".to_owned(),
-                },
-                "This phone keeps using Studio but could not save which pairings it has seen, and will try again by itself.",
             ),
         ];
         for (told, words) in sentences {
@@ -870,28 +805,6 @@ mod tests {
             !Told::ChoiceDamaged.sentence("This phone").contains("again"),
             "the person's choice mends a damaged file, so no retry is named"
         );
-    }
-
-    /// A host's name is text that the host or a person chose: a sentence shows it as the dialogs and
-    /// the page show it.
-    #[test]
-    fn a_host_name_in_a_sentence_is_cleaned_and_bounded_as_other_texts_show_it() {
-        let long = "n".repeat(60);
-        let cases = [
-            (Some("studio"), "studio".to_owned()),
-            (
-                Some("stu\u{202e}dio\n\u{ad}box\u{200b}"),
-                "studio box".to_owned(),
-            ),
-            (Some("  my   studio  "), "my studio".to_owned()),
-            (Some(long.as_str()), format!("{}\u{2026}", "n".repeat(39))),
-            (Some("\u{202e}\u{200b}\n"), UNNAMED_HOST.to_owned()),
-            (Some(""), UNNAMED_HOST.to_owned()),
-            (None, UNNAMED_HOST.to_owned()),
-        ];
-        for (raw, shown) in cases {
-            assert_eq!(name_of(raw), shown, "{raw:?}");
-        }
     }
 
     /// Wakes that arrive together are one, and none is lost: a wake while no one waits is kept for

@@ -826,9 +826,12 @@ impl State {
         }
     }
 
-    /// Takes the slot, the adoption and the task of the choice that ends.
+    /// Takes the slot, the adoption and the task of the choice that ends, and the sentence that the
+    /// take-up told while that choice stood: the one function that ends a choice ends every word
+    /// that belongs to it.
     fn end_choice(&mut self, disposal: &mut Disposal) {
         self.choice += 1;
+        self.takeup = None;
         disposal.connection(self.slot.take());
         disposal.adoption(self.adoption.take());
         disposal.task(self.task.take());
@@ -1208,7 +1211,6 @@ impl ContactOwner {
     pub fn choose(&self, target: &Target, reason: &str) -> Applied<u64> {
         self.commit(|state, disposal| {
             state.end_choice(disposal);
-            state.takeup = None;
             state.set_reason(Some(reason.to_owned()), Cause::Own);
             let left = state.in_use.replace(target.key());
             let key = target.key();
@@ -1252,11 +1254,13 @@ impl ContactOwner {
     /// `State::shown_reason`. Words that are already the ones said change nothing, so nothing is
     /// published and nobody is woken.
     ///
-    /// The words are those of a decision that settled `choice`: where a later choice has been made
-    /// they are dropped, and never replace what the later choice's own state says.
-    pub fn say_takeup(&self, choice: u64, words: Option<&str>) {
+    /// The caller holds the choice gate, as the writers that take the words away do: a choice that
+    /// ends, a choice made and a forget. The decision writes its words in the hold that holds its
+    /// settle step, so no act that takes them away can come between the step and the words, and no
+    /// number of a choice is compared.
+    pub fn say_takeup(&self, words: Option<&str>) {
         drop(self.commit(|state, _| {
-            if state.choice == choice && state.takeup.as_deref() != words {
+            if state.takeup.as_deref() != words {
                 state.takeup = words.map(str::to_owned);
             }
         }));
@@ -1309,7 +1313,7 @@ impl ContactOwner {
 
     /// A host this device no longer holds a record of. The fence moves whether or not a record
     /// exists. When the host was in use its connection and choice end, and none is in use. The
-    /// answer is whether it was. The take-up's sentence goes too: it may name the host, and the
+    /// answer is whether it was. The take-up's sentence goes whether or not the host was in use: the
     /// next decision says again what is still true.
     pub fn forget(&self, host: DeviceId, reason: &str) -> Applied<bool> {
         self.commit(|state, disposal| {
@@ -2817,23 +2821,23 @@ pub mod tests {
         const SAID: &str = "this phone could not read its list of computers";
         let owner = ContactOwner::new();
         let standing = owner.snapshot().reason.clone();
-        owner.say_takeup(owner.choice(), Some(SAID));
+        owner.say_takeup(Some(SAID));
         assert_eq!(owner.snapshot().reason.as_deref(), Some(SAID));
         let said = owner.revision();
-        owner.say_takeup(owner.choice(), Some(SAID));
+        owner.say_takeup(Some(SAID));
         assert_eq!(
             owner.revision(),
             said,
             "the same words change nothing the page sees"
         );
-        owner.say_takeup(owner.choice(), None);
+        owner.say_takeup(None);
         assert_eq!(
             owner.snapshot().reason,
             standing,
             "the words that stood come back"
         );
 
-        owner.say_takeup(owner.choice(), Some(SAID));
+        owner.say_takeup(Some(SAID));
         let choice = owner.choose(&paired(1, 2), "reaching").value;
         assert_eq!(
             owner.snapshot().reason.as_deref(),
@@ -2842,7 +2846,7 @@ pub mod tests {
         );
         let keeper = tauri::async_runtime::spawn(std::future::pending::<()>());
         drop(owner.set_task(choice, keeper));
-        owner.say_takeup(owner.choice(), Some(SAID));
+        owner.say_takeup(Some(SAID));
         assert_eq!(
             owner.snapshot().reason.as_deref(),
             Some("reaching"),
@@ -2852,7 +2856,7 @@ pub mod tests {
         let choice = owner.choose(&paired(1, 2), "reaching again").value;
         drop(owner.set_task(choice, tauri::async_runtime::spawn(async {})));
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        owner.say_takeup(owner.choice(), Some(SAID));
+        owner.say_takeup(Some(SAID));
         assert_eq!(
             owner.snapshot().reason.as_deref(),
             Some(SAID),
@@ -2866,50 +2870,54 @@ pub mod tests {
         );
     }
 
-    /// A forget that succeeds takes the words of a decision away: they may name the host that is
-    /// gone, and the next decision says again what is still true.
+    /// A forget takes the words of a decision away, whether or not the host was in use: the next
+    /// decision says again what is still true.
     #[tokio::test]
     async fn a_forget_takes_the_words_of_a_decision_away() {
-        const SAID: &str =
-            "this phone is paired with host 1 but could not save its choice of computer";
+        const SAID: &str = "this phone could not choose a computer";
         let owner = ContactOwner::new();
         let standing = owner.snapshot().reason.clone();
-        owner.say_takeup(owner.choice(), Some(SAID));
+        owner.say_takeup(Some(SAID));
         assert_eq!(owner.snapshot().reason.as_deref(), Some(SAID));
 
         drop(owner.forget(host(1), "forgotten"));
         assert_eq!(
             owner.snapshot().reason,
             standing,
-            "the words that named the forgotten host are gone"
+            "the words of the decision are gone"
         );
         let said = owner.revision();
-        owner.say_takeup(owner.choice(), Some(SAID));
+        owner.say_takeup(Some(SAID));
         assert!(
             owner.revision() > said,
             "the next decision can say its words again"
         );
     }
 
-    /// The words of a decision that settled an earlier choice are dropped once a later choice has
-    /// been made: they never replace the state of the later one, and nothing is told.
+    /// Every end of a choice takes the words of the take-up with it, and none leaves them for the
+    /// state that follows: the choice made anew, the choice ended unless it is for the pairing that
+    /// stays, and the host forgotten.
     #[tokio::test]
-    async fn words_of_a_decision_that_settled_an_earlier_choice_are_dropped_after_a_later_one() {
-        const SAID: &str = "this phone could not read its list of computers";
+    async fn every_end_of_a_choice_takes_the_words_of_the_take_up_with_it() {
+        const SAID: &str = "this phone could not choose a computer";
         let owner = ContactOwner::new();
-        let earlier = owner.choice();
-        let choice = owner.choose(&paired(1, 2), "reaching").value;
-        drop(owner.set_task(choice, tauri::async_runtime::spawn(async {})));
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let revision = owner.revision();
-
-        owner.say_takeup(earlier, Some(SAID));
+        drop(owner.choose(&paired(1, 2), "reaching"));
+        owner.say_takeup(Some(SAID));
+        drop(owner.end_choice_unless(None));
         assert_ne!(
             owner.snapshot().reason.as_deref(),
             Some(SAID),
-            "the earlier decision's words are not said over the later choice"
+            "a choice that ends through the step takes the words with it"
         );
-        assert_eq!(owner.revision(), revision, "and nothing is told");
+
+        owner.say_takeup(Some(SAID));
+        assert_eq!(owner.snapshot().reason.as_deref(), Some(SAID));
+        drop(owner.choose(&paired(1, 2), "reaching again"));
+        assert_ne!(
+            owner.snapshot().reason.as_deref(),
+            Some(SAID),
+            "a choice made anew takes the words with it"
+        );
     }
 
     /// A choice ends through the owner unless it is for the pairing that stays: the number advances,

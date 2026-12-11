@@ -960,12 +960,7 @@ async fn a_choice_that_is_unknown_at_the_open_is_decided_once_without_being_aske
         companion_tauri::decides_at_the_open(&state),
         "a choice that the open could not read is decided once at the open"
     );
-    let told = until_told(
-        companion,
-        "could not read which computer it uses",
-        TAKEN_WITHIN,
-    )
-    .await;
+    let told = until_told(companion, "could not choose a computer", TAKEN_WITHIN).await;
     assert!(
         told.is_some(),
         "a decision ran and told that the file cannot be read"
@@ -3158,7 +3153,7 @@ async fn a_list_that_cannot_be_read_is_told_and_the_words_go_once_the_pairing_is
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
-    let told = until_told(companion, "could not read its list of computers", QUIET).await;
+    let told = until_told(companion, "could not choose a computer", QUIET).await;
     assert!(
         told.is_some(),
         "the connection's state says that the list cannot be read"
@@ -3229,7 +3224,7 @@ async fn an_unreadable_choice_file_is_told_and_the_words_go_when_nothing_is_owed
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
-    let words = until_told(companion, "could not read which computer it uses", QUIET)
+    let words = until_told(companion, "could not choose a computer", QUIET)
         .await
         .expect("the connection's state says that the file cannot be read");
     assert!(
@@ -3251,7 +3246,7 @@ async fn an_unreadable_choice_file_is_told_and_the_words_go_when_nothing_is_owed
 /// A pairing that is owed, whose choice could not be written, is told by the host's name, and the
 /// words go once the choice is kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pairing_whose_choice_could_not_be_saved_is_told_by_its_host_name() {
+async fn a_pairing_whose_choice_could_not_be_saved_is_told_with_no_host_named() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
@@ -3263,13 +3258,17 @@ async fn a_pairing_whose_choice_could_not_be_saved_is_told_by_its_host_name() {
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
-    until_told(
+    let words = until_told(
         companion,
-        " is paired with Studio but could not save its choice of computer, and will try again by itself.",
+        " could not choose a computer and will try again by itself.",
         QUIET,
     )
     .await
-    .expect("the connection's state names the host and says that the choice was not kept");
+    .expect("the connection's state says that no computer was chosen");
+    assert!(
+        !words.contains("Studio"),
+        "the sentence names no host and says nothing of what stands: {words}"
+    );
     assert_eq!(in_use(companion), None);
 
     std::fs::remove_dir(&blocked).expect("the place is free");
@@ -3280,7 +3279,7 @@ async fn a_pairing_whose_choice_could_not_be_saved_is_told_by_its_host_name() {
         "the pairing is taken up once the choice can be kept"
     );
     assert!(
-        !reason_of(companion).contains("could not save its choice"),
+        !reason_of(companion).contains("could not choose a computer"),
         "a choice takes the words away"
     );
     host.stop().await;
@@ -3349,8 +3348,8 @@ async fn a_decision_whose_write_fails_at_the_flush_leaves_the_file_and_the_memor
         "the decision whose write was not proved starts no keeper: {after:?}"
     );
     assert!(
-        after.words.contains("could not save its choice"),
-        "the decision says that it could not save its choice: {}",
+        after.words.contains("could not choose a computer"),
+        "the decision says that it could not choose a computer: {}",
         after.words
     );
 
@@ -3385,9 +3384,9 @@ async fn settings_that_could_not_be_saved_are_told_and_the_words_go_once_they_ar
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
-    let words = until_told(companion, "could not save its settings", QUIET)
+    let words = until_told(companion, "could not choose a computer", QUIET)
         .await
-        .expect("the connection's state says that the settings were not saved");
+        .expect("the connection's state says that no computer was chosen");
     assert!(
         words.ends_with(" and will try again by itself."),
         "a retry is named: {words}"
@@ -3419,13 +3418,9 @@ async fn a_migration_that_cannot_read_the_list_says_so_and_the_words_go_once_it_
     );
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
-    let words = until_told(companion, "could not read its list of computers", QUIET)
+    let words = until_told(companion, "could not choose a computer", QUIET)
         .await
-        .expect("the connection's state says that the list cannot be read");
-    assert!(
-        !words.contains("could not save its settings"),
-        "the settings were not the cause: {words}"
-    );
+        .expect("the connection's state says that no computer was chosen");
     assert!(
         words.ends_with(" and will try again by itself."),
         "a retry is named: {words}"
@@ -3459,9 +3454,9 @@ async fn a_last_pairing_that_cannot_be_read_is_told_and_the_words_go_once_it_can
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
-    let words = until_told(companion, "could not read its last pairing", QUIET)
+    let words = until_told(companion, "could not choose a computer", QUIET)
         .await
-        .expect("the connection's state says that the attempt cannot be read");
+        .expect("the connection's state says that no computer was chosen");
     assert!(
         words.ends_with(" and will try again by itself."),
         "a retry is named: {words}"
@@ -3476,7 +3471,7 @@ async fn a_last_pairing_that_cannot_be_read_is_told_and_the_words_go_once_it_can
         "the pairing is taken up once the attempt can be read"
     );
     assert!(
-        !reason_of(companion).contains("last pairing"),
+        !tells_a_failed_decision(&reason_of(companion)),
         "a choice takes the words away"
     );
     host.stop().await;
@@ -3706,7 +3701,7 @@ async fn the_words_of_a_failed_decision_never_stand_over_a_keeper_that_tries() {
     until_no_choice_is_under_way(companion).await;
 
     assert!(
-        !reason_of(companion).contains("last pairing"),
+        !tells_a_failed_decision(&reason_of(companion)),
         "the keeper's own words stand: {}",
         reason_of(companion)
     );
@@ -4365,10 +4360,10 @@ async fn a_device_with_no_application_state_does_not_know_its_choice_until_the_s
     host.stop().await;
 }
 
-/// Whether `words` are the sentence of a decision that could not read its last pairing: the one that
-/// the cases below leave hidden under a keeper that tries.
+/// Whether `words` are the sentence of a decision that could not choose a computer: the one that
+/// the cases leave hidden under a keeper that tries.
 fn tells_a_failed_decision(words: &str) -> bool {
-    words.contains("last pairing") || words.contains("choose a computer")
+    words.contains("choose a computer")
 }
 
 /// The one function that ends a choice takes the words that belong to it. A decision that failed
