@@ -931,11 +931,42 @@ describe('the raw view draws the screen native code holds for it (KR-REQ-08.02)'
     }
   })
 
+  it('offers no Live across a reattach until the new view shows, though the screen kept from before stands above', async () => {
+    const person = userEvent.setup()
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      wheel({ deltaY: -48, clientX: 12 + 1, clientY: 12 + 1 })
+      await screen.findByRole('button', { name: 'Back to the live screen' })
+      controls.holdTerminalViews()
+      act(() => {
+        controls.terminalViews[0]?.end('The connection went.')
+      })
+      await screen.findByTestId('terminal-ended')
+      await person.click(screen.getByRole('button', { name: 'Attach again' }))
+      await waitFor(() => {
+        expect(controls.terminalViews).toHaveLength(2)
+      })
+      // The new view has published nothing: the screen drawn before is kept, and no move can be made on it.
+      expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+      act(() => {
+        controls.terminalViews[1]?.show(terminalScreen(SESSION_MAIN, { columns: 80, rows: 24 }, { column: 0, line: 0, above: 3 }))
+      })
+      await screen.findByRole('button', { name: 'Back to the live screen' })
+    } finally {
+      restore()
+    }
+  })
+
   it('stands Live until the window is back, while the return waits for its screen, and hands the focus to the mode button', async () => {
     const person = userEvent.setup()
     const restore = laidOut()
     try {
       const { port, controls } = fakeHost()
+      // The hold keeps the host from drawing the moved window and from settling the move; the stand-in
+      // still answers the move's call at once, as native code does, so what waits here is the screen.
       controls.holdTerminalMoves()
       open(port)
       await screen.findByTestId('palette-provenance')
@@ -2000,7 +2031,9 @@ async function takeControl(
 
 /**
  * What the first view takes from now on, moves and inputs in one list in the order it took them:
- * `live` for a return to the live screen, `pan` for any other move, and an input by its kind.
+ * `live` for a return to the live screen, `pan` for any other move, and an input by its kind. A call
+ * is written as it reaches the stand-in, which answers it at once, so the order is that of the calls
+ * and of their answers.
  */
 function takenInOrder(controls: ReturnType<typeof fakeHost>['controls']): string[] {
   const view = controls.terminalViews[0]
