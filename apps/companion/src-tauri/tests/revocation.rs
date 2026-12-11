@@ -197,6 +197,7 @@ impl Hosts for ListsOwners {
             lists: vec![self.list.clone()],
             silent: false,
             refused: false,
+            not_asked: false,
         }))
     }
 

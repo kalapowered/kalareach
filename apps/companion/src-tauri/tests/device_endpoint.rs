@@ -276,6 +276,32 @@ impl Rig {
     }
 }
 
+/// Where the list of paired hosts cannot be read, the hosts that this computer owns are not asked,
+/// and the answer says so: it is not an answer in which every host that was asked listed nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owned_hosts_that_cannot_be_listed_are_not_asked_and_the_answer_says_so() {
+    let rig = Rig::start().await;
+    let whole = rig.asked().await;
+    assert!(
+        !whole.not_asked,
+        "the hosts are asked while the list is read"
+    );
+    assert_eq!(whole.lists.len(), 2, "both hosts listed their devices");
+
+    let records = rig._data.path().join("pairing").join("hosts.json");
+    std::fs::write(&records, "not a list of hosts").expect("the list is damaged");
+    let unread = rig.asked().await;
+    assert!(
+        unread.not_asked,
+        "the answer says that the other hosts were not asked"
+    );
+    assert!(
+        unread.lists.is_empty(),
+        "no owned host was asked: {:?}",
+        unread.lists.len()
+    );
+}
+
 /// A host in use keeps its terminal view while the member check asks another owned host, one on the
 /// same relay with another resolver, and that host's word that it revoked a device is heard: the
 /// device is taken out of the settings' membership, so the next key is not wrapped to it. The

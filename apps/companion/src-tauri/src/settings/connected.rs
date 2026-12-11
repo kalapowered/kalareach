@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use kr_client::pairing::link::LinkError;
+use kr_client::pairing::paired::PairedHost;
 use kr_client::{ClientError, Session};
 use kr_protocol::error::ErrorCode;
 use kr_protocol::hostinfo::HostInfoResult;
@@ -335,13 +336,18 @@ impl<R: Runtime> Hosts for ConnectedHosts<R> {
             // The other hosts this computer owns, each on a connection made for the question and
             // let go after it. They are asked at the same time, so that a host that is asleep
             // keeps the others waiting for one wait and not for each.
-            // A computer whose pairing records cannot be opened knows of no other host to ask.
-            let Ok(device) = state.device() else {
+            // A computer whose pairing records cannot be opened, or whose list of them cannot be
+            // read, asks no other host, and says so: that is not an answer that none is there.
+            let owned = state
+                .device()
+                .and_then(|device| device.paired_hosts().map(|hosts| (device, hosts)));
+            let Ok((device, owned)) = owned else {
+                found.not_asked = true;
                 return found;
             };
-            let visits: Vec<_> = device
-                .owner_hosts()
+            let visits: Vec<_> = owned
                 .into_iter()
+                .filter(PairedHost::is_owner)
                 .filter(|host| asked != Some(host.host_device_id))
                 .map(|host| {
                     let device = Arc::clone(&device);

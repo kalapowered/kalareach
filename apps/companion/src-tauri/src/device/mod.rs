@@ -1689,14 +1689,6 @@ impl Device {
         Ok(unproved)
     }
 
-    /// The hosts this computer is an owner of, which it watches for confirmations: none when the
-    /// list of paired hosts cannot be read. A reader that must tell that from a list without an
-    /// owner host asks [`Self::read_owner_hosts`].
-    #[must_use]
-    pub fn owner_hosts(&self) -> Vec<PairedHost> {
-        self.read_owner_hosts().unwrap_or_default()
-    }
-
     /// The hosts this computer is an owner of.
     ///
     /// # Errors

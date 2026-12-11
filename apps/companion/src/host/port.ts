@@ -799,6 +799,11 @@ export interface DevicesView {
   readonly held_out: readonly DeviceHeldOut[]
   readonly offers: readonly DeviceOffer[]
   readonly outcomes: readonly DeviceHappened[]
+  /**
+   * True when native code could not read its list of paired hosts at the last full ask, so the
+   * other hosts were not asked who they list: the devices above are then partial.
+   */
+  readonly hosts_not_asked: boolean
 }
 
 /** Why drafts are kept on this computer and not sent. */

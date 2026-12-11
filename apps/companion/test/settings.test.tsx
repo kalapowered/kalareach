@@ -561,7 +561,8 @@ describe('the devices that share the settings', () => {
       candidates: [{ reference: 'phone', name: 'the-phone' }],
       held_out: [],
       offers: [],
-      outcomes: []
+      outcomes: [],
+      hosts_not_asked: false
     }
   }
 
@@ -792,6 +793,20 @@ describe('the devices that share the settings', () => {
     expect(within(card).queryByRole('button', { name: /^Join the settings/ })).toBeNull()
     expect(within(card).queryByTestId('settings-devices-offer')).toBeNull()
     expect(within(card).queryByText(/you confirm here, on this computer/)).toBeNull()
+  })
+
+  it('says in one sentence that the other computers were not asked when their list could not be read', async () => {
+    const { controls, sheet } = await openOnAccount()
+    const card = await within(sheet).findByTestId('settings-devices')
+    expect(within(card).queryByTestId('settings-devices-not-asked')).toBeNull()
+    act(() => {
+      controls.settings.change({
+        sync: { ...sharing, devices: { ...sharing.devices, hosts_not_asked: true } }
+      })
+    })
+    expect(await within(card).findByTestId('settings-devices-not-asked')).toHaveTextContent(
+      'Your other computers were not asked: this computer could not read its list of them.'
+    )
   })
 
   it('does not tell a computer that cannot confirm to join in a card that offers no join', async () => {

@@ -5825,7 +5825,7 @@ async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settl
     .expect("the device opens");
     owner.start();
     support::record_owned(&owner, &host, "the real host");
-    let mut owned = owner.owner_hosts();
+    let mut owned = owner.read_owner_hosts().expect("the list of hosts is read");
     assert_eq!(owned.len(), 1, "this computer owns the one host");
     let record = owned.remove(0);
 

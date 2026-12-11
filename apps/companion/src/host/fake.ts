@@ -1779,7 +1779,8 @@ export function fakeHost(
         candidates: [],
         held_out: [],
         offers: [],
-        outcomes: []
+        outcomes: [],
+        hosts_not_asked: false
       }
     }
   }

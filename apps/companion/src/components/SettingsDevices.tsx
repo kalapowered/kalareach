@@ -26,6 +26,7 @@ import {
   DEVICES_HELP,
   DEVICES_OFFER,
   DEVICE_REVOKE_WAITING,
+  DEVICES_NOT_ASKED,
   DEVICES_WAITING,
   DEVICE_NOT_VOUCHED,
   describeDevices,
@@ -77,6 +78,11 @@ export function SettingsDevices({
         {devices.waiting ? (
           <p className="account-note" data-testid="settings-devices-waiting">
             {DEVICES_WAITING}
+          </p>
+        ) : null}
+        {devices.hosts_not_asked ? (
+          <p className="account-note" data-testid="settings-devices-not-asked">
+            {DEVICES_NOT_ASKED}
           </p>
         ) : null}
         {!devices.can_confirm ? (
