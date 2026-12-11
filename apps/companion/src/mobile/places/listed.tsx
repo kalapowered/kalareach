@@ -139,7 +139,7 @@ function ListedCard({
   const day = listedOn(row.listed_at_ms, now)
   return (
     <li
-      className="pl-card"
+      className="pl-card pl-card-listed"
       data-testid="listed-card"
       data-removing={removal === 'removing' ? 'true' : undefined}
     >

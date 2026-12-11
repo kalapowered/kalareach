@@ -284,6 +284,13 @@
   background: var(--raised);
 }
 
+/* A listed card keeps one whole pixel of room under its last row. A card clips what it holds at its
+   padding edge, and a card whose height is not a whole number of pixels is clipped at a whole pixel
+   in WebKit, which takes the fraction from the control that fills the row down to that edge. */
+.pl-card-listed {
+  padding-block-end: 1px;
+}
+
 .pl-card[data-status='offline'] .pl-title {
   color: var(--muted);
 }
