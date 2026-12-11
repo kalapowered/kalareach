@@ -6298,6 +6298,20 @@ mod tests {
                 );
                 assert_eq!(left.hosts, 0, "{what}: no host is recorded");
                 assert_eq!(left.attempt, None, "{what}: its own file is cleared");
+                if told {
+                    assert!(
+                        run.connects.is_empty(),
+                        "{what}: the run ends at its first write and makes no connection: {:?}",
+                        run.connects
+                    );
+                }
+                assert!(
+                    methods(&run)
+                        .iter()
+                        .all(|(_, method)| *method != "environment.list"),
+                    "{what}: the run ends at its first write and reads no name: {:?}",
+                    run.requests
+                );
                 let stored = std::fs::read_to_string(run.hosts.directory().join("hosts.json"))
                     .expect("the records' file");
                 assert!(
