@@ -565,7 +565,8 @@ describe("the stack's one live region", () => {
     const speakers = Array.from(document.querySelectorAll('[aria-live], [role="status"]')).filter((each) =>
       (each.textContent ?? '').includes(title)
     )
-    expect(speakers).toEqual([status])
+    expect(speakers).toHaveLength(1)
+    expect(speakers[0]).toBe(status)
   })
 })
 

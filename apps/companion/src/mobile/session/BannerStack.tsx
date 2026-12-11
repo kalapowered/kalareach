@@ -12,7 +12,9 @@
  * Each child is a notice of its own, or a region that is empty until it has something to say. A
  * notice that is not shown is out of sight and not removed. The stack keeps one live region, in the
  * page whatever it shows, that says each notice once as it arrives, the ones the closed row hides too, and
- * its actions are there as soon as the stack is opened.
+ * its actions are there as soon as the stack is opened. A standing notice (the end of an opening) says its
+ * words from a status region of its own that the stack keeps beside that region, outside the box that the
+ * closed row hides and that is inert at no height.
  *
  * The stack stands in the session's flow above the body, and the layout gives it its share (mobile.css):
  * its content's height, and no more than half of the session or what the foot, the group above it and
@@ -30,6 +32,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { AnnouncementScope } from '../../components/announcements'
+import { StandingStatusPlace } from '../../components/StandingBanner'
 
 /** How far the content may run past the box before there is a range to scroll, and how little height is none: a rounding is neither. */
 const TOLERANCE = 1
@@ -67,6 +70,8 @@ export function BannerStack({
   // What the control shows: null for no control, 0 for the details of the one notice, else the notices behind the row.
   const [behind, setBehind] = useState<number | null>(null)
   const [open, setOpen] = useState(false)
+  // Where the status of a standing notice is drawn: outside the box that the closed row hides.
+  const [place, setPlace] = useState<HTMLElement | null>(null)
   const standing = lead !== undefined && lead !== null && lead !== false
 
   // The children read their own state and may draw nothing or something at any commit, so the stack
@@ -170,26 +175,30 @@ export function BannerStack({
       data-listed={count > 0 ? '' : undefined}
     >
       <AnnouncementScope>
-        {/* The live region is drawn after this box, outside what is inert. */}
-        <div className="ms-banners-notices" ref={notices}>
-          {standing ? <div className="ms-banners-lead">{lead}</div> : null}
-          <div className="ms-banners-list" ref={list}>
-            {children}
+        <StandingStatusPlace.Provider value={place}>
+          {/* The live region is drawn after this box, outside what is inert. */}
+          <div className="ms-banners-notices" ref={notices}>
+            {standing ? <div className="ms-banners-lead">{lead}</div> : null}
+            <div className="ms-banners-list" ref={list}>
+              {children}
+            </div>
+            {behind !== null ? (
+              <button
+                type="button"
+                className="ms-banners-toggle"
+                aria-expanded={open}
+                aria-label={`${words}, notices`}
+                onClick={() => {
+                  setOpen((now) => !now)
+                }}
+              >
+                {words}
+              </button>
+            ) : null}
           </div>
-          {behind !== null ? (
-            <button
-              type="button"
-              className="ms-banners-toggle"
-              aria-expanded={open}
-              aria-label={`${words}, notices`}
-              onClick={() => {
-                setOpen((now) => !now)
-              }}
-            >
-              {words}
-            </button>
-          ) : null}
-        </div>
+          {/* The place of the standing notice's status: beside the live region, outside the box above. */}
+          <div className="ms-banners-status" ref={setPlace} />
+        </StandingStatusPlace.Provider>
       </AnnouncementScope>
     </div>
   )
