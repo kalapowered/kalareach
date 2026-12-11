@@ -4585,11 +4585,12 @@ async fn a_failed_write_is_retried_at_the_end_of_the_window_and_saved_shows_only
         "the failed write is told: {}",
         line_of(&page)
     );
-    assert_eq!(
-        colour_in(&bundle_of(&computer, &page).await),
-        None,
-        "nothing was saved"
-    );
+    // The retry may write once the window has ended, so the read speaks of the time before it only
+    // where the clock, read after the read returned, says that the window still stood.
+    let bundle = bundle_of(&computer, &page).await;
+    if before.elapsed() < window {
+        assert_eq!(colour_in(&bundle), None, "nothing was saved");
+    }
 
     let seen_saved_early = std::cell::Cell::new(false);
     assert!(
@@ -5159,11 +5160,16 @@ async fn every_trigger_shares_one_deadline_and_a_change_in_the_window_stays_sche
         .await
         .expect("the host is covered");
     tokio::time::sleep(Duration::from_millis(1000)).await;
-    assert_eq!(
-        colour_in(&bundle_of(&computer, &page).await).as_deref(),
-        Some("dark"),
-        "no trigger wrote the settings before the window ended"
-    );
+    // The light write may come once the window has ended, so the read speaks of the time before it
+    // only where the clock, read after the read returned, says that the window still stood.
+    let bundle = bundle_of(&computer, &page).await;
+    if before.elapsed() < window {
+        assert_eq!(
+            colour_in(&bundle).as_deref(),
+            Some("dark"),
+            "no trigger wrote the settings before the window ended"
+        );
+    }
 
     assert!(
         until(Duration::from_secs(15), || async {
