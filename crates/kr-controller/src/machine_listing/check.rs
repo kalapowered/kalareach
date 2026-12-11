@@ -107,8 +107,9 @@ pub fn check(
         Some(Answer::SignInRefused) => warning(Sentence::new().stated(SIGN_IN_REFUSED)),
         Some(Answer::NoScope) => warning(Sentence::new().stated(NO_SCOPE)),
         Some(Answer::NotOffered) => not_applicable(NOT_OFFERED),
-        // A try that was cancelled has no result, and none was seen yet: the record speaks.
-        Some(Answer::Cancelled) | None => from_record(row, now_ms),
+        // A try that was cancelled, or that the configuration refused, has no result, and none
+        // was seen yet: the record speaks.
+        Some(Answer::Cancelled | Answer::NotConfigured) | None => from_record(row, now_ms),
     }
 }
 
@@ -464,15 +465,12 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_try_is_no_result_and_the_record_speaks() {
+    fn a_try_with_no_result_leaves_the_record_to_speak() {
         let listed = row(Some(Confirmed::Listed), Some(0));
-        let check = check(
-            Some("now"),
-            &seen("now", Answer::Cancelled),
-            Some(&listed),
-            NOW,
-        );
-        assert_eq!(check.status, DoctorStatus::Ok);
+        for last in [Answer::Cancelled, Answer::NotConfigured] {
+            let check = check(Some("now"), &seen("now", last), Some(&listed), NOW);
+            assert_eq!(check.status, DoctorStatus::Ok, "{last:?}");
+        }
     }
 
     #[test]

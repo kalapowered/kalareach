@@ -24,8 +24,9 @@
 //! the computer, so no timer runs after a success and nothing beats like a heartbeat; another try
 //! after [`STANDING_RETRY`] when the account is full, when the request failed or was cut, and when
 //! the service says the person must sign in; another after [`MIN_ASK_GAP`] when a sign-out
-//! cancelled the try or the configuration no longer names an account service; and nothing when the
-//! sign-in was not given the scope or the service does not offer it. The keeper looks again
+//! cancelled the try; and nothing when the sign-in was not given the scope, the service does not
+//! offer it, or the configuration the daemon started with names no account service that this host
+//! signs in at (the daemon reads it once, when it starts). The keeper looks again
 //! whenever the account changes or publishes another state, as when the service ends the sign-in
 //! during the request of another caller, and its first look comes after what an earlier run left
 //! has been settled, so that the endings it reads are the ones the service has not taken. No
@@ -96,9 +97,13 @@ pub enum Answer {
     Failed,
     /// The service says the person has to sign this computer in again.
     SignInRefused,
-    /// A sign-out began and refused a token that would have started a refresh, or the
-    /// configuration no longer names an account service: the try has no result.
+    /// A sign-out began and refused a token that would have started a refresh: the try has no
+    /// result.
     Cancelled,
+    /// The host's configuration names no account service that this host signs in at, which the
+    /// daemon read when it started and reads again only at its next start: the try has no result,
+    /// and only a change of the sign-in asks again.
+    NotConfigured,
     /// The sign-in was not given the scope that lists this computer, and the service offers it.
     NoScope,
     /// The service offers no scope that lists computers, so this computer lists nothing there.
@@ -122,7 +127,11 @@ impl Answer {
             Self::Removed => Some(Confirmed::Removed),
             Self::Full => Some(Confirmed::Full),
             Self::SignInRefused => Some(Confirmed::SignInRefused),
-            Self::Failed | Self::Cancelled | Self::NoScope | Self::NotOffered => None,
+            Self::Failed
+            | Self::Cancelled
+            | Self::NotConfigured
+            | Self::NoScope
+            | Self::NotOffered => None,
         }
     }
 }
@@ -137,10 +146,23 @@ pub enum Next {
 }
 
 /// What follows each answer: the table of when the keeper asks again.
+///
+/// - A listed or removed computer, a sign-in without the scope, and a service that does not offer
+///   it: nothing, until the grant changes.
+/// - A full account, a failed request, and a refusal that asks for a new sign-in: the standing
+///   retry.
+/// - A try that a sign-out cancelled: the least gap.
+/// - A configuration that names no account service this host signs in at: nothing, until the grant
+///   changes. The daemon reads its configuration when it starts and not again while it runs, so no
+///   wait mends this refusal, and a try at each gap would be refused again.
 #[must_use]
 pub const fn next_after(answer: Answer) -> Next {
     match answer {
-        Answer::Listed | Answer::Removed | Answer::NoScope | Answer::NotOffered => Next::OnChange,
+        Answer::Listed
+        | Answer::Removed
+        | Answer::NoScope
+        | Answer::NotOffered
+        | Answer::NotConfigured => Next::OnChange,
         Answer::Full | Answer::Failed | Answer::SignInRefused => Next::After(STANDING_RETRY),
         Answer::Cancelled => Next::After(MIN_ASK_GAP),
     }
@@ -288,9 +310,10 @@ impl Shared {
             .clone()
     }
 
-    /// Keeps what a try made under `sign_in` came to. A try that was cancelled has no result.
+    /// Keeps what a try made under `sign_in` came to. A try that was cancelled, or that the
+    /// configuration refused, has no result.
     fn note(&self, sign_in: Option<String>, answer: Answer) {
-        if answer == Answer::Cancelled {
+        if matches!(answer, Answer::Cancelled | Answer::NotConfigured) {
             return;
         }
         let mut observed = self.observed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -366,10 +389,12 @@ impl Shared {
     /// What a token that could not be had comes to.
     async fn after_no_token(&self, error: &ClientError) -> Answer {
         match error.code() {
-            // The leaving signal of a sign-out, a change of the account under way, or a
-            // configuration that no longer names an account service: the try has no result, and
-            // the record of the sign-in that is held still speaks.
-            ErrorCode::ResourceUnavailable | ErrorCode::HostNotConfigured => Answer::Cancelled,
+            // The leaving signal of a sign-out, or a change of the account under way: the try has
+            // no result, and the record of the sign-in that is held still speaks.
+            ErrorCode::ResourceUnavailable => Answer::Cancelled,
+            // The configuration the daemon started with names no account service that this host
+            // signs in at: no result either, and nothing a wait could mend.
+            ErrorCode::HostNotConfigured => Answer::NotConfigured,
             // The sign-in was not given the scope: the person mends it by signing in again, unless
             // the service has no such scope to give.
             ErrorCode::PermissionDenied => match self.account.offers_publish().await {

@@ -446,6 +446,11 @@ fn a_cancelled_try_is_asked_again_after_the_least_gap() {
 }
 
 #[test]
+fn a_configuration_that_names_no_account_service_waits_for_a_change_of_the_grant() {
+    assert_eq!(next_after(Answer::NotConfigured), Next::OnChange);
+}
+
+#[test]
 fn a_sign_in_without_the_scope_waits_for_a_change_of_the_grant() {
     assert_eq!(next_after(Answer::NoScope), Next::OnChange);
 }
@@ -1306,8 +1311,8 @@ async fn a_configuration_that_names_no_account_service_leaves_the_record_to_spea
     rig.account
         .refuses_the_next_token(refused(ErrorCode::HostNotConfigured, None));
     rig.run();
-    let (asked, _release) = within("a timed wait", rig.timer.next_wait()).await;
-    assert_eq!(asked, MIN_ASK_GAP, "the try has no result and asks again");
+    rig.waits(1).await;
+    assert_eq!(rig.account.tokens(), 1);
     assert_eq!(rig.service.publishes(), 0);
     assert_eq!(rig.keeper.observed(), Observed::default());
     let check = rig.keeper.doctor_check(1000);
@@ -1316,6 +1321,23 @@ async fn a_configuration_that_names_no_account_service_leaves_the_record_to_spea
         check.detail(),
         "Listed in your account. The service last accepted this computer's listing today."
     );
+
+    // The daemon reads its configuration when it starts and not again, so no wait mends the
+    // refusal: the keeper asks for no timer and asks nothing more while the sign-in stands.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), rig.timer.next_wait())
+            .await
+            .is_err(),
+        "no timed wait is asked: {:?}",
+        rig.timer.asked_for()
+    );
+    rig.timer.advance(Duration::from_secs(3600));
+    assert_eq!(rig.account.tokens(), 1);
+
+    // A change of the sign-in is asked as any other.
+    rig.account.signs_in_as("two");
+    rig.waits(2).await;
+    assert_eq!(rig.account.tokens(), 2);
 }
 
 #[test]
