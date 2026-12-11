@@ -603,8 +603,8 @@ fn late(boot: &Boot, before: &Record, linger: Option<Lingering>) -> Late {
 /// `matches` to the boot step only where this holds; in every other state the boot step does not
 /// report the word, and the start choice gives its own line, so that exactly one step does. The
 /// answer is the boot step's own: the same reads and the same table (`early` and `late`). Lingering
-/// is asked about here only where the record holds it, the one state in which its answer can end
-/// the boot step before the install.
+/// is read where the pair applies, as the boot step reads it, and a read that fails means that the
+/// boot step does not take the word.
 pub(super) fn boot_takes_the_word(at: &Setting<'_>, ran: &Ran) -> bool {
     let Ok(boot) = boot_of(ran) else {
         return false;
@@ -612,8 +612,11 @@ pub(super) fn boot_takes_the_word(at: &Setting<'_>, ran: &Ran) -> bool {
     if early(&boot).is_some() {
         return false;
     }
-    let linger = if at.before.holds(Step::Linger) && pair_applies(&boot, at.before) {
-        linger_read(at.surface).ok()
+    let linger = if pair_applies(&boot, at.before) {
+        match linger_read(at.surface) {
+            Ok(state) => Some(state),
+            Err(_) => return false,
+        }
     } else {
         None
     };

@@ -7745,6 +7745,60 @@ fn a_definition_that_no_step_reports_is_a_mark_that_ends_the_run_not_ready_with_
     }
 }
 
+#[test]
+fn a_start_choice_that_cannot_read_lingering_reports_the_definition_itself() {
+    let world = World::new();
+    let outdated = written_startup(
+        "service",
+        Some(("directory", Manager::Answers)),
+        "outdated",
+        false,
+    );
+    let on = r#"{"ok":true,"linger":"on","recorded":true}"#;
+    // The lingering reads that the run is answered, and whether the boot step then installs.
+    for (name, linger, installs) in [
+        ("the start choice cannot read it", [None, Some(on)], true),
+        ("neither step can read it", [None, None], false),
+    ] {
+        let stand = Stand::new()
+            .answering_in_turn("kr host startup --set standalone", &[Some(outdated)])
+            .answering_in_turn("kr host linger --enable", &linger);
+        let results = execute(
+            &linux(&world, false, false),
+            &only(&[Step::Startup, Step::Boot, Step::Linger], false),
+            &stand,
+            &mut Record::default(),
+        );
+        let start = outcome(&results, Step::Startup);
+        assert!(matches!(start, Outcome::Pending(_)), "{name}: {start:?}");
+        assert_eq!(
+            start.detail().map(ToString::to_string).as_deref(),
+            Some("the service definition needs a fix. Run `kr host startup` to see why"),
+            "{name}"
+        );
+        assert_eq!(
+            stand.actions().contains(&Call::StartupBoot),
+            installs,
+            "{name}: {:?}",
+            stand.actions()
+        );
+        assert!(
+            matches!(
+                outcome(&results, Step::Boot),
+                Outcome::Done | Outcome::CouldNotRead(_)
+            ),
+            "{name}: {results:?}"
+        );
+        assert!(!definition_unreported(&results), "{name}");
+        let list = next_commands(&results);
+        assert_eq!(
+            list.iter().filter(|one| *one == "kr host startup").count(),
+            1,
+            "{name}: {list:?}"
+        );
+    }
+}
+
 /// How a run of the service-start table goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StartRun {
