@@ -35,7 +35,7 @@ use crate::report::Completion;
 use crate::stdout_line;
 use crate::terminal::ControllingTerminal;
 
-use self::course::Course;
+use self::course::{Course, Go};
 use self::opening::Opened;
 use self::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
 use self::steps::{Call, Environment, Host, Ran, Surface};
@@ -546,7 +546,7 @@ impl Surface for Console {
         std::thread::sleep(time);
     }
 
-    fn attach(&self, call: &Call) -> Option<i32> {
+    fn attach(&self, call: &Call, _go: Go) -> Option<i32> {
         run_own_program(
             &self.program,
             call,

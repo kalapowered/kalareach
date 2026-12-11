@@ -15,9 +15,21 @@ use super::steps::{
 use super::{login, start};
 
 /// The right of a step to change something in this run. Only a [`Course`] makes one, and only for a
-/// step that it took.
+/// step that it took. The two calls that change something outside a command of this program (the
+/// search path's write and the pairing's attach) take one, so that the types hold the law.
 #[derive(Clone, Copy)]
-pub(super) struct Go(());
+pub struct Go(());
+
+#[cfg(feature = "testing")]
+impl Go {
+    /// A right for the cases that drive the search path's writer alone, with no course. It exists
+    /// under the `testing` feature only: a released program holds no way to make this right but the
+    /// course's own.
+    #[must_use]
+    pub const fn for_the_writer_alone() -> Self {
+        Self(())
+    }
+}
 
 /// What the course does about a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

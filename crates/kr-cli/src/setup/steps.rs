@@ -246,8 +246,9 @@ pub trait Surface {
     /// Runs one command of this program as ONE child that holds the terminal's own input, output
     /// and errors, and gives the code it exited with, or nothing where it did not end on its own
     /// within its bound. Nothing is piped, and nothing it shows or reads is captured: a command
-    /// that the person answers at the keyboard runs this way.
-    fn attach(&self, call: &Call) -> Option<i32>;
+    /// that the person answers at the keyboard runs this way. It changes something, so it takes the
+    /// right that the course gave the step.
+    fn attach(&self, call: &Call, go: Go) -> Option<i32>;
 }
 
 /// Whether this installation has an environment identity yet. Reading it creates nothing, and a
@@ -743,11 +744,11 @@ fn put_on_path(host: &Host, surface: &dyn Surface, record: &mut Record, go: Opti
         return Outcome::AlreadyDone;
     }
     // The path has no command of its own: setup writes the block.
-    let Some(_go) = go else {
+    let Some(go) = go else {
         return not_in_the_course("kr setup");
     };
     for profile in missing {
-        match path::add(profile, &host.home, &host.kr_directory) {
+        match path::add(profile, &host.home, &host.kr_directory, go) {
             Ok(path::Added::Written | path::Added::Already) => {}
             Err(reason) => {
                 surface.say(&shown!(
@@ -1070,7 +1071,7 @@ fn pair(
             ));
         }
     }
-    let Some(_go) = go else {
+    let Some(go) = go else {
         return later();
     };
     surface.say(&shown!(
@@ -1081,7 +1082,7 @@ fn pair(
     // The one step that runs its command attached to the terminal: the person types the phone's
     // value in the child, and setup reads only the code it exited with, from the one
     // place that names the codes (`CliError`).
-    let code = surface.attach(&Call::Pair);
+    let code = surface.attach(&Call::Pair, go);
     let is = |known: u8| code == Some(i32::from(known));
     if code == Some(0) {
         Outcome::Done

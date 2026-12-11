@@ -18,6 +18,8 @@ use kr_client::shown::Shown;
 use kr_shell_integration::contract::qualification::ShellKind;
 use kr_shell_integration::host::startup::HomeLayout;
 
+use super::course::Go;
+
 /// The line that opens the block.
 pub const BEGIN: &str = "# >>> kalareach: kr on the search path >>>";
 /// The line that closes the block.
@@ -631,7 +633,7 @@ pub fn held(profile: &Profile, home: &Path, directory: &Path) -> Result<Held, Sh
 /// Says why the block was not written. A write that failed half way is cut back to what the file
 /// was, unless another program wrote to the file meanwhile: then the file is left and the words
 /// say that it may hold a partial block.
-pub fn add(profile: &Profile, home: &Path, directory: &Path) -> Result<Added, Shown> {
+pub fn add(profile: &Profile, home: &Path, directory: &Path, _go: Go) -> Result<Added, Shown> {
     let Some(block) = block(profile.syntax, directory) else {
         return Err(Shown::said(
             "the directory of kr has a character that a profile line cannot hold safely",

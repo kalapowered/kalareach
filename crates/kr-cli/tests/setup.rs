@@ -18,7 +18,7 @@ use clap::Parser as _;
 use kr_cli::cli::{Cli, SetupArguments};
 use kr_cli::error::CliError;
 use kr_cli::report::Completion;
-use kr_cli::setup::course::Course;
+use kr_cli::setup::course::{Course, Go};
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, account_later, acted};
 use kr_cli::setup::start::{Machine, battery_in, desktop_named};
@@ -687,7 +687,7 @@ impl Surface for Stand {
         self.waited.set(self.waited.get() + time);
     }
 
-    fn attach(&self, call: &Call) -> Option<i32> {
+    fn attach(&self, call: &Call, _go: Go) -> Option<i32> {
         self.events.borrow_mut().push(Event::Attached(call.clone()));
         let code = self
             .exit
@@ -715,6 +715,13 @@ fn execute(host: &Host, plan: &Plan, stand: &Stand, record: &mut Record) -> Vec<
     let course = Course::read(host, plan, record, stand);
     stand.rewind(mark);
     kr_cli::setup::steps::execute(host, plan, &course, stand, record, false, &mut |_, _| {})
+}
+
+/// Writes the search path's block as a run does, for the cases that drive the writer alone and have
+/// no course to give it the right to change something. The constructor of that right exists under
+/// the crate's `testing` feature only, and this is the one place that calls it.
+fn add_block(profile: &Profile, home: &Path, directory: &Path) -> Result<Added, Shown> {
+    path::add(profile, home, directory, Go::for_the_writer_alone())
 }
 
 /// A temporary home folder, with the programs a person's search path holds.
@@ -908,7 +915,7 @@ fn a_link_that_stays_in_home_is_followed() {
     fs::write(&target, ORIGINAL).expect("a file");
     symlink(&target, world.zshrc()).expect("a link");
     let profile = zshrc_profile(&world);
-    let added = path::add(&profile, &world.home(), Path::new("/opt/kr/bin")).expect("added");
+    let added = add_block(&profile, &world.home(), Path::new("/opt/kr/bin")).expect("added");
     assert_eq!(added, Added::Written);
     let text = fs::read_to_string(&target).expect("the file");
     assert!(text.starts_with(ORIGINAL), "{text}");
@@ -1048,7 +1055,7 @@ fn a_directory_a_line_cannot_hold_writes_nothing() {
         file: world.zshrc(),
         syntax: Syntax::Posix,
     };
-    assert!(path::add(&profile, &world.home(), Path::new("/opt/k\"r")).is_err());
+    assert!(add_block(&profile, &world.home(), Path::new("/opt/k\"r")).is_err());
     assert!(!world.zshrc().exists(), "no file is made");
 }
 
@@ -1077,7 +1084,7 @@ fn a_block_for_another_folder_is_not_this_installations_block() {
     let host = world.with_everything();
     let other = Path::new("/opt/other/bin");
     let profile = zshrc_profile(&world);
-    path::add(&profile, &world.home(), other).expect("the block of another folder");
+    add_block(&profile, &world.home(), other).expect("the block of another folder");
     let before = fs::read(world.zshrc()).expect("the profile");
     let stand = Stand::new();
     let results = run_yes(&host, &stand);
@@ -4187,11 +4194,11 @@ fn the_writer_adds_the_block_once() {
     fs::write(world.zshrc(), ORIGINAL).expect("a profile");
     let profile = zshrc_profile(&world);
     let directory = Path::new("/opt/kr/bin");
-    let first = path::add(&profile, &world.home(), directory).expect("added");
+    let first = add_block(&profile, &world.home(), directory).expect("added");
     assert_eq!(first, Added::Written);
     let once = fs::read_to_string(world.zshrc()).expect("the profile");
     assert_eq!(count(&once, path::BEGIN), 1, "{once}");
-    let again = path::add(&profile, &world.home(), directory).expect("added again");
+    let again = add_block(&profile, &world.home(), directory).expect("added again");
     assert_eq!(again, Added::Already, "a second write finds the block");
     assert_eq!(
         fs::read_to_string(world.zshrc()).expect("the profile"),
@@ -4327,7 +4334,7 @@ fn a_startup_file_that_another_run_holds_is_not_written() {
         .expect("the case's own handle");
     held.lock().expect("the lock is taken");
     let profile = zshrc_profile(&world);
-    let result = path::add(&profile, &world.home(), Path::new("/opt/kr/bin"));
+    let result = add_block(&profile, &world.home(), Path::new("/opt/kr/bin"));
     assert!(
         result.is_err(),
         "a file that another run holds is not written"
@@ -4344,7 +4351,7 @@ fn a_startup_file_that_another_run_holds_is_not_written() {
     assert!(words.contains("in use by another run of setup"), "{words}");
     held.unlock().expect("the lock is let go");
     // With the lock let go the same write goes through.
-    let again = path::add(&profile, &world.home(), Path::new("/opt/kr/bin"));
+    let again = add_block(&profile, &world.home(), Path::new("/opt/kr/bin"));
     assert_eq!(again.ok(), Some(Added::Written));
 }
 
@@ -4518,7 +4525,7 @@ fn a_profile_that_the_block_would_make_too_large_to_read_is_refused() {
     let world = World::new();
     let profile = zshrc_profile(&world);
     fs::write(world.zshrc(), vec![b'#'; room]).expect("a profile");
-    let added = path::add(&profile, &world.home(), directory).expect("written");
+    let added = add_block(&profile, &world.home(), directory).expect("written");
     assert_eq!(added, Added::Written);
     assert_eq!(
         fs::metadata(world.zshrc()).expect("metadata").len(),
@@ -4533,7 +4540,7 @@ fn a_profile_that_the_block_would_make_too_large_to_read_is_refused() {
     let profile = zshrc_profile(&world);
     fs::write(world.zshrc(), vec![b'#'; room + 1]).expect("a profile");
     let before = fs::read(world.zshrc()).expect("the profile");
-    assert!(path::add(&profile, &world.home(), directory).is_err());
+    assert!(add_block(&profile, &world.home(), directory).is_err());
     assert_eq!(fs::read(world.zshrc()).expect("the profile"), before);
 }
 
@@ -4662,7 +4669,7 @@ fn the_opening_of_a_run_with_nothing_left_but_the_sign_in_and_the_pairing_shows_
     let world = World::new();
     let host = world.with_everything();
     let profile = zshrc_profile(&world);
-    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
     an_earlier_run_did(&world, &["network"]);
     let stand = Stand::new().already(&["shell", "startup", "claude-code", "codex", "daemon"]);
     let said = said_before_the_first_prompt(&host, &asking(), &stand);
@@ -4697,7 +4704,7 @@ fn the_opening_names_the_choice_of_the_start_only_where_no_start_line_covers_it(
     let world = World::new();
     let host = world.with_everything();
     let profile = zshrc_profile(&world);
-    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
     an_earlier_run_did(&world, &["network"]);
     let stand = Stand::new().already(&["shell", "claude-code", "codex", "daemon", "signed-in"]);
     let said = said_before_the_first_prompt(&host, &asking(), &stand);
@@ -4746,7 +4753,7 @@ fn a_later_run_with_nothing_to_do_shows_no_list_and_asks_for_no_enter() {
     let world = World::new();
     let host = world.with_everything();
     let profile = zshrc_profile(&world);
-    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
     an_earlier_run_did(&world, &["network"]);
     let stand = Stand::new()
         .already(&[
@@ -4785,7 +4792,7 @@ fn a_step_that_finds_work_that_the_course_did_not_take_changes_nothing() {
     let world = World::new();
     let host = world.with_everything();
     let profile = zshrc_profile(&world);
-    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
     let plan = skipping(&["network"]);
     let done = Stand::new()
         .already(&[
@@ -5117,7 +5124,7 @@ fn reads_that_failed_and_hide_a_line_are_said_where_the_list_is_otherwise_empty(
     let world = World::new();
     let host = world.with_everything();
     let profile = zshrc_profile(&world);
-    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
     an_earlier_run_did(&world, &["network"]);
     let done = [
         "shell",
@@ -5178,7 +5185,7 @@ fn the_join_of_the_network_has_a_line_and_waits_for_the_enter() {
     let world = World::new();
     let host = world.with_everything();
     let profile = zshrc_profile(&world);
-    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
     let done = [
         "shell",
         "startup",
@@ -5201,7 +5208,7 @@ fn the_join_of_the_network_has_a_line_and_waits_for_the_enter() {
     let world = World::new();
     let host = world.with_everything();
     let profile = zshrc_profile(&world);
-    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
     an_earlier_run_did(&world, &["network"]);
     let stand = Stand::new().already(&done).holding("paired");
     let _completion = run_steps(&host, &asking(), &stand, false);
@@ -5376,7 +5383,7 @@ fn a_step_that_found_its_work_done_or_had_none_says_nothing() {
     world.program("codex");
     let host = linux(&world, false, false);
     let profile = zshrc_profile(&world);
-    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
     let stand = Stand::new().already(&[
         "shell",
         "startup",
@@ -5963,7 +5970,7 @@ fn a_run_where_every_step_is_already_done_keeps_no_record() {
     fs::remove_dir(world.state()).expect("the case's own empty folder");
     let host = world.with_everything();
     let profile = zshrc_profile(&world);
-    let added = path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    let added = add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
     assert_eq!(added, Added::Written);
     let stand = Stand::new().already(&[
         "shell",
@@ -6084,7 +6091,7 @@ fn a_run_in_which_no_step_ran_writes_no_record() {
     let world = World::new();
     let host = world.with_everything();
     let profile = zshrc_profile(&world);
-    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
     // Every step finds its work done, and the run is the person's own, at the keyboard.
     let stand = Stand::new().already(&[
         "shell",
