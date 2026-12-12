@@ -5461,6 +5461,137 @@ async fn words_of_a_turn_that_crossed_a_change_of_privacy_mode_are_not_kept() {
     assert_eq!(world.words(), vec!["Kept.".to_owned()]);
 }
 
+/// The activity callback runs between reading the frame and registering its turn.
+#[tokio::test]
+async fn a_private_turn_processed_after_privacy_ends_keeps_no_words() {
+    let mut world = World::routing_words(1 << 20);
+    world.terminal_selects("thread-1").await;
+    let lane = world.broker.observation();
+    lane.set_private(true);
+    world.owner.on_frame(move || lane.set_private(false));
+    let start = turn_event("turn/started", "thread-1", "private");
+    let line = format!("{start}\n");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        world.owner.serve(line.as_bytes(), true),
+    )
+    .await
+    .expect("the reader reached the end of the line");
+    assert_eq!(world.turn().as_deref(), Some("private"));
+    assert!(!world.broker.observation().is_private());
+    let words = item_completed("thread-1", "item", "agentMessage", "Omitted.");
+    world.server_says(&words).await;
+    assert!(
+        world.words().is_empty(),
+        "late private words entered history"
+    );
+    world.server_says(&start).await;
+    world.server_says(&words).await;
+    assert!(world.words().is_empty());
+    assert!(
+        world.history().iter().all(|entry| entry.3.is_none()),
+        "late private start entered history"
+    );
+
+    // The private item did not consume its identity in the new history.
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "next"))
+        .await;
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "item",
+            "agentMessage",
+            "Visible.",
+        ))
+        .await;
+    assert_eq!(world.words(), ["Visible."]);
+}
+
+/// One read contains a complete frame and part of the next. A privacy cycle during
+/// the first frame invalidates both, but a later read can start a new turn.
+#[tokio::test]
+async fn a_split_turn_starts_in_the_generation_of_its_first_bytes() {
+    let mut world = World::routing_words(1 << 20);
+    world.terminal_selects("thread-1").await;
+    let lane = world.broker.observation();
+    let once = std::sync::Once::new();
+    world.owner.on_frame(move || {
+        once.call_once(|| {
+            lane.set_private(true);
+            lane.set_private(false);
+        })
+    });
+    let first = turn_event("turn/started", "thread-1", "first");
+    let split = turn_event("turn/started", "thread-1", "split");
+    let (prefix, suffix) = split.split_at(split.len() / 2);
+    let before = format!("{first}\n{prefix}");
+    let after = format!(
+        "{suffix}\n{}\n{}\n{}\n",
+        item_completed("thread-1", "a", "agentMessage", "Old."),
+        turn_event("turn/started", "thread-1", "new"),
+        item_completed("thread-1", "b", "agentMessage", "New."),
+    );
+    let input = before.as_bytes().chain(after.as_bytes());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        world.owner.serve(input, true),
+    )
+    .await
+    .expect("both reads finished");
+    assert_eq!(world.turn().as_deref(), Some("new"));
+    assert_eq!(
+        world.words(),
+        ["New."],
+        "split turn entered the new generation"
+    );
+    let turns: Vec<_> = world
+        .history()
+        .into_iter()
+        .filter_map(|entry| entry.3)
+        .collect();
+    assert_eq!(turns, ["new", "new"]);
+}
+
+#[tokio::test]
+async fn a_private_turn_leaves_no_history_on_completion_or_restart() {
+    let mut world = World::routing_words(1 << 20);
+    world.terminal_selects("thread-1").await;
+    let lane = world.broker.observation();
+    let start = turn_event("turn/started", "thread-1", "private");
+    let end = turn_event("turn/completed", "thread-1", "private");
+    lane.set_private(true);
+    world.server_says(&start).await;
+    lane.set_private(false);
+    world.server_says(&end).await;
+    assert_eq!(world.turn(), None);
+    assert!(
+        world.history().is_empty(),
+        "private completion entered history"
+    );
+
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "next"))
+        .await;
+    world
+        .server_says(&item_completed("thread-1", "new", "agentMessage", "Kept."))
+        .await;
+    let kept = world.history();
+    assert_eq!(world.words(), ["Kept."]);
+    world.server_says(&start).await;
+    assert_eq!(world.turn().as_deref(), Some("private"));
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "old",
+            "agentMessage",
+            "Omitted.",
+        ))
+        .await;
+    world.server_says(&end).await;
+    assert_eq!(world.history(), kept, "private restart changed history");
+}
+
 /// A second start frame of the turn that already runs keeps the turn's first mark of privacy mode
 /// and adds no entry of its own: a turn that crossed a change keeps no words, and a start of
 /// another turn takes a mark of its own.
