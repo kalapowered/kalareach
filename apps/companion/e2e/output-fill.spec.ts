@@ -39,6 +39,23 @@ async function write(page: Page, text: string): Promise<void> {
   )
 }
 
+/**
+ * How many of its newest bytes the scripted host keeps in memory. It answers a read that starts before
+ * them short, where they begin, and the reader reads on from there.
+ */
+const HOST_MEMORY_BYTES = 8192
+
+/** Where the main session's output ends now. */
+async function outputEnd(page: Page): Promise<number> {
+  return Number(
+    await page.evaluate((session) => {
+      const records = window.krTestHost?.records
+      if (records === undefined) throw new Error('the scripted host holds no records')
+      return String(records.outputEnd(session))
+    }, MAIN)
+  )
+}
+
 /** Opens the page and the main session's Output view. */
 async function openOutput(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Sessions' }).click()
@@ -297,7 +314,10 @@ test.describe("a session's retained output of returns and erases with nothing pr
 
     // The reader scrolls up a few pixels. The page before the window holds no rows, and the page at
     // the end, which holds them all, goes to make room for it; the text then fits the pane, and no
-    // scroll event can come. The pane reads that page again by itself, and follows.
+    // scroll event can come. The pane reads that page again by itself, and follows. The host answers
+    // a read that starts before the last bytes it keeps in memory short, where that memory begins: the
+    // page comes back in two answers, one page each, the second from where the memory begins.
+    const memory = String((await outputEnd(page)) - HOST_MEMORY_BYTES)
     await scroll.evaluate((element) => {
       element.scrollTop -= 8
     })
@@ -306,7 +326,7 @@ test.describe("a session's retained output of returns and erases with nothing pr
         await settle()
         return await cursors()
       })
-      .toEqual(full)
+      .toEqual([...full, memory])
     await expect(scroll).toContainText('end row 11')
     await expect(scroll).toHaveAttribute('data-following', 'true')
     expect(Math.abs(await foot())).toBeLessThan(2)
@@ -435,20 +455,23 @@ test.describe("a session's retained output of returns and erases with nothing pr
     const first = await scroll.locator('[data-from]').first().getAttribute('data-from')
     expect(first).not.toBeNull()
 
-    // MARKER goes to the top of the view, and the read of the page above it is held.
-    await holdReads(page)
-    await scroll.evaluate((element, by) => {
-      element.scrollTop += by
-    }, (await markerPlace(scroll)) ?? 0)
-    const placed = await markerPlace(scroll)
-    expect(Math.abs(placed ?? Number.POSITIVE_INFINITY)).toBeLessThan(2)
     // The host lets go of everything before the window, so that the answer holds no page and says why.
+    // The host answers a read with what it holds when the read is asked, not when the answer is let out,
+    // so this comes before the scroll that asks. Reads are held from here, so that none is answered
+    // before the case lets it.
+    await holdReads(page)
     await page.evaluate(
       ({ session, cursor }) => {
         window.krTestHost?.records.forgetOutput(session, BigInt(cursor))
       },
       { session: MAIN, cursor: first ?? '0' }
     )
+    // MARKER goes to the top of the view, and the read of the page above it is held.
+    await scroll.evaluate((element, by) => {
+      element.scrollTop += by
+    }, (await markerPlace(scroll)) ?? 0)
+    const placed = await markerPlace(scroll)
+    expect(Math.abs(placed ?? Number.POSITIVE_INFINITY)).toBeLessThan(2)
     await releaseReads(page)
     // The first line that was cut comes back, and the line that says what the host keeps stands above
     // the text. MARKER is where it was.
@@ -529,6 +552,10 @@ test.describe("a session's retained output of returns and erases with nothing pr
     await scroll.evaluate((element, by) => {
       element.scrollTop += by + 5
     }, (await markerPlace(scroll)) ?? 0)
+    const foot = await scroll.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)
+    expect(foot).toBeLessThan(120)
+    // The view asks for the page that went, and the host holds that read until the case lets it out.
+    await expect.poll(() => heldCount(page)).toBeGreaterThan(0)
     const before = await pageTop(opened[0] ?? null)
     expect(before).not.toBeNull()
     await releaseReads(page)
