@@ -197,6 +197,13 @@ for (const surface of ['ios'] as const) {
         page
       }) => {
         await begin(page, surface, combo, scene.query)
+        const session = scene.query.startsWith('session=')
+        await expect(page.locator('.m-tabbar')).toHaveCount(session ? 0 : 1)
+        if (session) {
+          const back = page.locator('.m-sessionbar .m-back')
+          await expect(back).toBeInViewport({ ratio: 1 })
+          await back.click({ trial: true })
+        }
         await scene.open(page)
         await atRest(page)
 
@@ -206,7 +213,8 @@ for (const surface of ['ios'] as const) {
           const sheet = document.querySelector('[data-testid="sheet"][data-open="true"]') as HTMLElement
           const scrim = sheet.parentElement?.querySelector('[data-testid="sheet-scrim"]') as HTMLElement
           const top = (document.querySelector('.m-topbar') as HTMLElement).getBoundingClientRect()
-          const bar = (document.querySelector('.m-tabbar') as HTMLElement).getBoundingClientRect()
+          const bar = document.querySelector('.m-tabbar')?.getBoundingClientRect()
+          const back = document.querySelector('.m-sessionbar .m-back')?.getBoundingClientRect()
           const covered = (box: DOMRect, x: number): boolean => {
             const hit = document.elementFromPoint(x, box.top + box.height / 2)
             return hit !== null && (hit === scrim || sheet.contains(hit))
@@ -221,7 +229,12 @@ for (const surface of ['ios'] as const) {
             scrim: { left: cover.left, top: cover.top, right: cover.right, bottom: cover.bottom },
             scrimShown: Number.parseFloat(getComputedStyle(scrim).opacity),
             topBar: [3, window.innerWidth / 2, window.innerWidth - 3].map((x) => covered(top, x)),
-            tabBar: [3, window.innerWidth / 2, window.innerWidth - 3].map((x) => covered(bar, x))
+            back: back && covered(back, back.left + back.width / 2),
+            tabBar: bar && [3, window.innerWidth / 2, window.innerWidth - 3].map((x) => covered(bar, x)),
+            foot: [3, window.innerWidth / 2, window.innerWidth - 3].map((x) => {
+              const hit = document.elementFromPoint(x, window.innerHeight - 2)
+              return hit === scrim || sheet.contains(hit)
+            })
           }
         })
         expect(frame.sheetBottom, "the sheet's foot is at the screen's bottom edge").toBeCloseTo(frame.screen.height, 0)
@@ -233,7 +246,13 @@ for (const surface of ['ios'] as const) {
         expect(frame.scrim.bottom, 'the scrim ends at the screen’s bottom edge').toBeGreaterThanOrEqual(frame.screen.height - 0.5)
         expect(frame.scrimShown, 'the scrim is drawn').toBeGreaterThan(0)
         expect(frame.topBar, 'the scrim or the sheet is over the top bar').toEqual([true, true, true])
-        expect(frame.tabBar, 'the scrim or the sheet is over the tab bar').toEqual([true, true, true])
+        expect(frame.foot, 'the sheet or scrim covers the bottom edge').toEqual([true, true, true])
+        if (session) {
+          expect(frame.tabBar).toBeUndefined()
+          expect(frame.back, 'the sheet or scrim covers Back').toBe(true)
+        } else {
+          expect(frame.tabBar, 'the scrim or the sheet is over the tab bar').toEqual([true, true, true])
+        }
 
         // The last control is whole inside the screen and clear of the inset, nothing lies over it, and a
         // tap at its centre reaches it.
@@ -464,11 +483,21 @@ test.describe('short session sheets', () => {
       } finally {
         await touch?.detach()
       }
-      await expect(page.locator('.m-tabbar')).toHaveCSS('clip-path', 'inset(50%)')
+      if (scene.name === 'new-session') {
+        await expect(page.locator('.m-tabbar')).toHaveCSS('clip-path', 'inset(50%)')
+      } else {
+        await expect(page.locator('.m-tabbar')).toHaveCount(0)
+        await expect(page.locator('.m-sessionbar .m-back')).toBeInViewport({ ratio: 1 })
+      }
       await control.click({ trial: true })
       await expect(control).toBeInViewport({ ratio: 0.99 })
       await androidWindow(page, 568, false)
-      await expect(page.locator('.m-tabbar')).toHaveCSS('clip-path', 'none')
+      if (scene.name === 'new-session') {
+        await expect(page.locator('.m-tabbar')).toHaveCSS('clip-path', 'none')
+      } else {
+        await expect(page.locator('.m-tabbar')).toHaveCount(0)
+        await expect(page.locator('.m-sessionbar .m-back')).toBeInViewport({ ratio: 1 })
+      }
       await control.click({ trial: true })
     })
   }

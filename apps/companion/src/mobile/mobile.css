@@ -1006,6 +1006,11 @@
   overflow: hidden;
 }
 
+/* Keep a control centred by the browser above the software keyboard. */
+.m-main:has(> .m-session[data-pane='semantic'][data-keyboard]) {
+  scroll-padding-block-end: max(var(--gap-6), var(--keyboard));
+}
+
 .m-session[data-pane='semantic'] > .ms-body {
   /* The least height the body keeps, which the notices stack reads to know what it may take. */
   min-block-size: var(--switch-room);
@@ -1676,7 +1681,7 @@
 
 /* A short window cannot hold both the header and the session controls around a scrolling body. */
 @media (max-height: 530px) {
-  .m-shell .sheet:has(.ns-body, .close-session-body) {
+  :root:is([data-surface='ios'], [data-surface='android']) .sheet:has(.ns-body, .close-session-body) {
     display: block;
     overflow-y: auto;
     overscroll-behavior-y: contain;
@@ -1684,11 +1689,11 @@
     scroll-padding-block-start: 21px;
   }
 
-  .m-shell .sheet:has(.ns-body, .close-session-body) > .dialog-body {
+  :root:is([data-surface='ios'], [data-surface='android']) .sheet:has(.ns-body, .close-session-body) > .dialog-body {
     overflow: visible;
   }
 
-  .m-shell .sheet:has(.ns-body, .close-session-body) > .sheet-grip {
+  :root:is([data-surface='ios'], [data-surface='android']) .sheet:has(.ns-body, .close-session-body) > .sheet-grip {
     position: sticky;
     inset-block-start: 0;
     z-index: 3;

@@ -746,8 +746,8 @@ async function expectFoundAbove(page: Page, control: Locator, covered: number, w
 // of Send stand whole in view above the keyboard as the page's own scroll leaves them. In the
 // conversation the area that holds the foot has `overflow: hidden`: no finger scrolls it, and the page
 // alone moves it, to rest the field's line on the keyboard's edge. So what a person sees of an opener
-// is what the page leaves once it has settled, and no scroll of the case moves it: a scroll that centres
-// a control in the whole window carries the opener under the keyboard, which no finger can do here.
+// is what the page leaves once it has settled. Check that first, then ask the browser to centre
+// each opener as it can when it moves focus.
 for (const [size, percent] of SIZES) {
 for (const screen of [
   { surface: 'ios', height: 568 },
@@ -782,13 +782,19 @@ for (const screen of [
       if (typed) await expectFoundAbove(page, more, NARROW_KEYBOARD, 'the control beside Send')
       await expectFoundAbove(page, attach, NARROW_KEYBOARD, 'the attach opener')
       await expectCaretInView(field, NARROW_KEYBOARD)
-      // Nothing is lost for good: each opener is brought whole into view by the page's scroll.
+      await expect(field).toBeFocused()
+      await expectSessionHeader(page, NARROW_KEYBOARD)
+      // Browser centring must keep the same controls clear of the keyboard.
       const openers: Array<[string, Locator]> = [['the attach opener', attach]]
       if (typed) openers.push(['the opener of the sheet of Send', more])
       for (const [name, opener] of openers) {
         const seen = await bringAboveKeyboard(opener, NARROW_KEYBOARD)
         expect(seen.lacking, `what of ${name} a person does not see after the scroll`).toBeLessThanOrEqual(SHORT_OF_VIEW)
         expect(seen.found, `a hit test at the centre of ${name} finds it`).toBe(true)
+        await expectInView(page, row, NARROW_KEYBOARD)
+        await expectFoundAbove(page, typed ? send : stop, NARROW_KEYBOARD, typed ? 'Send' : 'Stop')
+        await expect(field).toBeFocused()
+        await expectCaretInView(field, NARROW_KEYBOARD)
       }
     })
   }
@@ -2894,52 +2900,82 @@ for (const [phone, size, percent] of LINE_ROOMS) {
   })
 }
 
+async function expectSessionHeader(page: Page, covered: number): Promise<void> {
+  await expect(page.locator('.m-tabbar')).toHaveCount(0)
+  const bar = page.locator('.m-sessionbar')
+  const back = bar.getByRole('button', { name: /^Back to sessions/ })
+  const settings = bar.getByRole('button', { name: 'Settings' })
+  await expectInView(page, [bar, back, settings], covered)
+  await expectFoundAbove(page, back, covered, 'Back')
+  await expectFoundAbove(page, settings, covered, 'Settings')
+}
+
 for (const scale of [1, LARGEST]) {
   test(`Android keyboard resize keeps a long draft accessible at scale ${String(scale)}`, async ({ page }) => {
     await withSystemTextScale(page, scale)
     await openSession(page, PHONES[3])
     const field = page.getByLabel('Message this session')
-    const tabs = page.locator('.m-tabbar')
     const mark = page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })
     const draft = Array.from({ length: 20 }, (_, i) => String(i)).join('\n')
     await field.fill(draft)
     await expect(field).toBeFocused()
-    await expect(tabs).toBeVisible()
+    await expectSessionHeader(page, 0)
     await expect(mark).toHaveCount(0)
     await androidWindow(page, 380, true)
     await expect(mark, 'Android draft expansion').toBeVisible()
-    await expect(tabs).toHaveCSS('clip-path', 'inset(50%)')
+    await expectSessionHeader(page, 0)
     await expectCaretInView(field, 0)
+    await expect(field).toBeFocused()
+    await expect(field).toHaveValue(draft)
     await expectInView(page, [mark], 0)
+    await expectFoundAbove(page, mark, 0, 'Show more of the draft')
     await androidWindow(page, 640, false)
     await expect(field).toBeFocused()
     await expect(mark).toHaveCount(0)
-    await expect(tabs).toHaveCSS('clip-path', 'none')
+    await expectSessionHeader(page, 0)
     await androidWindow(page, 380, true)
     await mark.click()
     await expect(field).not.toBeFocused()
+    await expect(page.locator('.m-composer-line')).toBeFocused()
     await androidWindow(page, 640, false)
     await expect(field).toHaveValue(draft)
-    await expect(tabs).toBeVisible()
+    await expectSessionHeader(page, 0)
   })
 }
 
 test('Android keyboard resize lets Tab reach the clipped navigation without closing the keyboard', async ({ page }) => {
   await openSession(page, PHONES[3])
-  await page.getByLabel('Message this session').focus()
+  const field = page.getByLabel('Message this session')
+  await field.focus()
   await androidWindow(page, 380, true)
+  await expect(field).toBeFocused()
+  await expectSessionHeader(page, 0)
+  const back = page.getByRole('button', { name: /^Back to sessions/ })
+  for (let stop = 0; stop < 40; stop++) {
+    await page.keyboard.press(tabKeys().back)
+    if (await back.evaluate((button) => button === document.activeElement)) break
+  }
+  await expect(back).toBeFocused()
+  await expectSessionHeader(page, 0)
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('heading', { level: 1, name: 'Sessions' })).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-native-ime', '')
   const tabs = page.getByRole('navigation', { name: 'Sections' })
   await expect(tabs.getByRole('button'), 'Android tabs stay accessible').toHaveCount(3)
   await expect(tabs).toHaveCSS('clip-path', 'inset(50%)')
   const first = tabs.getByRole('button').first()
   for (let stop = 0; stop < 20; stop++) {
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tabKeys().forward)
     if (await first.evaluate((button) => button === document.activeElement)) break
   }
   await expect(first).toBeFocused()
   await expect(tabs).toHaveCSS('clip-path', 'none')
   await expect(first).toBeInViewport({ ratio: 0.99 })
   await expect(page.locator('html')).toHaveAttribute('data-native-ime', '')
-  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press(tabKeys().back)
   await expect(tabs).toHaveCSS('clip-path', 'inset(50%)')
+  await androidWindow(page, 640, false)
+  await expect(tabs).toBeVisible()
+  await expect(tabs).toHaveCSS('clip-path', 'none')
+  await expect(tabs).toBeInViewport({ ratio: 0.99 })
 })
