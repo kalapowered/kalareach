@@ -1782,6 +1782,7 @@ struct LinkState {
     sent: std::collections::BTreeMap<String, usize>,
     /// The action each mutation sent to a host was sent under, by method, in the order sent.
     sent_actions: std::collections::BTreeMap<String, Vec<String>>,
+    last_grant: std::collections::BTreeMap<String, Option<kr_protocol::ids::GrantId>>,
     /// Whether a connection to a host whose grant answers to an organisation is held the moment its
     /// lease has been presented, before anything else is done on it.
     holding_presented: bool,
@@ -2220,6 +2221,19 @@ impl LinkControl {
             method.map(|method| method.as_str().to_owned());
     }
 
+    pub fn last_grant(
+        &self,
+        method: kr_protocol::method::Method,
+    ) -> Option<kr_protocol::ids::GrantId> {
+        self.state
+            .lock()
+            .expect("the record")
+            .last_grant
+            .get(method.as_str())
+            .copied()
+            .flatten()
+    }
+
     /// The action each mutation of `method` was sent under, in the order sent, on any connection.
     pub fn sent_actions(&self, method: kr_protocol::method::Method) -> Vec<String> {
         self.state
@@ -2460,6 +2474,9 @@ impl LinkControl {
         let mut state = self.state.lock().expect("the record");
         *state.sent.entry(method.to_owned()).or_default() += 1;
         if let ControlFrame::Mutation(request) = frame {
+            state
+                .last_grant
+                .insert(method.to_owned(), request.grant_id.0);
             state
                 .sent_actions
                 .entry(method.to_owned())

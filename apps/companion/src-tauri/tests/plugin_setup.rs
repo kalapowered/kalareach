@@ -21,6 +21,14 @@ enum Scenario {
     NoCeremony,
     LostAsk,
     LostSpend,
+    CancelAsk,
+    ReplaceSpend,
+    ReplacePrompt,
+    ForgetPrompt,
+    ChangedAsk,
+    ChangedSpend,
+    LostWrite,
+    RefusedSpend,
 }
 
 async fn paired(scenario: Scenario) {
@@ -33,7 +41,11 @@ async fn paired(scenario: Scenario) {
     let host = &adopted.host;
     let worker = &adopted.workers[0];
     let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("bundle");
-    let tester = bundle.trust().tester().is_some();
+    let trusted = bundle.trust().names_a_root();
+    if let Ok(mode) = std::env::var("KR_SETUP_TRUST") {
+        assert_eq!(trusted, mode != "none");
+        assert_eq!(bundle.trust().tester().is_some(), mode == "tester");
+    }
     let seed = host.controller().seed_catalogue(&bundle).await;
     let marker = host.work().join("started");
     kr_ipc::testing::place_script(
@@ -73,7 +85,7 @@ async fn paired(scenario: Scenario) {
             json!({"request":{"session_id":session,"opening":opening}}),
         )
     };
-    if tester {
+    if trusted {
         assert!(seed.failure.is_none(), "{}", seed.report());
         assert!(
             page.call(
@@ -112,6 +124,41 @@ async fn paired(scenario: Scenario) {
         );
         let before = control.sent(Method::HostAgentProgramsList);
         assert_eq!(before, 2);
+        page.call("setup_cancel", json!({"request":{"visit":old["visit"]}}))
+            .expect("late cancel");
+        let remove_winner = || {
+            host.controller()
+                .catalogue()
+                .search_path()
+                .report_at(&[], Instant::now())
+                .expect("empty search path");
+        };
+        if scenario == Scenario::ChangedAsk {
+            remove_winner();
+            assert!(page.call("setup_ask", ask).is_err());
+            assert_eq!(control.sent(Method::OwnerConfirmationRequest), 0);
+            assert_eq!(control.sent(Method::HostAgentProgramsList), before + 1);
+            drop(phone);
+            adopted.stop().await;
+            return;
+        }
+        if scenario == Scenario::CancelAsk {
+            control.hold_next_request(Method::OwnerConfirmationRequest);
+            let queued = page.start_call("setup_ask", ask);
+            control.until_request_held().await;
+            page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
+                .expect("cancel");
+            control.release_request();
+            assert!(queued.await.expect("ask").is_err());
+            assert_eq!(control.sent(Method::OwnerConfirmationRequest), 0);
+            assert_eq!(
+                list().expect("new decision")["rows"][0]["status"],
+                "available"
+            );
+            drop(phone);
+            adopted.stop().await;
+            return;
+        }
         if scenario == Scenario::LostAsk {
             control.garble_the_answer_to(Some(Method::OwnerConfirmationRequest));
             assert!(page.call("setup_ask", ask.clone()).is_err());
@@ -121,7 +168,7 @@ async fn paired(scenario: Scenario) {
                 list().expect("read lost ask")["rows"][0]["status"],
                 "pending"
             );
-            assert_eq!(control.sent(Method::ActionRead), reads + 1);
+            assert_eq!(control.sent(Method::ActionRead), reads);
             assert_eq!(control.sent(Method::OwnerConfirmationRequest), 1);
             assert!(page.call("setup_finish", ask).is_err());
             assert_eq!(control.sent(Method::PluginSetup), 0);
@@ -130,6 +177,11 @@ async fn paired(scenario: Scenario) {
             return;
         }
         let view = page.call("setup_ask", ask.clone()).expect("one request");
+        let grant = page.device().owner_hosts().pop().expect("owner").grant_id;
+        assert_eq!(
+            control.last_grant(Method::OwnerConfirmationRequest),
+            Some(grant)
+        );
         assert_eq!(control.sent(Method::HostAgentProgramsList), before + 1);
         assert_eq!(control.sent(Method::OwnerConfirmationRequest), 1);
         assert!(page.call("owner_confirmation_review", ask.clone()).is_err());
@@ -147,13 +199,28 @@ async fn paired(scenario: Scenario) {
         );
         assert!(page.call("setup_finish", review.clone()).is_err());
         let completions = control.sent(Method::OwnerConfirmationComplete);
-        if scenario == Scenario::Cancel {
+        if matches!(
+            scenario,
+            Scenario::Cancel | Scenario::ReplacePrompt | Scenario::ForgetPrompt
+        ) {
             ceremony.hold();
             let prompt = page.start_call("owner_confirmation_review", review.clone());
             ceremony.until_asked(1).await;
             assert!(page.call("owner_confirmation_review", review).is_err());
-            page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
-                .expect("cancel");
+            match scenario {
+                Scenario::ReplacePrompt => {
+                    list().expect("replace");
+                }
+                Scenario::ForgetPrompt => {
+                    let device = page.device();
+                    let owner = device.owner_hosts().pop().expect("owner");
+                    assert!(device.forget_host(owner.host_device_id).expect("forget"));
+                }
+                _ => {
+                    page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
+                        .expect("cancel");
+                }
+            }
             ceremony.release();
             let reply = prompt.await.expect("finished");
             assert!(reply.is_err() || reply.expect("answer") == "cannot_check");
@@ -186,6 +253,63 @@ async fn paired(scenario: Scenario) {
                 control.sent(Method::OwnerConfirmationComplete),
                 completions + 1
             );
+            if scenario == Scenario::ChangedSpend {
+                remove_winner();
+                assert!(page.call("setup_finish", ask).is_err());
+                assert_eq!(control.sent(Method::PluginSetup), 0);
+                assert_eq!(control.sent(Method::HostAgentProgramsList), before + 2);
+                drop(phone);
+                adopted.stop().await;
+                return;
+            }
+            if matches!(scenario, Scenario::ReplaceSpend | Scenario::RefusedSpend) {
+                control.hold_next_request(Method::PluginSetup);
+                let queued = page.start_call("setup_finish", ask);
+                control.until_request_held().await;
+                if scenario == Scenario::ReplaceSpend {
+                    assert_eq!(list().expect("replace")["rows"][0]["status"], "unknown");
+                } else {
+                    remove_winner();
+                }
+                control.release_request();
+                let outcome = queued.await.expect("finish");
+                if scenario == Scenario::ReplaceSpend {
+                    assert!(outcome.is_err());
+                    assert_eq!(control.sent(Method::PluginSetup), 0);
+                } else {
+                    assert_eq!(outcome.expect("host refused"), "refused");
+                    assert_eq!(control.sent(Method::PluginSetup), 1);
+                    host.controller()
+                        .catalogue()
+                        .search_path()
+                        .report_at(&[host.work().display().to_string()], Instant::now())
+                        .expect("restore offer");
+                }
+                assert_eq!(
+                    list().expect("new decision")["rows"][0]["status"],
+                    "available"
+                );
+                assert!(!marker.exists());
+                drop(phone);
+                adopted.stop().await;
+                return;
+            }
+            if scenario == Scenario::LostWrite {
+                control.lose_the_answer_to(Some(Method::PluginSetup));
+                assert_eq!(
+                    page.call("setup_finish", ask).expect("uncertain"),
+                    "unknown"
+                );
+                control.until_the_host_answers(1, Method::PluginSetup).await;
+                assert_eq!(
+                    list().expect("read receipt")["rows"][0]["status"],
+                    "completed"
+                );
+                assert_eq!(control.sent(Method::PluginSetup), 1);
+                drop(phone);
+                adopted.stop().await;
+                return;
+            }
             let lost = scenario == Scenario::LostSpend;
             if lost {
                 control.garble_the_answer_to(Some(Method::PluginSetup));
@@ -198,6 +322,7 @@ async fn paired(scenario: Scenario) {
             control.garble_the_answer_to(None);
             assert_eq!(control.sent(Method::HostAgentProgramsList), before + 2);
             assert_eq!(control.sent(Method::PluginSetup), 1);
+            assert_eq!(control.last_grant(Method::PluginSetup), Some(grant));
             assert_ne!(
                 control.sent_actions(Method::PluginSetup),
                 control.sent_actions(Method::OwnerConfirmationRequest)
@@ -220,6 +345,15 @@ async fn paired(scenario: Scenario) {
             assert_eq!(control.sent(Method::PluginSetup), 0);
             assert!(page.call("setup_finish", ask.clone()).is_err());
             assert_eq!(control.sent(Method::HostAgentProgramsList), before + 1);
+            assert_eq!(
+                page.call("owner_confirmations", json!({}))
+                    .expect("general")["requests"],
+                json!([])
+            );
+            assert_eq!(
+                list().expect("new decision")["rows"][0]["status"],
+                "available"
+            );
             page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
                 .expect("cancel");
         }
@@ -263,7 +397,7 @@ async fn cancellation_during_the_prompt_prevents_a_signature() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_lost_challenge_is_read_without_repeating_the_request() {
+async fn a_lost_challenge_stays_pending_without_receipt_lookup() {
     tokio::time::timeout(Duration::from_secs(180), paired(Scenario::LostAsk))
         .await
         .expect("bounded setup");
@@ -272,6 +406,62 @@ async fn a_lost_challenge_is_read_without_repeating_the_request() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_lost_setup_result_is_read_without_a_second_write() {
     tokio::time::timeout(Duration::from_secs(180), paired(Scenario::LostSpend))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn cancelling_a_queued_ask_sends_nothing() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::CancelAsk))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn replacing_a_visit_with_a_queued_spend_sends_nothing() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::ReplaceSpend))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn replacing_a_visit_during_presence_prevents_a_signature() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::ReplacePrompt))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn forgetting_the_pairing_during_presence_prevents_a_signature() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::ForgetPrompt))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_missing_program_stops_the_challenge() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::ChangedAsk))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_missing_program_stops_the_spend() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::ChangedSpend))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_uncertain_write_needs_an_exact_receipt() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::LostWrite))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_definite_host_refusal_allows_a_fresh_decision() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::RefusedSpend))
         .await
         .expect("bounded setup");
 }
