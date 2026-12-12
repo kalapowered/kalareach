@@ -42,6 +42,8 @@ pub struct Walk {
     stop: PathBuf,
     uid: u32,
     trusted_group: Option<u32>,
+    #[cfg(all(feature = "testing", debug_assertions))]
+    fixture: Option<(u64, u64)>,
 }
 
 /// No walk exists off Unix, so no value of this type does.
@@ -57,6 +59,8 @@ impl Walk {
         #[cfg(unix)]
         {
             Some(Self {
+                #[cfg(all(feature = "testing", debug_assertions))]
+                fixture: None,
                 stop: PathBuf::from(kr_client::writers::ROOT),
                 uid: kr_ipc::paths::current_uid(),
                 trusted_group: if cfg!(target_os = "macos") {
@@ -76,6 +80,14 @@ impl Walk {
     pub(super) fn passes(&self, path: &std::path::Path) -> bool {
         #[cfg(unix)]
         {
+            #[cfg(all(feature = "testing", debug_assertions))]
+            if let Some(identity) = self.fixture
+                && (Self::private_identity(&self.stop) != Some(identity)
+                    || !path.starts_with(&self.stop)
+                    || std::fs::canonicalize(path).ok().as_deref() != Some(path))
+            {
+                return false;
+            }
             kr_client::writers::check(path, &self.stop, self.uid, self.trusted_group).is_ok()
         }
         #[cfg(not(unix))]
@@ -85,10 +97,30 @@ impl Walk {
         }
     }
 
+    #[cfg(all(unix, feature = "testing", debug_assertions))]
+    fn private_identity(root: &std::path::Path) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt as _;
+        let info = std::fs::symlink_metadata(root).ok()?;
+        (info.is_dir()
+            && info.uid() == kr_ipc::paths::current_uid()
+            && info.mode() & 0o777 == 0o700
+            && std::fs::canonicalize(root).ok()? == root)
+            .then_some((info.dev(), info.ino()))
+    }
+
+    #[cfg(all(unix, feature = "testing", debug_assertions))]
+    pub(crate) fn fixture(root: &kr_ipc::testing::PrivateTempDir) -> Self {
+        let mut walk = Self::within(root.path());
+        walk.fixture = Some(Self::private_identity(root.path()).expect("a private program root"));
+        walk
+    }
+
     /// A walk that stops at `top`, for a case whose files stand under a folder of its own.
-    #[cfg(all(test, unix))]
+    #[cfg(all(unix, any(test, all(feature = "testing", debug_assertions))))]
     pub(crate) fn within(top: &std::path::Path) -> Self {
         Self {
+            #[cfg(all(feature = "testing", debug_assertions))]
+            fixture: None,
             stop: top.to_path_buf(),
             uid: kr_ipc::paths::current_uid(),
             trusted_group: None,

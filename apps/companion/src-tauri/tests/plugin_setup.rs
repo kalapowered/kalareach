@@ -102,6 +102,7 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
     use kr_ipc::testing::PrivateTempDir;
     use std::os::unix::fs::PermissionsExt;
     let private = PrivateTempDir::create_in(&std::env::home_dir().expect("home directory"));
+    let root = net_support::program_root(host, &private);
     let ancestor = PrivateTempDir::create_in(private.path());
     let programs = PrivateTempDir::create_in(ancestor.path());
     let marker = programs.path().join("started");
@@ -112,7 +113,7 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
     let check = || {
         kr_client::writers::check(
             &programs.path().join("codex"),
-            std::path::Path::new(kr_client::writers::ROOT),
+            root,
             kr_ipc::paths::current_uid(),
             cfg!(target_os = "macos").then_some(kr_client::writers::ADMIN_GROUP),
         )
@@ -207,6 +208,19 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
                 list().expect("private path")["rows"][0]["status"],
                 "available"
             );
+            if root == private.path() {
+                let uid = kr_ipc::paths::current_uid();
+                assert_ne!(uid, 0);
+                assert!(kr_client::writers::check(ancestor.path(), root, 0, None).is_err());
+                let alias = private.path().join("alias");
+                std::os::unix::fs::symlink(programs.path(), &alias).expect("program alias");
+                host.controller()
+                    .catalogue()
+                    .search_path()
+                    .report_at(&[alias.display().to_string()], Instant::now())
+                    .expect("alias search path");
+                assert_eq!(list().expect("indirect path")["rows"], json!([]));
+            }
             assert!(ceremony.asked().is_empty());
             assert_eq!(worker.launches_received(), 0);
             assert!(!marker.exists());

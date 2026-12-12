@@ -14,6 +14,23 @@ use crate::quiet::Timer;
 
 use crate::error::{ControllerError, Result};
 
+/// Checks paired program fixtures through their private root in a namespace without a root UID.
+///
+/// # Panics
+///
+/// The directory must be private and the controller must have no earlier override.
+#[cfg(all(unix, feature = "testing", debug_assertions))]
+pub fn set_program_root(
+    controller: &crate::service::Controller,
+    root: &kr_ipc::testing::PrivateTempDir,
+) {
+    controller
+        .catalogue()
+        .program_walk
+        .set(crate::catalogue::agent_programs::Walk::fixture(root))
+        .expect("one program root per controller");
+}
+
 /// Runs `body` while no task of `controller` is between its two readings of the clocks.
 ///
 /// The daemon reads the continuous clock and then the wall clock to decide whether the wall clock

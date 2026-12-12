@@ -42,6 +42,22 @@ use kr_protocol::envelope::ActionTarget;
 use kr_protocol::error::ProtocolError;
 use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
 
+/// The isolated runner checks the real ancestors of HOME before it enters its UID namespace.
+/// Every other runner checks the entire path as part of each lookup.
+#[cfg(unix)]
+pub fn program_root<'a>(host: &Host, private: &'a kr_ipc::testing::PrivateTempDir) -> &'a Path {
+    #[cfg(debug_assertions)]
+    if let Some(value) = std::env::var_os("KR_TEST_PRIVATE_PROGRAM_ROOT") {
+        assert_eq!(value, "1");
+        assert_eq!(private.path().parent(), std::env::home_dir().as_deref());
+        kr_controller::testing::set_program_root(host.controller(), private);
+        return private.path();
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = (host, private);
+    Path::new(kr_client::writers::ROOT)
+}
+
 /// How long the support waits for work that correct code does at speed, before it takes the wait for
 /// hung. A test process or a machine that stalls for a minute freezes the work and the clock's
 /// reading of it alike, so a wait that is shorter than a stall ends a case that has no fault. The
