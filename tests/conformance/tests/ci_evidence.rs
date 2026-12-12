@@ -2385,10 +2385,16 @@ fn the_rust_job_keeps_the_steps_the_deploy_window_reads_and_tests_a_list_of_pack
 }
 
 /// The `rust` job's step that checks the tester bundle reads the plugins repository only after it has
-/// refused three things, each with a sentence of its own and an end of the step: a lock whose commit
-/// is not 40 lower-case hexadecimal digits, a lock whose repository is not the one the step fetches,
-/// and a checkout whose commit is not the lock's. The check of the committed generated files that
-/// names no list of roots comes before the fetch, and the check with the list comes last.
+/// refused three things about the lock, each with a sentence of its own and an end of the step: a
+/// commit that is not 40 lower-case hexadecimal digits, a repository that is not the one the step
+/// fetches, and a tree address that is not the text the bundle script writes for it. It fetches the
+/// repository's main line whole, never the commit by its own identifier, because a hosting service can
+/// serve through a repository's address a commit that only a fork of it holds. It then refuses a
+/// commit that the fetched main line does not hold and a commit that is not an ancestor of its head,
+/// checks the commit out, and refuses a checkout whose commit is not the lock's. The check of the
+/// committed generated files that names no list of roots comes first, and the check with the list
+/// comes last. Each line held here is held whole, so that a condition turned round, a line dropped
+/// or written twice, and a line moved all fail the case.
 #[test]
 fn the_rust_jobs_tester_step_refuses_a_lock_that_does_not_name_what_it_fetches() {
     let workflow = landing_workflow();
@@ -2401,71 +2407,119 @@ fn the_rust_jobs_tester_step_refuses_a_lock_that_does_not_name_what_it_fetches()
         "the rust job has not one step called {name}"
     );
     let lines = run_lines(&steps[0]);
-    let at = |needle: &str| lines.iter().position(|line| line.contains(needle));
-    let refuses_with_a_sentence = |from: usize| {
-        let after = &lines[from + 1..(from + 4).min(lines.len())];
-        after
-            .iter()
-            .any(|line| line.starts_with("echo ") && line.ends_with(">&2"))
-            && after.iter().any(|line| line == "exit 1")
-    };
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("set -euo pipefail"),
+        "the step does not start with set -euo pipefail"
+    );
+    assert_eq!(
+        lines.iter().filter(|line| line.contains(" fetch ")).count(),
+        1,
+        "the step does not fetch exactly once"
+    );
 
-    let without_list = lines.iter().position(|line| {
-        line.contains("sync-bundled-plugins.sh --verify --flavour tester")
-            && !line.contains("--tester-roots")
-    });
-    let fetch = at("fetch ");
-    let commit = at("=~ ^[0-9a-f]{40}$");
-    let repository = at("\"$locked_repository\" != \"$repository\"");
-    let checkout = at("checkout --quiet FETCH_HEAD");
-    let compared = at("\"$checked_out\" != \"$commit\"");
-    let with_list = lines.iter().position(|line| {
-        line.contains("sync-bundled-plugins.sh --verify --flavour tester")
-            && line.contains("--tester-roots")
-    });
+    // Each line of the step that this case holds, in the order the step runs them, and whether a
+    // refusal follows it: the sentence on the error output, then `exit 1`, then `fi`.
+    let held: [(&str, &str, bool); 13] = [
+        (
+            "the check with no list of roots",
+            "bash scripts/sync-bundled-plugins.sh --verify --flavour tester",
+            false,
+        ),
+        (
+            "the refusal of a commit that is not 40 lower-case hexadecimal digits",
+            r#"if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then"#,
+            true,
+        ),
+        (
+            "the refusal of another repository",
+            r#"if [ "$locked_repository" != "$repository" ]; then"#,
+            true,
+        ),
+        (
+            "the read of the lock's tree address",
+            r#"tree_url="$(lock_source tree_url)""#,
+            false,
+        ),
+        (
+            "the read of the lock's generation path",
+            r#"generation_path="$(lock_source generation_path)""#,
+            false,
+        ),
+        (
+            "the refusal of a tree address that is not the one the bundle script writes",
+            r#"if [ "$tree_url" != "$repository/tree/$commit/$generation_path" ]; then"#,
+            true,
+        ),
+        (
+            "the fetch of the main line, whole",
+            r#"git -C "$plugins" fetch --quiet "$repository.git" main"#,
+            false,
+        ),
+        (
+            "the refusal of a commit that the fetched main line does not hold",
+            r#"if ! git -C "$plugins" cat-file -e "$commit^{commit}" 2>/dev/null; then"#,
+            true,
+        ),
+        (
+            "the refusal of a commit that is not an ancestor of the main line's head",
+            r#"if ! git -C "$plugins" merge-base --is-ancestor "$commit" FETCH_HEAD 2>/dev/null; then"#,
+            true,
+        ),
+        (
+            "the checkout of the lock's commit",
+            r#"git -C "$plugins" checkout --quiet "$commit""#,
+            false,
+        ),
+        (
+            "the read of the checkout's head",
+            r#"checked_out="$(git -C "$plugins" rev-parse HEAD)""#,
+            false,
+        ),
+        (
+            "the refusal of a checkout that is not at the lock's commit",
+            r#"if [ "$checked_out" != "$commit" ]; then"#,
+            true,
+        ),
+        (
+            "the check with the list of roots",
+            r#"bash scripts/sync-bundled-plugins.sh --verify --flavour tester --tester-roots "$plugins/tester-roots.txt""#,
+            false,
+        ),
+    ];
+    let mut stands = Vec::new();
+    for (label, whole, refuses) in held {
+        let mut found = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.as_str() == whole);
+        let (first, second) = (found.next(), found.next());
+        assert!(
+            first.is_some() && second.is_none(),
+            "the step does not hold exactly once, as the line {whole}, {label}"
+        );
+        let index = first.map_or(0, |(index, _)| index);
+        if refuses {
+            let sentence = lines
+                .get(index + 1)
+                .is_some_and(|line| line.starts_with("echo \"") && line.ends_with("\" >&2"));
+            assert!(
+                sentence
+                    && lines.get(index + 2).map(String::as_str) == Some("exit 1")
+                    && lines.get(index + 3).map(String::as_str) == Some("fi"),
+                "{label} does not end the step with a sentence on the error output, `exit 1` and `fi`"
+            );
+        }
+        stands.push((label, index));
+    }
     assert!(
-        [
-            without_list,
-            commit,
-            repository,
-            fetch,
-            checkout,
-            compared,
-            with_list
-        ]
-        .iter()
-        .all(Option::is_some),
-        "the step lacks the check with no list, a refusal, the fetch, the checkout or the check with the list"
-    );
-    let (without_list, commit, repository, fetch, checkout, compared, with_list) = (
-        without_list.unwrap_or_default(),
-        commit.unwrap_or_default(),
-        repository.unwrap_or_default(),
-        fetch.unwrap_or_default(),
-        checkout.unwrap_or_default(),
-        compared.unwrap_or_default(),
-        with_list.unwrap_or_default(),
-    );
-    assert!(
-        without_list < commit
-            && commit < repository
-            && repository < fetch
-            && fetch < checkout
-            && checkout < compared
-            && compared < with_list,
-        "the step does not run the check with no list, the two refusals before the fetch, the fetch, the checkout, the comparison of the checkout and the check with the list, in this order"
-    );
-    assert!(
-        refuses_with_a_sentence(commit),
-        "a lock whose commit is not 40 lower-case hexadecimal digits does not end the step with a sentence"
-    );
-    assert!(
-        refuses_with_a_sentence(repository),
-        "a lock whose repository is not the one the step fetches does not end the step with a sentence"
-    );
-    assert!(
-        refuses_with_a_sentence(compared),
-        "a checkout whose commit is not the lock's does not end the step with a sentence"
+        stands.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "the step does not run the lines held here in their order: {}",
+        stands
+            .iter()
+            .map(|(label, index)| format!("{label} at {index}"))
+            .collect::<Vec<_>>()
+            .join("; ")
     );
 }
 
