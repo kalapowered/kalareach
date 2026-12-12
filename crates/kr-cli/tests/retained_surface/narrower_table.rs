@@ -823,8 +823,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_cli",
                 name: "run",
                 kinds: &[SightKind::Target],
-                now: "15dfbc9f774b422384b2e18c37bc4c8d1467011331f8e3d79497db3600779f74",
-                why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers, a bridge, the desktop checks or a program started outside a session, and calls the search path report of a bare `kr`, `kr doctor` and `kr setup`, whose one request is the account of `send`; no text of `kr_cli` names one of the six, and none sets an application instance. `kr host power --json` reads the configuration and asks the host for its information only, then writes one document.",
+                now: "78db64fd3a3f8804252872f3a1732ed37f4295d44a4c57c23fc850076ebfc1be",
+                why: "The CLI sends none of the six methods and sets no application instance. Bare `kr`, `kr doctor` and `kr setup` call the search path reporter covered by `send`. The `kr host power --json` report combines HostInfo with the local configuration.",
             },
             Account {
                 krate: "kr_cli",
@@ -1397,8 +1397,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_client",
                 name: "LeaseKeeper::step",
                 kinds: &[SightKind::Target],
-                now: "daa0a0e893ca584ba2493ab7e7778b9d71fc7e2d5488187dc24ab4abe38f4a68",
-                why: "Carries or tags a request its caller made (the attempt, the lease, the chunk lane, the receipts); it sets no application instance and names none of the six.",
+                now: "04e5dc78af8a819e986604aa97291a8f89da740c069e6e2e3e2fffc269eb7b6b",
+                why: "Presents the membership lease with MembershipPresent. The target names only the environment and has no application instance.",
             },
             Account {
                 krate: "kr_plugin_catalogue",
