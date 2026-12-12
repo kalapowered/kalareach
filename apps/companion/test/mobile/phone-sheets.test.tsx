@@ -29,6 +29,7 @@ import { CloseSession } from '../../src/mobile/session/CloseSession'
 import { createPressRecord, SendControl } from '../../src/mobile/session/SendControl'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
+import { stoodStill } from '../answers-stood-still'
 
 /** Puts back what `cutRows` replaced. */
 let restoreRows: () => void = () => undefined
@@ -207,9 +208,7 @@ const SHEETS: readonly PhoneSheet[] = [
       act(() => {
         controls.questions.setReachable(false)
       })
-      await waitFor(() => {
-        expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-      })
+      await stoodStill()
       await userEvent.click(within(screen.getByTestId('needs-you-foot')).getByRole('button', { name: 'Send answer' }))
       await waitFor(() => {
         expect(document.querySelector('[data-testid="kept-answers"]')).not.toBeNull()

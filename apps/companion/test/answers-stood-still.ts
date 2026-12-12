@@ -26,12 +26,21 @@ import { ANSWERS_SETTLE_MS } from '../src/mobile/needs-you/settle'
 
 /** Waits until the needs-you sheet is at rest and its answers take a press. */
 export async function stoodStill(): Promise<void> {
-  await waitFor(() => {
-    expect(screen.getByTestId('needs-you-sheet').closest('.sheet')).toHaveAttribute('data-presentation', 'here')
+  const { answers, sheet } = await waitFor(() => {
+    const answers = screen.getByTestId('needs-you-sheet')
+    const sheet = answers.closest('.sheet')
+    expect(sheet).toHaveAttribute('data-presentation', 'here')
+    return { answers, sheet }
   })
   const seen = performance.now()
-  await waitFor(() => {
-    expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  // A replacement must not inherit the time we observed on the original sheet.
+  const result = await waitFor(() => {
+    if (screen.queryByTestId('needs-you-sheet') !== answers) return 'answers replaced'
+    if (answers.closest('.sheet') !== sheet) return 'sheet replaced'
+    if (sheet?.getAttribute('data-presentation') !== 'here') return 'sheet left'
+    expect(answers).toHaveAttribute('data-settled', 'true')
     expect(performance.now() - seen).toBeGreaterThanOrEqual(ANSWERS_SETTLE_MS)
+    return 'settled'
   })
+  expect(result, 'the same sheet stays here until its answers settle').toBe('settled')
 }
