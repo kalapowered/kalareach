@@ -245,6 +245,7 @@ pub(crate) const fn described_in(method: Method) -> Section {
         Method::AgentCapabilities
         | Method::AgentSnapshot
         | Method::AgentCommands
+        | Method::AgentTerminalCommands
         | Method::AgentPromptSubmit
         | Method::AgentPromptQueue
         | Method::AgentTurnSteer

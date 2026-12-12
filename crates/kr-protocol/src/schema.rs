@@ -22,7 +22,8 @@ use crate::agent::{
     AgentApprovalRespondResult, AgentBindingState, AgentCancelParams, AgentCapabilitiesParams,
     AgentCapabilitiesResult, AgentCommandsParams, AgentCommandsResult, AgentConversationParams,
     AgentConversationResult, AgentMutationResult, AgentPromptParams, AgentSnapshotParams,
-    AgentSnapshotResult, AgentSteerParams, PluginActionInvokeParams, PluginActionInvokeResult,
+    AgentSnapshotResult, AgentSteerParams, AgentTerminalCommandsParams,
+    AgentTerminalCommandsResult, PluginActionInvokeParams, PluginActionInvokeResult,
 };
 use crate::archive::{
     ArchiveDescriptor, BackupGenerationPublication, BackupWriterRecord, RecoveryBundle,
@@ -368,6 +369,8 @@ pub fn protocol_schema() -> Value {
         "agent_snapshot_params" => AgentSnapshotParams,
         "agent_snapshot_result" => AgentSnapshotResult,
         "agent_steer_params" => AgentSteerParams,
+        "agent_terminal_commands_params" => AgentTerminalCommandsParams,
+        "agent_terminal_commands_result" => AgentTerminalCommandsResult,
         "archive_descriptor" => ArchiveDescriptor,
         "backup_generation_publication" => BackupGenerationPublication,
         "backup_writer_record" => BackupWriterRecord,

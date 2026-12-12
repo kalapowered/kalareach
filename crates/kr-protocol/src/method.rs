@@ -1329,6 +1329,16 @@ methods! {
     freshness: CurrentAuthority, confirmation: None, idempotency: READ,
     doc: "The commands the bound agent advertises.";
 
+    AgentTerminalCommands = "agent.terminal_commands", AgentState,
+    effect: Read, ingress: [LocalIpc, PairedDevice, Workflow], rights: [req(SessionView)],
+    selectors: [Session, ApplicationInstance],
+    history: GrantLowerBound, capability: cap("agent.binding", AgentBinding),
+    freshness: CurrentAuthority, confirmation: None, idempotency: READ,
+    doc: "The commands the bound agent's package declares for the agent's own terminal, only \
+          where the agent's installed build is one the package is qualified for, with the state \
+          that says which of three holds. It describes commands and writes nothing to a \
+          terminal.";
+
     // Section 11 asks for the publisher and the original request of an interpreted approval to be
     // open to inspection. The answer is the retained record of what the decoder read and offered,
     // so it meets the history filter as a named current resource does. A paired device's read

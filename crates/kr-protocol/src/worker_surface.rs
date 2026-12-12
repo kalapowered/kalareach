@@ -34,7 +34,8 @@ use crate::agent::{
     AgentApprovalRespondResult, AgentCancelParams, AgentCapabilitiesParams,
     AgentCapabilitiesResult, AgentCommandsParams, AgentCommandsResult, AgentConversationParams,
     AgentConversationResult, AgentMutationResult, AgentPromptParams, AgentSnapshotParams,
-    AgentSnapshotResult, AgentSteerParams, PluginActionInvokeParams, PluginActionInvokeResult,
+    AgentSnapshotResult, AgentSteerParams, AgentTerminalCommandsParams,
+    AgentTerminalCommandsResult, PluginActionInvokeParams, PluginActionInvokeResult,
 };
 use crate::attachment::{
     AttachmentConfigureParams, AttachmentViewportParams, AttachmentViewportResult, GeometryResult,
@@ -204,6 +205,9 @@ fn table() -> Vec<ServedMethod> {
         method::<AgentCapabilitiesParams, AgentCapabilitiesResult>(Method::AgentCapabilities),
         method::<AgentSnapshotParams, AgentSnapshotResult>(Method::AgentSnapshot),
         method::<AgentCommandsParams, AgentCommandsResult>(Method::AgentCommands),
+        method::<AgentTerminalCommandsParams, AgentTerminalCommandsResult>(
+            Method::AgentTerminalCommands,
+        ),
         method::<AgentApprovalInspectParams, AgentApprovalInspectResult>(
             Method::AgentApprovalInspect,
         ),
