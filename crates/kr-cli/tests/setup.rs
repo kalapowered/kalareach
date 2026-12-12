@@ -645,6 +645,11 @@ impl Surface for Stand {
                 ))
             }
             Call::SkillInstall(agent) => {
+                for change in ["removal", "reinstallation", "unconfirmed"] {
+                    if done(&format!("{change}-{}", agent.id())) {
+                        return self.answer(format!(r#"{{"ok":false,"unfinished":"{}","change":"{change}"}}"#, agent.id()));
+                    }
+                }
                 if done(&format!("removed-{}", agent.id())) {
                     return self.answer(format!(r#"{{"ok":true,"left_off":"{}"}}"#, agent.id()));
                 }
@@ -9472,8 +9477,111 @@ fn interactive_setup_leaves_a_removed_agent_off_and_connects_a_new_one() {
             "{lines}"
         );
         assert_eq!(lines.contains("Claude Code is connected"), new_agent);
+        assert!(lines.contains("unchanged") && lines.contains("Hooks may still be active"));
         assert!(!lines.contains("--from-setup"));
     }
+}
+
+const RECOVERY_OBSERVER: &str = "the_closing_for_an_unfinished_agent_change";
+
+#[test]
+#[ignore = "the observer of setup's closing lines, started by the case that reads them"]
+fn the_closing_for_an_unfinished_agent_change() {
+    if std::env::var_os(CLOSING_OBSERVER).is_none() {
+        return;
+    }
+    println!();
+    for (change, other, yes, json) in [
+        ("removal", None, false, false),
+        ("reinstallation", Some("new"), false, false),
+        ("unconfirmed", Some("removed-claude-code"), true, false),
+        ("removal", Some("reinstallation-claude-code"), true, false),
+        ("unconfirmed", Some("new"), true, true),
+    ] {
+        println!("== {change} {}", other.unwrap_or("alone"));
+        let world = World::new();
+        world.program("codex");
+        let mut stand = Stand::new()
+            .holding("daemon")
+            .holding(&format!("{change}-codex"));
+        if let Some(other) = other {
+            world.program("claude");
+            stand = stand.holding(other);
+        }
+        let end = run_steps(&world.host(), &only(&[Step::Agents], yes), &stand, json);
+        assert!(matches!(end, Completion::Reported(error) if error.exit_code() != 0));
+        assert_eq!(stand.asks(), usize::from(!yes));
+        let lines = stand.said().join("\n");
+        assert!(
+            !lines.contains("Codex is connected") && !lines.contains("trust its hooks"),
+            "{lines}"
+        );
+        assert_eq!(
+            lines.contains("Claude Code is connected"),
+            other == Some("new")
+        );
+        assert!(
+            lines.contains("Hooks may still be active") && !lines.contains("--from-setup"),
+            "{lines}"
+        );
+    }
+    println!("== end");
+}
+
+#[test]
+fn only_the_matching_recovery_commands_close_an_unfinished_agent_setup() {
+    let runs = closing_words_of_each_run(RECOVERY_OBSERVER);
+    for (name, expected) in [
+        (
+            "removal alone",
+            vec!["kr skill remove --agent codex --scope user"],
+        ),
+        (
+            "reinstallation new",
+            vec!["kr skill install --agent codex --scope user"],
+        ),
+        (
+            "unconfirmed removed-claude-code",
+            vec!["kr skill status --agent codex --scope user"],
+        ),
+        (
+            "removal reinstallation-claude-code",
+            vec![
+                "kr skill install --agent claude-code --scope user",
+                "kr skill remove --agent codex --scope user",
+            ],
+        ),
+    ] {
+        let lines = &runs[name];
+        assert!(
+            !lines.iter().any(|line| line.contains("is ready")),
+            "{lines:?}"
+        );
+        let commands: Vec<_> = lines
+            .iter()
+            .filter(|line| line.starts_with("kr "))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(commands, expected, "{name}");
+    }
+    let report: serde_json::Value =
+        serde_json::from_str(&runs["unconfirmed new"].join("\n")).expect("setup report");
+    assert_eq!(report["ok"], false);
+    let row = report["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .find(|row| row["step"] == "agents")
+        .expect("agents");
+    assert_eq!(row["outcome"], "partly done");
+    let detail = row["detail"].as_str().expect("recovery");
+    assert!(
+        detail.contains("Codex")
+            && detail.contains("could not confirm")
+            && detail.contains("kr skill status --agent codex --scope user"),
+        "{detail}"
+    );
+    assert_eq!(report["record"]["written"], true);
 }
 
 /// A store under this home lets the real installer add hooks once the foreign one is gone.
