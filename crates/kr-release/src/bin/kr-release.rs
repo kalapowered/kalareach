@@ -25,8 +25,9 @@
 //! and a tester tree whose controller lacks one. `channel` refuses a tree whose update root is a root
 //! that the checkout commits for a channel other than the cut's own. The cut that `Cut::of` makes for
 //! a target that is not a Windows one has exactly one channel folder in its checkout, so only a
-//! Windows tree can meet this there; `channel` itself takes any cut. A root that the checkout does
-//! not commit is not judged.
+//! Windows tree can meet this there. The function `guard::channel` takes any cut; the subcommand
+//! always takes its cut from the checkout and the target. A root that the checkout does not commit
+//! is not judged.
 //!
 //! `manifest` writes `release.json` with no signature. `sign` assembles the manifest again, refuses
 //! to sign a `release.json` that is not what the tree now makes, and signs it with each key. For a
