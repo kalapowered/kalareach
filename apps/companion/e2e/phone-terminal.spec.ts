@@ -31,6 +31,57 @@ async function openTerminal(
   await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
 }
 
+/**
+ * Waits for the foot's decision about its room once the terminal's first line shows: the foot draws its row of agent
+ * starts, or gives the row way, only after the view's own read of the launch surface has answered, and the grid is told
+ * again and drawn again by the host after it. What the page shows is the view's read, and then the sizes told to the host,
+ * the lines drawn and the row (drawn or not) standing still for ten frames, within 120 frames and 10 s of real time. A
+ * tick of the timer is no frame: it only gives up.
+ */
+async function waitForTheFoot(page: Page): Promise<void> {
+  const stood = await page.evaluate(
+    async (bound) => {
+      const view = () => window.krTestHost?.terminalViews.at(-1)
+      const read = (): string =>
+        [
+          String(view()?.grids.length ?? 0),
+          String(document.querySelectorAll('[data-testid="mobile-terminal-line"]').length),
+          document.querySelector('[data-testid="launch-chips"]') === null ? 'no row' : 'row'
+        ].join(',')
+      const until = performance.now() + bound.ms
+      const frameDrawn = (): Promise<boolean> =>
+        new Promise<boolean>((resolve) => {
+          const giveUp = setTimeout(
+            () => {
+              resolve(false)
+            },
+            Math.max(0, until - performance.now())
+          )
+          requestAnimationFrame(() => {
+            clearTimeout(giveUp)
+            resolve(true)
+          })
+        })
+      let last = read()
+      let still = 0
+      for (let frame = 0; frame < bound.frames && performance.now() < until; frame += 1) {
+        if (!(await frameDrawn())) return false
+        const now = read()
+        // Frames count only once the view has read the launch surface: before that the foot has decided nothing.
+        still = now === last && (view()?.launchReads ?? 0) > 0 ? still + 1 : 0
+        last = now
+        if (still >= bound.still) return true
+      }
+      return false
+    },
+    { frames: 120, still: 10, ms: 10_000 }
+  )
+  expect(
+    stood,
+    'the view read the launch surface, and the sizes told to the host, the lines drawn and the foot’s row stood still for ten frames within 120 frames and 10 s'
+  ).toBe(true)
+}
+
 /** Has the stand-in host's view publish its frame again with `cursor` in it. */
 async function placeCursor(
   page: Page,
@@ -998,21 +1049,39 @@ test.describe('the foot under a thumb', () => {
     }
   })
 
-  test('keeps a start as wide as the row whole inside the row, at rest and after a scroll to its edge, at 320 by 568 at the largest text', async ({
-    page
-  }) => {
-    await withSystemTextScale(page, LARGEST)
-    await openTerminal(page, 320, 568)
-    const starts = page.getByTestId('launch-chips').getByRole('button')
-    const count = await starts.count()
-    expect(count, 'the foot draws its starts').toBeGreaterThan(0)
-    // Where a start's words wrap to the row's width the start is as wide as the row and has no room to spare. The row's
-    // peek (a least width for the start nearest its edge) once made such a start wider than the row, so the case holds
-    // that one stands here before it measures: without one it would pass for any row.
-    const asWide = await starts.evaluateAll((nodes) =>
-      nodes.filter((node) => node.getBoundingClientRect().width >= (node.parentElement?.clientWidth ?? Number.POSITIVE_INFINITY) - 0.5).length
+  // The session of this harness has a composer field, so the window must show more than 17 lines of the field's text for
+  // the foot to draw its starts (`--composer-low-room`): at 320 by 568 at the largest text it shows about 467 px of the 1113
+  // that 17 lines take, the session is in its low-room state and the foot draws no starts. At 2.6 times the text the lines
+  // take 928 px and a window 1400 px tall shows more than that. The first start's words are wider than the row's 272 px there
+  // (243 px at twice the text, in a session with no composer), so they wrap to the row's width and it is as wide as the row.
+  const WIDE_TEXT = 2.6
+  const TALL_WINDOW = 1400
+
+  /** The foot's starts, in the row that holds them. */
+  const startsOf = (page: Page) => page.getByTestId('launch-chips').getByRole('button')
+
+  /** Each start's width and the width of the row that holds it, in pixels. */
+  const measureStarts = (page: Page) =>
+    startsOf(page).evaluateAll((nodes) =>
+      nodes.map((node) => ({ start: node.getBoundingClientRect().width, row: node.parentElement?.clientWidth ?? Number.NaN }))
     )
-    expect(asWide, 'the starts that are as wide as the row').toBeGreaterThan(0)
+
+  /** Opens the terminal at the wide text in a window `width` wide, and waits until the foot has decided to draw its starts. */
+  const openWithStarts = async (page: Page, width: number): Promise<void> => {
+    await withSystemTextScale(page, WIDE_TEXT)
+    await openTerminal(page, width, TALL_WINDOW)
+    await waitForTheFoot(page)
+    await expect(
+      page.locator('.m-session'),
+      'the session is not in its low-room state: the window shows more than 17 lines of the composer field at this text size'
+    ).not.toHaveAttribute('data-low-room')
+    await expect(startsOf(page), 'the foot draws its starts').not.toHaveCount(0)
+  }
+
+  /** Holds that no start reaches outside the row or is cut, at rest and after a scroll that brings each to the row's edge. */
+  const expectStartsInTheRow = async (page: Page): Promise<void> => {
+    const starts = startsOf(page)
+    const count = await starts.count()
     // How far a start's box reaches outside the row's padding box on each side, how far its words reach outside the
     // start's own box, and how far its content is wider than its box.
     const reachOf = (node: Element) => {
@@ -1067,6 +1136,51 @@ test.describe('the foot under a thumb', () => {
       expect(seen?.wordsOutside ?? Number.NaN, `how far the words of start ${String(each)} reach outside its box`).toBeLessThanOrEqual(0.5)
       expect(seen?.spill ?? Number.NaN, `how far the content of start ${String(each)} is wider than its box`).toBeLessThanOrEqual(1)
     }
+  }
+
+  test('keeps a start as wide as the row whole inside the row, at rest and after a scroll to its edge, in a tall window at 2.6 times the text', async ({
+    page
+  }) => {
+    await openWithStarts(page, 320)
+    // Where a start's words wrap to the row's width the start is as wide as the row and has no room to spare. The row's
+    // peek (a least width for the start nearest its edge) once made such a start wider than the row, so the case holds
+    // that one stands here before it measures: without one it would pass for any row. Each start's width is logged with
+    // the row's, so that the run says what stood.
+    const widths = await measureStarts(page)
+    console.log(`FOOT-STARTS ${test.info().project.name}, 320x${String(TALL_WINDOW)}, text at ${String(WIDE_TEXT)}: ${JSON.stringify(widths)}`)
+    const asWide = widths.filter((one) => one.start >= one.row - 0.5).length
+    expect(asWide, 'a start as wide as the row stands: the number of starts as wide as the row').toBeGreaterThan(0)
+    await expectStartsInTheRow(page)
+  })
+
+  test('keeps a start 10 px short of the row whole inside the row, at rest and after a scroll to its edge, in a tall window at 2.6 times the text', async ({
+    page
+  }) => {
+    // A window of 480 holds the first start whole beside its row's room, which gives what its words need and what the
+    // window's sides take of the row; the window is then made the width at which the row is 10 px wider than that start,
+    // and set again by what is measured (at most twice) where the row did not follow the window one for one.
+    const probe = 480
+    await openWithStarts(page, probe)
+    const natural = (await measureStarts(page))[0]
+    if (natural === undefined) throw new Error('the foot draws no first start')
+    expect(natural.row - natural.start, 'the window of 480 holds the first start with room to spare: the row less the start').toBeGreaterThan(10)
+    let width = Math.round(natural.start + 10 + (probe - natural.row))
+    let widths: Awaited<ReturnType<typeof measureStarts>> = []
+    for (let pass = 0; pass < 3; pass += 1) {
+      await page.setViewportSize({ width, height: TALL_WINDOW })
+      await waitForTheFoot(page)
+      widths = await measureStarts(page)
+      const room = (widths[0]?.row ?? Number.NaN) - (widths[0]?.start ?? Number.NaN)
+      if (!(Math.abs(room - 10) > 3)) break
+      width -= Math.round(room - 10)
+    }
+    console.log(
+      `FOOT-STARTS ${test.info().project.name}, ${String(page.viewportSize()?.width ?? 0)}x${String(TALL_WINDOW)}, text at ${String(WIDE_TEXT)}: ${JSON.stringify(widths)}`
+    )
+    const short = (widths[0]?.row ?? Number.NaN) - (widths[0]?.start ?? Number.NaN)
+    expect(short, 'a first start 5 to 15 px short of the row stands: the row less the first start, at least 5').toBeGreaterThanOrEqual(5)
+    expect(short, 'a first start 5 to 15 px short of the row stands: the row less the first start, at most 15').toBeLessThanOrEqual(15)
+    await expectStartsInTheRow(page)
   })
 
   test('keeps the control under a held pointer where it is while a focus change asks for the other row', async ({ page }) => {
