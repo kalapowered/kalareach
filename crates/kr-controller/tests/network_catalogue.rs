@@ -1230,205 +1230,353 @@ async fn a_failed_catalogue_action_that_names_nothing_of_the_host_is_read_back_w
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
-    tokio::time::timeout(std::time::Duration::from_secs(180), paired_setup())
-        .await
-        .expect("bounded network setup");
-}
-
-#[cfg(unix)]
-async fn paired_setup() {
-    use kr_protocol::agent_programs::{HostAgentProgramsListParams, HostAgentProgramsListResult};
-    use kr_protocol::confirmation::{
-        ConfirmationDisplay, ConfirmationSubject, OwnerConfirmationCompleteParams,
-        OwnerConfirmationPendingParams, OwnerConfirmationPendingResult,
-        OwnerConfirmationRequestParams, OwnerConfirmationRequestResult,
-    };
-    use kr_protocol::ids::ActionId;
-    use kr_protocol::pairing::ConfirmationChannel;
-    let owner = DeviceKeys::generate().expect("keys");
-    let host = Host::start(&owner).await;
-    let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("compiled bundle");
-    let tester = bundle.trust().tester().is_some();
-    let outcome = host.controller().seed_catalogue(&bundle).await;
-    let record = host.owner.as_ref().expect("pairing");
-    let device = host.owner_device.as_ref().expect("owner");
-    let raw = net_support::RawDevice::connect(&host, device, record).await;
-    raw.claim();
-    let marker = host.work().join("started");
-    kr_ipc::testing::place_script(
-        &host.work().join("codex"),
-        "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n",
-    );
-    host.controller()
-        .catalogue()
-        .search_path()
-        .report_at(
-            &[host.work().display().to_string()],
-            std::time::Instant::now(),
-        )
-        .expect("path");
-    let offers = async || {
-        typed::<HostAgentProgramsListResult>(
-            &raw.read(
-                Method::HostAgentProgramsList,
-                &HostAgentProgramsListParams {},
-            )
-            .await
-            .expect("discovery"),
-        )
-    };
-    let list = offers().await;
-    if tester {
-        assert!(outcome.failure.is_none(), "{}", outcome.report());
-        let [offer] = list.setup.as_slice() else {
-            panic!("one tester offer: {list:?}")
+    tokio::time::timeout(std::time::Duration::from_secs(180), async {
+        use kr_protocol::agent_programs::{
+            HostAgentProgramsListParams, HostAgentProgramsListResult,
         };
-        let row = list
-            .packages
-            .iter()
-            .find(|row| row.plugin_id == offer.plugin_id)
-            .expect("release");
-        let new_id = || ActionId::new(kr_ipc::new_uuid());
-        let target = ActionTarget::environment(host.environment_id);
-        let grant = record.grant.grant_id;
-        let params = wire::PluginSetupParams {
-            action_id: new_id(),
-            device_id: record.device_id,
-            grant_id: grant,
-            environment_id: host.environment_id,
-            catalogue_id: row.build_catalogue_id.0.clone().expect("repository"),
-            plugin_id: offer.plugin_id.clone(),
-            version: row.build_version.0.clone().expect("version"),
-            package_digest: row.build_package_digest.0.clone().expect("digest"),
-            prior: offer.prior,
-            grant: offer.grant.clone(),
+        use kr_protocol::confirmation::{
+            ConfirmationDisplay, ConfirmationSubject, OwnerConfirmationCompleteParams,
+            OwnerConfirmationPendingParams, OwnerConfirmationPendingResult,
+            OwnerConfirmationRequestParams, OwnerConfirmationRequestResult,
         };
-        let unconfirmed = wire::PluginSetupParams {
-            action_id: new_id(),
-            ..params.clone()
-        };
-        assert_eq!(
-            raw.mutate_naming_in(
-                grant,
-                raw.action_window_id(),
-                Method::PluginSetup,
-                unconfirmed.action_id,
-                target.clone(),
-                &unconfirmed
-            )
-            .await
-            .expect_err("no answer")
-            .code,
-            ErrorCode::OwnerConfirmationRequired
+        use kr_protocol::ids::ActionId;
+        use kr_protocol::pairing::ConfirmationChannel;
+        let owner = DeviceKeys::generate().expect("keys");
+        let host = Host::start(&owner).await;
+        let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("compiled bundle");
+        let tester = std::env::var_os("KR_REQUIRE_PAIRED_SETUP").is_some();
+        if tester {
+            assert!(
+                bundle.trust().tester().is_some(),
+                "the paired case requires tester trust"
+            );
+        }
+        let outcome = host.controller().seed_catalogue(&bundle).await;
+        let record = host.owner.as_ref().expect("pairing");
+        let device = host.owner_device.as_ref().expect("owner");
+        let raw = net_support::RawDevice::connect(&host, device, record).await;
+        raw.claim();
+        let marker = host.work().join("started");
+        kr_ipc::testing::place_script(
+            &host.work().join("codex"),
+            "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n",
         );
-        let request = OwnerConfirmationRequestParams {
-            subject: ConfirmationSubject::PluginSetup(Box::new(params.clone())),
-        };
-        let challenge: OwnerConfirmationRequestResult = typed(
-            &raw.mutate_naming_in(
-                grant,
-                raw.action_window_id(),
-                Method::OwnerConfirmationRequest,
-                new_id(),
-                target.clone(),
-                &request,
+        host.controller()
+            .catalogue()
+            .search_path()
+            .report_at(
+                &[host.work().display().to_string()],
+                std::time::Instant::now(),
             )
-            .await
-            .expect("setup challenge"),
-        );
-        let pending = async |setup| {
-            typed::<OwnerConfirmationPendingResult>(
+            .expect("path");
+        let offers = async || {
+            typed::<HostAgentProgramsListResult>(
                 &raw.read(
-                    Method::OwnerConfirmationPending,
-                    &OwnerConfirmationPendingParams { setup },
+                    Method::HostAgentProgramsList,
+                    &HostAgentProgramsListParams {},
                 )
                 .await
-                .expect("pending"),
+                .expect("discovery"),
             )
         };
-        assert!(pending(false).await.pending.is_empty());
-        let list = pending(true).await;
-        let [one] = list.pending.as_slice() else {
-            panic!("one setup challenge")
-        };
-        assert_eq!(one.request, challenge.request);
-        let ConfirmationDisplay::PluginSetup(plan) = &one.display else {
-            panic!("setup display")
-        };
-        assert_eq!(plan.params, params);
-        assert_eq!(
-            plan.action_digest().expect("digest"),
-            one.request.action_digest
-        );
-        assert!(plan.grant_statement.is_present());
-        let proof = kr_pairing::confirm::sign_confirmation(
-            &owner.authorisation,
-            &one.request,
-            ConfirmationChannel::OwnerDevicePresence,
-        )
-        .expect("proof");
-        raw.mutate(
-            Method::OwnerConfirmationComplete,
-            new_id(),
-            target.clone(),
-            &OwnerConfirmationCompleteParams {
-                proof,
-                bootstrap_signer: Nullable::null(),
-            },
-        )
-        .await
-        .expect("recorded");
-        assert!(pending(true).await.pending[0].answered);
-        assert!(
-            raw.mutate_naming_in(
-                grant,
-                raw.action_window_id(),
-                Method::PluginSetup,
+        let list = offers().await;
+        if tester {
+            assert!(outcome.failure.is_none(), "{}", outcome.report());
+            let [offer] = list.setup.as_slice() else {
+                panic!("one tester offer: {list:?}")
+            };
+            let row = list
+                .packages
+                .iter()
+                .find(|row| row.plugin_id == offer.plugin_id)
+                .expect("release");
+            let new_id = || ActionId::new(kr_ipc::new_uuid());
+            let target = ActionTarget::environment(host.environment_id);
+            let grant = record.grant.grant_id;
+            let params = wire::PluginSetupParams {
+                action_id: new_id(),
+                device_id: record.device_id,
+                grant_id: grant,
+                environment_id: host.environment_id,
+                catalogue_id: row.build_catalogue_id.0.clone().expect("repository"),
+                plugin_id: offer.plugin_id.clone(),
+                version: row.build_version.0.clone().expect("version"),
+                package_digest: row.build_package_digest.0.clone().expect("digest"),
+                prior: offer.prior,
+                grant: offer.grant.clone(),
+            };
+            assert_eq!(params.plugin_id.as_str(), "kalareach/codex");
+            assert_eq!(
+                params
+                    .grant
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<std::collections::BTreeSet<_>>(),
+                std::collections::BTreeSet::from([
+                    "upstream.action",
+                    "approval.decode",
+                    "approval.respond",
+                    "command_integration.launch"
+                ])
+            );
+            let legacy = net_support::RawDevice::without_setup(&host, device, record).await;
+            legacy.claim();
+            let request_for = |p| OwnerConfirmationRequestParams {
+                subject: ConfirmationSubject::PluginSetup(Box::new(p)),
+            };
+            let ask = async |peer: &net_support::RawDevice, id, p| {
+                peer.mutate_naming_in(
+                    grant,
+                    peer.action_window_id(),
+                    Method::OwnerConfirmationRequest,
+                    id,
+                    target.clone(),
+                    &request_for(p),
+                )
+                .await
+            };
+            let refused =
+                |result: Result<ParamsValue, ProtocolError>| result.err().map(|error| error.code);
+            assert_eq!(
+                refused(ask(&legacy, new_id(), params.clone()).await),
+                Some(ErrorCode::PermissionDenied)
+            );
+            assert_eq!(
+                refused(
+                    legacy
+                        .mutate_naming_in(
+                            grant,
+                            legacy.action_window_id(),
+                            Method::PluginSetup,
+                            new_id(),
+                            target.clone(),
+                            &params
+                        )
+                        .await
+                ),
+                Some(ErrorCode::PermissionDenied)
+            );
+            assert_eq!(
+                refused(
+                    ask(
+                        &raw,
+                        new_id(),
+                        wire::PluginSetupParams {
+                            device_id: kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid()),
+                            ..params.clone()
+                        }
+                    )
+                    .await
+                ),
+                Some(ErrorCode::PermissionDenied)
+            );
+            assert_eq!(
+                refused(
+                    ask(
+                        &raw,
+                        new_id(),
+                        wire::PluginSetupParams {
+                            grant_id: kr_protocol::ids::GrantId::new(kr_ipc::new_uuid()),
+                            ..params.clone()
+                        }
+                    )
+                    .await
+                ),
+                Some(ErrorCode::PermissionDenied)
+            );
+            let shared = new_id();
+            assert_eq!(
+                refused(
+                    ask(
+                        &raw,
+                        shared,
+                        wire::PluginSetupParams {
+                            action_id: shared,
+                            ..params.clone()
+                        }
+                    )
+                    .await
+                ),
+                Some(ErrorCode::PermissionDenied)
+            );
+            let unconfirmed = wire::PluginSetupParams {
+                action_id: new_id(),
+                ..params.clone()
+            };
+            assert_eq!(
+                raw.mutate_naming_in(
+                    grant,
+                    raw.action_window_id(),
+                    Method::PluginSetup,
+                    unconfirmed.action_id,
+                    target.clone(),
+                    &unconfirmed
+                )
+                .await
+                .expect_err("no answer")
+                .code,
+                ErrorCode::OwnerConfirmationRequired
+            );
+            let request = OwnerConfirmationRequestParams {
+                subject: ConfirmationSubject::PluginSetup(Box::new(params.clone())),
+            };
+            let challenge: OwnerConfirmationRequestResult = typed(
+                &raw.mutate_naming_in(
+                    grant,
+                    raw.action_window_id(),
+                    Method::OwnerConfirmationRequest,
+                    new_id(),
+                    target.clone(),
+                    &request,
+                )
+                .await
+                .expect("setup challenge"),
+            );
+            let pending = async |setup| {
+                typed::<OwnerConfirmationPendingResult>(
+                    &raw.read(
+                        Method::OwnerConfirmationPending,
+                        &OwnerConfirmationPendingParams { setup },
+                    )
+                    .await
+                    .expect("pending"),
+                )
+            };
+            assert!(pending(false).await.pending.is_empty());
+            let old: OwnerConfirmationPendingResult = typed(
+                &legacy
+                    .read(
+                        Method::OwnerConfirmationPending,
+                        &OwnerConfirmationPendingParams { setup: true },
+                    )
+                    .await
+                    .expect("old device pending"),
+            );
+            assert!(old.pending.is_empty());
+            let list = pending(true).await;
+            let [one] = list.pending.as_slice() else {
+                panic!("one setup challenge")
+            };
+            assert_eq!(one.request, challenge.request);
+            let ConfirmationDisplay::PluginSetup(plan) = &one.display else {
+                panic!("setup display")
+            };
+            assert_eq!(plan.params, params);
+            let stored = host.record_of(record.device_id);
+            assert_eq!(record.grant.grant_id, stored.grant.grant_id);
+            assert_eq!(
+                plan.pairing_digest,
+                kr_protocol::confirmation::PluginSetupPlan::pairing_digest(&stored.grant)
+                    .expect("pairing")
+            );
+            assert_eq!(
+                plan.action_digest().expect("digest"),
+                one.request.action_digest
+            );
+            assert!(plan.grant_statement.is_present());
+            let proof = kr_pairing::confirm::sign_confirmation(
+                &owner.authorisation,
+                &one.request,
+                ConfirmationChannel::OwnerDevicePresence,
+            )
+            .expect("proof");
+            raw.mutate(
+                Method::OwnerConfirmationComplete,
                 new_id(),
                 target.clone(),
-                &params
-            )
-            .await
-            .is_err()
-        );
-        let window = raw.action_window_id();
-        let send = || {
-            raw.mutate_naming_in(
-                grant,
-                window.clone(),
-                Method::PluginSetup,
-                params.action_id,
-                target.clone(),
-                &params,
-            )
-        };
-        let first = send().await.expect("confirmed action");
-        let result: wire::PluginInstallResult = typed(&first);
-        assert!(result.plugin.enabled);
-        assert_eq!(result.plugin.package_digest, params.package_digest);
-        assert!(result.capabilities.iter().all(|cap| cap.permitted));
-        assert!(pending(true).await.pending.is_empty());
-        assert!(offers().await.setup.is_empty());
-        assert_eq!(send().await.expect("same answer"), first);
-        let read: kr_protocol::receipt::ActionReadResult = typed(
-            &raw.read(
-                Method::ActionRead,
-                &kr_protocol::receipt::ActionReadParams {
-                    action_id: params.action_id,
-                    session_id: None,
+                &OwnerConfirmationCompleteParams {
+                    proof,
+                    bootstrap_signer: Nullable::null(),
                 },
             )
             .await
-            .expect("receipt"),
-        );
-        assert_eq!(
-            read.receipt.state,
-            kr_protocol::receipt::ReceiptState::Applied
-        );
-    } else {
-        assert!(list.setup.is_empty());
-    }
-    assert!(!marker.exists());
-    drop(raw);
-    host.stop().await;
+            .expect("recorded");
+            assert!(pending(true).await.pending[0].answered);
+            assert_eq!(
+                refused(
+                    raw.mutate_naming_in(
+                        grant,
+                        raw.action_window_id(),
+                        Method::PluginSetup,
+                        new_id(),
+                        target.clone(),
+                        &params
+                    )
+                    .await
+                ),
+                Some(ErrorCode::PermissionDenied)
+            );
+            let omitted = wire::PluginSetupParams {
+                action_id: new_id(),
+                ..params.clone()
+            };
+            assert_eq!(
+                refused(
+                    raw.mutate(
+                        Method::PluginSetup,
+                        omitted.action_id,
+                        target.clone(),
+                        &omitted
+                    )
+                    .await
+                ),
+                Some(ErrorCode::PermissionDenied)
+            );
+            assert!(pending(true).await.pending[0].answered);
+            let window = raw.action_window_id();
+            let send = || {
+                raw.mutate_naming_in(
+                    grant,
+                    window.clone(),
+                    Method::PluginSetup,
+                    params.action_id,
+                    target.clone(),
+                    &params,
+                )
+            };
+            let confirmed = send().await;
+            assert!(confirmed.is_ok(), "{confirmed:?}");
+            let first = confirmed.expect("checked");
+            let result: wire::PluginInstallResult = typed(&first);
+            assert!(result.plugin.enabled);
+            assert_eq!(result.plugin.package_digest, params.package_digest);
+            assert!(result.capabilities.iter().all(|cap| cap.permitted));
+            let mut capabilities = result
+                .capabilities
+                .iter()
+                .map(|cap| cap.capability.to_string())
+                .collect::<Vec<_>>();
+            capabilities.sort();
+            assert_eq!(capabilities, plan.requested);
+            assert!(pending(true).await.pending.is_empty());
+            assert!(offers().await.setup.is_empty());
+            assert_eq!(send().await.expect("same answer"), first);
+            let read: kr_protocol::receipt::ActionReadResult = typed(
+                &raw.read(
+                    Method::ActionRead,
+                    &kr_protocol::receipt::ActionReadParams {
+                        action_id: params.action_id,
+                        session_id: None,
+                    },
+                )
+                .await
+                .expect("receipt"),
+            );
+            assert_eq!(
+                read.receipt.state,
+                kr_protocol::receipt::ReceiptState::Applied
+            );
+            assert_eq!(read.receipt.actor_id, record.principal());
+            assert_eq!(read.receipt.action_id, params.action_id);
+            assert_eq!(read.receipt.method.as_str(), "plugin.setup");
+            assert_eq!(read.result.0, Some(first));
+        } else if bundle.trust().permit(bundle.highest_root()).is_err() {
+            assert!(list.setup.is_empty());
+        }
+        assert!(!marker.exists());
+        drop(raw);
+        host.stop().await;
+    })
+    .await
+    .expect("bounded network setup");
 }
