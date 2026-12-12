@@ -294,6 +294,9 @@ pub const SHELL_LAUNCH_SURFACE_READ: &str = "shell.launch.surface/1";
 /// worker that states this, because a worker of an earlier release refuses what it does not know.
 pub const INPUT_LANE: &str = "input.lane/1";
 
+/// The worker accepts a recorded grant cap without treating an unreadable index as clearance.
+pub const UNKNOWN_REVOCATION: &str = "plugin.unknown-revocation/1";
+
 /// The kind of grant a forwarded `session.attach` was decided under, which decides how much of the
 /// session's screen the attachment is drawn.
 ///

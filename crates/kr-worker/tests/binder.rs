@@ -3056,9 +3056,9 @@ fn a_cap_alone_neither_lifts_a_revocation_nor_widens_a_binding() {
             .rich_admission(number, number)
             .expect("initial grant");
     }
-    let apply = |round, state| {
+    let apply = |round, state, policy| {
         worker.hand_over(Snapshot {
-            policy: RevocationPolicy::DisableAtNextAdmission,
+            policy,
             releases: vec![state, testing::release_of(&healthy)],
             ..Snapshot::admitting(round, vec![healthy.clone()])
         });
@@ -3067,11 +3067,16 @@ fn a_cap_alone_neither_lifts_a_revocation_nor_widens_a_binding() {
             .expect("the other package still serves");
     };
     let state = testing::release_of(&package);
-    apply(2, revoked(state.clone()));
+    let held = ReleaseState {
+        revocation_unknown: true,
+        ..state.clone()
+    };
+    let disable = RevocationPolicy::DisableAtNextAdmission;
+    apply(2, revoked(state.clone()), disable);
     let notices = worker.broker.take_notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].transition, AdapterTransition::Revoked);
-    apply(3, state.clone());
+    apply(3, held.clone(), RevocationPolicy::WarnOnly);
     assert!(worker.grants(1).holds(BrokerGrant::UpstreamAction));
     assert!(
         matches!(worker.rich_admission(1, 1), Err(BrokerError::UnsupportedCapability { detail }) if detail.contains("revoked")),
@@ -3079,9 +3084,10 @@ fn a_cap_alone_neither_lifts_a_revocation_nor_widens_a_binding() {
     );
     apply(
         4,
-        capped(state.clone(), &[PluginCapability::ApprovalDecode]),
+        capped(held.clone(), &[PluginCapability::ApprovalDecode]),
+        disable,
     );
-    apply(5, state.clone());
+    apply(5, held.clone(), disable);
     assert!(!worker.grants(1).holds(BrokerGrant::UpstreamAction));
     assert!(
         !worker
@@ -3090,13 +3096,74 @@ fn a_cap_alone_neither_lifts_a_revocation_nor_widens_a_binding() {
             .grants
             .holds(BrokerGrant::UpstreamAction)
     );
-    apply(6, revoked(state));
+    apply(6, revoked(state.clone()), disable);
     assert!(worker.broker.take_notices().is_empty());
-    worker.admit(7, vec![package, healthy]);
-    worker.rich_admission(1, 1).expect("verified readmission");
+    apply(7, state.clone(), disable);
     let notices = worker.broker.take_notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].transition, AdapterTransition::Cleared);
+    assert!(worker.broker.rich_disabled(binding(1)).is_none());
+    assert!(matches!(
+        worker.rich_admission(1, 1),
+        Err(BrokerError::Grant(_))
+    ));
+
+    // Policy changes apply to that release only after its index can be read.
+    apply(8, revoked(state.clone()), RevocationPolicy::WarnOnly);
+    apply(9, held, disable);
+    assert!(worker.broker.rich_disabled(binding(1)).is_none());
+    apply(10, revoked(state), disable);
+    assert!(worker.broker.rich_disabled(binding(1)).is_some());
+    let notices = worker.broker.take_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].transition, AdapterTransition::Revoked);
+    worker.admit(11, vec![package, healthy]);
+    assert!(worker.rich_admission(1, 1).is_ok(), "verified readmission");
+}
+
+/// Two enrolments can publish identical bytes under the same repository name.
+#[test]
+fn a_new_enrolment_of_the_same_digest_cannot_restore_the_old_bindings_authority() {
+    let worker = Worker::open();
+    let original = testing::admitted(&worker.claude_code());
+    let first = worker.admit(1, vec![original.clone()]);
+    worker.register(1);
+    worker
+        .bind(1, 1, original.package_digest, first)
+        .expect("first binding");
+    worker.rich_admission(1, 1).expect("initial grant");
+    let state = testing::release_of(&original);
+    worker.hand_over(Snapshot {
+        policy: RevocationPolicy::DisableAtNextAdmission,
+        releases: vec![revoked(state.clone())],
+        ..Snapshot::admitting(2, Vec::new())
+    });
+    let mut replacement = original;
+    replacement.origin.enrolment_key = "fedcba9876543210fedcba9876543210".to_owned();
+    let frame = worker.hand_over(Snapshot {
+        releases: vec![
+            testing::release_of(&replacement),
+            ReleaseState {
+                revocation_unknown: true,
+                ..capped(state, &[])
+            },
+        ],
+        ..Snapshot::admitting(3, vec![replacement.clone()])
+    });
+    let old = worker
+        .broker
+        .binding_record(binding(1))
+        .expect("original binding");
+    assert!(
+        old.revoked && old.grants.is_empty(),
+        "the replacement cannot restore the old binding: {old:?}"
+    );
+    worker.register(2);
+    worker
+        .bind(2, 2, replacement.package_digest, frame)
+        .expect("new binding");
+    assert!(worker.rich_admission(2, 2).is_ok());
+    assert!(worker.rich_admission(1, 1).is_err());
 }
 
 /// KR-REQ-23.30: a plugin action is admitted when the binding's package holds the grants the

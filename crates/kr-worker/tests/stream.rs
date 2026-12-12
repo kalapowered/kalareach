@@ -4505,6 +4505,7 @@ async fn an_end_without_the_index_does_not_extend_service_of_revoked_words() {
     apply(
         3,
         ReleaseState {
+            revocation_unknown: true,
             grant_cap: Vec::new(),
             ends_at_next_boundary: true,
             ..testing::release_of(&package)

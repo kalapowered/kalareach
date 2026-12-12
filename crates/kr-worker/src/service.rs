@@ -1974,6 +1974,7 @@ impl WorkerService {
             None => part.part == 1,
             Some(last) => {
                 last.frame == part.frame
+                    && last.policy == part.policy
                     && last.parts == part.parts
                     && part.part == last.part.saturating_add(1)
             }
@@ -5776,6 +5777,7 @@ impl WorkerService {
                     kr_protocol::local::AGENT_INSTANCES_READ,
                     kr_protocol::local::SHELL_LAUNCH_SURFACE_READ,
                     kr_protocol::local::INPUT_LANE,
+                    kr_protocol::local::UNKNOWN_REVOCATION,
                 ]
                 .into_iter()
                 .filter_map(|capability| kr_protocol::ids::CapabilityId::new(capability).ok()),

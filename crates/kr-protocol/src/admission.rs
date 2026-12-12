@@ -166,6 +166,10 @@ pub struct ReleaseState {
     pub origin: ReleaseOrigin,
     /// The revocation its own repository publishes, where it publishes one.
     pub revocation: Nullable<AdmissionRevocation>,
+    /// The index could not be read. Keep the binding's previous revocation decision.
+    /// Sent only when the worker states [`crate::local::UNKNOWN_REVOCATION`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revocation_unknown: bool,
     /// The most a binding on it may use, by capability wire name.
     pub grant_cap: Vec<String>,
     /// Whether a binding on it ends at its next admission boundary.

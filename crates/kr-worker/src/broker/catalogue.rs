@@ -215,7 +215,7 @@ impl Admissions {
 
     /// Reads a complete snapshot's packages where its frame is above the one held: every package
     /// hash not checked before is checked here, with no lock held, so a package slow to read holds
-    /// this snapshot and nothing a connection needs. `None` for a frame not above the one held.
+    /// this snapshot and nothing a connection needs. A stale or contradictory frame returns `None`.
     ///
     /// `parts` are the snapshot's parts, in order; the caller has checked that they are all of
     /// one frame and complete.
@@ -231,6 +231,28 @@ impl Admissions {
             .iter()
             .flat_map(|part| part.releases.iter().cloned())
             .collect();
+        // Resolve conflicts across all parts before any package can supply new authority.
+        if releases.iter().any(|state| state.revocation_unknown) {
+            let mut keys = BTreeSet::new();
+            let mut unknown = BTreeSet::new();
+            for state in &releases {
+                let key = (&state.plugin_id, state.package_digest, &state.origin);
+                if !keys.insert(key) {
+                    return None;
+                }
+                if state.revocation_unknown {
+                    if state.revocation.is_present() {
+                        return None;
+                    }
+                    unknown.insert(key);
+                }
+            }
+            if packages.iter().any(|package| {
+                unknown.contains(&(&package.plugin_id, package.package_digest, &package.origin))
+            }) {
+                return None;
+            }
+        }
         let known: BTreeMap<Digest256, Verified> = {
             let held = self.held();
             if held.frame.is_some_and(|held| frame <= held) {
@@ -801,6 +823,7 @@ pub mod testing {
             package_digest: package.package_digest,
             origin: package.origin.clone(),
             revocation: kr_protocol::scalars::Nullable::null(),
+            revocation_unknown: false,
             grant_cap: package.grants.clone(),
             ends_at_next_boundary: false,
         }
