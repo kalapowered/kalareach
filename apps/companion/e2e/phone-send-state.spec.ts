@@ -238,6 +238,37 @@ function say(page: Page, count: number, from: number): Promise<void> {
   )
 }
 
+/**
+ * Scrolls the conversation to the middle of its way and returns once the reader holds that place: the pane still lies there,
+ * far from its end, three frames later. The page takes a reader who follows the end for one who does not only once it has
+ * heard the scroll, and puts the pane back at the end until then, so a scroll that is undone is made again.
+ */
+async function leaveTheEnd(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.locator('.m-session .ms-body > .m-pane').evaluate(
+          (pane) =>
+            new Promise<boolean>((resolve) => {
+              const target = Math.max(0, (pane.scrollHeight - pane.clientHeight) / 2)
+              pane.scrollTop = target
+              let frames = 0
+              const frame = (): void => {
+                frames += 1
+                const held = Math.abs(pane.scrollTop - target) < 1
+                const away = pane.scrollHeight - pane.clientHeight - pane.scrollTop > 40
+                if (!held || !away) resolve(false)
+                else if (frames >= 3) resolve(true)
+                else requestAnimationFrame(frame)
+              }
+              requestAnimationFrame(frame)
+            })
+        ),
+      { message: 'the reader holds a place away from the end of the conversation', timeout: READ }
+    )
+    .toBe(true)
+}
+
 for (const place of PLACES.filter((each) => each.text.scale === 1)) {
   test(`the state line lies over neither the control for new messages nor the last row while the reader is above the end, on ${place.label}`, async ({
     page
@@ -252,9 +283,7 @@ for (const place of PLACES.filter((each) => each.text.scale === 1)) {
     await say(page, 40, 1)
     await readNow(page)
     await expect(page.getByText('Entry 40 said.')).toBeVisible({ timeout: READ })
-    await page.locator('.m-session .ms-body > .m-pane').evaluate((pane) => {
-      pane.scrollTop = pane.scrollHeight / 2
-    })
+    await leaveTheEnd(page)
     await say(page, 1, 41)
     await readNow(page)
     const fresh = page.getByRole('button', { name: 'New messages' })
