@@ -35,7 +35,8 @@ function Probe(): null {
 const root = document.documentElement
 const measured = () => ({
   keyboard: root.style.getPropertyValue('--keyboard'),
-  pan: root.style.getPropertyValue('--pan')
+  pan: root.style.getPropertyValue('--pan'),
+  visible: root.style.getPropertyValue('--visible-height')
 })
 
 describe('the shell and the visual viewport', () => {
@@ -54,15 +55,15 @@ describe('the shell and the visual viewport', () => {
   it('says what the keyboard takes, with the page where it was', () => {
     const viewport = withViewport()
     render(<Probe />)
-    expect(measured()).toEqual({ keyboard: '0px', pan: '0px' })
+    expect(measured()).toEqual({ keyboard: '0px', pan: '0px', visible: '844px' })
     act(() => {
       viewport.move(500, 0)
     })
-    expect(measured()).toEqual({ keyboard: '344px', pan: '0px' })
+    expect(measured()).toEqual({ keyboard: '344px', pan: '0px', visible: '500px' })
     act(() => {
       viewport.move(844, 0)
     })
-    expect(measured()).toEqual({ keyboard: '0px', pan: '0px' })
+    expect(measured()).toEqual({ keyboard: '0px', pan: '0px', visible: '844px' })
   })
 
   it('says what the keyboard takes and how far the page was panned, when the platform pans it for a field', () => {
@@ -74,12 +75,12 @@ describe('the shell and the visual viewport', () => {
     act(() => {
       viewport.move(500, 344)
     })
-    expect(measured()).toEqual({ keyboard: '344px', pan: '344px' })
+    expect(measured()).toEqual({ keyboard: '344px', pan: '344px', visible: '500px' })
     // Partway: the shell follows by as much as the viewport moved.
     act(() => {
       viewport.move(500, 120)
     })
-    expect(measured()).toEqual({ keyboard: '344px', pan: '120px' })
+    expect(measured()).toEqual({ keyboard: '344px', pan: '120px', visible: '500px' })
   })
 
   it('says the same when the platform shrinks the layout viewport to what is visible while it pans', () => {
@@ -91,7 +92,7 @@ describe('the shell and the visual viewport', () => {
     act(() => {
       viewport.move(362, 337)
     })
-    expect(measured()).toEqual({ keyboard: '337px', pan: '337px' })
+    expect(measured()).toEqual({ keyboard: '337px', pan: '337px', visible: '362px' })
   })
 
   it('takes a pinch zoom for neither a keyboard nor a pan', () => {
@@ -104,22 +105,22 @@ describe('the shell and the visual viewport', () => {
     act(() => {
       viewport.move(422, 300)
     })
-    expect(measured()).toEqual({ keyboard: '0px', pan: '0px' })
+    expect(measured()).toEqual({ keyboard: '0px', pan: '0px', visible: '' })
     // Zoomed out again, a keyboard is measured as it was.
     viewport.scale = 1
     act(() => {
       viewport.move(500, 0)
     })
-    expect(measured()).toEqual({ keyboard: '344px', pan: '0px' })
+    expect(measured()).toEqual({ keyboard: '344px', pan: '0px', visible: '500px' })
   })
 
-  it('leaves neither behind when the shell goes', () => {
+  it('clears every viewport measurement when the shell goes', () => {
     const viewport = withViewport()
     const { unmount } = render(<Probe />)
     act(() => {
       viewport.move(500, 344)
     })
     unmount()
-    expect(measured()).toEqual({ keyboard: '', pan: '' })
+    expect(measured()).toEqual({ keyboard: '', pan: '', visible: '' })
   })
 })

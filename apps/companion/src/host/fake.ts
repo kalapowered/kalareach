@@ -1172,6 +1172,10 @@ export interface FakeHostControls {
   readonly keptAwake: { on: boolean }
   /** The codes the page started pairing with, in order. */
   readonly startedCodes: string[]
+  /** Attempts to pair with an invitation read from the clipboard, camera or photo. */
+  readonly startedReads: { count: number }
+  /** Service addresses submitted for validation, including refusals. */
+  readonly requestedOrigins: string[]
   /** Sets the confirmations the hosts ask for, as native code would publish them. */
   setConfirmations(view: OwnerView): void
   /** What the next review answers. */
@@ -1515,6 +1519,8 @@ export function fakeHost(
     return held.then(finish)
   }
   const startedCodes: string[] = []
+  const startedReads = { count: 0 }
+  const requestedOrigins: string[] = []
   let owner: OwnerView = { ceremony: 'touch_id', requests: [] }
   let revocation: RevocationView = {
     ceremony: 'touch_id',
@@ -3310,6 +3316,7 @@ export function fakeHost(
       })
     },
     pairingSetOrigin: (origin) => {
+      requestedOrigins.push(origin)
       const trimmed = origin.trim().replace(/\/$/, '')
       if (!/^https:\/\/([a-z0-9.-]+|\[[0-9a-f:]+\])(:[0-9]+)?$/.test(trimmed)) {
         refuse('INVALID_ARGUMENT', 'That is not a service this device can use.')
@@ -3359,6 +3366,7 @@ export function fakeHost(
       return Promise.resolve()
     },
     pairingStartRead: () => {
+      startedReads.count += 1
       if (pairing.invitation === null) refuse('PERMISSION_DENIED', 'No invitation is waiting.')
       publishPairing({ invitation: null, state: { state: 'working', stage: 'reaching_host' } })
       return Promise.resolve()
@@ -4975,6 +4983,8 @@ export function fakeHost(
     },
     keptAwake,
     startedCodes,
+    startedReads,
+    requestedOrigins,
     setConfirmations(view) {
       publishOwner(view)
     },

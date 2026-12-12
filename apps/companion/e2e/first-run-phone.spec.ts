@@ -270,6 +270,10 @@ async function aboveKeyboard(control: Locator, scroll: boolean): Promise<void> {
   await expect.poll(() => control.evaluate((node, move) => {
     const viewport = window.visualViewport
     if (!viewport) return false
+    const form = node.closest('main')
+    if (form && form.scrollHeight > form.clientHeight && !/^(auto|scroll)$/.test(getComputedStyle(form).overflowY)) {
+      return false
+    }
     if (move) node.scrollIntoView({ block: 'center' })
     const box = node.getBoundingClientRect()
     const x = box.left + box.width / 2
@@ -278,6 +282,17 @@ async function aboveKeyboard(control: Locator, scroll: boolean): Promise<void> {
       box.top >= viewport.offsetTop && box.bottom <= viewport.offsetTop + viewport.height &&
       node.contains(document.elementFromPoint(x, y))
   }, scroll), { message: `Reach ${control.toString()} above the keyboard` }).toBe(true)
+}
+
+async function wheelToBack(page: Page, back: Locator): Promise<void> {
+  const form = page.getByRole('main')
+  await expect(form).toHaveCSS('overflow-y', /^(auto|scroll)$/)
+  await page.mouse.move(12, 160)
+  await page.mouse.wheel(0, 5000)
+  await expect.poll(() => form.evaluate((node) =>
+    node.scrollHeight - node.clientHeight - node.scrollTop
+  )).toBeLessThanOrEqual(1)
+  await aboveKeyboard(back, false)
 }
 
 for (const surface of ['ios', 'android'] as const) {
@@ -316,6 +331,7 @@ for (const surface of ['ios', 'android'] as const) {
           await picture(page, `keyboard-${label}-${String(phone.width)}`)
           const scroll = small || ratio !== 1
           await aboveKeyboard(pair, scroll)
+          expect(await field.evaluate((node) => parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(16)
           await pan(page, 64)
           await expect.poll(async () => (await page.getByRole('main').boundingBox())?.y).toBe(64)
           for (const id of ['code-input', 'pair', 'paste-invitation', 'choose-photo', 'enter-back']) {
@@ -351,6 +367,52 @@ for (const surface of ['ios', 'android'] as const) {
         })
       }
 
+      test('keeps service actions and a rejected address in reach above the keyboard', async ({ page }) => {
+        await page.setViewportSize(NARROWEST)
+        await page.evaluate(() => {
+          window.krTestHost?.setPairing({
+            state: {
+              state: 'ended',
+              failure: { kind: 'service_not_pairing', tries_left: null },
+              mode: 'code',
+              service: 'reach.kala.to'
+            }
+          })
+        })
+        await page.getByTestId('failure-action').click()
+        const field = page.getByTestId('service-input')
+        const current = page.getByTestId('service-current')
+        const back = page.getByTestId('service-back')
+        await expect(current).toHaveText('reach.kala.to')
+        await field.fill('invalid')
+        await keyboard(page, 224)
+        await pan(page, 96)
+        await aboveKeyboard(field, true)
+        await aboveKeyboard(page.getByTestId('save-service'), true)
+        await wheelToBack(page, back)
+        await expect(field).toBeFocused()
+        await expect(current).toHaveText('reach.kala.to')
+        expect(await page.evaluate(() => window.krTestHost?.requestedOrigins)).toEqual([])
+        await aboveKeyboard(field, true)
+        await field.press('Enter')
+        const notice = page.locator('.toast')
+        await expect(notice).toContainText('That is not a service this device can use.')
+        await expect(field).toBeFocused()
+        await aboveKeyboard(notice, false)
+        await picture(page, `service-error-${label}`)
+        await expect(current).toHaveText('reach.kala.to')
+        await notice.getByRole('button', { name: 'Dismiss' }).click()
+        await expect(notice).toHaveCount(0)
+        await field.fill('https://pair.example.org')
+        await keyboard(page, 224)
+        await wheelToBack(page, back)
+        await back.click()
+        await pan(page, 0)
+        await expectKeyboardDown(page, 'Back closes the service keyboard')
+        await expect(page.getByRole('heading', { name: 'Pair your computer' })).toBeVisible()
+        expect(await page.evaluate(() => window.krTestHost?.requestedOrigins)).toEqual(['invalid'])
+      })
+
       test('lets a person paste above the keyboard and cancel before pairing', async ({ page }) => {
         await page.evaluate(() => {
           window.krTestHost?.setIntake('pasteboard', {
@@ -377,9 +439,18 @@ for (const surface of ['ios', 'android'] as const) {
         await paste.click()
         await expectKeyboardDown(page, 'A pasted invitation closes the keyboard')
         await expect(page.getByRole('heading', { name: 'Pair with this code?' })).toBeFocused()
+        await expect(page.getByTestId('pair-invitation')).toBeEnabled()
+        expect(await page.evaluate(() => window.krTestHost?.startedReads.count)).toBe(0)
+        expect(await page.evaluate(() => window.krTestHost?.stops.count)).toBe(0)
         await page.getByTestId('cancel-invitation').click()
         await expect(page.getByRole('heading', { name: 'Enter code' })).toBeFocused()
+        expect(await page.evaluate(() => window.krTestHost?.stops.count)).toBe(1)
+        expect(await page.evaluate(() => window.krTestHost?.startedReads.count)).toBe(0)
         expect(await page.evaluate(() => window.krTestHost?.startedCodes)).toEqual([])
+        await paste.click()
+        await page.getByTestId('pair-invitation').click()
+        await expect(page.getByTestId('pairing-status')).toBeVisible()
+        expect(await page.evaluate(() => window.krTestHost?.startedReads.count)).toBe(1)
       })
 
       test('shows only pairing, with no tab, and Scan code and Enter code a finger tall', async ({ page }) => {
@@ -681,8 +752,16 @@ test('Android resizes the whole WebView once and Back stays reachable at the lar
   await expect(field).toBeFocused()
   await expect(field).toHaveValue('123')
   await picture(page, 'android-resized-field')
-  await form.evaluate((node) => { node.scrollTop = node.scrollHeight })
   const back = page.getByTestId('enter-back')
+  await wheelToBack(page, back)
+  await expect(field).toBeFocused()
+  // A suggestion row can disappear while the person is reading the actions.
+  await page.setViewportSize({ width: 320, height: 340 })
+  await expect.poll(async () => (await form.boundingBox())?.height).toBe(340)
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await aboveKeyboard(back, false)
+  await expect(field).toBeFocused()
+  await form.evaluate((node) => { node.scrollTop = node.scrollHeight })
   await aboveKeyboard(back, false)
   await picture(page, 'android-resized-back')
   await back.click()
