@@ -60,6 +60,9 @@ pub struct OwnerView {
     pub ceremony: CeremonyKind,
     /// The requests, oldest first.
     pub requests: Vec<RequestView>,
+    /// False until the last cycle read the list of paired hosts, and where it could not: `requests`
+    /// then says nothing of what the hosts wait for.
+    pub hosts_known: bool,
 }
 
 /// One request, as the page lists it.
@@ -145,6 +148,8 @@ pub struct Owner {
     /// The ceremony the page was last told of, so a ceremony the phone starts to offer (or stops
     /// offering) reaches the page at the next visit, not only when a request comes or goes.
     told: Mutex<CeremonyKind>,
+    /// Whether the last cycle read the list of paired hosts. No cycle has run at the start.
+    hosts_read: AtomicBool,
     /// Whether a review is under way. The person answers one request at a time: what they do at
     /// the platform's prompt belongs to the request that prompt names, and a second review that
     /// asked while the first is open could be given the first one's answer.
@@ -200,6 +205,7 @@ impl Owner {
             entries: Mutex::new(Vec::new()),
             references: Mutex::new(BTreeMap::new()),
             told,
+            hosts_read: AtomicBool::new(false),
             reviewing: AtomicBool::new(false),
             changed: Box::new(changed),
         })
@@ -229,6 +235,7 @@ impl Owner {
                 .iter()
                 .map(|entry| entry.view.clone())
                 .collect(),
+            hosts_known: self.hosts_read.load(Ordering::Acquire),
         }
     }
 
@@ -298,6 +305,11 @@ impl Owner {
         // leave that schedule alone. A mark taken after the list, or after the visits, would not.
         let mark = self.acquirer.mark();
         let read = self.device.read_owner_hosts();
+        // The page is told where this read differs from the last cycle's before the visits begin,
+        // which can take as long as each host's bound.
+        if self.hosts_read.swap(read.is_ok(), Ordering::AcqRel) != read.is_ok() {
+            (self.changed)();
+        }
         // A list that cannot be read gives no host to visit. It says nothing about the pairings, so
         // it prunes nothing: not the schedules, the sessions, nor the requests that wait.
         let owned = read.as_deref().unwrap_or_default();

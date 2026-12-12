@@ -1128,10 +1128,15 @@ export interface PairingView {
    */
   readonly hosts_known: boolean
   /**
-   * False when native code does not know which host is in use: no row then says it is in use, and
-   * none says it is not.
+   * False when native code does not know which host is in use. Every row then says `in_use` false,
+   * which says nothing of the host that is in use: no screen marks a row as in use from it.
    */
   readonly in_use_known: boolean
+  /**
+   * False until native code has read the choice once. `in_use_known` is false then too, but no
+   * read has failed: the page says nothing of the choice until this is true.
+   */
+  readonly in_use_settled: boolean
 }
 
 /**
@@ -1218,6 +1223,11 @@ export interface ConfirmationRequest {
 export interface OwnerView {
   readonly ceremony: CeremonyKind
   readonly requests: readonly ConfirmationRequest[]
+  /**
+   * False until the last visit read the list of paired hosts, and where it could not: `requests`
+   * then says nothing of what the hosts wait for.
+   */
+  readonly hosts_known: boolean
 }
 
 /**

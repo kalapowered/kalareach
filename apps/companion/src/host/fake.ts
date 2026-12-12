@@ -1124,8 +1124,11 @@ export interface FakeHostControls {
   readonly keptAwake: { on: boolean }
   /** The codes the page started pairing with, in order. */
   readonly startedCodes: string[]
-  /** Sets the confirmations the hosts ask for, as native code would publish them. */
-  setConfirmations(view: OwnerView): void
+  /**
+   * Sets the confirmations the hosts ask for, as native code would publish them. The list of hosts
+   * is read unless `hosts_known` says it is not.
+   */
+  setConfirmations(view: Omit<OwnerView, 'hosts_known'> & { readonly hosts_known?: boolean }): void
   /** What the next review answers. */
   setReviewOutcome(outcome: ReviewOutcome): void
   /** The references the page asked to review, in order. */
@@ -1365,7 +1368,8 @@ export function fakeHost(
       ]
     })(),
     hosts_known: true,
-    in_use_known: true
+    in_use_known: true,
+    in_use_settled: true
   }
   /**
    * What the address asks this host to say about the pairing records: that they could not be opened
@@ -1467,7 +1471,7 @@ export function fakeHost(
     return held.then(finish)
   }
   const startedCodes: string[] = []
-  let owner: OwnerView = { ceremony: 'touch_id', requests: [] }
+  let owner: OwnerView = { ceremony: 'touch_id', requests: [], hosts_known: true }
   let revocation: RevocationView = {
     ceremony: 'touch_id',
     feed_origin: 'reach.kala.to',
@@ -3234,8 +3238,11 @@ export function fakeHost(
         refuse('INVALID_ARGUMENT', 'This computer is not paired with that host.')
       }
       usedHosts.push(reference)
+      // The choice is written and read again, so it is known from here on.
       publishPairing({
-        hosts: pairing.hosts.map((host) => ({ ...host, in_use: host.reference === reference }))
+        hosts: pairing.hosts.map((host) => ({ ...host, in_use: host.reference === reference })),
+        in_use_known: true,
+        in_use_settled: true
       })
       connected = true
       // A host the test named follows the choice, and a choice moves the epoch.
@@ -4756,7 +4763,7 @@ export function fakeHost(
     keptAwake,
     startedCodes,
     setConfirmations(view) {
-      publishOwner(view)
+      publishOwner({ hosts_known: true, ...view })
     },
     setReviewOutcome(outcome) {
       reviewOutcome = outcome

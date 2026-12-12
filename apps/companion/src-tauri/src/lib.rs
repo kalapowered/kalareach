@@ -648,7 +648,7 @@ fn tell_the_page_the_records_are_open(app: &tauri::AppHandle) {
 
     let state = app.state::<AppState>();
     if let Ok(device) = state.device() {
-        let _ = app.emit(pairing::PAIRING_EVENT, device.view());
+        let _ = app.emit(pairing::PAIRING_EVENT, device.sent_view());
     }
     if let Ok(owner) = state.owner() {
         let _ = app.emit(pairing::CONFIRMATIONS_EVENT, owner.view());
@@ -1201,7 +1201,7 @@ pub fn start_pairing<R: tauri::Runtime>(
     let emitter = app.clone();
     let device = device::Device::with(data, parts, move || {
         if let Ok(device) = emitter.state::<AppState>().device() {
-            let view = device.view();
+            let view = device.sent_view();
             #[cfg(feature = "testing")]
             told::tap(&emitter, pairing::PAIRING_EVENT, &view);
             let _ = emitter.emit(pairing::PAIRING_EVENT, view);

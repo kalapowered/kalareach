@@ -142,9 +142,19 @@ pub struct PairingView {
     /// False when the list of paired hosts could not be read: `hosts` is then empty and says
     /// nothing of the hosts this computer is paired with.
     pub hosts_known: bool,
-    /// False when which host is in use is not known: no row is then marked in use, and none is
-    /// marked as not in use either.
+    /// False when which host is in use is not known. Every row then says `in_use` false, which says
+    /// nothing of the host that is in use: no screen marks a row as in use from it.
     pub in_use_known: bool,
+    /// False until the first settle step has run: no read of the choice was made yet, so
+    /// `in_use_known` says nothing of a read that could not tell.
+    pub in_use_settled: bool,
+}
+
+/// The two members of the pairing view that say whether a read told what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Known {
+    hosts: bool,
+    in_use: bool,
 }
 
 /// What taking an invitation in found.
@@ -429,6 +439,9 @@ pub struct Device {
     /// none, that a read of the file and the list said together, and a read that failed says that
     /// nothing is known. Until the first settle, it is unknown, which is not none.
     in_use: Mutex<InUse>,
+    /// The two 'known' members of the pairing view that was built last, none before the first. The
+    /// settle step compares what it reads with them, and tells the page where they differ.
+    shown: Mutex<Option<Known>>,
     use_file: PathBuf,
     /// Why the file that keeps the host in use could not be brought to the shape this build reads,
     /// while it could not. An attempt is refused until it is on disk: a pairing that an attempt
@@ -504,6 +517,12 @@ impl Settle {
 }
 
 impl InUse {
+    /// Whether a settle step has set the memory: it starts as the words of [`NOT_SETTLED`], which
+    /// no step writes.
+    fn settled(&self) -> bool {
+        !matches!(self, Self::Unknown(words) if words == NOT_SETTLED)
+    }
+
     /// The pairing that a read named, when it named one.
     #[must_use]
     pub fn pairing(&self) -> Option<PairingId> {
@@ -967,6 +986,7 @@ impl Device {
             progress: watch::channel(AttemptState::Idle).0,
             contact: Mutex::new(BTreeMap::new()),
             in_use: Mutex::new(InUse::Unknown(NOT_SETTLED.to_owned())),
+            shown: Mutex::new(None),
             use_file,
             unmigrated: Mutex::new(unmigrated),
             gate: OnceLock::new(),
@@ -1105,7 +1125,21 @@ impl Device {
             hosts,
             hosts_known,
             in_use_known: !matches!(choice, InUse::Unknown(_)),
+            in_use_settled: choice.settled(),
         }
+    }
+
+    /// The view as the page is sent it, whether as an event or as the answer to a read. It is
+    /// [`Self::view`], and the device keeps the view's two 'known' members as what the page was last
+    /// given, for the settle step to compare its own read with.
+    #[must_use]
+    pub fn sent_view(&self) -> PairingView {
+        let view = self.view();
+        *lock(&self.shown) = Some(Known {
+            hosts: view.hosts_known,
+            in_use: view.in_use_known,
+        });
+        view
     }
 
     /// The paired host the page named by `reference`: none when the list was read and holds no
@@ -1198,6 +1232,7 @@ impl Device {
             .expect("a check that holds runs the read")
             .expect("the read answers");
         let listed: std::result::Result<Vec<PairingId>, String> = listed.expect("the check ran");
+        let hosts_known = listed.is_ok();
         let answer = settle::settle(
             &file,
             &match &listed {
@@ -1207,6 +1242,9 @@ impl Device {
             holding,
         );
         let before = self.publish(answer.memory.clone());
+        if before == answer.memory {
+            self.tell_a_change_of_what_is_known(&answer.memory, hosts_known);
+        }
         Settle {
             seen: answer.memory,
             before,
@@ -1224,6 +1262,20 @@ impl Device {
             (self.changed)();
         }
         before
+    }
+
+    /// Tells the page where the two 'known' members that a settle step read differ from those of the
+    /// view last built. A choice file whose own words stand leaves the memory as it is while the
+    /// list is read again, or can no longer be, so [`Self::publish`] tells nothing then.
+    fn tell_a_change_of_what_is_known(&self, memory: &InUse, hosts_known: bool) {
+        let known = Known {
+            hosts: hosts_known,
+            in_use: !matches!(memory, InUse::Unknown(_)),
+        };
+        let shown = *lock(&self.shown);
+        if shown.is_some_and(|shown| shown != known) {
+            (self.changed)();
+        }
     }
 
     /// Writes `state` as the file that keeps the host in use, only while the records still list
