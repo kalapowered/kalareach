@@ -117,6 +117,7 @@ class WebViewStartupTest {
             val callback = Intent(Intent.ACTION_VIEW, Uri.parse("https://reach.kala.to/app/oauth/callback"))
                 .putExtra(NotificationRoute.EXTRA, NotificationRoute.ATTENTION)
             host.rememberAttention(callback)
+            assertFalse("Strip rejected notification", callback.hasExtra(NotificationRoute.EXTRA))
             assertNull(host.intent.takeAttention())
 
             val tap = freshLaunch(host, true)
@@ -135,6 +136,7 @@ class WebViewStartupTest {
         withWindow { host ->
             val stale = Intent(Intent.ACTION_VIEW, Uri.parse("https://reach.kala.to/app/oauth/callback"))
                 .putExtra("ignored", true)
+                .putExtra(NotificationRoute.EXTRA, NotificationRoute.ATTENTION)
             val plain = Bundle().apply { putInt("window", 1) }
             assertSame(plain, plain.mainState())
             assertNull(plain.updateState())
@@ -142,6 +144,14 @@ class WebViewStartupTest {
             host.intent = stale
             host.restoreMainLaunch(null)
             assertSame(stale, host.intent)
+            assertNull("Strip cold extras", stale.extras)
+            assertEquals("/app/oauth/callback", stale.data?.path)
+            host.intent = freshLaunch(host, false).putExtra(NotificationRoute.EXTRA, 123)
+            host.restoreMainLaunch(null)
+            assertFalse(host.intent.hasExtra(NotificationRoute.EXTRA))
+            host.intent = freshLaunch(host, true)
+            host.restoreMainLaunch(null)
+            assertEquals(NotificationRoute.ATTENTION, host.intent.takeAttention())
 
             for (pending in listOf(true, false)) {
                 val update = Bundle().apply { putBoolean(UPDATE_STATE, pending) }

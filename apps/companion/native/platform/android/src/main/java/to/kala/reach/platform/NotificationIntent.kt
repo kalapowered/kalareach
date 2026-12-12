@@ -12,9 +12,15 @@ fun Intent.requestsAttention(): Boolean = try {
 }
 
 fun Intent.takeAttention(): String? {
-    if (!requestsAttention()) return null
-    removeExtra(NotificationRoute.EXTRA)
-    return NotificationRoute.ATTENTION
+    val accepted = requestsAttention()
+    try {
+        removeExtra(NotificationRoute.EXTRA)
+    } catch (_: RuntimeException) {
+        // A malformed parcel can prevent even removal. Keep the browser URI.
+        replaceExtras(null as android.os.Bundle?)
+        return null
+    }
+    return if (accepted) NotificationRoute.ATTENTION else null
 }
 
 // Keep one pending tap on the current window. A browser result must not replace it.
