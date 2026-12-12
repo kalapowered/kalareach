@@ -306,7 +306,7 @@ pub struct AgentCommandsResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTerminalCommand {
-    /// The command's name, without its marker.
+    /// The slash command's name. The page supplies the leading slash.
     pub name: String,
     /// What it does, for a person.
     pub summary: String,
@@ -316,13 +316,12 @@ pub struct AgentTerminalCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentTerminalCommandsState {
-    /// The agent's installed build is one its package is qualified for, and the package declares
-    /// commands: the list follows.
+    /// The package declares commands and the installed build qualifies.
     Listed,
-    /// The package declares commands, and the agent's installed build is not one it is qualified
-    /// for: a newer build, or one that no signed build record names. The list is empty.
+    /// The package declares commands but the binding has a hold, the build is unknown,
+    /// or the version is missing, invalid or outside the qualified range. The list is empty.
     BuildNotQualified,
-    /// The package declares no commands, or the instance has no package bound. The list is empty.
+    /// No declaration or live binding. Ending and revoked bindings do not count. The list is empty.
     NoneDeclared,
 }
 
@@ -336,8 +335,8 @@ pub struct AgentTerminalCommandsParams {
 
 /// The result of `agent.terminal_commands`.
 ///
-/// The list describes commands and registers no operation: nothing in it is written to a terminal,
-/// and no entry is a message to the agent.
+/// Readers reject unknown states and fields so they display only commands they understand.
+/// This read sends nothing to the terminal or the agent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTerminalCommandsResult {

@@ -475,10 +475,9 @@ fn validate(directory: &Path, listing: Listing<'_>) -> Validated {
         ));
     }
 
-    if connector.is_some()
-        && let Some(table) = manifests
-            .get(CONNECTOR_FILE)
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+    if let Some(table) = manifests
+        .get(CONNECTOR_FILE)
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
     {
         check_arrivals(&manifest.sdk_range, &table, &mut report);
     }

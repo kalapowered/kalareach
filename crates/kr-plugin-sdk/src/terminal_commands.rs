@@ -1,21 +1,6 @@
-//! The commands an agent takes at its own terminal, as a connector table declares them.
-//!
-//! An agent that runs in a terminal reads some lines as commands of its own, each spelled with a
-//! marker at the start of the line. A table's `terminal_commands` member lists the ones that its
-//! publisher has run against the build the table is qualified for. The list describes commands. It
-//! registers no operation, grants nothing and writes nothing to a terminal: a host that reads it
-//! shows a person what the agent takes, and the person types it at the agent's own screen.
-//!
-//! Each entry is a name and a summary:
-//!
-//! * the name is one token, spelled without the marker, with no white space and no control
-//!   character, so that a name never holds an Enter or a second line;
-//! * the summary is the package format's summary text, which has its own limit and its own list of
-//!   characters it refuses;
-//! * no two entries have one name, and the list holds at most [`MAX_TERMINAL_COMMANDS`].
-//!
-//! A table that does not state the member means what it meant before: the package declares no
-//! commands.
+//! A connector lists slash commands for display at the agent's terminal.
+//! The page supplies the slash. Names are unique by exact byte comparison.
+//! Omit the list when the package declares no commands.
 
 use std::collections::BTreeSet;
 
@@ -30,6 +15,9 @@ use crate::text::{Summary, is_forbidden_text_char};
 /// version.
 pub const ARRIVAL: &str = "0.1.14";
 
+/// Maximum size of the compact JSON array in bytes.
+pub const MAX_LIST_BYTES: usize = 65_536;
+
 /// The most commands the member may list.
 pub const MAX_TERMINAL_COMMANDS: usize = 64;
 
@@ -40,8 +28,8 @@ pub const MAX_NAME_CHARS: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct TerminalCommand {
-    /// The command's name, without its marker: one token of at most 64 characters, with no marker
-    /// (`/` or `$`), no white space and no control character.
+    /// Use 1 to 64 printable ASCII characters. Exclude spaces, slashes and dollar signs.
+    #[schemars(length(min = 1, max = 64), regex(pattern = "^[!-#%-.0-~]+$"))]
     pub name: String,
     /// What the command does, in the package format's summary text.
     pub summary: Summary,
@@ -67,6 +55,11 @@ pub fn problems(commands: &[TerminalCommand]) -> Vec<String> {
             "the terminal_commands member lists {} commands, over the limit of \
              {MAX_TERMINAL_COMMANDS}",
             commands.len()
+        ));
+    }
+    if serde_json::to_writer(ByteLimit::default(), commands).is_err() {
+        problems.push(format!(
+            "the terminal_commands member exceeds {MAX_LIST_BYTES} bytes of compact JSON"
         ));
     }
     let mut names = BTreeSet::new();
@@ -118,8 +111,34 @@ fn name_problem(name: &str) -> Option<String> {
             u32::from(character)
         ));
     }
+    if !name.is_ascii() {
+        return Some("which contains a non-ASCII character".to_owned());
+    }
     REQUIRED_TEXT_PREFIXES
         .iter()
         .find(|marker| name.contains(**marker))
         .map(|marker| format!("which holds the marker {marker}, and a name is written without it"))
+}
+
+#[derive(Default)]
+struct ByteLimit(usize);
+
+impl std::io::Write for ByteLimit {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > MAX_LIST_BYTES - self.0 {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn read_list<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Option<Vec<TerminalCommand>>, D::Error> {
+    Vec::deserialize(reader).map(Some)
 }
