@@ -1796,3 +1796,63 @@ fn the_state_of_an_installed_package_is_the_doctors_and_none_declared_where_it_h
         );
     }
 }
+
+#[test]
+fn setup_requires_a_verified_worker_winner() {
+    use crate::catalogue::agent_programs::{Standing, worker_candidates};
+    use kr_plugin_catalogue::setup::Candidate;
+    use kr_plugin_sdk::digest::PayloadDigest;
+    use kr_protocol::agent_programs::{AgentSetupOffer, SetupPrior};
+    use kr_worker::broker::connectors::InstalledConnector;
+    let store = Store::new("setup-winner");
+    let mut source = store.written(&fixture::Shape::qoder_cli());
+    source.granted.clear();
+    let package =
+        InstalledConnector::check(&source.package_dir, source.package_digest).expect("verified");
+    let held = admitted(&source);
+    let digest = PayloadDigest::from_bytes(*source.package_digest.as_bytes());
+    let candidate = |prior| Candidate {
+        version: package.manifest.version.to_string(),
+        digest: digest.to_string(),
+        prospective: (prior == SetupPrior::NeverInstalled).then(|| package.clone()),
+        offer: AgentSetupOffer {
+            plugin_id: held.plugin_id.clone(),
+            prior,
+            grant: vec!["command_integration.launch".to_owned()],
+        },
+    };
+    let mut standing = Standing {
+        plugin_id: held.plugin_id.clone(),
+        package_digest: digest,
+        enabled: true,
+        grant_held: false,
+        manifest: Some(package.manifest.clone()),
+    };
+    let empty = Integrations::new().read(&[]);
+    let new = candidate(SetupPrior::NeverInstalled);
+    assert_eq!(worker_candidates(Some(&empty), &[], vec![new]).len(), 1);
+    let mut declarative = candidate(SetupPrior::NeverInstalled);
+    declarative.prospective.as_mut().expect("package").connector = None;
+    assert!(worker_candidates(Some(&empty), &[], vec![declarative]).is_empty());
+    let mut reading = Integrations::new().read(std::slice::from_ref(&held));
+    let actual = |reading: &Reading, row: &Standing, prior| {
+        worker_candidates(
+            Some(reading),
+            std::slice::from_ref(row),
+            vec![candidate(prior)],
+        )
+    };
+    assert_eq!(
+        actual(&reading, &standing, SetupPrior::UntouchedSeed).len(),
+        1
+    );
+    assert!(actual(&reading, &standing, SetupPrior::NeverInstalled).is_empty());
+    standing.package_digest = PayloadDigest::of(b"other");
+    assert!(actual(&reading, &standing, SetupPrior::UntouchedSeed).is_empty());
+    standing.package_digest = digest;
+    standing.manifest = None;
+    assert!(actual(&reading, &standing, SetupPrior::UntouchedSeed).is_empty());
+    standing.manifest = Some(package.manifest.clone());
+    reading.packages[0].1 = Err("unreadable".to_owned());
+    assert!(actual(&reading, &standing, SetupPrior::UntouchedSeed).is_empty());
+}

@@ -58,6 +58,10 @@ fn setup_revision(snapshot: Option<&Snapshot>, device_manages_host: bool) -> Opt
         .map(|state| state.revision)
 }
 
+fn matching_snapshot(snapshot: Option<Snapshot>, revision: u64) -> Option<Snapshot> {
+    snapshot.filter(|state| state.revision == revision)
+}
+
 impl Controller {
     /// Answers `host.search_path.report`: keeps the directories of the request in place of the
     /// record the daemon held, under the registration the request was admitted under. Nothing is
@@ -180,7 +184,7 @@ impl Controller {
         #[cfg(any(feature = "testing", all(test, unix)))]
         let module = Arc::clone(&self.catalogue);
         let revision = revision.filter(|revision| *revision == evidence.revision);
-        let snapshot = snapshot.filter(|state| state.revision == evidence.revision);
+        let snapshot = matching_snapshot(snapshot, evidence.revision);
         let deadline = tokio::time::Instant::now() + READS;
         let answered = tokio::task::spawn_blocking(move || {
             let _look = permit;
@@ -280,6 +284,9 @@ mod tests {
         assert_eq!(setup_revision(Some(&snapshot), true), Some(7));
         assert_eq!(setup_revision(Some(&snapshot), false), None);
         assert_eq!(setup_revision(None, true), None);
+        assert!(matching_snapshot(Some(Snapshot::nothing(7)), 7).is_some());
+        assert!(matching_snapshot(Some(Snapshot::nothing(6)), 7).is_none());
+        assert!(matching_snapshot(Some(Snapshot::nothing(8)), 7).is_none());
     }
 
     /// An admission of one release is joined to the installation of that release and to no other:
@@ -312,5 +319,20 @@ mod tests {
             None,
             "an admission of another release was joined to the installation"
         );
+        snapshot.packages.clear();
+        snapshot
+            .left_out
+            .push(crate::catalogue::admissions::LeftOut {
+                plugin_id: plugin_id.clone(),
+                package_digest: Digest256::from_bytes(*held.as_bytes()),
+                reason: kr_protocol::catalogue::PluginLeftOutReason::Disabled,
+                detail: "disabled".to_owned(),
+                tester_not_trusted: false,
+            });
+        assert!(matches!(
+            admission_of(&snapshot, &plugin_id, held),
+            Some(AgentAdmission::LeftOut { .. })
+        ));
+        assert_eq!(admission_of(&snapshot, &plugin_id, upgraded), None);
     }
 }

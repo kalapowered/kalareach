@@ -9721,3 +9721,134 @@ async fn a_detach_is_taken_to_have_acted_unless_it_was_refused_before_it_could()
         "a call whose task was lost leaves the outcome unknown"
     );
 }
+
+#[cfg(all(unix, debug_assertions, feature = "testing"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
+    use crate::catalogue::{TestingPoint, agent_programs::Walk};
+    use crate::service::the_fence_at_every_effect::{admitted, daemon};
+    use kr_protocol::agent_programs::{HostAgentProgramsListParams, HostAgentProgramsListResult};
+    use kr_protocol::envelope::ControlFrame;
+    use kr_protocol::rights::ActionRight;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+    for scenario in ["viewer", "expired", "changed", "revoked"] {
+        let (temp, controller, _clock) = daemon().await;
+        let (_, owner) = admitted(&controller).await;
+        let environment = temp.environment_id();
+        let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("bundle");
+        let catalogue = controller.catalogue();
+        catalogue
+            .program_walk
+            .set(Walk::within(temp.root()))
+            .expect("one walk");
+        let outcome = catalogue.seed(&bundle).await;
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
+        let executable = temp.root().join("codex");
+        std::fs::write(&executable, b"").expect("executable");
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+            .expect("mode");
+        catalogue
+            .search_path()
+            .report_at(
+                &[temp.root().display().to_string()],
+                std::time::Instant::now(),
+            )
+            .expect("path");
+        let request = device_request(
+            1,
+            Method::HostAgentProgramsList,
+            &HostAgentProgramsListParams {},
+        );
+        let local: HostAgentProgramsListResult =
+            answered(controller.read_method(&owner, &request, false).await);
+        assert!(local.setup.is_empty());
+        let device = paired(&controller, 17, |grant| {
+            if scenario != "viewer" {
+                grant.actions = [ActionRight::SessionView, ActionRight::HostManage]
+                    .into_iter()
+                    .collect();
+            }
+            if scenario == "expired" {
+                grant.expiry = kr_protocol::grant::GrantExpiry::At {
+                    expires_at_ms: kr_protocol::scalars::TimestampMs::new(2),
+                };
+            }
+        });
+        let id = device.device_id;
+        let kept = Kept::watching(controller.privacy.state().clone());
+        let connection = super::RemoteConnection::for_test_writing_to(
+            &controller,
+            device,
+            Box::new(Arc::clone(&kept)),
+        );
+        assert!(
+            connection
+                .acting_for(
+                    None,
+                    Some(kr_protocol::ids::GrantId::new(kr_ipc::new_uuid()))
+                )
+                .is_err()
+        );
+        if matches!(scenario, "viewer" | "expired") {
+            refusal(connection.read(&request).await);
+            continue;
+        }
+        let first: HostAgentProgramsListResult = answered(connection.read(&request).await);
+        assert_eq!(first.setup.len(), 1, "{first:?}");
+        assert_eq!(first.setup[0].plugin_id.as_str(), "kalareach/codex");
+        let plugin = first.setup[0].plugin_id.clone();
+        let weak = Arc::downgrade(&controller);
+        let registration = connection.connection_id();
+        let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = Arc::clone(&reached);
+        catalogue.at_testing_point(move |point| {
+            if point == TestingPoint::Look {
+                let controller = weak.upgrade().expect("controller");
+                if scenario == "changed" {
+                    controller
+                        .catalogue()
+                        .catalogue()
+                        .try_lock()
+                        .expect("lock released")
+                        .uninstall(environment, &plugin)
+                        .expect("uninstall");
+                } else {
+                    controller
+                        .devices()
+                        .revoke(id, kr_protocol::scalars::TimestampMs::new(3))
+                        .expect("revoke");
+                    controller.admitted_write().remove(&registration);
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let request = device_request(
+            2,
+            Method::HostAgentProgramsList,
+            &HostAgentProgramsListParams {},
+        );
+        let reply = connection.answer_now(ControlFrame::Request(request)).await;
+        assert!(reached.load(std::sync::atomic::Ordering::SeqCst));
+        if scenario == "changed" {
+            let result: HostAgentProgramsListResult =
+                answered(reply.expect("response").frame().clone());
+            assert!(result.setup.is_empty());
+            let row = result
+                .packages
+                .iter()
+                .find(|row| row.plugin_id.as_str() == "kalareach/codex")
+                .expect("package");
+            assert_eq!(row.admission.0, None);
+            assert_eq!(
+                row.integration,
+                kr_protocol::hostinfo::CommandIntegrationState::Unknown
+            );
+        } else if let Some(reply) = reply {
+            let _ = connection.write_answer(connection.output(), reply).await;
+            for frame in kept.frames() {
+                refusal(frame);
+            }
+        }
+    }
+}

@@ -1064,6 +1064,18 @@ mod tests {
         inputs.trusts_a_signing_root = false;
         assert!(answer(&inputs).setup.is_empty());
         inputs.trusts_a_signing_root = true;
+        for state in [
+            CommandIntegrationState::Unknown,
+            CommandIntegrationState::Unreadable,
+            CommandIntegrationState::Conflict,
+        ] {
+            inputs.installed[0].integration = state;
+            assert!(answer(&inputs).setup.is_empty());
+        }
+        inputs.installed[0].integration = CommandIntegrationState::NotGranted;
+        inputs.installed[0].grant_held = true;
+        assert!(answer(&inputs).setup.is_empty());
+        inputs.installed[0].grant_held = false;
         inputs.installed[0].enabled = false;
         assert!(answer(&inputs).setup.is_empty());
         inputs.installed[0].enabled = true;
