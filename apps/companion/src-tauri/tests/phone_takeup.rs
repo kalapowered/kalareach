@@ -2353,11 +2353,9 @@ async fn a_forget_ends_the_attempt_that_waits_for_the_host() {
 }
 
 /// A forget whose removal of the waiting attempt cannot be flushed ends the attempt, removes the
-/// record and does the rest of the forgetting, and says so: the host is forgotten, this computer's
-/// data for it is gone, and it may come back after a restart. The host in use is left as it is. The
-/// answer follows the code of the records' forget: with the flush of their folder refused, the
-/// removal of the attempt is not proved, the mark of the host is written with the list, the list's
-/// own flush fails after its rename, and the file that stands holds the mark and no host.
+/// record, and says that the host is forgotten and may come back after a restart. The one record
+/// that stays listed is the host in use, which is left as it is. The answer follows what the settle
+/// step read of the list, with the flush of the records' folder refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forget_whose_removal_of_the_waiting_attempt_cannot_be_flushed_says_the_host_may_come_back()
  {
@@ -2406,9 +2404,12 @@ async fn a_forget_whose_removal_of_the_waiting_attempt_cannot_be_flushed_says_th
         "the attempt that waited for the host is ended"
     );
     assert_eq!(
-        listed_by(companion).len(),
-        1,
-        "only the host in use stays listed"
+        listed_by(companion)
+            .iter()
+            .map(|record| record.host_device_id)
+            .collect::<Vec<_>>(),
+        [declared_by(&kept)],
+        "the one record that stays listed is the host in use"
     );
     assert_eq!(
         in_use(companion),
@@ -4970,6 +4971,13 @@ async fn the_step_that_ends_a_choice_takes_the_hidden_sentence_of_a_failed_decis
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     until_no_choice_is_under_way(companion).await;
     assert!(
+        state
+            .contact_owner()
+            .stored_takeup_words()
+            .is_some_and(|words| tells_a_failed_decision(&words)),
+        "the decision stored its sentence under the keeper that tries"
+    );
+    assert!(
         !tells_a_failed_decision(&reason_of(companion)),
         "the sentence of the decision is hidden while a keeper tries: {}",
         reason_of(companion)
@@ -5000,6 +5008,10 @@ async fn the_step_that_ends_a_choice_takes_the_hidden_sentence_of_a_failed_decis
         !tells_a_failed_decision(&after.words),
         "the sentence of the ended choice is gone with it: {after:?}"
     );
+    assert!(
+        state.contact_owner().stored_takeup_words().is_none(),
+        "the stored sentence of the ended choice is taken away, not only hidden"
+    );
     decision.release();
     until_no_choice_is_under_way(companion).await;
     live.stop().await;
@@ -5022,9 +5034,17 @@ async fn an_inbox_visit_over_a_choice_that_is_not_known_is_refused_and_not_empty
     );
 
     let visited = companion.call("inbox_hosts", json!({}));
+    let refusal = match visited {
+        Err(refusal) => refusal,
+        Ok(answer) => {
+            panic!("a visit over a choice that is not known is answered, not refused: {answer:?}")
+        }
+    };
     assert!(
-        visited.is_err(),
-        "a visit over a choice that is not known is refused, not answered with no hosts: {visited:?}"
+        refusal["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("could not read its saved choice of host")),
+        "the refusal says that the saved choice could not be read, as the memory words it: {refusal}"
     );
     host.stop().await;
 }

@@ -1935,6 +1935,14 @@ impl ContactOwner {
         self.lock().in_use == Some(HostKey::Local)
     }
 
+    /// The words that the take-up stored, whether or not the connection's state shows them now, for
+    /// a suite that reads what a decision stored.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stored_takeup_words(&self) -> Option<String> {
+        self.lock().takeup.clone()
+    }
+
     // The readers of the slot.
 
     /// The connection held.
