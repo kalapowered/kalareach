@@ -47,6 +47,36 @@ pub(crate) fn unrecordable_detail(
     format!("{plugin_id} at {package_digest}{UNRECORDABLE_CLAUSE}: {why}")
 }
 
+/// What the worker can read on this connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recipient {
+    /// A new worker has no live binding and has not answered a hello yet.
+    Launch,
+    /// The worker can preserve an earlier revocation while applying a cap.
+    Explicit,
+    /// The worker treats a missing revocation as clearance.
+    Legacy,
+}
+
+impl Recipient {
+    /// Use the hello from the link that will carry this frame. Two builds at the same level
+    /// can differ in whether they understand an unknown revocation.
+    #[must_use]
+    pub fn for_link(link: &kr_ipc::client::BoundLink) -> Self {
+        if link.level().is_this()
+            && link
+                .acknowledgement()
+                .capabilities
+                .iter()
+                .any(|id| id.as_str() == kr_protocol::local::UNKNOWN_REVOCATION)
+        {
+            Self::Explicit
+        } else {
+            Self::Legacy
+        }
+    }
+}
+
 /// One environment's admissions at one revision, as records on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
@@ -62,7 +92,7 @@ pub struct Snapshot {
     /// every reason but being disabled, what the doctor names.
     pub left_out: Vec<LeftOut>,
     /// Every release held back because the index of the catalogue it came through cannot be read:
-    /// no package and no state is made from it, but the end that the host's own records decide.
+    /// no package is admitted, but the worker still receives the recorded cap and any end.
     /// A snapshot that holds any back is partial.
     pub withheld: BTreeSet<ReleaseKey>,
     /// Each catalogue whose index could not be read, once.
@@ -161,6 +191,7 @@ impl Snapshot {
         &self,
         environment_id: EnvironmentId,
         frame: FrameId,
+        recipient: Recipient,
     ) -> Result<Vec<PluginAdmissions>, String> {
         let empty = PluginAdmissions {
             environment_id,
@@ -189,13 +220,34 @@ impl Snapshot {
             used = used.saturating_add(cost);
             place(parts.last_mut().expect("there is always a part"));
         };
-        for package in &self.packages {
-            add(measure(package), &mut |part| {
-                part.packages.push(package.clone())
-            });
+        // Remove the legacy path when every supported surviving worker states the capability.
+        // A legacy end can immediately bind another candidate on the same instance.
+        if recipient != Recipient::Legacy || !self.is_partial() {
+            for package in &self.packages {
+                add(measure(package), &mut |part| {
+                    part.packages.push(package.clone())
+                });
+            }
         }
-        for state in &self.releases {
-            add(measure(state), &mut |part| {
+        for record in &self.releases {
+            let mut state = record.clone();
+            let key = (
+                state.plugin_id.clone(),
+                state.package_digest,
+                state.origin.clone(),
+            );
+            if self.withheld.contains(&key) {
+                match recipient {
+                    Recipient::Explicit => state.revocation_unknown = true,
+                    Recipient::Legacy => {
+                        state.grant_cap.clear();
+                        state.ends_at_next_boundary = true;
+                    }
+                    // No binding exists yet. Keep the launch frame readable by every worker.
+                    Recipient::Launch => continue,
+                }
+            }
+            add(measure(&state), &mut |part| {
                 part.releases.push(state.clone())
             });
         }
@@ -310,8 +362,8 @@ pub fn plan(
 }
 
 /// Returns the state of each release in `live` and of every installed one, which the records
-/// alone decide: no package is checked. A release whose catalogue's index cannot be read has a
-/// state only where the host's own records end it; the second answer names each one held back.
+/// alone decide. No package is checked. The second answer names releases that still need an
+/// index check, whose states carry only the recorded cap and any end.
 ///
 /// # Errors
 ///
@@ -564,6 +616,7 @@ fn state(state: &kr_plugin_catalogue::ReleaseState) -> ReleaseState {
                 statement: record.statement.as_str().to_owned(),
             }
         })),
+        revocation_unknown: false,
         grant_cap: capability_names(&state.grant_cap),
         ends_at_next_boundary: state.ends_at_next_boundary,
     }
@@ -642,7 +695,7 @@ mod tests {
             ..Snapshot::nothing(7)
         };
         let parts = one
-            .parts(EnvironmentId::new(Uuid::NIL), frame())
+            .parts(EnvironmentId::new(Uuid::NIL), frame(), Recipient::Explicit)
             .expect("one part");
         assert_eq!(parts.len(), 1);
 
@@ -651,7 +704,7 @@ mod tests {
             ..Snapshot::nothing(7)
         };
         let parts = many
-            .parts(EnvironmentId::new(Uuid::NIL), frame())
+            .parts(EnvironmentId::new(Uuid::NIL), frame(), Recipient::Explicit)
             .expect("several parts");
         assert!(parts.len() > 1, "{}", parts.len());
         let mut carried = 0;
@@ -679,7 +732,7 @@ mod tests {
             ..Snapshot::nothing(7)
         };
         let refused = too_many
-            .parts(EnvironmentId::new(Uuid::NIL), frame())
+            .parts(EnvironmentId::new(Uuid::NIL), frame(), Recipient::Explicit)
             .map(|parts| parts.len());
         assert!(
             matches!(&refused, Err(why) if why.contains("parts")),
@@ -691,7 +744,7 @@ mod tests {
     #[test]
     fn a_snapshot_admitting_nothing_is_one_part() {
         let parts = Snapshot::nothing(7)
-            .parts(EnvironmentId::new(Uuid::NIL), frame())
+            .parts(EnvironmentId::new(Uuid::NIL), frame(), Recipient::Explicit)
             .expect("one part");
         assert_eq!(parts.len(), 1);
         assert_eq!((parts[0].part, parts[0].parts), (1, 1));

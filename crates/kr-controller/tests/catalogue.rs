@@ -3839,6 +3839,8 @@ mod native_bridges {
 
     #[cfg(unix)]
     use super::generations;
+    #[cfg(unix)]
+    use kr_controller::catalogue::admissions::Recipient;
 
     use kr_controller::catalogue::native_bridge::{BridgeHost, BridgeSurface, QualifiedExecutable};
 
@@ -6538,7 +6540,9 @@ mod native_bridges {
                 revision: U64::new(snapshot.revision),
                 round: U64::new(round),
             };
-            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let parts = snapshot
+                .parts(environment_id, frame, Recipient::Explicit)
+                .expect("parts");
             let prepared = admissions
                 .prepare(&parts)
                 .expect("a frame newer than the one held");
@@ -6860,7 +6864,9 @@ mod native_bridges {
             let sources = ConnectorSources::new();
             let deliver = |snapshot: &kr_controller::catalogue::admissions::Snapshot,
                            frame: FrameId| {
-                let parts = snapshot.parts(host.environment_id, frame).expect("parts");
+                let parts = snapshot
+                    .parts(host.environment_id, frame, Recipient::Explicit)
+                    .expect("parts");
                 let prepared = admissions.prepare(&parts).expect("a newer frame");
                 admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
             };
@@ -6938,7 +6944,7 @@ mod native_bridges {
                         snapshot.withheld.clone(),
                     )
                     .expect("a new round");
-                bridge.note_epoch(session, frame, snapshot.epoch);
+                bridge.note_snapshot(session, frame, snapshot.epoch, Recipient::Explicit);
                 deliver(snapshot, frame);
                 let reports = admissions
                     .report(session, broker.live_bindings(), &BTreeMap::new())
@@ -7039,7 +7045,9 @@ mod native_bridges {
                 revision: U64::new(snapshot.revision),
                 round: U64::new(round),
             };
-            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let parts = snapshot
+                .parts(environment_id, frame, Recipient::Explicit)
+                .expect("parts");
             let prepared = admissions
                 .prepare(&parts)
                 .expect("a frame newer than the one held");
@@ -7319,7 +7327,9 @@ mod native_bridges {
                 revision: U64::new(snapshot.revision),
                 round: U64::new(round),
             };
-            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let parts = snapshot
+                .parts(environment_id, frame, Recipient::Explicit)
+                .expect("parts");
             let prepared = admissions
                 .prepare(&parts)
                 .expect("a frame newer than the one held");
@@ -7579,7 +7589,9 @@ mod native_bridges {
                 revision: U64::new(snapshot.revision),
                 round: U64::new(round),
             };
-            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let parts = snapshot
+                .parts(environment_id, frame, Recipient::Explicit)
+                .expect("parts");
             let prepared = admissions
                 .prepare(&parts)
                 .expect("a frame newer than the one held");
@@ -8051,7 +8063,9 @@ mod native_bridges {
                 revision: U64::new(snapshot.revision),
                 round: U64::new(round),
             };
-            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let parts = snapshot
+                .parts(environment_id, frame, Recipient::Explicit)
+                .expect("parts");
             let prepared = admissions
                 .prepare(&parts)
                 .expect("a frame newer than the one held");

@@ -13,7 +13,7 @@ use kr_protocol::admission::{LiveRelease, PluginAdmissions};
 use kr_protocol::catalogue::PluginLeftOutReason;
 use kr_protocol::ids::SessionId;
 
-use crate::catalogue::admissions::Snapshot;
+use crate::catalogue::admissions::{Recipient, Snapshot};
 use crate::catalogue::bridge::{Acceptance, LiveView, Report};
 
 use super::{Controller, LaunchPhase, UNACCOUNTED_WORKER, WORKER_EXCHANGE};
@@ -225,14 +225,14 @@ impl Controller {
             snapshot.withheld.clone(),
         );
         self.plugin_bridge
-            .note_epoch(session_id, frame, snapshot.epoch);
+            .note_snapshot(session_id, frame, snapshot.epoch, Recipient::Launch);
         let environment_id = self.paths.environment_id();
-        match snapshot.parts(environment_id, frame) {
+        match snapshot.parts(environment_id, frame, Recipient::Launch) {
             Ok(parts) => parts,
             Err(why) => {
                 self.note_admissions(format!("session {session_id}: {why}"));
                 Snapshot::nothing(snapshot.revision)
-                    .parts(environment_id, frame)
+                    .parts(environment_id, frame, Recipient::Launch)
                     .unwrap_or_default()
             }
         }
@@ -272,35 +272,31 @@ impl Controller {
             snapshot.covered(),
             snapshot.withheld.clone(),
         )?;
+        // A wait for the link that runs out is not a loss of the path: another operation holds it.
+        let Ok(Ok(mut link)) =
+            tokio::time::timeout(WORKER_EXCHANGE, self.worker_client_of(session_id)).await
+        else {
+            return self.unanswered(session_id);
+        };
+        let recipient = Recipient::for_link(link.client());
         self.plugin_bridge
-            .note_epoch(session_id, frame, snapshot.epoch);
-        let parts = match snapshot.parts(self.paths.environment_id(), frame) {
+            .note_snapshot(session_id, frame, snapshot.epoch, recipient);
+        let parts = match snapshot.parts(self.paths.environment_id(), frame, recipient) {
             Ok(parts) => parts,
             Err(why) => {
+                link.give_back();
                 self.note_admissions(format!("session {session_id}: {why}"));
                 return self.unanswered(session_id);
             }
         };
-        // A wait for the link that runs out is not a loss of the path: another operation holds it.
-        let answered =
-            match tokio::time::timeout(WORKER_EXCHANGE, self.worker_client_of(session_id)).await {
-                Ok(Ok(mut link)) => {
-                    match link
-                        .client()
-                        .exchange_admissions(parts, WORKER_EXCHANGE)
-                        .await
-                    {
-                        Ok(report) => {
-                            link.give_back();
-                            Some(report)
-                        }
-                        // A client whose stream position nothing knows is closed, and its path
-                        // given up, as the link goes out of scope.
-                        Err(_) => None,
-                    }
-                }
-                Ok(Err(_)) | Err(_) => None,
-            };
+        let answered = link
+            .client()
+            .exchange_admissions(parts, WORKER_EXCHANGE)
+            .await
+            .ok();
+        if answered.is_some() {
+            link.give_back();
+        }
         let Some(parts) = answered else {
             return self.unanswered(session_id);
         };

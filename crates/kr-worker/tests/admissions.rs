@@ -330,3 +330,150 @@ async fn only_the_authority_connection_hands_the_worker_admissions() {
     );
     assert_eq!(host.service.plugin_admissions().frame(), None);
 }
+
+/// Only a worker that states support on this connection can receive an unknown revocation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_current_hello_decides_which_release_states_the_worker_can_read() {
+    use kr_controller::catalogue::admissions::{Recipient, Snapshot};
+    use kr_protocol::retained::{Level, RETAINED};
+    use kr_worker::broker::catalogue::testing;
+    let host = host().await;
+    let root = tempfile::tempdir().expect("store");
+    let held = testing::admitted(&package(root.path()));
+    let other = fixture::package(
+        root.path(),
+        Path::new(fixture::FORWARDER),
+        &fixture::Shape::gemini_cli(&[]),
+    )
+    .expect("the other package");
+    let healthy = testing::admitted(&other);
+    let mut partial = Snapshot::nothing(7);
+    partial.packages.push(healthy.clone());
+    let known = testing::release_of(&healthy);
+    let cap = testing::release_of(&held);
+    assert!(!cap.grant_cap.is_empty());
+    partial.releases = vec![cap.clone(), known.clone()];
+    partial.withheld.insert((
+        held.plugin_id.clone(),
+        held.package_digest,
+        held.origin.clone(),
+    ));
+    let launch = partial
+        .parts(host.environment_id, frame(1, 7, 1), Recipient::Launch)
+        .expect("launch");
+    assert_eq!(launch[0].packages, partial.packages);
+    assert_eq!(launch[0].releases, [known.clone()]);
+
+    let mut link = daemon(&host, 1).await;
+    let recipient = Recipient::for_link(&link);
+    assert_eq!(recipient, Recipient::Explicit, "the worker states support");
+    let parts = partial
+        .parts(host.environment_id, frame(1, 7, 2), recipient)
+        .expect("parts");
+    assert_eq!(parts[0].packages, partial.packages);
+    assert_eq!(parts[0].releases[1], known);
+    assert!(parts[0].releases[0].revocation_unknown);
+    assert_eq!(parts[0].releases[0].grant_cap, cap.grant_cap);
+    assert!(!parts[0].releases[0].ends_at_next_boundary);
+    let retained = Level::retained(&RETAINED[0]);
+    let current = ControlFrame::PluginAdmissions(Box::new(parts[0].clone()));
+    assert!(
+        retained
+            .encode(&current, &kr_cbor::Limits::DEFAULT)
+            .is_err()
+    );
+    let reply = link
+        .exchange_admissions(parts, PER_PART)
+        .await
+        .expect("accepted");
+    assert_eq!(reply[0].frame, frame(1, 7, 2));
+    assert!(host.service.plugin_admissions().releases()[0].revocation_unknown);
+    drop(link);
+
+    host.service
+        .withhold_capability(kr_protocol::local::UNKNOWN_REVOCATION);
+    let mut older = daemon(&host, 2).await;
+    let recipient = Recipient::for_link(&older);
+    assert_eq!(
+        recipient,
+        Recipient::Legacy,
+        "the new hello states no support"
+    );
+    for (round, policy) in [
+        (1, RevocationPolicy::WarnOnly),
+        (2, RevocationPolicy::DisableAtNextAdmission),
+        (3, RevocationPolicy::DisableAtOnce),
+    ] {
+        partial.policy = policy;
+        let next = frame(2, 7, round);
+        let parts = partial
+            .parts(host.environment_id, next, recipient)
+            .expect("parts");
+        assert!(parts[0].packages.is_empty(), "no replacement candidates");
+        assert_eq!(parts[0].releases[1], known, "the other cap is unchanged");
+        let ending = &parts[0].releases[0];
+        assert!(ending.ends_at_next_boundary && ending.grant_cap.is_empty());
+        assert!(!ending.revocation_unknown && !ending.revocation.is_present());
+        let legacy = ControlFrame::PluginAdmissions(Box::new(parts[0].clone()));
+        let limits = kr_cbor::Limits::DEFAULT;
+        let bytes = Level::this().encode(&legacy, &limits).expect("frame");
+        assert_eq!(retained.encode(&legacy, &limits).expect("old frame"), bytes);
+        assert_eq!(
+            retained.decode(&bytes, &limits).expect("old reader"),
+            legacy
+        );
+        let reply = older
+            .exchange_admissions(parts, PER_PART)
+            .await
+            .expect("accepted");
+        assert_eq!(reply[0].frame, next);
+    }
+    partial.withheld.clear();
+    let repaired = partial
+        .parts(host.environment_id, frame(2, 7, 4), recipient)
+        .expect("repair");
+    assert_eq!(repaired[0].packages, partial.packages);
+    assert_eq!(repaired[0].releases, partial.releases);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conflicting_or_stale_snapshot_cannot_replace_an_unknown_revocation() {
+    use kr_worker::broker::catalogue::testing;
+    let host = host().await;
+    let root = tempfile::tempdir().expect("store");
+    let package = testing::admitted(&package(root.path()));
+    let mut unknown = testing::release_of(&package);
+    unknown.revocation_unknown = true;
+    let mut link = daemon(&host, 1).await;
+    let held = frame(1, 5, 1);
+    let mut first = snapshot(&host, held, 2, Vec::new());
+    first[1].releases.push(unknown.clone());
+    let reply = link
+        .exchange_admissions(first, PER_PART)
+        .await
+        .expect("applied");
+    assert_eq!(reply[0].frame, held);
+    let admissions = host.service.plugin_admissions();
+    for offered in [frame(1, 4, 2), frame(1, 5, 2)] {
+        let mut parts = snapshot(&host, offered, 2, vec![package.clone()]);
+        let state = if offered < held {
+            testing::release_of(&package)
+        } else {
+            unknown.clone()
+        };
+        parts[1].releases.push(state);
+        let reply = link
+            .exchange_admissions(parts, PER_PART)
+            .await
+            .expect("report");
+        assert_eq!(reply[0].frame, held);
+        assert_eq!(admissions.releases(), [unknown.clone()]);
+        assert!(admissions.admitted(package.package_digest).is_none());
+    }
+    let mut mixed = snapshot(&host, frame(1, 6, 1), 2, Vec::new());
+    mixed[0].policy = RevocationPolicy::DisableAtOnce;
+    mixed[1].releases.push(testing::release_of(&package));
+    assert!(link.exchange_admissions(mixed, PER_PART).await.is_err());
+    assert_eq!(admissions.frame(), Some(held));
+    assert_eq!(admissions.releases(), [unknown]);
+}
