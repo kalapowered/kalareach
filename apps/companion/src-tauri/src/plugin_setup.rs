@@ -53,14 +53,9 @@ struct Stamp {
 }
 impl Stamp {
     fn retained_for_month(self, at: Self) -> bool {
-        // After a restart only time since this boot is a proven lower bound.
-        let start = if self.boot == at.boot {
-            self.elapsed
-        } else {
-            0
-        };
-        at.wall.saturating_sub(self.wall) >= RETENTION_MS
-            && at.elapsed.saturating_sub(start) >= RETENTION_MS
+        self.boot == at.boot
+            && at.wall.saturating_sub(self.wall) >= RETENTION_MS
+            && at.elapsed.saturating_sub(self.elapsed) >= RETENTION_MS
     }
     fn read(clock: &Clock) -> Self {
         Self {
@@ -710,7 +705,24 @@ impl Book {
         let root = state.plugin_setup.root.get().ok_or_else(refused)?;
         let store =
             AttemptStore::open(root.join(scope.environment.to_string())).map_err(|_| refused())?;
-        Self::load(store, scope.environment)
+        let mut book = Self::load(store, scope.environment)?;
+        book.resume_retention(Stamp::read(&*state.device()?.pairing().clock))?;
+        Ok(book)
+    }
+    fn resume_retention(&mut self, now: Stamp) -> Result<()> {
+        // A phone can assign a new boot identity after a wall clock change.
+        // Count from this observation even if the phone has weeks of uptime.
+        let mut changed = false;
+        for record in &mut self.journal.records {
+            if record.status == Phase::Unknown && record.born.boot != now.boot {
+                record.born = now;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save()?;
+        }
+        Ok(())
     }
     fn load(store: AttemptStore, environment: EnvironmentId) -> Result<Self> {
         let bytes = store.setup_journal(None).map_err(|_| refused())?;
@@ -1265,6 +1277,7 @@ pub(crate) async fn finish(state: &AppState, reference: &str) -> Result<Finish> 
             .find(|r| r.spend == params.action_id && r.here(&scope))
             .ok_or_else(refused)?;
         pending.decisions = Some(hash(&decisions)?);
+        pending.born = Stamp::read(&*state.device()?.pairing().clock);
         let record = book.change(params.action_id, Phase::Pending, Phase::Unknown, digest)?;
         Ok((
             session,

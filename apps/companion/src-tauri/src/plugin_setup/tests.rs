@@ -783,3 +783,41 @@ async fn a_replaced_owner_connection_worker_or_visit_is_not_current() {
     assert!(desk.current(&id).is_err());
     assert!(desk.lock().is_none());
 }
+
+#[test]
+fn a_new_boot_identity_starts_a_persistent_retention_interval() {
+    let root = tempfile::tempdir().expect("store");
+    let mut old = attempt();
+    old.born.elapsed = RETENTION_MS * 2;
+    old.status = Phase::Unknown;
+    let open = || {
+        Book::load(
+            AttemptStore::open(root.path()).expect("store"),
+            old.environment,
+        )
+        .expect("journal")
+    };
+    let mut book = open();
+    book.journal.records.push(old.clone());
+    book.save().expect("saved unknown");
+    let mut now = old.born;
+    now.boot[0] ^= 1;
+    now.wall += RETENTION_MS * 2;
+    now.elapsed += 5;
+    assert!(!old.born.retained_for_month(now));
+    open().resume_retention(now).expect("relaunch");
+    now.elapsed += RETENTION_MS - 1;
+    now.wall += RETENTION_MS;
+    let mut resumed = open();
+    resumed.resume_retention(now).expect("same boot");
+    let record = &resumed.journal.records[0];
+    assert_eq!(record.status, Phase::Unknown);
+    assert_eq!(record.spend, old.spend);
+    assert!(!record.born.retained_for_month(now));
+    now.elapsed += 1;
+    now.wall -= 1;
+    assert!(!record.born.retained_for_month(now));
+    now.wall += 1;
+    assert!(record.born.retained_for_month(now));
+    assert!(!old.born.retained_for_month(now));
+}
