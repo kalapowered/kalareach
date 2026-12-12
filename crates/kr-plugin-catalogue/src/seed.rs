@@ -10,9 +10,11 @@
 //! What the seed never does: grant anything (every capability past the default ceiling stays the
 //! owner's decision, shown the publisher's own words when the owner makes it); replace an
 //! installation that is already there; undo an owner's removal, uninstall or disable; touch an
-//! enrolment it did not make; or trust a root this build does not name. A release build names no
-//! root until the production root exists, so it refuses every bundle and reports why; a build with
-//! debug assertions also names the development lineage's root keys, which anybody can sign with.
+//! enrolment it did not make; or trust a root this build does not name. A release build without
+//! the feature `tester-trust` names no root until the production root exists, so it refuses every
+//! bundle and reports why; with the feature it names the tester root and seeds the tester bundle.
+//! A build with debug assertions also names the development lineage's root keys, which anybody can
+//! sign with.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

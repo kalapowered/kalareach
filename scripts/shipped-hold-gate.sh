@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The programs a release ships, shown to hold none of the refusal that test builds carry.
+# The programs a release ships, shown to hold none of the refusal that test builds carry and none
+# of the key identifiers of the tester root.
 #
 # A test build of the control daemon and of the command line refuses a `launchctl` command that
 # changes the manager unless the run asked for the account's own launchd, and writes that ask into
@@ -21,13 +22,15 @@
 # sentence of its refusal and the marker's file name `kr-manager-stand-in.installation`), which
 # proves that a search which finds nothing is not a search that cannot find, and no program of
 # either release build may hold any of them. It builds the control daemon with the tester set as a
-# fourth held build (`-p kr-controller --features kr-plugin-catalogue/tester-trust`): that program
-# has to hold the key identifier that the generated trust file of the tester set names, and no
-# program of either release build may hold it. The profile is the release one throughout: it is
-# what a person installs.
+# held build of its own (`-p kr-controller --features kr-plugin-catalogue/tester-trust`): that
+# program has to hold the key identifier of every role of the tester root file and the root's
+# identifiers that the generated trust file of the tester set names, and no program of either
+# release build may hold one. The profile is the release one throughout: it is what a person
+# installs.
 #
-# The three release builds do not stand on the disk together. The case is compiled first, so the
-# last step compiles nothing. Each build's programs are copied into a folder of their own, and the
+# The four builds (the test programs, the control daemon with the tester set, the whole workspace
+# and each shipped program alone) do not stand on the disk together. The case is compiled first, so
+# the last step compiles nothing. Each build's programs are copied into a folder of their own, and the
 # copy is checked against the original by its SHA-256 digest, before that build's target directory
 # is removed and the next build starts. The case reads the copies, which hold the bytes it would
 # have read in the builds. The run prints the free space of the disk at each phase.
@@ -42,8 +45,8 @@
 # has to hold every program the list names, and a missing one fails the run. The run reads the
 # programs of the host's own target only, so a platform's gate is the run on that platform.
 #
-# It exits 0 when no shipped program holds the refusal, and with the failing step's status
-# otherwise.
+# It exits 0 when no shipped program holds the refusal or a key identifier of the tester root, and
+# with the failing step's status otherwise.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
