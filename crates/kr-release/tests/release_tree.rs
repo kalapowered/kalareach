@@ -2125,27 +2125,46 @@ fn a_manifest_that_spells_an_identifier_with_an_escape_passes_check_and_is_refus
     );
 }
 
-/// A signer's own identifier: `sign` puts the identifier of each key in the signatures it saves, so
-/// a production tree signed with a key whose identifier the tester bundle's root file names as a
-/// root-role identifier would save the identifier in `release.json`. The checkout here names the
-/// identifier of one of the run's two targets keys, and `sign` with both refuses in the form of the
-/// production refusal, with the file and the count and no value, and writes nothing.
-#[test]
-fn sign_refuses_a_signature_by_a_key_that_the_tester_root_names_and_writes_nothing() {
-    let (directory, tree) = windows_tree();
-    let keys = directory.path().join("keys");
+/// A second set of keys that the tree's update root does not name, made in `directory`, and the
+/// identifier of one of its targets keys. The tree's own `share/update-root.json` names the keys of
+/// the run's root, so a signer from that root would put its identifier in a file of the tree; a
+/// signer from this set puts it nowhere but in the signatures that `sign` saves.
+fn keys_apart(directory: &Path) -> (PathBuf, String) {
+    let apart = directory.join("keys-apart");
+    let made = run_bounded(
+        &[
+            "dev-keys".to_owned(),
+            "--out".to_owned(),
+            apart.to_string_lossy().into_owned(),
+        ],
+        "the keys apart",
+    );
+    assert!(made.status.success(), "{}", why(&made));
     let root: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(keys.join("root.json")).expect("the run's root"))
+        serde_json::from_slice(&std::fs::read(apart.join("root.json")).expect("the root"))
             .expect("JSON");
     let signer = root["signed"]["roles"]["targets"]["keyids"][0]
         .as_str()
         .expect("a targets key identifier")
         .to_owned();
+    (apart, signer)
+}
+
+/// A signer's own identifier: `sign` puts the identifier of each key in the signatures it saves, so
+/// a production tree signed with a key whose identifier the tester bundle's root file names as a
+/// root-role identifier would save the identifier in `release.json`, though no file of the tree
+/// holds it. The keys here are a set that the tree's update root does not name, and the checkout
+/// names the identifier of one of them. `sign` with both refuses in the form of the production
+/// refusal, with the file and the count and no value, and writes nothing.
+#[test]
+fn sign_refuses_a_signature_by_a_key_that_the_tester_root_names_and_writes_nothing() {
+    let (directory, tree) = windows_tree();
+    let (apart, signer) = keys_apart(directory.path());
     let named = checkout_naming(&signer);
     let manifest = tree.join(MANIFEST_FILE);
     let before = std::fs::read(&manifest).expect("the manifest");
 
-    let refused = check_or_sign("sign", &tree, named.path(), &keys);
+    let refused = check_or_sign("sign", &tree, named.path(), &apart);
     assert!(
         !refused.status.success(),
         "sign saved signatures that carry an identifier of the tester catalogue root"
@@ -2171,23 +2190,28 @@ fn sign_refuses_a_signature_by_a_key_that_the_tester_root_names_and_writes_nothi
 
 /// The control of the case above and of the escaped form: the same clean tree, signed against a
 /// checkout whose tester bundle's root file names an identifier that no key of the run has. `sign`
-/// writes, the saved manifest carries the signatures, and `verify` passes it, so the refusals of the
-/// two cases cannot come from a `sign` that always refuses.
+/// with the keys apart writes, which is the case above with a root that names none of them; then
+/// `sign` with the keys of the tree's own root writes and `verify` passes the saved manifest. So the
+/// refusals of the two cases cannot come from a `sign` that always refuses.
 #[test]
 fn sign_writes_a_production_tree_when_the_tester_root_names_none_of_its_keys() {
     let (directory, tree) = windows_tree();
     let keys = directory.path().join("keys");
+    let (apart, _) = keys_apart(directory.path());
     let named = checkout_naming(&"a".repeat(64));
     let manifest = tree.join(MANIFEST_FILE);
     let before = std::fs::read(&manifest).expect("the manifest");
 
-    let signed = check_or_sign("sign", &tree, named.path(), &keys);
-    assert!(signed.status.success(), "{}", why(&signed));
+    let signed_apart = check_or_sign("sign", &tree, named.path(), &apart);
+    assert!(signed_apart.status.success(), "{}", why(&signed_apart));
     assert_ne!(
         std::fs::read(&manifest).expect("the manifest"),
         before,
-        "sign wrote nothing"
+        "sign wrote nothing with the keys apart"
     );
+
+    let signed = check_or_sign("sign", &tree, named.path(), &keys);
+    assert!(signed.status.success(), "{}", why(&signed));
     let verified = verify_under(&tree, &keys);
     assert!(verified.status.success(), "{}", why(&verified));
 }
