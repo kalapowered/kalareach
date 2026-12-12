@@ -116,7 +116,8 @@ describe('the first run of a phone while no list of computers was read', () => {
     expect(screen.queryByRole('heading', { name: 'Pair your computer' }), 'no walk starts').toBeNull()
     expect(screen.queryByTestId('the-application')).toBeNull()
 
-    // The held read ends in a refusal, and it starts no walk either.
+    // The held read answers with the empty list that the host held when it began. The event came
+    // after the read began, so that answer is let go and starts no walk.
     await act(async () => {
       release()
       await new Promise((resolve) => setTimeout(resolve, 0))
