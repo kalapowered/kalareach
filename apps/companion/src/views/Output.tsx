@@ -87,6 +87,8 @@ interface Fill {
   /** The bytes the host has sent them, counted as they came and not as the window holds them. */
   bytes: number
   over: boolean
+  /** Whether a request of theirs failed: the one stop that `Try again` undoes, by making that read again. */
+  failed: boolean
   /** Whether they ended on a bound: the bytes, the requests, or the room the window has for a page. */
   limit: boolean
   /** Whether the first of them is due, which is when the opening they run under is taken. */
@@ -97,6 +99,39 @@ interface Fill {
 
 /** Whether the reads that fill a short view have made all the requests, or fetched all the bytes, they may. */
 const spent = (fill: Fill): boolean => fill.requests >= FILL_REQUESTS || fill.bytes >= FILL_BYTES
+
+/**
+ * Who asks for an older page: the reads that fill a short view, with what they have used, or a
+ * person who scrolled. Only a person's scroll may read where the window has no room for the page.
+ */
+type OlderBy = Fill | 'person'
+
+/** A read as it was made, so that the one that failed is made again as it was: `Try again` runs it. */
+type Again =
+  | { readonly read: 'opening' }
+  | { readonly read: 'newer' }
+  | { readonly read: 'older'; readonly by: OlderBy }
+
+/** How close to the foot of the text the view must stand to be at it. */
+const FOOT_PX = 4
+
+/** How far the foot of the text is under the foot of the view. */
+const underFoot = (element: HTMLElement): number => element.scrollHeight - element.scrollTop - element.clientHeight
+
+/** Whether the text is taller than the view. */
+const overflows = (element: HTMLElement): boolean => element.scrollHeight > element.clientHeight
+
+/**
+ * The most bytes the page older than the window's first can bring: a page, or what is left up to
+ * the oldest byte this device may reach, which can be less than a page.
+ */
+function olderBytes(window: OutputWindow, pageBytes: number): number {
+  const first = window.pages[0]
+  if (first === undefined) return 0
+  const upTo = BigInt(first.from)
+  const reach = max(max(0n, upTo - BigInt(pageBytes)), window.oldest === null ? 0n : BigInt(window.oldest))
+  return upTo > reach ? Number(upTo - reach) : 0
+}
 
 /** A run of output read in one or more answers, and what the host said about the output. */
 interface Span {
@@ -154,7 +189,17 @@ export function RetainedOutput({
   // promise that ends when it has.
   const reading = useRef<{ readonly under: string | undefined; done: Promise<void> } | null>(null)
   // What the reads that fill a short view have used, and whether they are over.
-  const filling = useRef<Fill>({ requests: 0, bytes: 0, over: false, limit: false, begun: false, under: undefined })
+  const filling = useRef<Fill>({
+    requests: 0,
+    bytes: 0,
+    over: false,
+    failed: false,
+    limit: false,
+    begun: false,
+    under: undefined
+  })
+  // The read that failed last, as it was made, for `Try again`.
+  const lastFailed = useRef<Again>({ read: 'opening' })
   // Whether the reader is offered a read of older output: the fill ended on a bound and the text is
   // still short.
   const [offered, setOffered] = useState(false)
@@ -195,12 +240,14 @@ export function RetainedOutput({
   )
 
   /**
-   * Whether a read that fills a short view must ask for nothing more: the reader scrolled, the view
-   * closed, the opening it runs under changed, was replaced or is not open, or a budget is spent.
+   * Whether a read that fills a short view must ask for nothing more: the reader scrolled, a request
+   * failed, the view closed, the opening it runs under changed, was replaced or is not open, or a
+   * budget is spent.
    */
   const stopped = useCallback(
     (fill: Fill): boolean =>
       fill.over ||
+      fill.failed ||
       spent(fill) ||
       scroller.current === null ||
       fill.under !== latest.current.token ||
@@ -268,9 +315,12 @@ export function RetainedOutput({
     [page, stopped]
   )
 
-  /** Runs one read, unless one is on its way, and says what the host refused. */
+  /**
+   * Runs one read, unless one is on its way, and says what the host refused. `again` says how the
+   * read was made, so that `Try again` after its failure makes that read and no other.
+   */
   const run = useCallback(
-    (read: () => Promise<void>): Promise<void> => {
+    (read: () => Promise<void>, again: Again): Promise<void> => {
       // An opening that is not open reads nothing; reading starts when it is. A read still on its
       // way under an opening that has been replaced does not hold up the one that replaced it.
       if (waiting || (reading.current !== null && reading.current.under === token)) {
@@ -283,7 +333,9 @@ export function RetainedOutput({
           if (current()) setFailure(null)
         })
         .catch((error: unknown) => {
-          if (current()) setFailure(failureMessage(error))
+          if (!current()) return
+          lastFailed.current = again
+          setFailure(failureMessage(error))
         })
         .finally(() => {
           if (reading.current === mine) reading.current = null
@@ -312,24 +364,50 @@ export function RetainedOutput({
                 windowBytes
               )
         )
-      }),
+      }, { read: 'opening' }),
     [run, page, span, change, pageBytes, windowBytes]
   )
 
   /**
-   * Reads the page before the window's first. A read that fills a short view comes with its `fill`:
-   * it is counted, it never lets a page go from the live end to make room, and it ends the reads
-   * that fill the view where it meets a stop: an answer that is empty or does not join the window,
-   * a page the window has no room for, a first page of the window that is not the one it began at,
-   * an opening that was replaced, or a request that failed. A bound, the room or a spent budget,
-   * is the stop after which the reader is offered a read of their own.
+   * Reads the page before the window's first, for `by`. This is the one place that reads an older
+   * page, and it keeps the live end: a page the window has no room for would drop the window's
+   * newest page, and only a person who scrolled a text that overflows the pane may make that read.
+   * Every other caller reads with room for the page or not at all: the reads that fill a short
+   * view, the read that `Try again` repeats, and any event that is not a person's scroll.
+   *
+   * A read that fills a short view is counted in its `fill`, and ends the reads that fill the view
+   * where it meets a stop: an answer that is empty or does not join the window, a page the window
+   * has no room for, a first page of the window that is not the one it began at, an opening that was
+   * replaced, or a request that failed. A bound, the room or a spent budget, is the stop after
+   * which the reader is offered a read of their own.
    */
   const readOlder = useCallback(
-    (fill?: Fill) =>
+    (by: OlderBy) =>
       run(async () => {
         const window = now()
         const first = window.pages[0]
         if (first === undefined || reachedStart(window)) return
+        const fill = by === 'person' ? undefined : by
+        const pane = scroller.current
+        // A person who scrolled a text that overflows the pane has scrolled something; an event at the
+        // foot of a window that follows is nobody's act, and a text that fits has nothing to scroll.
+        const mayDrop =
+          by === 'person' &&
+          pane !== null &&
+          overflows(pane) &&
+          !(window.following && underFoot(pane) < FOOT_PX)
+        if (fill !== undefined && spent(fill)) {
+          fill.over = true
+          fill.limit = true
+          return
+        }
+        if (!mayDrop && !roomForOlder(window, olderBytes(window, pageBytes), windowBytes)) {
+          if (fill !== undefined) {
+            fill.over = true
+            fill.limit = true
+          }
+          return
+        }
         const upTo = BigInt(first.from)
         // Asked from before what the host keeps, the host answers from where its output now
         // begins and says what it let go and why; the span reads on from there to the window.
@@ -338,7 +416,7 @@ export function RetainedOutput({
         try {
           answer = await span(from, upTo, fill)
         } catch (error) {
-          if (fill !== undefined) fill.over = true
+          if (fill !== undefined) fill.failed = true
           throw error
         }
         if (!current()) {
@@ -346,7 +424,7 @@ export function RetainedOutput({
           return
         }
         const joins = BigInt(answer.page.next) === upTo
-        const fits = fill === undefined || roomForOlder(now(), answer.page.bytes.length, windowBytes)
+        const fits = mayDrop || roomForOlder(now(), answer.page.bytes.length, windowBytes)
         const scroll = scroller.current
         const mark = scroll === null ? null : markOf(scroll)
         // The reader keeps their place as the page comes in above; at the live end they stay there as
@@ -368,7 +446,7 @@ export function RetainedOutput({
             ? withOlder(held, answer.page, { oldest: answer.oldest, gap: answer.gap }, windowBytes)
             : { ...held, oldest: answer.oldest, gap: answer.gap ?? held.gap }
         )
-      }),
+      }, { read: 'older', by }),
     [run, span, change, now, current, pageBytes, windowBytes]
   )
 
@@ -380,8 +458,8 @@ export function RetainedOutput({
   const wantsOlder = useCallback((): boolean => {
     const fill = filling.current
     const element = scroller.current
-    if (waiting || fill.over || element === null) return false
-    if (element.clientHeight === 0 || element.scrollHeight > element.clientHeight) return false
+    if (waiting || fill.over || fill.failed || element === null) return false
+    if (element.clientHeight === 0 || overflows(element)) return false
     const window = now()
     const first = window.pages[0]
     if (first === undefined || reachedStart(window)) return false
@@ -392,16 +470,13 @@ export function RetainedOutput({
       fill.begun = true
       fill.under = token
     }
-    // The room asked for is what is left up to the oldest byte this device may reach, which can be
-    // less than a page, so that the fill does not stop a short page before the start.
-    const upTo = BigInt(first.from)
-    const reach = max(max(0n, upTo - BigInt(pageBytes)), window.oldest === null ? 0n : BigInt(window.oldest))
-    const size = upTo > reach ? Number(upTo - reach) : 0
     if (fill.under !== token || !current()) {
       fill.over = true
       return false
     }
-    if (spent(fill) || !roomForOlder(window, size, windowBytes)) {
+    // The room asked for is what is left up to the oldest byte this device may reach, which can be
+    // less than a page, so that the fill does not stop a short page before the start.
+    if (spent(fill) || !roomForOlder(window, olderBytes(window, pageBytes), windowBytes)) {
       fill.over = true
       fill.limit = true
       return false
@@ -420,7 +495,7 @@ export function RetainedOutput({
       filling.current.limit &&
       element !== null &&
       element.clientHeight > 0 &&
-      element.scrollHeight <= element.clientHeight &&
+      !overflows(element) &&
       !reachedStart(window)
     )
   }, [now])
@@ -462,7 +537,7 @@ export function RetainedOutput({
             windowBytes
           )
         )
-      }),
+      }, { read: 'newer' }),
     [run, page, change, now, current, pageBytes, windowBytes]
   )
 
@@ -549,15 +624,33 @@ export function RetainedOutput({
     const mine = own.current === element.scrollTop
     own.current = null
     if (mine) return
+    const window = now()
+    const bottom = underFoot(element)
+    // A text that fits the pane has nothing to scroll, and a window that follows is at its foot:
+    // the browser raises such an event where a change of size leaves the scroller past its new end.
+    // It is not the reader's, and neither ends the fill nor reads a page.
+    if (!overflows(element) || (window.following && bottom < FOOT_PX)) return
     // A reader who scrolls has taken the view over: it is no longer filled for them.
     filling.current.over = true
-    const window = now()
-    const bottom = element.scrollHeight - element.scrollTop - element.clientHeight
-    const following = bottom < 4 && atEnd(window)
+    const following = bottom < FOOT_PX && atEnd(window)
     position.current = following ? null : anchorOf(element)
     if (following !== window.following) change((held) => placed(held, following, position.current))
-    if (element.scrollTop < NEAR_EDGE_PX) void readOlder()
+    if (element.scrollTop < NEAR_EDGE_PX) void readOlder('person')
     else if (bottom < NEAR_EDGE_PX && !atEnd(window)) void readNewer()
+  }
+
+  /**
+   * Makes the read that failed again, as it was made: at the opening, at the live end, or older, by
+   * the reads that fill a short view with the room check and the count that they have, or by a person.
+   */
+  const tryAgain = () => {
+    const read = lastFailed.current
+    if (read.read === 'opening') void openAtEnd()
+    else if (read.read === 'newer') void readNewer()
+    else {
+      if (read.by !== 'person') read.by.failed = false
+      void readOlder(read.by)
+    }
   }
 
   const begins = reachedStart(output)
@@ -584,13 +677,7 @@ export function RetainedOutput({
           title="This session's output could not be read"
           detail={failure}
           action={
-            <Button
-              onClick={() => {
-                void (output.pages.length === 0 ? openAtEnd() : readOlder())
-              }}
-            >
-              Try again
-            </Button>
+            <Button onClick={tryAgain}>Try again</Button>
           }
         />
       ) : null}
@@ -599,7 +686,7 @@ export function RetainedOutput({
           <Button
             tone="quiet"
             onClick={() => {
-              void readOlder()
+              void readOlder('person')
             }}
           >
             Older output

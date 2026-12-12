@@ -576,6 +576,18 @@ const olderReads = (asked: readonly HistoryPageParams[]): number => {
 }
 
 /**
+ * A person scrolls the pane to `top` while its text is far over the view: 1 is near the top, and 800
+ * is the foot. The text is as it was after, so that only the event is the person's.
+ */
+function personScrolls(top: number): void {
+  const element = screen.getByTestId('output-scroll')
+  Object.defineProperty(element, 'scrollHeight', { configurable: true, value: 1000 })
+  element.scrollTop = top
+  fireEvent.scroll(element)
+  Reflect.deleteProperty(element, 'scrollHeight')
+}
+
+/**
  * Has the session write one more line and the view read it at the live end. The read runs after the
  * one that was out, so the page it adds shows that the read that was out has ended; the layout that
  * follows would start a read of older output if the fill were not over. The count that comes back is
@@ -908,10 +920,7 @@ describe('the view reading older pages by itself while its text does not fill it
       expect(asked).toHaveLength(3)
     })
     act(() => {
-      // A person's scroll moves the view: the position is not the one the view put itself at.
-      const element = screen.getByTestId('output-scroll')
-      element.scrollTop = 1
-      fireEvent.scroll(element)
+      personScrolls(1)
     })
     act(() => {
       release()
@@ -923,6 +932,10 @@ describe('the view reading older pages by itself while its text does not fill it
     // The read that was out ended, and the text is still short, and nothing more is asked.
     expect(held()).toEqual(['12311', '16407'])
     expect(asked).toHaveLength(3)
+    // The person is back at the foot, which is the live end: a read there adds a page, and no older read follows.
+    act(() => {
+      personScrolls(800)
+    })
     expect(await readLiveEnd(controls, asked)).toBe(1)
     // The person took the view over; the bounds were not what ended the fill.
     expect(screen.queryByRole('button', { name: 'Older output' })).toBeNull()
@@ -938,9 +951,7 @@ describe('the view reading older pages by itself while its text does not fill it
       expect(asked).toHaveLength(3)
     })
     act(() => {
-      const element = screen.getByTestId('output-scroll')
-      element.scrollTop = 1
-      fireEvent.scroll(element)
+      personScrolls(1)
     })
     act(() => {
       release()
@@ -949,6 +960,9 @@ describe('the view reading older pages by itself while its text does not fill it
     // The read goes no further: what it had is not shown, and the rest of the page is not asked for.
     expect(held()).toEqual(['16407'])
     expect(asked).toHaveLength(3)
+    act(() => {
+      personScrolls(800)
+    })
     expect(await readLiveEnd(controls, asked)).toBe(1)
   })
 
