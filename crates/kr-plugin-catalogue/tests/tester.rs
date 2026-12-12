@@ -523,14 +523,16 @@ async fn a_withdrawal_is_not_held_for_the_index_of_a_left_release_of_an_enrolmen
     );
 
     moved.catalogue.trust_as(no_tester_set());
-    let changed = moved
-        .catalogue
-        .set_grant(
-            environment(),
-            &plugin(),
-            grant_of(&[PluginCapability::TerminalStream]),
-        )
-        .expect("a withdrawal is not held for the index of a catalogue this build does not honour");
+    let changed = moved.catalogue.set_grant(
+        environment(),
+        &plugin(),
+        grant_of(&[PluginCapability::TerminalStream]),
+    );
+    assert!(
+        changed.is_ok(),
+        "a withdrawal is not held for the index of a catalogue this build does not honour: {changed:?}"
+    );
+    let changed = changed.expect("the withdrawal committed");
     assert!(
         !changed
             .grant
