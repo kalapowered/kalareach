@@ -1310,6 +1310,19 @@ impl OwnerConfirmations {
     /// Runs the ceremony for one listed challenge and, when the person completes it in time, signs
     /// the challenge on `owner_device_presence` and sends the proof.
     pub async fn review(&self, listed: &Listed, ceremony: &dyn Ceremony) -> ReviewOutcome {
+        self.review_while(listed, ceremony, || true).await
+    }
+
+    /// Checks the initiating visit before showing the prompt and again before signing.
+    pub async fn review_while(
+        &self,
+        listed: &Listed,
+        ceremony: &dyn Ceremony,
+        current: impl Fn() -> bool + Send,
+    ) -> ReviewOutcome {
+        if !current() {
+            return ReviewOutcome::CannotCheck;
+        }
         let Ok(subject) = &listed.subject else {
             return ReviewOutcome::CannotCheck;
         };
@@ -1340,6 +1353,9 @@ impl OwnerConfirmations {
         // A ceremony answered after the challenge expired confirms nothing, whatever it says.
         if self.clock.wall_clock_ms() >= expires_at_ms {
             return ReviewOutcome::Expired;
+        }
+        if !current() {
+            return ReviewOutcome::CannotCheck;
         }
         let Ok(proof) = kr_pairing::confirm::sign_confirmation(
             &self.authorisation,
@@ -2837,6 +2853,14 @@ mod tests {
         host: &PairedHost,
         pending: PendingConfirmation,
     ) -> (ReviewOutcome, usize, usize) {
+        reviewed_while(host, pending, || true).await
+    }
+
+    async fn reviewed_while(
+        host: &PairedHost,
+        pending: PendingConfirmation,
+        current: impl Fn() -> bool + Send,
+    ) -> (ReviewOutcome, usize, usize) {
         let listing = Arc::new(Listing {
             pending: Mutex::new(vec![pending]),
             completions: AtomicUsize::new(0),
@@ -2852,7 +2876,9 @@ mod tests {
         let listed = confirmations.pending().await.expect("the listing");
         assert!(listed[0].subject.is_ok(), "the challenge itself checks");
         let asked = Asked(Mutex::new(Vec::new()));
-        let outcome = confirmations.review(&listed[0], &asked).await;
+        let outcome = confirmations
+            .review_while(&listed[0], &asked, current)
+            .await;
         let asked = asked.0.lock().expect("the record").len();
         (outcome, asked, listing.completions.load(Ordering::SeqCst))
     }
@@ -3046,6 +3072,17 @@ mod tests {
         );
         assert!(channel.pending.lock().expect("pending")[0].answered);
         assert_eq!(channel.completions.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            reviewed_while(&host, good.clone(), || false).await,
+            (ReviewOutcome::CannotCheck, 0, 0)
+        );
+        let count = AtomicUsize::new(0);
+        assert_eq!(
+            reviewed_while(&host, good.clone(), || count.fetch_add(1, Ordering::SeqCst)
+                == 0)
+            .await,
+            (ReviewOutcome::CannotCheck, 1, 0)
+        );
         let mut answered = good.clone();
         answered.answered = true;
         assert_eq!(
