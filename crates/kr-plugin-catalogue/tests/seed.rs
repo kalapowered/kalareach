@@ -676,6 +676,15 @@ async fn an_owners_uninstall_and_disable_are_never_undone() {
     assert!(installed(&catalogue).is_none(), "the uninstall stays");
 }
 
+/// The capabilities the adapter needs beyond the repository's default ceiling.
+fn adapter_grant() -> InstallationGrant {
+    InstallationGrant::with([
+        PluginCapability::TerminalInput,
+        PluginCapability::TranscriptTail,
+        PluginCapability::NativeBridgeInstall,
+    ])
+}
+
 /// Installs from the owner's repository with the grants the owner confirms.
 async fn install_from_owner(catalogue: &mut Catalogue, mine: &Generation, name: &str) {
     let id = kr_plugin_catalogue::RepositoryId::new(name).expect("an identifier");
@@ -695,11 +704,6 @@ async fn install_from_owner(catalogue: &mut Catalogue, mine: &Generation, name: 
         )
         .expect("the owner adopts the root");
     catalogue.sync(&id).await.expect("the owner syncs");
-    let grant = InstallationGrant::with([
-        PluginCapability::TerminalInput,
-        PluginCapability::TranscriptTail,
-        PluginCapability::NativeBridgeInstall,
-    ]);
     catalogue
         .install_with(
             &id,
@@ -707,7 +711,7 @@ async fn install_from_owner(catalogue: &mut Catalogue, mine: &Generation, name: 
             &plugin(),
             &version(),
             mine.manifest_digest(),
-            grant,
+            adapter_grant(),
             None,
             &mut Change::new(&Owner::confirming()),
         )
@@ -725,7 +729,7 @@ async fn install_elsewhere(catalogue: &mut Catalogue, mine: &Generation) -> Inst
             &plugin(),
             &version(),
             mine.manifest_digest(),
-            InstallationGrant::none(),
+            adapter_grant(),
             None,
             &mut Change::new(&Owner::confirming()),
         )
