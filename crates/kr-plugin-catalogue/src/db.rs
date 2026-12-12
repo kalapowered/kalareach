@@ -1607,12 +1607,13 @@ impl Changes<'_> {
         }
     }
 
-    // Only a controller's receipts have a known environment. Read them once at enrolment,
-    // before the first package, and keep valid removals even for plugins in a later bundle.
-    // Remove this recovery when upgrades from hosts that omitted the decision end.
+    // A controller knows the environment of its receipts. At enrolment recover all removals
+    // from hosts that omitted the decision. On resume check only the candidate for installation.
+    // Retire the enrolment scan when upgrades from those hosts end.
     pub(crate) fn recover_removal_receipts(
         &self,
         environment: EnvironmentId,
+        candidate: Option<&PluginId>,
     ) -> CatalogueResult<()> {
         use kr_protocol::catalogue::PluginRemoveResult;
         use kr_protocol::frame::StreamKind;
@@ -1662,10 +1663,16 @@ impl Changes<'_> {
             let Ok(plugin) = PluginId::new(result.plugin_id.as_str()) else {
                 continue;
             };
+            if candidate.is_some_and(|wanted| wanted != &plugin) {
+                continue;
+            }
             let name = format!("{}{plugin}", crate::seed::SEED_INSTALLED);
             if self.setting(&name)?.is_none() && self.installation(environment, &plugin)?.is_none()
             {
                 self.put_setting(&name, "left")?;
+                if candidate.is_some() {
+                    break;
+                }
             }
         }
         Ok(())

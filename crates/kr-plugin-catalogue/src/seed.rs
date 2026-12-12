@@ -886,6 +886,8 @@ enum Seeded {
     Left,
     /// Already settled by an earlier run.
     Settled,
+    /// The controller recovered the owner's decision from the removal receipt.
+    Recovered,
     /// Not installed this run, for a reason that may pass.
     Skipped(String),
 }
@@ -1116,7 +1118,13 @@ impl Catalogue {
         let packages: Vec<BundledPackage> = bundle.packages().to_vec();
         for package in &packages {
             match self
-                .seed_package(&enrolled, environment_id, package, bundle)
+                .seed_package(
+                    &enrolled,
+                    environment_id,
+                    package,
+                    bundle,
+                    !outcome.enrolled,
+                )
                 .await
             {
                 Ok(Seeded::Installed) => {
@@ -1128,6 +1136,7 @@ impl Catalogue {
                     outcome.left.push(package.plugin_id.clone());
                 }
                 Ok(Seeded::Settled) => {}
+                Ok(Seeded::Recovered) => outcome.committed = true,
                 Ok(Seeded::Skipped(reason)) => {
                     outcome.skipped.push((package.plugin_id.clone(), reason));
                 }
@@ -1365,7 +1374,7 @@ impl Catalogue {
                 let created = changes.start_history(environment_id)?;
                 changes.enrol(&key, &enrolment)?;
                 if let Some(environment) = self.environment {
-                    changes.recover_removal_receipts(environment)?;
+                    changes.recover_removal_receipts(environment, None)?;
                 }
                 if tester {
                     // The first mark raises the catalogue's format in this same commit, so a
@@ -1403,6 +1412,7 @@ impl Catalogue {
         environment_id: EnvironmentId,
         package: &BundledPackage,
         bundle: &SeedBundle,
+        resuming: bool,
     ) -> CatalogueResult<Seeded> {
         let plugin_id = &package.plugin_id;
         let record = format!("{SEED_INSTALLED}{plugin_id}");
@@ -1498,6 +1508,14 @@ impl Catalogue {
                     changes.put_setting(&record, "left")?;
                     let view = crate::installation_view(&root, changes, existing)?;
                     return Ok((Seeded::Left, Transition::Changed(view)));
+                }
+                // Enrolment already checked the receipts. On a later run a missing decision
+                // warrants a search only when this transaction would otherwise install.
+                if resuming && self.environment.is_some() {
+                    changes.recover_removal_receipts(environment_id, Some(plugin_id))?;
+                    if changes.setting(&record)?.is_some() {
+                        return Ok((Seeded::Recovered, Transition::SeedRecorded));
+                    }
                 }
                 let mut installation = Installation::from_package(
                     &ready,
