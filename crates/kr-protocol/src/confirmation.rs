@@ -314,7 +314,7 @@ pub struct OwnerConfirmationPendingParams {
 pub const SETUP_CAPABILITY: &str = "plugin.setup/1";
 
 /// A snapshot of the local release and the authority for this action.
-/// The host signs the expiry and nonce in the enclosing challenge.
+/// The owner signs the challenge, including its expiry and nonce.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PluginSetupPlan {
@@ -326,6 +326,8 @@ pub struct PluginSetupPlan {
     pub actor_id: crate::ids::ActorId,
     /// Hash of the complete pairing grant, including issuer and revision.
     pub pairing_digest: Digest256,
+    /// The winning command, search path generation and trusted executable.
+    pub selection_digest: Digest256,
     /// The repository instance.
     pub enrolment: String,
     /// The accepted root.
