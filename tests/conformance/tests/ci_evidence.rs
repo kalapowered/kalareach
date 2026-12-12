@@ -2388,13 +2388,15 @@ fn the_rust_job_keeps_the_steps_the_deploy_window_reads_and_tests_a_list_of_pack
 /// refused three things about the lock, each with a sentence of its own and an end of the step: a
 /// commit that is not 40 lower-case hexadecimal digits, a repository that is not the one the step
 /// fetches, and a tree address that is not the text the bundle script writes for it. It fetches the
-/// repository's main line whole, never the commit by its own identifier, because a hosting service can
+/// repository's main line whole, by its full ref name, since a tag of the short name would be taken
+/// before the branch. It never fetches the commit by its own identifier, because a hosting service can
 /// serve through a repository's address a commit that only a fork of it holds. It then refuses a
 /// commit that the fetched main line does not hold and a commit that is not an ancestor of its head,
 /// checks the commit out, and refuses a checkout whose commit is not the lock's. The check of the
 /// committed generated files that names no list of roots comes first, and the check with the list
 /// comes last. Each line held here is held whole, so that a condition turned round, a line dropped
-/// or written twice, and a line moved all fail the case.
+/// or written twice, and a line moved all fail the case. The address of the repository and the two
+/// reads of the lock are held too, so that a change of the address to another repository fails it.
 #[test]
 fn the_rust_jobs_tester_step_refuses_a_lock_that_does_not_name_what_it_fetches() {
     let workflow = landing_workflow();
@@ -2420,16 +2422,31 @@ fn the_rust_jobs_tester_step_refuses_a_lock_that_does_not_name_what_it_fetches()
 
     // Each line of the step that this case holds, in the order the step runs them, and whether a
     // refusal follows it: the sentence on the error output, then `exit 1`, then `fi`.
-    let held: [(&str, &str, bool); 13] = [
+    let held: [(&str, &str, bool); 16] = [
         (
             "the check with no list of roots",
             "bash scripts/sync-bundled-plugins.sh --verify --flavour tester",
             false,
         ),
         (
+            "the address of the repository the step fetches",
+            r#"repository="https://github.com/kalapowered/kalareach-plugins""#,
+            false,
+        ),
+        (
+            "the read of the lock's commit",
+            r#"commit="$(lock_source commit)""#,
+            false,
+        ),
+        (
             "the refusal of a commit that is not 40 lower-case hexadecimal digits",
             r#"if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then"#,
             true,
+        ),
+        (
+            "the read of the lock's repository",
+            r#"locked_repository="$(lock_source repository)""#,
+            false,
         ),
         (
             "the refusal of another repository",
@@ -2452,8 +2469,8 @@ fn the_rust_jobs_tester_step_refuses_a_lock_that_does_not_name_what_it_fetches()
             true,
         ),
         (
-            "the fetch of the main line, whole",
-            r#"git -C "$plugins" fetch --quiet "$repository.git" main"#,
+            "the fetch of the main line, whole, by its full ref name",
+            r#"git -C "$plugins" fetch --quiet "$repository.git" refs/heads/main"#,
             false,
         ),
         (
