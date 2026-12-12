@@ -1097,12 +1097,68 @@
   margin-block-start: var(--gap-3);
 }
 
-/* The one control over the kept output, which goes back to where the person came from. */
-.ms-output-close {
-  flex: none;
+/* Leave room to read even when larger labels need more than one row. */
+.ms-output-tools,
+.output-pages {
   display: flex;
-  justify-content: flex-end;
-  padding-block-end: var(--gap-2);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-1);
+}
+
+.ms-output-tools {
+  flex: none;
+  justify-content: space-between;
+  max-block-size: 45%;
+  overflow: auto;
+  padding: 4px;
+}
+
+.ms-output-tools .segmented button {
+  transition: none;
+  justify-content: center;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.ms-output-tools .segmented button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--text);
+  border-color: var(--line);
+  font-weight: 600;
+}
+
+.output-pages {
+  flex-basis: 100%;
+}
+
+.output-pages > .btn {
+  flex: 1 1 auto;
+}
+
+.output-reveal {
+  display: block;
+  max-inline-size: 100%;
+  min-block-size: var(--target);
+  min-inline-size: var(--target);
+  padding: 0.4em 0.8em;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-control);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 0.8125rem/1.3 var(--font-system);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: none;
+}
+
+.output-reveal:active {
+  background: var(--subtle);
+}
+
+.output-reveal:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /*

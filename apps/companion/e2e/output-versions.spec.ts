@@ -1,0 +1,131 @@
+import { expect, test, type Page } from './page-errors'
+import { screenshotPath } from './evidence'
+
+const session = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const erase = '\r\u001b[K'
+const colour = '\u001b[0m'.repeat(32)
+
+function clocks(count: number): string[] {
+  return Array.from({ length: count }, (_, tick) => {
+    const two = (value: number) => String(value).padStart(2, '0')
+    return `host ~ % ${two(Math.floor(tick / 120) % 24)}:${two(Math.floor(tick / 2) % 60)}:${tick % 2 === 0 ? '00' : '30'}`
+  })
+}
+
+async function open(page: Page, surface: string, output: string) {
+  await page.goto(`/harness.html?surface=${surface}&session=${session}`)
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await page.evaluate(({ id, output }) => {
+    const records = window.krTestHost?.records
+    if (!records) throw new Error('Missing output records')
+    records.forgetOutput(id, records.outputEnd(id))
+    records.appendOutput(id, output)
+  }, { id: session, output })
+  await page.getByRole('button', { name: 'More keys and options' }).click()
+  await page.getByTestId('tray-output').click()
+  await expect(page.locator('.output-text')).toBeVisible()
+}
+
+for (const [surface, width, height, target] of [['ios', 390, 844, 44], ['android', 360, 740, 48]] as const) {
+  test(`${surface} keeps a printed clock across three pages and reveals each version`, async ({ page }) => {
+    await page.setViewportSize({ width, height })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const versions = clocks(960)
+    const printed = versions.join(erase + colour)
+    expect(printed.length).toBeGreaterThan(2 * 65536)
+    expect(printed.length).toBeLessThan(3 * 65536)
+    await open(page, surface, 'result\n' + printed)
+    const scroll = page.getByTestId('output-scroll')
+    const reveal = page.getByRole('button', { name: 'Show 959 earlier versions' })
+    await expect(reveal).toBeVisible()
+    await expect(scroll).toContainText('result')
+    await expect(scroll).toContainText(versions[959])
+    await expect(scroll).not.toContainText(versions[0])
+    await expect(page.getByTestId('output-gap')).toBeVisible()
+    const pages = scroll.locator('[data-from]')
+    await expect(pages).toHaveCount(3)
+    const cursors = () => pages.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-from')))
+    const before = await cursors()
+    expect((await reveal.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(target)
+    await page.screenshot({ path: screenshotPath(`output-compact-${surface}-${test.info().project.name}`) })
+    await reveal.focus()
+    await reveal.press('Enter')
+    const hide = page.getByRole('button', { name: 'Hide 959 earlier versions' })
+    await expect(hide).toBeFocused()
+    await expect(hide).toHaveAttribute('aria-expanded', 'true')
+    await expect(hide).toBeInViewport()
+    expect(await scroll.textContent()).toContain(versions.join('\n'))
+    await hide.press('Space')
+    await expect(reveal).toBeFocused()
+    const all = page.getByRole('button', { name: 'All versions' })
+    await all.focus()
+    await all.press('Enter')
+    await expect(all).toBeFocused()
+    expect(await page.locator('.output-text').textContent()).toBe('result\n' + versions.join('\n'))
+    expect(await cursors()).toEqual(before)
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+    await page.getByRole('button', { name: 'Compact' }).click()
+    await expect(reveal).toBeVisible()
+    expect(await scroll.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+    expect(await scroll.evaluate((node) => node.clientHeight)).toBeGreaterThan(target)
+    await page.screenshot({ path: screenshotPath(`output-large-${surface}-${test.info().project.name}`) })
+  })
+}
+
+test('a short compact window moves beyond the fill only on request', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const versions = clocks(4400)
+  await open(page, 'ios', versions.join(erase + colour))
+  const scroll = page.getByTestId('output-scroll')
+  const pages = scroll.locator('[data-from]')
+  await expect(pages).toHaveCount(8)
+  await expect(scroll).toContainText(versions[4399])
+  await expect(scroll).toHaveAttribute('data-following', 'true')
+  const head = () => pages.first().getAttribute('data-from')
+  const initial = await head()
+  expect(await scroll.evaluate((node) => node.scrollHeight - node.clientHeight)).toBe(0)
+  await page.getByRole('button', { name: 'Older', exact: true }).click()
+  await expect.poll(head).not.toBe(initial)
+  await expect(scroll).toHaveAttribute('data-following', 'false')
+  await expect(scroll).not.toContainText(versions[4399])
+  await page.getByRole('button', { name: 'Newer', exact: true }).click()
+  // A newer read can stop at the edge of the host's resident memory.
+  const latest = page.getByRole('button', { name: 'Latest', exact: true })
+  await expect.poll(head).toBe(initial)
+  await latest.click()
+  await expect(scroll).toContainText(versions[4399])
+  await expect(scroll).toHaveAttribute('data-following', 'true')
+})
+
+test('a mode change keeps a visible source character between two groups', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const group = clocks(100).join(erase)
+  const rows = 'unchanged\n'.repeat(60)
+  await open(page, 'ios', `${group}\n${rows}marker\n${rows}${group}`)
+  const scroll = page.getByTestId('output-scroll')
+  const marker = () => scroll.evaluate((node) => {
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+    for (let next = walker.nextNode(); next; next = walker.nextNode()) {
+      const index = next.textContent?.indexOf('marker') ?? -1
+      if (index < 0) continue
+      const range = document.createRange()
+      range.setStart(next, index)
+      range.setEnd(next, index + 1)
+      return range.getBoundingClientRect().top - node.getBoundingClientRect().top
+    }
+    throw new Error('Missing marker')
+  })
+  await scroll.evaluate((node, by) => { node.scrollTop += by }, (await marker()) - 2)
+  await expect(scroll).toHaveAttribute('data-following', 'false')
+  const before = await marker()
+  for (const name of ['All versions', 'Compact']) {
+    await page.getByRole('button', { name, exact: true }).click()
+    expect(Math.abs((await marker()) - before)).toBeLessThanOrEqual(2)
+  }
+  await page.getByRole('button', { name: 'Close the output' }).click()
+  await page.getByRole('button', { name: 'More keys and options' }).click()
+  await page.getByTestId('tray-output').click()
+  await expect(scroll).toHaveAttribute('data-following', 'false')
+  expect(Math.abs((await marker()) - before)).toBeLessThanOrEqual(2)
+})

@@ -20,6 +20,7 @@ import { fakeHost } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
 import type { Openings } from '../src/model/openings'
 import { PAST_THE_END } from '../src/model/output'
+import { outputVersions } from '../src/views/OutputVersions'
 import { RetainedOutput } from '../src/views/Output'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -825,6 +826,32 @@ describe('the view reading older pages by itself while its text does not fill it
     // The text is still short and the start is not met: the pane shows what it has, and a read at the
     // live end adds a page with no older read after it.
     expect(await readLiveEnd(controls, asked)).toBe(8)
+  })
+
+  it('keeps the eight phone reads across mode changes during a fill and a return from another pane', async () => {
+    laidOut()
+    const { port, asked, controls, release } = holding(5)
+    controls.records.appendOutput(SESSION_BUILD, (REPAINT + 'printed line').repeat(14 * 256))
+    const phone = outputVersions('build')
+    const pane = (
+      <RetainedOutput sessionId={SESSION_BUILD} phone={phone} pageBytes={4096} windowBytes={81920} cadenceMs={600000} />
+    )
+    const view = render(<AppProvider port={port}>{pane}</AppProvider>)
+    await waitFor(() => { expect(asked).toHaveLength(5) })
+    const before = held()
+    fireEvent.click(screen.getByRole('button', { name: 'All versions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Compact' }))
+    expect(held()).toEqual(before)
+    expect(asked).toHaveLength(5)
+    release()
+    await waitFor(() => { expect(held()).toHaveLength(9) }, { timeout: 6000 })
+    await turn()
+    expect(olderReads(asked)).toBe(8)
+    view.rerender(<AppProvider port={port}>{null}</AppProvider>)
+    view.rerender(<AppProvider port={port}>{pane}</AppProvider>)
+    await turn()
+    expect(olderReads(asked)).toBe(8)
+    expect(held()).toHaveLength(9)
   })
 
   it('never lets a page go from the live end to make room for an older one', async () => {
