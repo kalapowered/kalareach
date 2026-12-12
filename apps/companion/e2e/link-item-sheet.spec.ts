@@ -7,7 +7,7 @@
  * foot's controls are whole and reached.
  */
 
-import { expect, test, type Page } from './page-errors'
+import { expect, test, type JSHandle, type Page } from './page-errors'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { bringIntoView } from './answer-press'
@@ -95,27 +95,116 @@ const dismissed = (page: Page) => page.evaluate(() => window.krTestHost?.linkIte
 
 const refusedLine = (page: Page) => page.getByTestId('needs-you-refused')
 
+/** What the page recorded of the sheet's settle state, and of the presses on it, from the moment it was armed. */
+interface SettleRecord {
+  /** The state as the attribute reads now: 'true', 'false', or null where no sheet is drawn. */
+  last: string | null
+  /** Each change of the state since the record was armed, with the page's clock at the change. */
+  readonly changes: { readonly settled: string | null; readonly at: number }[]
+  /** The page's clock at the start of each pointer press since the record was armed. */
+  readonly presses: number[]
+}
+
 /**
- * Resolves in the page, frame by frame, as soon as the sheet's answers do not take a press: the time that
- * the answers stand still runs again. The state lasts for the settle time only, so it is watched in the
- * page and not from outside.
+ * Arms, in the page, a record of the sheet's settle state and of the presses on the page. It is armed BEFORE
+ * the change that is to start the time again. The state lasts for the settle time only (500 ms), which a round
+ * trip of a loaded machine can outlast, so the page records it as it comes and the case reads the record, and
+ * never watches for the state from outside once the change is made.
  */
-async function untilUnsettled(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-settled') === 'false',
-    null,
-    { polling: 'raf', timeout: 10_000 }
+async function recordSettling(page: Page): Promise<JSHandle<SettleRecord>> {
+  return page.evaluateHandle(() => {
+    const state = () => document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-settled') ?? null
+    const record: SettleRecord = { last: state(), changes: [], presses: [] }
+    new MutationObserver(() => {
+      const now = state()
+      if (now === record.last) return
+      record.last = now
+      record.changes.push({ settled: now, at: performance.now() })
+    }).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-settled'],
+      childList: true,
+      subtree: true
+    })
+    window.addEventListener(
+      'pointerdown',
+      (event) => {
+        record.presses.push(event.timeStamp)
+      },
+      true
+    )
+    return record
+  })
+}
+
+/**
+ * Resolves as soon as the record shows that the sheet's answers stopped taking a press: the time that the
+ * answers stand still ran again after the record was armed. The record is polled and not the state. A failure
+ * shows the record, the state now and whether the page is visible, so that a change that never came is told
+ * from one that came and was not read.
+ */
+async function untilUnsettled(record: JSHandle<SettleRecord>): Promise<void> {
+  const seen = () =>
+    record.evaluate((each) => ({
+      unsettled: each.changes.some((change) => change.settled === 'false'),
+      changes: each.changes,
+      now: each.last,
+      visibility: document.visibilityState
+    }))
+  await expect
+    .poll(seen, { message: 'the time that the answers stand still ran again', timeout: 10_000, intervals: [50] })
+    .toMatchObject({ unsettled: true })
+}
+
+/** The record as text, for the message of a case: when the state changed and when each press began. */
+const told = async (record: JSHandle<SettleRecord>): Promise<string> => JSON.stringify(await record.jsonValue())
+
+/**
+ * Resolves in the page once the window stands at `height` and the page's measures have stood still for three
+ * frames in a row: the heights of the window and of the visual viewport, the sheet's room, the block's height
+ * and the form that the sheet has taken. The page takes a new height in the frames after the change (the
+ * resize, the observers of the sheet's parts, the form decided again), so a read made after a fixed sleep may
+ * be a read of the height before when the machine is loaded; a read made after the page has stood still is
+ * of the height asked for.
+ */
+async function untilHeightTaken(page: Page, height: number): Promise<void> {
+  await page.evaluate(
+    (target) =>
+      new Promise<void>((resolve) => {
+        let last = ''
+        let still = 0
+        const frame = () => {
+          const sheet = document.querySelector('.sheet')
+          const body = document.querySelector('[data-testid="needs-you-sheet"]')
+          const block = document.querySelector('.dialog-footer')
+          const now = JSON.stringify([
+            window.innerHeight,
+            window.visualViewport?.height ?? null,
+            sheet === null ? null : getComputedStyle(sheet).maxHeight,
+            body?.getAttribute('data-fit') ?? null,
+            block?.getBoundingClientRect().height ?? null
+          ])
+          still = window.innerHeight === target && now === last ? still + 1 : 0
+          last = now
+          if (still >= 3) resolve()
+          else requestAnimationFrame(frame)
+        }
+        requestAnimationFrame(frame)
+      }),
+    height
   )
 }
 
 test('a press before the settle time opens nothing, and one good press opens once', async ({ page }) => {
   await openLinkSheet(page, { width: 390, height: 844 })
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  const settling = await recordSettling(page)
   // A turn of the phone starts the time again, however long the sheet has stood: a press inside it opens
   // nothing and says why.
   await page.evaluate(() => {
     window.dispatchEvent(new Event('resize'))
   })
-  await untilUnsettled(page)
+  await untilUnsettled(settling)
   await page.waitForTimeout(INSIDE)
   expect(await press(page, page.getByTestId('link-open')), 'the press is a pointer’s').toBe(true)
   await expect(refusedLine(page)).toBeVisible()
@@ -134,6 +223,7 @@ test('a press before the settle time opens nothing, and one good press opens onc
 test('a press when the facts arrive again inside the time opens nothing', async ({ page }) => {
   const id = await openLinkSheet(page, { width: 390, height: 844 })
   await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  const settling = await recordSettling(page)
   // The item is revised on the computer: the next read lists a new revision and the facts are read again.
   await page.evaluate(
     ({ question, given }) => {
@@ -144,9 +234,9 @@ test('a press when the facts arrive again inside the time opens nothing', async 
     },
     { question: id, given: { ...FACTS } }
   )
-  await untilUnsettled(page)
+  await untilUnsettled(settling)
   expect(await press(page, page.getByTestId('link-open'))).toBe(true)
-  expect(await opened(page), 'a press just after the facts arrive opens nothing').toBe(0)
+  expect(await opened(page), `a press just after the facts arrive opens nothing: ${await told(settling)}`).toBe(0)
   await page.waitForTimeout(AFTER)
   expect(await press(page, page.getByTestId('link-open'))).toBe(true)
   await expect.poll(() => opened(page)).toBe(1)
@@ -155,13 +245,14 @@ test('a press when the facts arrive again inside the time opens nothing', async 
 test('a press just after the application returns to the foreground opens nothing', async ({ page }) => {
   await openLinkSheet(page, { width: 390, height: 844 })
   await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  const settling = await recordSettling(page)
   // The page is hidden and shown again, as the application is when the person comes back from a browser.
   await page.evaluate(() => {
     document.dispatchEvent(new Event('visibilitychange'))
   })
-  await untilUnsettled(page)
+  await untilUnsettled(settling)
   expect(await press(page, page.getByTestId('link-open'))).toBe(true)
-  expect(await opened(page), 'a press just after the return opens nothing').toBe(0)
+  expect(await opened(page), `a press just after the return opens nothing: ${await told(settling)}`).toBe(0)
   await page.waitForTimeout(AFTER)
   expect(await press(page, page.getByTestId('link-open'))).toBe(true)
   await expect.poll(() => opened(page)).toBe(1)
@@ -304,7 +395,7 @@ test('the block that commits is never left over the lines of a host that the she
   const ran: string[] = []
   for (let height = Math.ceil((threshold + 80) / 10) * 10; height >= Math.max(300, threshold - 80); height -= 10) {
     await page.setViewportSize({ width: 390, height })
-    await page.waitForTimeout(250)
+    await untilHeightTaken(page, height)
     const state = await measureFit(page)
     const spare = state.room - (state.above + state.block)
     ran.push(`${String(height)}:${state.fit}:${spare.toFixed(0)}`)
@@ -341,7 +432,7 @@ test('the sheet never takes the form that fits at a height where the guard finds
   const ran: string[] = []
   for (let height = Math.floor(threshold) - 6; height <= Math.ceil(threshold) + 6; height += 1) {
     await page.setViewportSize({ width: 390, height })
-    await page.waitForTimeout(250)
+    await untilHeightTaken(page, height)
     const state = await measureFit(page)
     const clear = state.blockTop - state.hostBottom
     ran.push(`${String(height)}:${state.fit}:${clear.toFixed(1)}`)
