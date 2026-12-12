@@ -1191,8 +1191,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "settle",
                 kinds: &[SightKind::Target],
-                now: "3a026d87bf2f32b0abf872f2a7f4c0c4048ab057396fcc95e0aaabde87922b63",
-                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal), closes a file dialog and builds no request, or writes the checkpoint a host gave into the checkpoint file and builds no request; its text names none of the six and sets no application instance. The questions' settle reads the route with `Host::new(..)?`, which fails where the host in use is not known and then builds no request; what it builds is as before.",
+                now: "1eabf568a37678e219655037261dc133652f1f5e52a05fda81fa58ccb5f5a178",
+                why: "The question reader rejects unknown routes and checks the draft target's environment. Pairing checks the saved choice against the host list and closes stale links. No `settle` sets an application instance or sends any of the six.",
             },
             Account {
                 krate: "companion_tauri",
@@ -1282,8 +1282,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "revoke",
                 kinds: &[SightKind::Target],
-                now: "c7f499b71ffcfbe927c9f5cf7957fd8e6205e7708e428371d5287148c5460169",
-                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
+                now: "eadad760bebaca249337df55b91a75d7d85547e6050a9ad48daf2c5dae3318dd",
+                why: "Grant and voice revocations target the environment. Device revocation uses the local host or a signed feed request. A missing host gives a refusal or, for unreadable records, a read error. None targets an application instance.",
             },
             Account {
                 krate: "companion_tauri",
