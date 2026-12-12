@@ -26,6 +26,12 @@ interface Held {
   release(): void
 }
 
+/** The scroll events a pane has raised since a case began to listen: how many, and where each left the scroller. */
+interface Scrolled {
+  count: number
+  tops: number[]
+}
+
 /** The main session's output is only what a case writes: what the scripted host held goes first. */
 async function write(page: Page, text: string): Promise<void> {
   await page.evaluate(
@@ -118,6 +124,64 @@ const markerPlace = (scroll: Locator): Promise<number | null> =>
     }
     return null
   })
+
+/** Starts counting the scroll events of the pane, and says where its scroller stands now. */
+const listenToScrolls = (scroll: Locator): Promise<number> =>
+  scroll.evaluate((element) => {
+    const seen: Scrolled = { count: 0, tops: [] }
+    ;(window as unknown as { scrolled?: Scrolled }).scrolled = seen
+    element.addEventListener('scroll', () => {
+      seen.count += 1
+      seen.tops.push(element.scrollTop)
+    })
+    return element.scrollTop
+  })
+
+/** How many scroll events the pane has raised since `listenToScrolls`. */
+const scrollEvents = (page: Page): Promise<number> =>
+  page.evaluate(() => (window as unknown as { scrolled?: Scrolled }).scrolled?.count ?? 0)
+
+/**
+ * The numbers of the pane as a line of text: where the scroller stands, how high the text and the pane
+ * are, the foot, whether the window follows, how far the top of MARKER is from the top of the view,
+ * and the scroll events and held reads seen so far.
+ */
+const paneNumbers = async (scroll: Locator): Promise<string> => {
+  const marker = await markerPlace(scroll)
+  return await scroll.evaluate((element, markerTop) => {
+    const seen = (window as unknown as { scrolled?: Scrolled }).scrolled
+    const held = (window as unknown as { heldReads?: Held }).heldReads
+    return JSON.stringify({
+      scrollTop: element.scrollTop,
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+      foot: element.scrollHeight - element.clientHeight - element.scrollTop,
+      following: element.getAttribute('data-following'),
+      markerTop,
+      pages: element.querySelectorAll('[data-from]').length,
+      scrollEvents: seen?.count ?? null,
+      scrollEventTops: seen?.tops ?? null,
+      heldReads: held?.count ?? null
+    })
+  }, marker)
+}
+
+/**
+ * Runs the steps of a case, and where one of them fails, adds the numbers of the pane to its message,
+ * with the numbers that the case knew before the steps began (`known`). The pane's `following` is the
+ * attribute `data-following`: whether the window follows the live end.
+ */
+async function withNumbers(scroll: Locator, known: Record<string, number>, steps: () => Promise<void>): Promise<void> {
+  try {
+    await steps()
+  } catch (error) {
+    const numbers = await paneNumbers(scroll).catch(() => 'the pane could not be read')
+    if (error instanceof Error) {
+      error.message = `${error.message}\nbefore the steps: ${JSON.stringify(known)}\nthe pane now: ${numbers}`
+    }
+    throw error
+  }
+}
 
 /**
  * An older page that ends inside a line of a text of 40-character rows, and a page at the end of
@@ -565,27 +629,46 @@ test.describe("a session's retained output of returns and erases with nothing pr
 
     // MARKER is put a few pixels over the top of the view: the first character that the reader sees is
     // its last pixels, and the foot of the text is under 120 px away, so that the page that went is read.
+    // From here the case listens to the pane's scroll events, and a failure prints the numbers of the
+    // pane: one run tells apart a scroll that raised no event (the step below is nothing where MARKER
+    // already stands 5 px over the top), a scroll that the view took for its own (an event at the place
+    // it had put the reader at), and a read that the view did not start.
+    const markerBefore = (await markerPlace(scroll)) ?? 0
+    const scrollTopAtListen = await listenToScrolls(scroll)
     await holdReads(page)
-    await scroll.evaluate((element, by) => {
-      element.scrollTop += by + 5
-    }, (await markerPlace(scroll)) ?? 0)
-    const foot = await scroll.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)
-    expect(foot).toBeLessThan(120)
-    // The view asks for the page that went, and the host holds that read until the case lets it out.
-    await expect.poll(() => heldCount(page)).toBeGreaterThan(0)
-    const before = await pageTop(opened[0] ?? null)
-    expect(before).not.toBeNull()
-    await releaseReads(page)
-    // The page at the end is read, and the first page goes: the second is the first of the window, and
-    // its first line is cut, MARKER with it. The top of the page stays where it was.
-    await expect(scroll).toContainText('end 03')
-    await expect(scroll).not.toContainText('MARKER')
-    expect(await markerPlace(scroll)).toBeNull()
-    await expect(scroll.locator('[data-from]')).toHaveCount(8)
-    expect((await cursors())[0]).toBe(opened[0])
-    await expect
-      .poll(async () => Math.abs(((await pageTop(opened[0] ?? null)) ?? Number.POSITIVE_INFINITY) - (before ?? 0)))
-      .toBeLessThanOrEqual(2)
+    await withNumbers(scroll, { markerBefore, step: markerBefore + 5, scrollTopAtListen }, async () => {
+      await scroll.evaluate((element, by) => {
+        element.scrollTop += by + 5
+      }, markerBefore)
+      const foot = await scroll.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)
+      expect(foot).toBeLessThan(120)
+      const place = await markerPlace(scroll)
+      await expect
+        .poll(() => scrollEvents(page), { message: 'no scroll event came after the reader scrolled' })
+        .toBeGreaterThan(0)
+      // The view asks for the page that went, and the host holds that read until the case lets it out.
+      await expect
+        .poll(() => heldCount(page), {
+          message: 'a scroll event came and no read was held: the view took the scroll for its own, or started none'
+        })
+        .toBeGreaterThan(0)
+      // MARKER was still the first character that the reader sees: over the top, by less than a glyph.
+      expect(place ?? Number.POSITIVE_INFINITY).toBeLessThan(0)
+      expect(place ?? Number.NEGATIVE_INFINITY).toBeGreaterThanOrEqual(-12)
+      const before = await pageTop(opened[0] ?? null)
+      expect(before).not.toBeNull()
+      await releaseReads(page)
+      // The page at the end is read, and the first page goes: the second is the first of the window, and
+      // its first line is cut, MARKER with it. The top of the page stays where it was.
+      await expect(scroll).toContainText('end 03')
+      await expect(scroll).not.toContainText('MARKER')
+      expect(await markerPlace(scroll)).toBeNull()
+      await expect(scroll.locator('[data-from]')).toHaveCount(8)
+      expect((await cursors())[0]).toBe(opened[0])
+      await expect
+        .poll(async () => Math.abs(((await pageTop(opened[0] ?? null)) ?? Number.POSITIVE_INFINITY) - (before ?? 0)))
+        .toBeLessThanOrEqual(2)
+    })
   })
 
   test('keeps the place of a line when the rows above it have two glyph heights', async ({ page }) => {
