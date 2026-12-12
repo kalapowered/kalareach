@@ -243,7 +243,9 @@ struct Held {
     evidence: Evidence,
     holder: Holder,
     generation: crate::privacy::PrivacyGeneration,
-    // The program must agree across two looks in one generation. Its arguments and
+    // Recovery can clear a name without changing the recorded generation.
+    forgets: u64,
+    // The program must agree across two looks since the last clear. Its arguments and
     // the command they matched must be forgotten with the name.
     #[cfg(unix)]
     previous: Option<(i32, Option<String>)>,
@@ -346,6 +348,7 @@ impl Producer {
     pub(crate) fn forget_name(&self, generation: crate::privacy::PrivacyGeneration) {
         let mut held = self.facts();
         held.generation = generation;
+        held.forgets = held.forgets.wrapping_add(1);
         if let Holder::Program(name) = &mut held.holder {
             *name = None;
         }
@@ -497,7 +500,7 @@ impl Producer {
         let Some(runtime) = self.runtime.upgrade() else {
             return;
         };
-        let (application, generation) = {
+        let (application, generation, forgets) = {
             let mut session = runtime.session();
             #[cfg(feature = "testing")]
             self.after_the_take.stand();
@@ -506,22 +509,26 @@ impl Producer {
                 // had. What was held waits for a session that is.
                 return;
             }
-            let (application, generation) = {
+            let (application, generation, forgets) = {
                 let held = self.facts();
-                (describe(held.evidence, &held.holder), held.generation)
+                (
+                    describe(held.evidence, &held.holder),
+                    held.generation,
+                    held.forgets,
+                )
             };
             if *self.published.borrow() == application {
                 return;
             }
             session.set_application(application.name.clone());
-            (application, generation)
+            (application, generation, forgets)
         };
         #[cfg(feature = "testing")]
         self.before_the_send.stand();
-        // A privacy transition can occur after the session write. Keep the generation
-        // check and the send under the same lock as the transition's invalidation.
+        // The session may have cleared the name after the write. Check and send
+        // under the same lock that invalidates the name.
         let held = self.facts();
-        if held.generation == generation {
+        if held.generation == generation && held.forgets == forgets {
             self.published.send_replace(application);
         }
     }
@@ -871,13 +878,13 @@ impl Following {
             return;
         };
         // Looking at the process and reading its script can wait on the file system.
-        // Take the cache out briefly and put it back only in its original generation.
-        let mut ran = {
+        // Restore the cache only if the session kept the name throughout the read.
+        let (mut ran, forgets) = {
             let mut held = self.producer.facts();
             if held.generation != foreground.generation {
                 return;
             }
-            held.ran.take()
+            (held.ran.take(), held.forgets)
         };
         let name = program_of(foreground, &mut ran);
         #[cfg(test)]
@@ -885,7 +892,7 @@ impl Following {
             self.producer.forget_name(foreground.generation);
         }
         self.producer.join(|held| {
-            if held.generation != foreground.generation {
+            if held.generation != foreground.generation || held.forgets != forgets {
                 return false;
             }
             held.ran = ran;
