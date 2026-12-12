@@ -59,9 +59,9 @@ fn workflows() -> Vec<(String, String)> {
 }
 
 /// Where the feature is set: the one build step of the controller, in the branch for a tester cut.
-/// No other workflow line holds it, and in that step it stands alone between the test of the kind
-/// and of the program and the end of that branch. The step holds the build's arguments once: one
-/// array that it defines at the start of each turn, prints and runs, and no second build line.
+/// No other workflow line holds it in this form, and in that step it stands alone between the test
+/// of the kind and of the program and the end of that branch. The step holds the build's arguments
+/// once, in one array that it defines anew at each turn, prints and runs: no second build line.
 #[test]
 fn the_feature_is_set_in_the_controllers_build_step_of_a_tester_cut_alone() {
     let mut places = Vec::new();
