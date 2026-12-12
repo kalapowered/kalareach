@@ -24,6 +24,7 @@ import { expect, test, type Locator, type Page } from './page-errors'
 
 import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
+import { askForConfirmation, expectNoticeRoom } from './notice-room'
 import { screenshotPath } from './evidence'
 import { bringAboveKeyboard, keyboard } from './keyboard'
 
@@ -1333,4 +1334,19 @@ test('pictures of a desktop banner: the title on a line of its own and the detai
   expect(read?.below ?? -99, 'the detail stands under the title').toBeGreaterThanOrEqual(-1)
   expect(Math.abs(read?.indent ?? 99), 'the detail starts where the title starts').toBeLessThanOrEqual(1)
   await picture(page, 'desktop-banner')
+})
+
+test('the session notice leaves the banner controls clear when the stack opens', async ({ page }) => {
+  await openAfterContactLost(page, SMALL, '100%')
+  await askForConfirmation(page, 'banner')
+  const toast = page.locator('.m-shell > .toast')
+  await toast.hover()
+  await expectNoticeRoom(page)
+  await page.locator('.ms-banners-toggle').click()
+  const dismiss = page.locator('.ms-banners-list').getByRole('button', { name: 'Dismiss' }).first()
+  await dismiss.click({ trial: true })
+  await expectNoticeRoom(page)
+  await toast.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(toast).toHaveCount(0)
+  await expect(dismiss).toBeVisible()
 })

@@ -1241,7 +1241,7 @@ for (const phone of PHONES) {
  * (17, `session.css`), each the field's line (`--field-size` 1rem by `--field-leading` 1.45, `mobile.css`: 23.2 points):
  * 394.4 points. A session has no tab bar, and two things take the window's height from it, on iOS at the ordinary text
  * size (`--target` 44, `--chrome-unit` 16, so `--gap-2` is 8, `--gap-4` 16 and `--gap-5` 24):
- * - the session's bar, 63.15: `.m-topbar` pads `--gap-2` above and below and has a border of 1; its row is the title's
+ * - the session's bar and margin, 63.15: it has `--gap-2` padding above and margin below and has a border of 1; its row is the title's
  *   column, 46.15, which is taller than the 44-point target: the title's one line (`h1` of 21 by 1.15, 24.15) and the
  *   state's line under it (`.m-sessionbar-state` keeps 12 by 1.3 and 0.4 of `--chrome-unit`, 22);
  * - the place, 40: `.m-main` pads `--gap-4` above and, around a session, `--gap-5` below.
