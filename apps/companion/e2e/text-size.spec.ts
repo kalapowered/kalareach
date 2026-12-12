@@ -1157,12 +1157,18 @@ test.describe('a passing message', () => {
       window.checkNoticeRoom()
       const card = document.querySelector('.toast')?.getBoundingClientRect()
       const composer = document.querySelector('.m-composer')?.getBoundingClientRect()
-      return { card, composer, room: window.noticeSpace }
+      const main = document.querySelector('.m-main')
+      return { card, composer, room: window.noticeSpace, scroll: main?.scrollTop, extent: main?.scrollHeight }
     })
     await expect(
       page.locator('.toast'),
       `the message is still held with the composer at rest and no file on the draft: ${JSON.stringify(layout)}`
     ).not.toHaveAttribute('data-held', { timeout: 10_000 })
+    const foot = await page.locator('.m-session > .m-composer').boundingBox()
+    const card = await page.locator('.toast').boundingBox()
+    if (!foot || !card) throw new Error('The composer and the file notice must both be visible')
+    expect(foot.y + foot.height, 'the composer fits after removal').toBeLessThanOrEqual(720.5)
+    expect(card.y + card.height, 'the file notice clears the composer').toBeLessThanOrEqual(foot.y + 0.5)
     await expectNoticeRoom(page)
     if (holding) await holdToast()
   }
@@ -1208,6 +1214,7 @@ test.describe('a passing message', () => {
       const layout = await settledToast(page)
       expect(layout?.height ?? 720, 'the toast takes under half of the screen').toBeLessThan(720 / 2)
       expect(layout?.scrolls, 'words too many for the box scroll inside it').toBe(true)
+      await page.screenshot({ path: screenshotPath(`notice-long-${surface}-${test.info().project.name}`) })
       await expect(toast.locator('.toast-text'), 'the words box takes the keyboard').toHaveAttribute('tabindex', '0')
       expect(await overrunning(page, '.toast'), 'lines of the message that run past the screen or its box').toEqual([])
       expect(
@@ -1290,6 +1297,7 @@ test.describe('a passing message', () => {
       const layout = await settledToast(page)
       const reading = `words ${layout?.wordsWidth} wide, ${layout?.wordsHeight} high of ${layout?.wordsLimit}, text ${layout?.wordsScroll} high in lines of ${layout?.wordsLine}, toast ${layout?.height} high`
       expect(layout?.scrolls, `the shortened notice needs no scrolling (${reading})`).toBe(false)
+      await page.screenshot({ path: screenshotPath(`notice-short-${surface}-${test.info().project.name}`) })
       await expect(toast.locator('.toast-text')).not.toHaveAttribute('tabindex')
       expect(layout?.height ?? 720, 'the notice takes under half of the screen').toBeLessThan(720 / 2)
       expect(await overrunning(page, '.toast')).toEqual([])

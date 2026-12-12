@@ -951,6 +951,14 @@ export function MobileSession({
       // it is the one thing that scrolls.
       const typing = document.activeElement
       const scroller = element.closest<HTMLElement>('.m-main')
+      // A long attachment can scroll the outer view to its Remove button. Once
+      // the foot fits again, only the conversation should retain its scroll.
+      if (covered === 0 && scroller !== null && scrolled > 0 && element.dataset.pane === 'semantic') {
+        const foot = element.querySelector(':scope > .m-composer')?.getBoundingClientRect()
+        if (foot !== undefined && foot.bottom + scrolled <= scroller.getBoundingClientRect().bottom + 0.5) {
+          scroller.scrollTop = 0
+        }
+      }
       if (
         covered > 0 &&
         shell !== null &&

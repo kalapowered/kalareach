@@ -27,7 +27,7 @@ import markDark from '../assets/kala-mark-dark.svg'
 import { Announcer, AnnouncementScope, useAnnounced, useAnnouncedIn, useAnnouncer } from './announcements'
 import { useReviewHold } from './reviewGuard'
 import { frameOfElement } from './resting'
-import { noticeRoom, sessionTargets } from './noticeRoom'
+import { fullNoticeRoom, noticeRoom, sessionTargets } from './noticeRoom'
 import { BACK_LAYER, useBackItem } from './back-stack'
 import { failureMessage, type HostPort } from '../host/port'
 import { CLICK_WITHIN, SLOP } from '../markdown/link-target'
@@ -1158,19 +1158,12 @@ function ToastCard({
         return
       }
 
-      // A tool button above the composer can divide the normal space. Keep
-      // the full notice and its scrollable words in the largest usable band.
       if (down <= 0) {
-        let space = 0
-        let floor = foot
-        for (const band of free) {
-          const bottom = Math.min(foot, band.bottom - gap)
-          if (bottom - band.top > space) {
-            space = bottom - band.top
-            floor = bottom
-          }
-        }
-        if (space > 0) {
+        const anchored = message.action === undefined && session.querySelector('.m-composer .m-attachments') !== null
+        const room = fullNoticeRoom(free, foot, gap, anchored)
+        if (room !== null) {
+          const floor = room.bottom
+          const space = floor - room.top
           element.style.setProperty('--notice-floor', `${String(frameBox.bottom - floor)}px`)
           element.style.setProperty('--notice-space', `${String(space)}px`)
           if (element.getBoundingClientRect().height <= space) {

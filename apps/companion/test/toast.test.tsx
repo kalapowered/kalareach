@@ -12,6 +12,7 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AnnouncementScope, Announcer } from '../src/components/announcements'
+import { fullNoticeRoom } from '../src/components/noticeRoom'
 import { Sheet, Toast, type ToastMessage } from '../src/components/ui'
 import {
   offerToastDock,
@@ -596,5 +597,19 @@ describe("the phone shell's message, which leaves by a motion", () => {
     const { rerender } = render(<Toast message={MESSAGE} onDismiss={nothing} />)
     rerender(<Toast message={null} onDismiss={nothing} />)
     expect(screen.queryByText(MESSAGE.text)).toBeNull()
+  })
+})
+
+describe('room for a file notice', () => {
+  const free = [{ top: 80, bottom: 360 }, { top: 420, bottom: 510 }]
+
+  it('keeps the receipt beside the file while a tool divides the conversation', () => {
+    expect(fullNoticeRoom(free, 500, 8, true)).toEqual({ top: 420, bottom: 500 })
+    expect(fullNoticeRoom(free, 400, 8, true)).toBeNull()
+  })
+
+  it('allows the full words above the tool after removal, including room for entry', () => {
+    expect(fullNoticeRoom(free, 500, 8, false)).toEqual({ top: 80, bottom: 352 })
+    expect(fullNoticeRoom(free, 80, 8, false)).toBeNull()
   })
 })

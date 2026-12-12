@@ -46,3 +46,14 @@ export function noticeRoom(session: Element, card: DOMRect, start: number, end: 
   if (end > top) free.push({ top, bottom: end })
   return free
 }
+
+/** A receipt stays next to its file. Other notices can move above a tool. */
+export function fullNoticeRoom(free: readonly Band[], foot: number, gap: number, anchored: boolean): Band | null {
+  let best: Band | null = null
+  for (const band of free) {
+    const bottom = Math.min(foot, band.bottom - gap)
+    if (bottom <= band.top || (anchored && bottom < foot)) continue
+    if (best === null || bottom - band.top > best.bottom - best.top) best = { top: band.top, bottom }
+  }
+  return best
+}
