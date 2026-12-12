@@ -479,7 +479,20 @@ fn validate(directory: &Path, listing: Listing<'_>) -> Validated {
         .get(CONNECTOR_FILE)
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
     {
-        check_arrivals(&manifest.sdk_range, &table, &mut report);
+        // Preserve the arrival diagnostic for an explicit null without adding
+        // unrelated findings to other unreadable manifests.
+        if connector.is_some() {
+            check_arrivals(&manifest.sdk_range, &table, &mut report);
+        } else if table
+            .get("terminal_commands")
+            .is_some_and(serde_json::Value::is_null)
+        {
+            check_arrivals(
+                &manifest.sdk_range,
+                &serde_json::json!({"terminal_commands": null}),
+                &mut report,
+            );
+        }
     }
 
     check_manifest(&manifest, connector.as_ref(), &mut report);

@@ -1,4 +1,4 @@
-//! A connector lists slash commands for display at the agent's terminal.
+//! A connector lists terminal slash commands for the page to display.
 //! The page supplies the slash. Names are unique by exact byte comparison.
 //! Omit the list when the package declares no commands.
 
@@ -25,7 +25,7 @@ pub const MAX_TERMINAL_COMMANDS: usize = 64;
 pub const MAX_NAME_CHARS: usize = 64;
 
 /// One command that an agent takes at its own terminal.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct TerminalCommand {
     /// Use 1 to 64 printable ASCII characters. Exclude spaces, slashes and dollar signs.
@@ -33,6 +33,37 @@ pub struct TerminalCommand {
     pub name: String,
     /// What the command does, in the package format's summary text.
     pub summary: Summary,
+}
+
+// A derived struct also accepts positional arrays. Pass only maps to the derived
+// reader so that every accepted member has the same key the arrival check reads.
+impl<'de> Deserialize<'de> for TerminalCommand {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(remote = "TerminalCommand", deny_unknown_fields)]
+        struct Fields {
+            name: String,
+            summary: Summary,
+        }
+
+        struct Object;
+        impl<'de> serde::de::Visitor<'de> for Object {
+            type Value = TerminalCommand;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a terminal command object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                Fields::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+
+        reader.deserialize_map(Object)
+    }
 }
 
 /// What is wrong with a table's list of terminal commands, each problem as a sentence that begins
