@@ -1209,6 +1209,20 @@ pub const TABLE: &[Group] = &[
             "RepositoryGeneration",
         ],
     },
+    // plugin-setup
+    Group {
+        class: Class::Kept {
+            reason: "the signed index generation and the catalogue admission revision track catalogue state, independent of session history. The host checks both against the confirmed plan before installation",
+            readers: "the paired owner that requested setup, through owner.confirmation.pending",
+            unread_holders: &[],
+        },
+        owner: None,
+        fields: &[
+            "PluginSetupPlan.admission_revision",
+            "PluginSetupPlan.generation",
+        ],
+        types: &["U64"],
+    },
     // layout
     Group {
         class: Class::Kept {
@@ -2601,6 +2615,35 @@ mod tests {
             site_problem(&site(Class::Token(Domain::Binding), None)).is_some(),
             "a token site names the work that builds it"
         );
+    }
+
+    /// KR-REQ-10.49: only the pending confirmation carries the catalogue numbers to the owner.
+    #[test]
+    fn plugin_setup_keeps_both_catalogue_numbers_in_the_pending_confirmation() {
+        let reach = roots_reach(&protocol_schema());
+        let roots: Vec<_> = reach
+            .iter()
+            .filter(|(_, definitions)| definitions.contains("PluginSetupPlan"))
+            .map(|(root, _)| root.as_str())
+            .collect();
+        assert_eq!(roots, ["owner_confirmation_pending_result"]);
+        for field in [
+            "PluginSetupPlan.admission_revision",
+            "PluginSetupPlan.generation",
+        ] {
+            let group = group_of(field).expect("a catalogue number has a row");
+            assert_eq!(group.types, ["U64"], "{field}");
+            assert!(
+                matches!(
+                    group.class,
+                    Class::Kept {
+                        unread_holders: [],
+                        ..
+                    }
+                ),
+                "{field}"
+            );
+        }
     }
 
     /// KR-REQ-10.49: the agent snapshot's `from_node` and the nodes it counts over are in the node
