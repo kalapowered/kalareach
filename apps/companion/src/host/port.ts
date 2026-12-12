@@ -21,8 +21,6 @@ import type {
   AgentCancelParams,
   AgentCapabilitiesParams,
   AgentCapabilitiesResult,
-  AgentCommandsParams,
-  AgentCommandsResult,
   AgentConversationResult,
   AgentInstanceList,
   AgentMutationResult,
@@ -2508,8 +2506,6 @@ export interface HostPort {
    * as this device's authority requires.
    */
   agentSnapshot(params: AgentSnapshotParams, opening?: string): Promise<AgentSnapshotResult>
-  /** The commands an agent instance advertises. */
-  agentCommands(params: AgentCommandsParams, opening?: string): Promise<AgentCommandsResult>
   /**
    * What an installed decoder read of one approval request and the decisions it offered, with the
    * request's original bytes.

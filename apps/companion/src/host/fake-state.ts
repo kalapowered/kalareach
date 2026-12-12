@@ -24,9 +24,6 @@ import type {
   AgentCancelParams,
   AgentCapabilitiesParams,
   AgentCapabilitiesResult,
-  AgentCommand,
-  AgentCommandsParams,
-  AgentCommandsResult,
   AgentConversationResult,
   AgentInstanceSummary,
   AgentMutationResult,
@@ -120,7 +117,6 @@ interface ScriptedAgent {
   ledger: Map<string, DecoderLedgerEntry>
   binding: AgentBindingState
   capabilities: Map<string, InstanceCapabilityRecord>
-  commands: AgentCommand[]
   entries: AgentSnapshotEntry[]
   /** How many of the oldest entries this host's filter withholds from this device. */
   withheld: number
@@ -510,11 +506,6 @@ export class ScriptedRecords {
         suspension_reason: null
       },
       capabilities: new Map(),
-      commands: [
-        { name: 'compact', summary: 'Shorten the conversation so far', parameter_encoding: 'none' },
-        { name: 'model', summary: 'Change the model for this session', parameter_encoding: 'text' },
-        { name: 'review', summary: 'Review the current change set', parameter_encoding: 'none' }
-      ],
       entries: history.map(([kind, text], index) => ({
         node: String(index + 1),
         kind,
@@ -723,7 +714,6 @@ export class ScriptedRecords {
             suspension_reason: null
           },
           capabilities: new Map(),
-          commands: [],
           entries: [],
           withheld: 0,
           withheldNodes: new Set(),
@@ -863,12 +853,6 @@ export class ScriptedRecords {
         )
       }
     }
-  }
-
-  commands(params: unknown): AgentCommandsResult {
-    const read = decodeParams<AgentCommandsParams>(params, AGENT_SUBJECT_PARAMS)
-    const agent = this.#subjectAgent(read.subject)
-    return { binding: { ...agent.binding }, commands: [...agent.commands] }
   }
 
   snapshot(params: unknown): AgentSnapshotResult {

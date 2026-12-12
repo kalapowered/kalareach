@@ -172,7 +172,6 @@ describe('the desktop port and the published methods', () => {
     await port.sessionConversation(SESSION)
     await port.agentCapabilities({ subject })
     await port.agentSnapshot({ subject, from_node: '5' })
-    await port.agentCommands({ subject })
     await port.approvalInspect({ subject, resource_id: 'resource-1' })
     await port.composerSubmit(prompt)
     await port.composerQueue(prompt)
@@ -186,7 +185,6 @@ describe('the desktop port and the published methods', () => {
       { command: 'session_conversation', args: { sessionId: SESSION } },
       { command: 'agent_capabilities', args: { params: { subject } } },
       { command: 'agent_snapshot', args: { params: { subject, from_node: '5' } } },
-      { command: 'agent_commands', args: { params: { subject } } },
       {
         command: 'agent_approval_inspect',
         args: { params: { subject, resource_id: 'resource-1' } }
@@ -739,7 +737,6 @@ describe('the desktop port and a session screen’s opening', () => {
     await port.sessionConversation(SESSION, OPENING)
     await port.agentCapabilities({ subject }, OPENING)
     await port.agentSnapshot({ subject, from_node: '5' }, OPENING)
-    await port.agentCommands({ subject }, OPENING)
     await port.composerSubmit(prompt, OPENING)
     await port.composerQueue(prompt, OPENING)
     await port.composerSteer({ target, text: 'Stop', turn_id: 'turn-2' }, OPENING)
@@ -749,7 +746,7 @@ describe('the desktop port and a session screen’s opening', () => {
     await port.sessionClose({ session_id: SESSION }, { sessionId: SESSION }, OPENING)
     await port.historyPage({ session_id: SESSION, from_cursor: '0', max_bytes: '65536' }, OPENING)
     const carried = shell.invoked.map((call) => (call.args as { opening?: string }).opening)
-    expect(carried).toEqual(Array<string>(13).fill(OPENING))
+    expect(carried).toEqual(Array<string>(12).fill(OPENING))
     // A call made outside any screen names none, and native code serves it on a link of its own.
     shell.invoked.length = 0
     await port.sessionAgents(SESSION)

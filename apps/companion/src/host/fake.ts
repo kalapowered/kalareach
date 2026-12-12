@@ -1357,7 +1357,6 @@ export type HeldRead =
   | 'sessionConversation'
   | 'agentCapabilities'
   | 'agentSnapshot'
-  | 'agentCommands'
   | 'approvalInspect'
   | 'historyPage'
   | 'sessionImages'
@@ -2871,12 +2870,6 @@ export function fakeHost(
         requireConnection()
         checkOpening('agentSnapshot', params.subject.session_id, opening)
         return records.snapshot(params)
-      }),
-    agentCommands: (params, opening) =>
-      reading('agentCommands', () => {
-        requireConnection()
-        checkOpening('agentCommands', params.subject.session_id, opening)
-        return records.commands(params)
       }),
     approvalInspect: (params, opening) =>
       reading('approvalInspect', () => {

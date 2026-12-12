@@ -16,11 +16,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import type {
-  AgentCapabilitiesResult,
-  AgentCommandsResult,
-  AgentSnapshotResult
-} from '@kalareach/protocol'
+import type { AgentCapabilitiesResult, AgentSnapshotResult } from '@kalareach/protocol'
 
 import { readOnCadence } from './cadence'
 import { useApp, useSession } from './state'
@@ -60,7 +56,6 @@ interface Read {
   readonly agents: SessionAgents
   readonly instance: string | null
   readonly facts: AgentCapabilitiesResult | null
-  readonly commands: AgentCommandsResult | null
   /** Where the first part started. */
   readonly start: string | null
   readonly parts: readonly AgentSnapshotResult[]
@@ -117,7 +112,6 @@ export function useSessionAgent(
           agents,
           instance: null,
           facts: null,
-          commands: null,
           start: null,
           parts: [],
           from: null
@@ -127,8 +121,6 @@ export function useSessionAgent(
       const subject = subjectOf(sessionId, instance)
       const facts = await port.agentCapabilities({ subject }, token)
       const known = sessions.get(sessionId).agent
-      const commands =
-        known.commandsOf === instance ? null : await port.agentCommands({ subject }, token)
       const start = known.nextNode.get(instance) ?? null
       let from = start
       const parts: AgentSnapshotResult[] = []
@@ -145,12 +137,12 @@ export function useSessionAgent(
         // counted as withheld beyond them is counted apart from what it withheld before them.
         from = String(BigInt(last.node) + 1n)
       }
-      return { agents, instance, facts, commands, start, parts, from }
+      return { agents, instance, facts, start, parts, from }
     }
 
     const fold = (found: Read) => {
       update((state) => {
-        const { agents, instance, facts, commands, start, parts, from } = found
+        const { agents, instance, facts, start, parts, from } = found
         // An instance this view was reading that is no longer the one it reads has taken what it
         // wrote since the last read with it.
         const previous = state.agent.instance
@@ -191,8 +183,6 @@ export function useSessionAgent(
             // The newest read's: the snapshot is read after the capabilities.
             binding: parts.at(-1)?.binding ?? facts.binding,
             capabilities: capabilityRecords(facts.capabilities.records),
-            commands: commands?.commands ?? state.agent.commands,
-            commandsOf: instance,
             nextNode,
             withheld,
             gap: state.agent.gap || parts.some((part) => part.history_gap),
