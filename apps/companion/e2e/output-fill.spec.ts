@@ -213,6 +213,7 @@ test.describe("a session's retained output of returns and erases with nothing pr
       if (arrived === answered) break
       for (; answered < arrived; answered += 1) await answerRead(page, answered)
     }
+    // A bound check: it fails where all twenty rounds brought reads, or where a read came after the last quiet round.
     expect(await heldCount(page)).toBe(answered)
     expect(await cursors()).toEqual(standing)
     // The text is over the view by less than a row: the last page was the only one the fill read
