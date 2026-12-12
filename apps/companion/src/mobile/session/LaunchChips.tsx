@@ -61,8 +61,9 @@ const PEEK = 16
  * what is in sight says more follow. An edge that falls in the gap between two controls, or within
  * `PEEK` of a control's end, reads as the end of the row: the control it falls at is given room to
  * reach `PEEK` past the edge, added after its words so that the words stay where they were. A control that
- * the peek would make wider than the row's own box is given none: it fills the row, and a least width
- * beats the cap that keeps a control inside the row.
+ * the peek would make wider than the row's own box is given none, whether it fills the row or ends near its
+ * edge (any first control that ends less than the gap and `PEEK` short of the edge, or less than `PEEK` past it): a
+ * least width beats the cap that keeps a control inside the row, and the control would reach out of the row.
  */
 function showThatMoreFollow(row: HTMLElement): void {
   const controls = Array.from(row.children).filter((child): child is HTMLElement => child instanceof HTMLElement)

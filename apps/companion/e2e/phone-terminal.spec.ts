@@ -1112,23 +1112,42 @@ test.describe('the foot under a thumb', () => {
       await start.evaluate((node) => {
         node.scrollIntoView({ block: 'nearest', inline: 'start', behavior: 'instant' })
       })
-      const stood = await start.evaluate(async (node, bound) => {
-        const place = (): string => {
-          const box = node.getBoundingClientRect()
-          return `${box.left.toFixed(2)},${box.right.toFixed(2)},${String(node.parentElement?.scrollLeft ?? 0)}`
-        }
-        let last = place()
-        let still = 0
-        for (let frame = 0; frame < bound; frame += 1) {
-          await new Promise((resolve) => requestAnimationFrame(resolve))
-          const now = place()
-          still = now === last ? still + 1 : 0
-          last = now
-          if (still >= 3) return true
-        }
-        return false
-      }, 120)
-      expect(stood, `the place of start ${String(each)} stood still within 120 frames of its scroll`).toBe(true)
+      // The frames are bounded in real time too: a page that draws none would otherwise wait for the case's own time-out.
+      // A tick of the timer is no frame: it only gives up.
+      const stood = await start.evaluate(
+        async (node, bound) => {
+          const place = (): string => {
+            const box = node.getBoundingClientRect()
+            return `${box.left.toFixed(2)},${box.right.toFixed(2)},${String(node.parentElement?.scrollLeft ?? 0)}`
+          }
+          const until = performance.now() + bound.ms
+          const frameDrawn = (): Promise<boolean> =>
+            new Promise<boolean>((resolve) => {
+              const giveUp = setTimeout(
+                () => {
+                  resolve(false)
+                },
+                Math.max(0, until - performance.now())
+              )
+              requestAnimationFrame(() => {
+                clearTimeout(giveUp)
+                resolve(true)
+              })
+            })
+          let last = place()
+          let still = 0
+          for (let frame = 0; frame < bound.frames && performance.now() < until; frame += 1) {
+            if (!(await frameDrawn())) return false
+            const now = place()
+            still = now === last ? still + 1 : 0
+            last = now
+            if (still >= 3) return true
+          }
+          return false
+        },
+        { frames: 120, ms: 10_000 }
+      )
+      expect(stood, `the place of start ${String(each)} stood still within 120 frames and 10 s of its scroll`).toBe(true)
       const seen = await start.evaluate(reachOf)
       expect(seen, `start ${String(each)} has a row and words`).not.toBeNull()
       expect(seen?.before ?? Number.NaN, `how far start ${String(each)} reaches before the row's left edge`).toBeLessThanOrEqual(0.5)
