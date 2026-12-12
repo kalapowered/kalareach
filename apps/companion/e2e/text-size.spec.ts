@@ -1119,7 +1119,12 @@ test.describe('a passing message', () => {
    * the composer, and where the composer reaches too high for even one line of the words, the card is held
    * under the top bar as one line that neither wraps nor scrolls. A card read while the composer still
    * changes is read in either form, whichever the answer of the host has brought it to by then, so the card
-   * is read in the form it has with no file on the draft, once the composer is at rest. `holding` keeps the
+   * is read in the form it has with no file on the draft, once the composer is at rest. The composer's height
+   * is read from layout, but the card's decision to be held follows it in steps that a drawn frame brings
+   * (the composer's size is observed, its reach is published, the card decides), so the composer can be at
+   * rest while the card still stands held for the file that is gone. The card says of itself that it is
+   * held, and the read waits until it is not, with a bound of its own: a card that stays held with the
+   * composer at rest fails there, in these words, and is never read in the wrong form. `holding` keeps the
    * message where it is as a pointer resting on it does: the press moves the pointer off the card, which
    * lets it go, and a message of a few words goes within a few seconds.
    */
@@ -1132,6 +1137,10 @@ test.describe('a passing message', () => {
     await expect(rows, 'the file is taken off the draft').toHaveCount(0)
     await expect(page.getByTestId('attachment-paths'), 'and its path with it').toHaveCount(0)
     await composerAtRest(page)
+    await expect(
+      page.locator('.toast'),
+      'the message is still held under the top bar with the composer at rest and no file on the draft'
+    ).not.toHaveAttribute('data-held', { timeout: 10_000 })
     if (holding) await holdToast()
   }
 
