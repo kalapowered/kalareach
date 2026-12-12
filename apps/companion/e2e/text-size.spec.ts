@@ -12,7 +12,7 @@
 
 import { Buffer } from 'node:buffer'
 
-import { expect, test, type Page } from './page-errors'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { PHONE_SHOWS } from '../src/mobile/hidden-features'
 import { PRESENTATION_DEADLINE } from './bounds'
@@ -34,6 +34,7 @@ const TOAST_CEILING_MS = 20_000
 
 declare global {
   interface Window {
+    krToastTransitions?: WeakMap<Element, string[]>
     /** Lets the start the harness holds be answered. */
     krReleaseStart?: () => void
   }
@@ -1945,59 +1946,92 @@ test.describe('a passing message that comes while a sheet is open', () => {
 // less motion, on the screen and inside a sheet. Without that request it comes up from below, which is
 // the control: the same measure sees the travel.
 test.describe('a passing message and reduced motion', () => {
-  const travel = (page: Page): Promise<string[]> =>
-    page.evaluate(() => (window as unknown as { krToastTransitions?: string[] }).krToastTransitions ?? [])
+  // An upload can finish while the picker sheet is leaving. Only the card
+  // under test can supply evidence of its own entrance.
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      const events = new WeakMap<Element, string[]>()
+      window.krToastTransitions = events
+      for (const type of ['transitionrun', 'transitionend', 'transitioncancel'] as const) {
+        document.addEventListener(type, (event) => {
+          const node = event.target
+          if (!(node instanceof Element) || !node.matches('.toast') || node.hasAttribute('data-leaving')) return
+          const seen = events.get(node) ?? []
+          seen.push(type + ' ' + event.propertyName)
+          events.set(node, seen)
+        }, true)
+      }
+    })
+  })
+
+  async function expectEntrance(toast: Locator, moves: boolean): Promise<void> {
+    const evidence = () => toast.evaluate((node) => ({
+      events: window.krToastTransitions?.get(node) ?? [],
+      active: node.getAnimations().length,
+      leaving: node.hasAttribute('data-leaving')
+    }))
+    const required = ['transitionrun opacity', 'transitionend opacity']
+    if (moves) required.push('transitionrun transform', 'transitionend transform')
+    await expect.poll(evidence, 'the entrance completes on the same message').toEqual({
+      events: expect.arrayContaining(required), active: 0, leaving: false
+    })
+    const { events } = await evidence()
+    expect(events.includes('transitionrun transform'), 'only a moving notice travels').toBe(moves)
+  }
 
   for (const [name, reduced] of [
     ['without', false],
     ['with', true]
   ] as const) {
-    test(`${reduced ? 'moves nothing' : 'comes up from below'} when it arrives, ${name} a request for less motion`, async ({
-      page
-    }) => {
-      if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' })
-      await page.addInitScript(() => {
-        const seen: string[] = []
-        ;(window as unknown as { krToastTransitions?: string[] }).krToastTransitions = seen
-        document.addEventListener(
-          'transitionrun',
-          (event) => {
-            const target = event.target
-            if (target instanceof Element && target.matches('.toast')) seen.push(event.propertyName)
-          },
-          true
-        )
+    for (const held of [false, true]) {
+      const motion = reduced || held ? 'moves nothing' : 'comes up from below'
+      test(`${motion} when it arrives${held ? ' above a control' : ''}, ${name} a request for less motion`, async ({ page }) => {
+        await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' })
+        await page.setViewportSize({ width: 390, height: 844 })
+        // The default conversation has a tool button that can land under the
+        // receipt as its path arrives. Give each case a known amount of room.
+        await page.goto('/harness.html?surface=ios&tab=sessions')
+        await page.waitForFunction(() => window.krTestHost !== undefined)
+        await page.evaluate((id) => {
+          window.krTestHost?.records.beginWith(id, 'message', 'Ready for the file.')
+        }, SESSION)
+        await page.getByRole('button', { name: /Session 1/ }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
+        await expect(page.getByText('Ready for the file.', { exact: true }).first()).toBeVisible()
+        await expect(page.locator('.m-tabbar')).toHaveCount(0)
+        if (held) {
+          // Keep a button in the receipt's path as the composer grows.
+          await page.locator('.m-session > .m-composer').evaluate((composer) => {
+            const button = document.createElement('button')
+            button.textContent = 'More'
+            button.style.cssText = 'position:absolute;left:40px;top:-58px;width:90px;height:48px'
+            composer.style.position = 'relative'
+            composer.append(button)
+          })
+        }
+        const opened = page.waitForEvent('filechooser')
+        await chooseFiles(page)
+        await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
+        const toast = page.locator('.m-shell > .toast')
+        await expect(toast).toContainText('notes.png')
+        await expectEntrance(toast, !reduced && !held)
+        await expect(page.getByTestId('attachment-paths')).toBeVisible()
+        if (held) {
+          await expect(toast).toHaveAttribute('data-compact', /row|title/)
+          await expect(toast).toHaveAttribute('data-still', '')
+        } else {
+          await expect(toast).not.toHaveAttribute('data-held', '')
+          await expect(toast).not.toHaveAttribute('data-still', '')
+        }
+        await expectNoticeRoom(page)
       })
-      await page.setViewportSize({ width: 390, height: 844 })
-      await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Chat' }).click()
-      await expect(page.locator('.m-tabbar')).toHaveCount(0)
-      const opened = page.waitForEvent('filechooser')
-      await chooseFiles(page)
-      await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
-      await expect(page.locator('.toast')).toContainText('notes.png')
-      await expect.poll(async () => (await travel(page)).includes('opacity'), 'the message fades in').toBe(true)
-      const moved = (await travel(page)).includes('transform')
-      expect(moved, `the message ${reduced ? 'does not travel' : 'travels'} (${(await travel(page)).join(', ')})`).toBe(!reduced)
-    })
+    }
 
     // The same inside a sheet, where the message has rules of its own.
     test(`${reduced ? 'moves nothing' : 'comes up a short way'} when it arrives in a sheet, ${name} a request for less motion`, async ({
       page
     }) => {
-      if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' })
-      await page.addInitScript(() => {
-        const seen: string[] = []
-        ;(window as unknown as { krToastTransitions?: string[] }).krToastTransitions = seen
-        document.addEventListener(
-          'transitionrun',
-          (event) => {
-            const target = event.target
-            if (target instanceof Element && target.matches('.toast')) seen.push(event.propertyName)
-          },
-          true
-        )
-      })
+      await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' })
       await page.setViewportSize({ width: 1280, height: 720 })
       await page.goto('/harness.html')
       await page.waitForSelector('.app-shell')
@@ -2008,10 +2042,9 @@ test.describe('a passing message and reduced motion', () => {
       await page.evaluate((view) => {
         window.krTestHost?.setConfirmations(view)
       }, REQUEST)
-      await expect(page.locator('.sheet .toast')).toContainText('needs your confirmation')
-      await expect.poll(async () => (await travel(page)).includes('opacity'), 'the message fades in').toBe(true)
-      const moved = (await travel(page)).includes('transform')
-      expect(moved, `the message ${reduced ? 'does not travel' : 'travels'} (${(await travel(page)).join(', ')})`).toBe(!reduced)
+      const toast = page.locator('.sheet .toast')
+      await expect(toast).toContainText('needs your confirmation')
+      await expectEntrance(toast, !reduced)
     })
   }
 })
