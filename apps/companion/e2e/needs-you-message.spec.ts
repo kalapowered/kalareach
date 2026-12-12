@@ -722,6 +722,27 @@ test('a message held across a change of view covers no control of the foot, on i
   expect(after.covered, 'controls of the terminal’s foot with the message at their centre').toEqual([])
 })
 
+test('the conversation keeps the scroll to Send when the keyboard stays closed', async ({ page }) => {
+  await openSessionConversation(page, 'ios', SCREENS[1], LARGEST)
+  await fillTooLong(page)
+  const send = page.getByRole('button', { name: 'Send', exact: true })
+  await send.scrollIntoViewIfNeeded()
+  await send.focus()
+  await settle(page)
+  // Give both engines the outer scroll range that WebKit allows at this size.
+  await page.addStyleTag({ content: '.m-main::after { content: ""; display: block; height: 24px; }' })
+  const main = page.locator('.m-main')
+  const before = await main.evaluate((area) => {
+    area.scrollTop = 12
+    return area.scrollTop
+  })
+  expect(before, 'the outer view can scroll to Send').toBe(12)
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')))
+  await settle(page)
+  await expect(send).toBeFocused()
+  expect(await main.evaluate((area) => area.scrollTop), 'the keyboard measurement preserves the scroll to Send').toBe(before)
+})
+
 for (const place of SESSION_SCREENS) {
   test(`the conversation keeps its layout while a message comes, stands and goes, and the message rests above the composer, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
     page

@@ -889,6 +889,7 @@ export function MobileSession({
     let liftedFor = 0
     // Whether the last measure found a keyboard over the session.
     let wasUp = false
+    let hadFiles = false
     let settleTimer = 0
     const moved: Position = { area: null, top: 0 }
     // Where an area is to be put back once the session has its whole layout again.
@@ -951,9 +952,12 @@ export function MobileSession({
       // it is the one thing that scrolls.
       const typing = document.activeElement
       const scroller = element.closest<HTMLElement>('.m-main')
-      // A long attachment can scroll the outer view to its Remove button. Once
-      // the foot fits again, only the conversation should retain its scroll.
-      if (covered === 0 && scroller !== null && scrolled > 0 && element.dataset.pane === 'semantic') {
+      // Undo the scroll to Remove only when the last file leaves the composer.
+      // Later focus and resize events must keep the scroll to Send.
+      const hasFiles = element.querySelector(':scope > .m-composer .m-attachments') !== null
+      const removedLastFile = hadFiles && !hasFiles
+      hadFiles = hasFiles
+      if (removedLastFile && covered === 0 && scroller !== null && scrolled > 0 && element.dataset.pane === 'semantic') {
         const foot = element.querySelector(':scope > .m-composer')?.getBoundingClientRect()
         if (foot !== undefined && foot.bottom + scrolled <= scroller.getBoundingClientRect().bottom + 0.5) {
           scroller.scrollTop = 0
