@@ -437,7 +437,8 @@ export function compactRuns(pages: readonly OutputPage[], begins: boolean): read
   let invalid = false
   let parameters = ''
   let previous: string | undefined
-  const incomplete = !begins || (pages[0] !== undefined && cutAtStart(pages[0].bytes) > 0)
+  // The first byte available to this device may be halfway through a printed version.
+  const incomplete = !begins || (pages[0] !== undefined && (pages[0].from !== '0' || cutAtStart(pages[0].bytes) > 0))
 
   function finish(end: number) {
     if (invalid || !printable || count < 3) return

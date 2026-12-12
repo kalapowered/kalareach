@@ -87,6 +87,13 @@ describe('retained output versions (KR-REQ-13.15)', () => {
     ])
   })
 
+  it('shows a fragment at the oldest accessible byte and groups only after the next erase', () => {
+    expect(compactRuns([page(bytes(three), 100n)], true)).toEqual([])
+    const pages = [page(bytes('cut' + erase + three), 100n)]
+    expect(compactRuns(pages, true)).toEqual([{ start: 4, last: 8, end: 9, count: 3, key: '108' }])
+    expect(textOfPages(pages, true).join('')).toBe('cut\na\nb\nc')
+  })
+
   it('never joins versions over a missing page or across a new access boundary', () => {
     const first = page(bytes('a' + erase))
     const rest = page(bytes('b' + erase + 'c'), 10n)
