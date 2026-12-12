@@ -35786,6 +35786,10 @@
             }
           ],
           "description": "The revocation its own repository publishes, where it publishes one."
+        },
+        "revocation_unknown": {
+          "description": "The index could not be read. Keep the binding's previous revocation decision.\nSent only when the worker states [`crate::local::UNKNOWN_REVOCATION`].",
+          "type": "boolean"
         }
       },
       "required": [

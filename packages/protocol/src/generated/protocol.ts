@@ -10582,6 +10582,11 @@ export interface ReleaseState {
    * The revocation its own repository publishes, where it publishes one.
    */
   revocation: AdmissionRevocation | null
+  /**
+   * The index could not be read. Keep the binding's previous revocation decision.
+   * Sent only when the worker states [`crate::local::UNKNOWN_REVOCATION`].
+   */
+  revocation_unknown?: boolean
 }
 /**
  * Where it came from.
