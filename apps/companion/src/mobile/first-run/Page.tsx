@@ -67,10 +67,20 @@ export function Page({
   useEffect(() => {
     const formPage = page.current
     if (!formPage?.querySelector('input') || typeof ResizeObserver === 'undefined') return
-    // Focus can precede the keyboard. Check again when it arrives or the phone turns.
+    // Focus can precede the keyboard. Keep a field in view as the keyboard rises,
+    // but leave the page where the person scrolled to the actions below the field.
+    let width = 0
+    let height = 0
     const observer = new ResizeObserver(() => {
+      const turned = width !== formPage.clientWidth
+      const shrank = height > formPage.clientHeight
+      width = formPage.clientWidth
+      height = formPage.clientHeight
       const field = formPage.querySelector('input:focus')
-      if (field) field.scrollIntoView({ block: 'nearest' })
+      if (!field) return
+      if (turned || (shrank && field.getBoundingClientRect().bottom > formPage.getBoundingClientRect().bottom)) {
+        field.scrollIntoView({ block: 'nearest' })
+      }
     })
     observer.observe(formPage)
     return () => { observer.disconnect() }
