@@ -450,7 +450,10 @@ describe('no control of the screen reaches pairing or changes a pairing', () => 
     await heading("Could not read your account's computers.")
     await user.click(screen.getByRole('button', { name: 'Back' }))
     await user.click(await screen.findByTestId('see-computers'))
-    await user.click(await screen.findByRole('button', { name: 'Sign out' }))
+    // The screen offers Sign out while the list is still read, then draws the failed read in its
+    // place: the press waits for that settled screen, or it can land on a button that is gone.
+    await heading("Could not read your account's computers.")
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
     await user.click(await screen.findByRole('button', { name: 'Sign in' }))
     await user.click(await screen.findByRole('button', { name: 'Cancel' }))
     for (const spy of spies) expect(spy).not.toHaveBeenCalled()
