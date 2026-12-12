@@ -178,8 +178,13 @@ export function RetainedOutput({
     [openings, sessionId, token]
   )
   const output = state.output
-  // The text each page draws, which a window that does not begin at the start of the output cuts.
-  const begins = reachedStart(output)
+  // The text each page draws, which a window that does not begin at the start of the output cuts at
+  // its first line end. A first page that begins at the oldest byte the host keeps is a start too,
+  // though the host has said nothing yet about a gap before it.
+  const firstPage = output.pages[0]
+  const begins =
+    reachedStart(output) ||
+    (firstPage !== undefined && output.oldest !== null && BigInt(firstPage.from) === BigInt(output.oldest))
   const texts = useMemo(() => textOfPages(output.pages, begins), [output.pages, begins])
   const scroller = useRef<HTMLDivElement | null>(null)
   const [failure, setFailure] = useState<string | null>(null)

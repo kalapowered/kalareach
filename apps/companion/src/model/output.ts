@@ -182,7 +182,11 @@ export interface ReaderState {
 /** The state of a reader that has read nothing. */
 const NEUTRAL: ReaderState = { escape: 'none', returned: false, tail: new Uint8Array(0) }
 
-/** Decodes the bytes it is given as they stand: what a page ends in the middle of is held by the reader. */
+/**
+ * Decodes the bytes it is given as they stand: what a page ends in the middle of is held by the
+ * reader. `ignoreBOM` is on because each page is decoded by itself, so the default would take a real
+ * U+FEFF away at the start of every page, not only at the start of the output.
+ */
 const DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true })
 
 /** `tail` and `bytes`, one after the other. */
@@ -193,9 +197,35 @@ function joined(tail: Uint8Array, bytes: Uint8Array): Uint8Array {
   return whole
 }
 
+/** How many bytes the sequence that `first` begins has, or 0 where no valid sequence begins with it. */
+function sequenceLength(first: number): number {
+  if (first >= 0xc2 && first <= 0xdf) return 2
+  if (first >= 0xe0 && first <= 0xef) return 3
+  if (first >= 0xf0 && first <= 0xf4) return 4
+  return 0
+}
+
+/** Whether `byte` can be the second byte of a sequence that `first` begins, where the first limits it. */
+function secondByteFits(first: number, byte: number): boolean {
+  switch (first) {
+    case 0xe0:
+      return byte >= 0xa0 && byte <= 0xbf
+    case 0xed:
+      return byte >= 0x80 && byte <= 0x9f
+    case 0xf0:
+      return byte >= 0x90 && byte <= 0xbf
+    case 0xf4:
+      return byte >= 0x80 && byte <= 0x8f
+    default:
+      return byte >= 0x80 && byte <= 0xbf
+  }
+}
+
 /**
- * Where the last UTF-8 sequence of `bytes` begins if it is cut short, or the length of `bytes`: the
- * bytes from there on are held back for the page after, which finishes them.
+ * Where the last UTF-8 sequence of `bytes` begins if it is a valid start that is cut short, or the
+ * length of `bytes`: the bytes from there on are held back for the page after, which finishes them.
+ * A byte that begins no sequence, and a start that its own second byte makes invalid, are not held:
+ * they decode at once, as the replacement character.
  */
 function completeEnd(bytes: Uint8Array): number {
   const length = bytes.length
@@ -203,8 +233,10 @@ function completeEnd(bytes: Uint8Array): number {
     const byte = bytes[length - back] ?? 0
     // A continuation byte: its lead is further back.
     if ((byte & 0xc0) === 0x80) continue
-    const needs = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1
-    return needs > back ? length - back : length
+    const needs = sequenceLength(byte)
+    if (needs === 0 || needs <= back) return length
+    if (back > 1 && !secondByteFits(byte, bytes[length - back + 1] ?? 0)) return length
+    return length - back
   }
   return length
 }
@@ -341,12 +373,15 @@ function sameState(a: ReaderState, b: ReaderState): boolean {
  * The first page may begin partway through a character or an escape sequence the window no longer
  * holds; the bytes of a character cut there are left out rather than shown as another. Where the
  * window does not begin where the output does, its text begins after the first line end of the
- * first page, so that the tail of a cut sequence or half a line is not the first row. A first page
- * with no line end is shown whole: it is all one line, and the start of the line is not held.
+ * window's text, which may lie in a later page than the first, so that the tail of a cut sequence
+ * or half a line is not the first row. The one exception: a window whose text holds no line end at
+ * all is shown whole, because it is all one line and the start of that line is not held.
  *
  * A page is read once and kept with the state it began in, so a page that comes in after the last,
  * or before the first, is the only one read again, unless the state it leaves is not the one the
- * page after it was read in.
+ * page after it was read in, or what is left out of its start is not what it was read with, as it
+ * is where a page becomes the first of the window or stops being the first. A new first page is
+ * read from the reader's neutral state.
  */
 export function textOfPages(pages: readonly OutputPage[], begins: boolean): readonly string[] {
   let state: ReaderState = NEUTRAL
@@ -363,8 +398,8 @@ export function textOfPages(pages: readonly OutputPage[], begins: boolean): read
     state = reader.state
     return text
   })
-  const head = texts[0]
-  if (begins || head === undefined) return texts
-  const lineEnd = head.indexOf('\n')
-  return lineEnd < 0 ? texts : [head.slice(lineEnd + 1), ...texts.slice(1)]
+  if (begins) return texts
+  const first = texts.findIndex((text) => text.includes('\n'))
+  if (first < 0) return texts
+  return texts.map((text, index) => (index < first ? '' : index === first ? text.slice(text.indexOf('\n') + 1) : text))
 }
