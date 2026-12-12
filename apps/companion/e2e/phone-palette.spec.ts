@@ -477,7 +477,10 @@ for (const phone of PHONES) {
         }
         const bottom = await starts.last().evaluate((node) => node.getBoundingClientRect().bottom)
         expect(await pictures.evaluate((node) => node.getBoundingClientRect().top)).toBeGreaterThan(bottom)
-        await page.addStyleTag({ content: '.m-shell { --safe-top: 20px; --safe-bottom: 34px; }' })
+        await page.evaluate(() => {
+          document.documentElement.style.setProperty('--safe-top', '20px')
+          document.documentElement.style.setProperty('--safe-bottom', '34px')
+        })
         await starts.first().focus()
         await askForConfirmation(page, 'launcher')
         const toast = page.locator('.m-shell > .toast')
@@ -523,7 +526,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
           host.offerAgents(mixed ? 2 : 0)
           host.setSetup({
             visit: 'visit', host_device_id: 'studio', environment_id: 'local',
-            rows: [{ plugin_id: 'agent', earlier_unknown: true, previous: null, label: 'OpenCode', status: 'available', reference: 'offer' }]
+            rows: [{ plugin_id: 'agent', attempt: 'offered', previous_attempt: null, earlier_unknown: true, previous: null, label: 'OpenCode', status: 'available', reference: 'offer' }]
           }, {
             ceremony: 'passcode',
             requests: [{
@@ -601,10 +604,13 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
           expect(hit.cutBy).toBe('')
           await picture(page, `${state}-${colorScheme}`, phone, text)
           await page.mouse.move(hit.x, hit.y)
+          const resting = await button.evaluate((node) => getComputedStyle(node).backgroundImage)
           await page.mouse.down()
           await expect(button).toHaveAttribute('data-pressed', 'true')
+          expect(await button.evaluate((node) => getComputedStyle(node).backgroundImage)).not.toBe(resting)
           await button.dispatchEvent('pointercancel')
           await page.mouse.up()
+          await expect(button).toHaveCSS('background-image', resting)
           await expect(button).toBeEnabled()
           expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual([])
           expect(await page.evaluate(() => window.krTestHost?.setupCalls.filter((call) => call.startsWith('ask'))))

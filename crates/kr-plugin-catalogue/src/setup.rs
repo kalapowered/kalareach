@@ -19,6 +19,56 @@ use crate::{
     extract, tester,
 };
 
+/// Exact release files checked before setup takes the registration lock.
+pub struct SetupFiles(Vec<(std::path::PathBuf, std::fs::Metadata)>);
+
+impl SetupFiles {
+    fn capture(directory: &std::path::Path, release: &BundledPackage) -> CatalogueResult<Self> {
+        let files = release.files();
+        if files.len() > kr_plugin_sdk::package::MAX_PACKAGE_FILES {
+            return Err(changed());
+        }
+        let mut identities = Vec::with_capacity(files.len());
+        for file in files {
+            let path = directory.join(file.path.as_str());
+            let metadata = std::fs::symlink_metadata(&path).map_err(|_| changed())?;
+            if !metadata.is_file() {
+                return Err(changed());
+            }
+            identities.push((path, metadata));
+        }
+        Ok(Self(identities))
+    }
+
+    /// Compare only the named files. This does not lock the filesystem against
+    /// a local writer after each observation.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a missing or changed file.
+    pub fn check(&self) -> CatalogueResult<()> {
+        for (path, before) in &self.0 {
+            let after = std::fs::symlink_metadata(path).map_err(|_| changed())?;
+            if !after.is_file()
+                || before.len() != after.len()
+                || before.modified().ok() != after.modified().ok()
+            {
+                return Err(changed());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                let identity =
+                    |m: &std::fs::Metadata| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.mode());
+                if identity(before) != identity(&after) {
+                    return Err(changed());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Verified release, before discovery.
 pub struct Candidate {
     /// Version in the active index.
@@ -709,7 +759,8 @@ impl Catalogue {
                 Ok((view.clone(), Transition::Installed(view)))
             })
         })?;
-        authority.prepare_setup()?;
+        let files = SetupFiles::capture(&store.package_dir(digest), release)?;
+        authority.prepare_setup(Some(files))?;
         if !matches!(
             store.check_package(digest, limits)?,
             PackageCheck::Complete(_)

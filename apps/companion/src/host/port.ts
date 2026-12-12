@@ -1214,6 +1214,8 @@ export type SetupStatus =
 export type SetupFinish = SetupStatus | 'not_sent'
 
 export interface SetupRow {
+  readonly attempt: string | null
+  readonly previous_attempt: string | null
   readonly earlier_unknown: boolean
   readonly previous: 'completed' | 'refused' | null
   readonly plugin_id: string

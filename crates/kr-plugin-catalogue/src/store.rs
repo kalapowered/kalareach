@@ -1870,7 +1870,7 @@ impl StagedPackage {
     // Setup adds a new tree. It never repairs a live tree one file at a time.
     pub(crate) fn publish_setup(self, authority: &dyn crate::Authority) -> CatalogueResult<()> {
         flush_tree(&self.dir)?;
-        authority.prepare_setup()?;
+        authority.prepare_setup(None)?;
         let layout = self.store.layout()?;
         let name = self.digest.to_string();
         match layout.packages.dir.symlink_metadata(&name) {

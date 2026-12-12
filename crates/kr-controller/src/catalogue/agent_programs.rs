@@ -42,6 +42,8 @@ pub struct Walk {
     stop: PathBuf,
     uid: u32,
     trusted_group: Option<u32>,
+    #[cfg(all(feature = "testing", debug_assertions))]
+    fixture: Option<(u64, u64)>,
 }
 
 /// No walk exists off Unix, so no value of this type does.
@@ -57,6 +59,8 @@ impl Walk {
         #[cfg(unix)]
         {
             Some(Self {
+                #[cfg(all(feature = "testing", debug_assertions))]
+                fixture: None,
                 stop: PathBuf::from(kr_client::writers::ROOT),
                 uid: kr_ipc::paths::current_uid(),
                 trusted_group: if cfg!(target_os = "macos") {
@@ -76,6 +80,14 @@ impl Walk {
     pub(super) fn passes(&self, path: &std::path::Path) -> bool {
         #[cfg(unix)]
         {
+            #[cfg(all(feature = "testing", debug_assertions))]
+            if let Some(identity) = self.fixture
+                && (Self::private_identity(&self.stop) != Some(identity)
+                    || !path.starts_with(&self.stop)
+                    || std::fs::canonicalize(path).ok().as_deref() != Some(path))
+            {
+                return false;
+            }
             kr_client::writers::check(path, &self.stop, self.uid, self.trusted_group).is_ok()
         }
         #[cfg(not(unix))]
@@ -85,10 +97,30 @@ impl Walk {
         }
     }
 
+    #[cfg(all(unix, feature = "testing", debug_assertions))]
+    fn private_identity(root: &std::path::Path) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt as _;
+        let info = std::fs::symlink_metadata(root).ok()?;
+        (info.is_dir()
+            && info.uid() == kr_ipc::paths::current_uid()
+            && info.mode() & 0o777 == 0o700
+            && std::fs::canonicalize(root).ok()? == root)
+            .then_some((info.dev(), info.ino()))
+    }
+
+    #[cfg(all(unix, feature = "testing", debug_assertions))]
+    pub(crate) fn fixture(root: &kr_ipc::testing::PrivateTempDir) -> Self {
+        let mut walk = Self::within(root.path());
+        walk.fixture = Some(Self::private_identity(root.path()).expect("a private program root"));
+        walk
+    }
+
     /// A walk that stops at `top`, for a case whose files stand under a folder of its own.
-    #[cfg(all(test, unix))]
+    #[cfg(all(unix, any(test, all(feature = "testing", debug_assertions))))]
     pub(crate) fn within(top: &std::path::Path) -> Self {
         Self {
+            #[cfg(all(feature = "testing", debug_assertions))]
+            fixture: None,
             stop: top.to_path_buf(),
             uid: kr_ipc::paths::current_uid(),
             trusted_group: None,
@@ -235,9 +267,19 @@ impl Selection {
     }
 
     /// Runs the effect only while the command and its trusted executable still match.
-    pub fn while_current<T>(&self, effect: impl FnOnce() -> T) -> Option<T> {
-        let commands = self.commands()?;
-        self.with_commands(&commands, effect)
+    pub(super) fn while_current<T>(&self, effect: impl FnOnce() -> T) -> super::Answer<T> {
+        self.with_commands(self.commands().as_ref(), effect)
+    }
+
+    pub(crate) fn check_after_claim(&self) -> super::Answer<()> {
+        if !self.same_program() || self.path.while_current(|| ()).is_none() {
+            return Err(super::setup_refused());
+        }
+        Ok(())
+    }
+
+    pub(super) fn same_program(&self) -> bool {
+        Executable::of(self.program.path.clone()).as_ref() == Some(&self.program)
     }
 
     fn commands(&self) -> Option<Commands> {
@@ -245,28 +287,52 @@ impl Selection {
         worker_commands(&reading, &self.standings)
     }
 
-    fn with_commands<T>(&self, commands: &Commands, effect: impl FnOnce() -> T) -> Option<T> {
+    fn with_commands<T>(
+        &self,
+        commands: Option<&Commands>,
+        effect: impl FnOnce() -> T,
+    ) -> super::Answer<T> {
         let name = lookup_name(&self.command);
-        if commands.blocked.contains(&*name)
-            || commands.current.get(&*name) != self.installed.then_some(&self.plugin_id)
+        let commands = commands
+            .filter(|c| !c.blocked.contains(&*name))
+            .ok_or_else(|| {
+                super::ProtocolError::new(
+                    super::ErrorCode::StorageUnavailable,
+                    "the host cannot verify the command integration",
+                )
+            })?;
+        if commands.current.get(&*name) != self.installed.then_some(&self.plugin_id) {
+            return Err(super::setup_refused());
+        }
+        let path = super::integrations::resolve(&self.command, &self.path.directories)
+            .ok_or_else(super::setup_refused)?;
+        if !self.walk.as_ref().is_some_and(|walk| walk.passes(&path))
+            || Executable::of(path).as_ref() != Some(&self.program)
         {
-            return None;
+            return Err(super::setup_refused());
         }
-        let path = super::integrations::resolve(&self.command, &self.path.directories)?;
-        if !self.walk.as_ref()?.passes(&path) || Executable::of(path)? != self.program {
-            return None;
-        }
-        self.path.while_current(effect)
+        self.path
+            .while_current(effect)
+            .ok_or_else(super::setup_refused)
     }
 
-    pub(crate) fn retain_current(selections: &mut BTreeMap<PluginId, Self>) {
+    pub(crate) fn retain_current(
+        selections: &mut BTreeMap<PluginId, Self>,
+    ) -> std::collections::BTreeSet<PluginId> {
         let commands = selections.values().next().and_then(Self::commands);
-        selections.retain(|_, selection| {
-            commands
-                .as_ref()
-                .and_then(|current| selection.with_commands(current, || ()))
-                .is_some()
+        let mut unavailable = std::collections::BTreeSet::new();
+        selections.retain(|id, selection| {
+            match selection.with_commands(commands.as_ref(), || ()) {
+                Ok(()) => true,
+                Err(error) => {
+                    if error.code == super::ErrorCode::StorageUnavailable {
+                        unavailable.insert(id.clone());
+                    }
+                    false
+                }
+            }
         });
+        unavailable
     }
 }
 
@@ -1211,10 +1277,10 @@ mod tests {
         };
         let mut selection = pick();
         let before = selection.identity();
-        assert_eq!(selection.while_current(|| 7), Some(7));
+        assert_eq!(selection.while_current(|| 7).ok(), Some(7));
         assert_eq!(pick().identity(), before);
         selection.installed = true;
-        assert!(selection.while_current(|| 7).is_none());
+        assert!(selection.while_current(|| 7).is_err());
         selection.installed = false;
         selection.plugin_id = PluginId::new("k/two").expect("identifier");
         assert_ne!(selection.identity(), before);
@@ -1224,7 +1290,7 @@ mod tests {
         selection.command.pop();
         path.report_at(&[directory.display().to_string()], Instant::now())
             .expect("same path, refreshed report");
-        assert_eq!(selection.while_current(|| 7), Some(7));
+        assert_eq!(selection.while_current(|| 7).ok(), Some(7));
         assert_eq!(pick().identity(), before);
         path.report_at(
             &[
@@ -1234,24 +1300,24 @@ mod tests {
             Instant::now(),
         )
         .expect("different report");
-        assert!(selection.while_current(|| 7).is_none());
+        assert!(selection.while_current(|| 7).is_err());
         let next = pick();
         assert_ne!(next.identity(), before);
-        assert_eq!(next.while_current(|| 7), Some(7));
+        assert_eq!(next.while_current(|| 7).ok(), Some(7));
         set_mode(&executable, 0o644);
-        assert!(next.while_current(|| 7).is_none());
+        assert!(next.while_current(|| 7).is_err());
         set_mode(&executable, 0o755);
         let held = pick();
         set_mode(&directory, 0o777);
-        assert!(held.while_current(|| 7).is_none());
+        assert!(held.while_current(|| 7).is_err());
         set_mode(&directory, 0o755);
         let replacement = program(&directory, "replacement", 0o755, &top.0.join("ran"));
         std::fs::rename(replacement, &executable).expect("replace program");
-        assert!(held.while_current(|| 7).is_none());
+        assert!(held.while_current(|| 7).is_err());
         assert_ne!(held.identity(), pick().identity());
         let changed = pick();
         std::fs::remove_file(executable).expect("remove program");
-        assert!(changed.while_current(|| 7).is_none());
+        assert!(changed.while_current(|| 7).is_err());
     }
 
     fn program_of(answer: &HostAgentProgramsListResult, plugin: &str) -> ProgramLookup {

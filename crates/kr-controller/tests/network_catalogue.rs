@@ -1244,12 +1244,10 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
         let owner = DeviceKeys::generate().expect("keys");
         let host = Host::start(&owner).await;
         let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("compiled bundle");
-        let tester = std::env::var_os("KR_REQUIRE_PAIRED_SETUP").is_some();
-        if tester {
-            assert!(
-                bundle.trust().tester().is_some(),
-                "the paired case requires tester trust"
-            );
+        let required = std::env::var_os("KR_REQUIRE_PAIRED_SETUP");
+        if let Some(mode) = &required {
+            assert_eq!(bundle.trust().tester().is_some(), mode != "development");
+            assert!(bundle.trust().permit(bundle.highest_root()).is_ok());
         }
         let outcome = host.controller().seed_catalogue(&bundle).await;
         let record = host.owner.as_ref().expect("pairing");
@@ -1257,12 +1255,13 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
         let raw = net_support::RawDevice::connect(&host, device, record).await;
         raw.claim();
         let programs = program_directory();
+        let root = net_support::program_root(&host, &programs);
         let marker = programs.path().join("started");
         kr_ipc::testing::place_script(
             &programs.path().join("codex"),
             "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n",
         );
-        check_program_path(&programs.path().join("codex"));
+        check_program_path(root, &programs.path().join("codex"));
         host.controller()
             .catalogue()
             .search_path()
@@ -1282,10 +1281,10 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
             )
         };
         let list = offers().await;
-        if tester {
+        if required.is_some() {
             assert!(outcome.failure.is_none(), "{}", outcome.report());
             let [offer] = list.setup.as_slice() else {
-                panic!("one tester offer: {list:?}")
+                panic!("one setup offer: {list:?}")
             };
             let row = list
                 .packages
@@ -1423,10 +1422,28 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                     &unconfirmed
                 )
                 .await
-                .expect_err("no answer")
-                .code,
-                ErrorCode::OwnerConfirmationRequired
+                .err()
+                .map(|e| e.code),
+                Some(ErrorCode::OwnerConfirmationRequired)
             );
+            let old = wire::PluginSetupParams {
+                action_id: new_id(),
+                ..params.clone()
+            };
+            let old_ask = new_id();
+            let old_request = ask(&raw, old_ask, old.clone()).await;
+            assert!(old_request.is_ok(), "{old_request:?}");
+            let expired: OwnerConfirmationRequestResult = typed(&old_request.expect("checked"));
+            host.controller()
+                .owner_authority()
+                .pass(std::time::Duration::from_secs(121));
+            assert_eq!(
+                refused(ask(&raw, new_id(), old.clone()).await),
+                Some(ErrorCode::OwnerConfirmationRequired)
+            );
+            let ask_id = new_id();
+            assert_ne!(ask_id, old_ask);
+            assert_ne!(old.action_id, params.action_id);
             let request = OwnerConfirmationRequestParams {
                 subject: ConfirmationSubject::PluginSetup(Box::new(params.clone())),
             };
@@ -1447,12 +1464,16 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                     grant,
                     raw.action_window_id(),
                     Method::OwnerConfirmationRequest,
-                    new_id(),
+                    ask_id,
                     target.clone(),
                     &request,
                 )
                 .await
                 .expect("setup challenge"),
+            );
+            assert_ne!(
+                challenge.request.confirmation_id,
+                expired.request.confirmation_id
             );
             assert!(held.await.expect("catalogue check"));
             let pending = async |setup| {
@@ -1470,15 +1491,15 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                     action_id: new_id(),
                     ..params.clone()
                 };
-                assert_eq!(
-                    refused(ask(&raw, new_id(), next).await),
-                    Some(ErrorCode::OwnerConfirmationRequired)
-                );
-                assert_eq!(pending(true).await.pending.len(), 1);
+                refused(ask(&raw, new_id(), next).await)
             };
-            competing().await;
+            assert_eq!(
+                competing().await,
+                Some(ErrorCode::OwnerConfirmationRequired)
+            );
+            assert_eq!(pending(true).await.pending.len(), 1);
             assert!(pending(false).await.pending.is_empty());
-            let old: OwnerConfirmationPendingResult = typed(
+            let legacy_list: OwnerConfirmationPendingResult = typed(
                 &legacy
                     .read(
                         Method::OwnerConfirmationPending,
@@ -1487,7 +1508,7 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                     .await
                     .expect("old device pending"),
             );
-            assert!(old.pending.is_empty());
+            assert!(legacy_list.pending.is_empty());
             let list = pending(true).await;
             let [one] = list.pending.as_slice() else {
                 panic!("one setup challenge")
@@ -1527,7 +1548,11 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
             .await
             .expect("recorded");
             assert!(pending(true).await.pending[0].answered);
-            competing().await;
+            assert_eq!(
+                competing().await,
+                Some(ErrorCode::OwnerConfirmationRequired)
+            );
+            assert_eq!(pending(true).await.pending.len(), 1);
             assert_eq!(
                 refused(
                     raw.mutate_naming_in(
@@ -1542,6 +1567,21 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                 ),
                 Some(ErrorCode::PermissionDenied)
             );
+            assert_eq!(
+                refused(
+                    raw.mutate_naming_in(
+                        grant,
+                        raw.action_window_id(),
+                        Method::PluginSetup,
+                        old.action_id,
+                        target.clone(),
+                        &old
+                    )
+                    .await
+                ),
+                Some(ErrorCode::OwnerConfirmationRequired)
+            );
+            assert!(pending(true).await.pending[0].answered);
             let omitted = wire::PluginSetupParams {
                 action_id: new_id(),
                 ..params.clone()
@@ -1703,10 +1743,28 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
         );
         return;
     }
-    assert!(bundle.trust().tester().is_some());
+    assert_eq!(
+        bundle.trust().tester().is_some(),
+        std::env::var("KR_REQUIRE_PAIRED_SETUP").as_deref() != Ok("development")
+    );
+    assert!(bundle.trust().permit(bundle.highest_root()).is_ok());
     for race in [
-        "program", "report", "replace", "earlier", "package", "utc", "boot", "window", "offline",
+        "program",
+        "report",
+        "replace",
+        "earlier",
+        "package",
+        "utc",
+        "boot",
+        "window",
+        "offline",
         "revoked",
+        "catalogue",
+        "connector",
+        "verified",
+        "late-program",
+        "late-package",
+        "busy",
     ] {
         tokio::time::timeout(Duration::from_secs(180), async {
             let keys = DeviceKeys::generate().expect("keys");
@@ -1735,14 +1793,15 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
             .await;
             raw.claim();
             let programs = program_directory();
+            let root = net_support::program_root(&host, &programs);
             let bin = programs.path().join("codex");
             let first = kr_ipc::testing::PrivateTempDir::create_in(programs.path());
             let earlier = first.path().to_path_buf();
             let marker = programs.path().join("started");
             kr_ipc::testing::place_script(&bin, "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n");
             let path = host.controller().catalogue().search_path();
-            check_program_path(&bin);
-            check_program_path(&earlier);
+            check_program_path(root, &bin);
+            check_program_path(root, &earlier);
             let directories = [
                 earlier.display().to_string(),
                 programs.path().display().to_string(),
@@ -1780,6 +1839,90 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                 grant: offer.grant.clone(),
             };
             let target = ActionTarget::environment(host.environment_id);
+            if matches!(race, "catalogue" | "busy" | "connector") {
+                use kr_protocol::confirmation::{
+                    OwnerConfirmationPendingParams, OwnerConfirmationPendingResult,
+                };
+                let catalogue = Arc::clone(host.controller().catalogue().catalogue());
+                let running = Arc::new(AtomicBool::new(false));
+                let seen = Arc::clone(&running);
+                let lock = Arc::new(std::sync::Mutex::new(None));
+                let held = Arc::clone(&lock);
+                let environment = host.environment_id;
+                let plugin = params.plugin_id.clone();
+                host.controller()
+                    .catalogue()
+                    .at_testing_point(move |point| {
+                        let when = if race == "connector" {
+                            TestingPoint::Resolved
+                        } else {
+                            TestingPoint::BeforeIssue
+                        };
+                        if point != when || seen.swap(true, Ordering::SeqCst) {
+                            return;
+                        }
+                        let mut db = Arc::clone(&catalogue)
+                            .try_lock_owned()
+                            .expect("between reads");
+                        match race {
+                            "busy" => *held.lock().expect("hold") = Some(db),
+                            "catalogue" => {
+                                db.raise_admission_revision(&kr_plugin_catalogue::Owner::acting())
+                                    .expect("revision");
+                            }
+                            _ => {
+                                let seed = db
+                                    .installation(environment, &plugin)
+                                    .expect("row")
+                                    .expect("seed");
+                                let root = db.store_of(&seed).package_dir(seed.package_digest);
+                                std::fs::rename(root.join("connector.json"), root.join("removed"))
+                                    .expect("move connector");
+                            }
+                        }
+                    });
+                let ask_id = id();
+                let response = raw
+                    .mutate_naming_in(
+                        grant,
+                        raw.action_window_id(),
+                        Method::OwnerConfirmationRequest,
+                        ask_id,
+                        target.clone(),
+                        &OwnerConfirmationRequestParams {
+                            subject: ConfirmationSubject::PluginSetup(Box::new(params.clone())),
+                        },
+                    )
+                    .await;
+                drop(lock.lock().expect("release").take());
+                assert!(running.load(Ordering::SeqCst), "{race}");
+                let expected = match race {
+                    "busy" => ErrorCode::ResourceUnavailable,
+                    "catalogue" => ErrorCode::PermissionDenied,
+                    _ => ErrorCode::StorageUnavailable,
+                };
+                assert_eq!(response.err().map(|e| e.code), Some(expected), "{race}");
+                assert!(
+                    host.controller()
+                        .devices()
+                        .action_route(&record.principal(), ask_id)
+                        .expect("route")
+                        .is_none(),
+                    "{race}"
+                );
+                let pending: OwnerConfirmationPendingResult = typed(
+                    &raw.read(
+                        Method::OwnerConfirmationPending,
+                        &OwnerConfirmationPendingParams { setup: true },
+                    )
+                    .await
+                    .expect("pending"),
+                );
+                assert!(pending.pending.is_empty(), "{race}");
+                drop(raw);
+                host.stop().await;
+                return;
+            }
             let challenge: OwnerConfirmationRequestResult = typed(
                 &raw.mutate_naming_in(
                     grant,
@@ -1845,6 +1988,8 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                     }
                     let when = match race {
                         "program" | "report" => TestingPoint::Held,
+                        "verified" => TestingPoint::Verified,
+                        "late-program" | "late-package" => TestingPoint::DeviceRead,
                         _ => TestingPoint::Commit,
                     };
                     if point == when
@@ -1859,7 +2004,7 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                                 path.report_at(&directories[1..], std::time::Instant::now())
                                     .expect("replace");
                             }
-                            "replace" => {
+                            "replace" | "late-program" => {
                                 std::fs::rename(&bin, bin.with_extension("moved")).expect("move");
                                 kr_ipc::testing::place_script(&bin, "#!/bin/sh\nexit 1\n");
                             }
@@ -1867,7 +2012,21 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                                 &earlier.join("codex"),
                                 "#!/bin/sh\nexit 1\n",
                             ),
-                            "package" => std::fs::rename(
+                            "verified" => {
+                                let file = package.join("connector.json");
+                                let moved = package.with_extension("removed");
+                                std::fs::rename(&file, &moved).expect("move connector");
+                                let modified = std::fs::metadata(&moved)
+                                    .expect("original")
+                                    .modified()
+                                    .expect("time");
+                                std::fs::copy(&moved, &file).expect("same bytes in another file");
+                                std::fs::File::open(&file)
+                                    .expect("replacement")
+                                    .set_modified(modified)
+                                    .expect("same modification time");
+                            }
+                            "package" | "late-package" => std::fs::rename(
                                 package.join("connector.json"),
                                 package.join("removed"),
                             )
@@ -1916,7 +2075,7 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
             }
             let expected = if race == "revoked" {
                 ErrorCode::OwnerConfirmationRequired
-            } else if race == "package" {
+            } else if matches!(race, "package" | "late-package" | "verified") {
                 ErrorCode::InvalidArgument
             } else {
                 ErrorCode::PermissionDenied
@@ -1960,10 +2119,10 @@ fn program_directory() -> kr_ipc::testing::PrivateTempDir {
 }
 
 #[cfg(unix)]
-fn check_program_path(path: &std::path::Path) {
+fn check_program_path(root: &std::path::Path, path: &std::path::Path) {
     kr_client::writers::check(
         path,
-        std::path::Path::new(kr_client::writers::ROOT),
+        root,
         kr_ipc::paths::current_uid(),
         cfg!(target_os = "macos").then_some(kr_client::writers::ADMIN_GROUP),
     )

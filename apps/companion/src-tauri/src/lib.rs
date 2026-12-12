@@ -460,6 +460,15 @@ fn build_account(
 fn watch_suspension(app: &tauri::AppHandle) {
     use tauri::Manager as _;
 
+    let handle = app.clone();
+    let watching = companion_platform::scan::on_background(app, move || {
+        handle.state::<AppState>().background();
+    });
+    app.state::<AppState>().plugin_setup.watch(watching.is_ok());
+    if let Err(error) = watching {
+        tracing::warn!(%error, "cannot detect background entry, so setup is unavailable");
+    }
+
     for (_, window) in app.webview_windows() {
         let handle = app.clone();
         window.on_window_event(move |event| match event {
@@ -492,12 +501,14 @@ fn watch_suspension(app: &tauri::AppHandle) {
         // the background still reaches the device after the window was made again.
         #[cfg(debug_assertions)]
         eprintln!("KalaReach scene probe (rust): the background entry reached the device");
+        handle.state::<AppState>().background();
         if let Ok(device) = handle.state::<AppState>().device() {
             device.suspend();
         }
     });
+    app.state::<AppState>().plugin_setup.watch(watching.is_ok());
     if let Err(error) = watching {
-        tracing::warn!(%error, "the application's going to the background cannot be heard, so what a phone read stays until it is used");
+        tracing::warn!(%error, "cannot detect background entry, so setup is unavailable");
     }
 }
 

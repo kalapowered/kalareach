@@ -252,7 +252,7 @@ impl Controller {
                 })
                 .collect();
             let walk = agent_programs::Walk::of_this_host();
-            #[cfg(all(test, unix))]
+            #[cfg(all(unix, any(test, all(feature = "testing", debug_assertions))))]
             let walk = module.program_walk.get().cloned().or(walk);
             let result = agent_programs::resolve_programs(
                 &Inputs {
@@ -300,15 +300,27 @@ impl Controller {
         if current && !selections.is_empty() {
             let checked = tokio::task::spawn_blocking(move || {
                 let _look = permit;
-                agent_programs::Selection::retain_current(&mut selections);
-                selections
+                let unavailable = agent_programs::Selection::retain_current(&mut selections);
+                (selections, unavailable)
             });
-            selections = tokio::time::timeout_at(deadline, checked)
+            let (verified, unavailable) = tokio::time::timeout_at(deadline, checked)
                 .await
                 .map_err(|_| {
                     ControllerError::supervision("the final setup check timed out".to_owned())
                 })?
                 .map_err(|error| ControllerError::supervision(error.to_string()))?;
+            selections = verified;
+            for row in &mut answer.packages {
+                if row.installed && unavailable.contains(&row.plugin_id) {
+                    row.integration = CommandIntegrationState::Unreadable;
+                }
+            }
+            if requested.is_some_and(|id| unavailable.contains(id)) {
+                return Err(ControllerError::Refused {
+                    code: ErrorCode::StorageUnavailable,
+                    detail: "the host cannot verify the command integration".to_owned(),
+                });
+            }
             answer
                 .setup
                 .retain(|offer| selections.contains_key(&offer.plugin_id));

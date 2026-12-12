@@ -15,6 +15,10 @@ use kr_protocol::method::Method;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
+    BackgroundSpend,
+    CancelAtRead,
+    Hidden,
+    Busy,
     Confirm,
     WritableAncestor,
     InterruptedSeed,
@@ -40,7 +44,24 @@ enum Scenario {
     RefusedSpend,
 }
 
-async fn paired(scenario: Scenario) {
+#[derive(Default)]
+struct Observed {
+    trusted: bool,
+    fresh: serde_json::Value,
+    after: serde_json::Value,
+    outcome: serde_json::Value,
+    sent: usize,
+    original: Vec<kr_protocol::ids::ActionId>,
+    replacement: Vec<kr_protocol::ids::ActionId>,
+}
+
+async fn paired(scenario: Scenario) -> Observed {
+    let mut observed = Observed::default();
+    exercise(scenario, &mut observed).await;
+    observed
+}
+
+async fn exercise(scenario: Scenario, observed: &mut Observed) {
     let outcome = match scenario {
         Scenario::Decline => CeremonyOutcome::NotConfirmed,
         Scenario::NoCeremony => CeremonyOutcome::Unavailable,
@@ -48,6 +69,7 @@ async fn paired(scenario: Scenario) {
     };
     let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("bundle");
     let trusted = bundle.trust().names_a_root();
+    observed.trusted = trusted;
     if let Ok(mode) = std::env::var("KR_SETUP_TRUST") {
         assert_eq!(trusted, mode != "none");
         assert_eq!(bundle.trust().tester().is_some(), mode == "tester");
@@ -80,6 +102,7 @@ async fn paired(scenario: Scenario) {
     use kr_ipc::testing::PrivateTempDir;
     use std::os::unix::fs::PermissionsExt;
     let private = PrivateTempDir::create_in(&std::env::home_dir().expect("home directory"));
+    let root = net_support::program_root(host, &private);
     let ancestor = PrivateTempDir::create_in(private.path());
     let programs = PrivateTempDir::create_in(ancestor.path());
     let marker = programs.path().join("started");
@@ -90,7 +113,7 @@ async fn paired(scenario: Scenario) {
     let check = || {
         kr_client::writers::check(
             &programs.path().join("codex"),
-            std::path::Path::new(kr_client::writers::ROOT),
+            root,
             kr_ipc::paths::current_uid(),
             cfg!(target_os = "macos").then_some(kr_client::writers::ADMIN_GROUP),
         )
@@ -104,6 +127,12 @@ async fn paired(scenario: Scenario) {
     let ceremony = support::ScriptedCeremony::new();
     ceremony.answer_with(outcome);
     let control = std::sync::Arc::new(support::LinkControl::default());
+    if scenario == Scenario::Busy {
+        use kr_pairing::platform::{PairingClock, TestClock};
+        let clock = std::sync::Arc::new(TestClock::new());
+        clock.advance(kr_ipc::now_ms().get().saturating_sub(clock.wall_clock_ms()));
+        control.setup_clock.set(clock).expect("clock");
+    }
     use kr_client::services::account::AccountStatus;
     let (account, status) = tokio::sync::watch::channel(AccountStatus::SignedIn {
         email: None,
@@ -179,6 +208,19 @@ async fn paired(scenario: Scenario) {
                 list().expect("private path")["rows"][0]["status"],
                 "available"
             );
+            if root == private.path() {
+                let uid = kr_ipc::paths::current_uid();
+                assert_ne!(uid, 0);
+                assert!(kr_client::writers::check(ancestor.path(), root, 0, None).is_err());
+                let alias = private.path().join("alias");
+                std::os::unix::fs::symlink(programs.path(), &alias).expect("program alias");
+                host.controller()
+                    .catalogue()
+                    .search_path()
+                    .report_at(&[alias.display().to_string()], Instant::now())
+                    .expect("alias search path");
+                assert_eq!(list().expect("indirect path")["rows"], json!([]));
+            }
             assert!(ceremony.asked().is_empty());
             assert_eq!(worker.launches_received(), 0);
             assert!(!marker.exists());
@@ -266,6 +308,39 @@ async fn paired(scenario: Scenario) {
             return;
         }
         let view = page.call("setup_ask", ask.clone()).expect("one request");
+        if matches!(scenario, Scenario::Hidden | Scenario::Busy) {
+            use std::sync::atomic::Ordering;
+            page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
+                .expect("cancel");
+            control.hide_setup.store(true, Ordering::Release);
+            control
+                .setup_busy
+                .store(scenario == Scenario::Busy, Ordering::Release);
+            let hidden = list().expect("filtered");
+            let next = &hidden["rows"][0];
+            assert_eq!(next["status"], "available");
+            assert!(
+                page.call(
+                    "setup_ask",
+                    json!({"request":{"reference":next["reference"]}})
+                )
+                .is_err()
+            );
+            assert_eq!(control.sent(Method::OwnerConfirmationRequest), 2);
+            assert!(ceremony.asked().is_empty());
+            assert_eq!(control.sent(Method::PluginSetup), 0);
+            observed.fresh = list().expect("after refusal");
+            if let Some(clock) = control.setup_clock.get() {
+                clock.advance(121_000);
+                host.controller()
+                    .owner_authority()
+                    .pass(Duration::from_secs(121));
+                observed.after = list().expect("expired");
+            }
+            drop(phone);
+            adopted.stop().await;
+            return;
+        }
         let grant = page.device().owner_hosts().pop().expect("owner").grant_id;
         assert_eq!(
             control.last_grant(Method::OwnerConfirmationRequest),
@@ -288,6 +363,23 @@ async fn paired(scenario: Scenario) {
         );
         assert!(page.call("setup_finish", review.clone()).is_err());
         let completions = control.sent(Method::OwnerConfirmationComplete);
+        if scenario == Scenario::CancelAtRead {
+            use tauri::Manager;
+            let state = page.app.state::<companion_tauri::AppState>();
+            let mut held = state.hold_setup_read();
+            let queued = page.start_call("owner_confirmation_review", review.clone());
+            held.reached().await;
+            page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
+                .expect("cancel");
+            held.release();
+            let _ = queued.await.expect("review");
+            observed.sent = control.sent(Method::OwnerConfirmationComplete) - completions;
+            assert!(ceremony.asked().is_empty());
+            assert_eq!(control.sent(Method::PluginSetup), 0);
+            drop(phone);
+            adopted.stop().await;
+            return;
+        }
         if matches!(
             scenario,
             Scenario::CancelCompletion | Scenario::SignOutProof
@@ -303,11 +395,13 @@ async fn paired(scenario: Scenario) {
             }
             control.release_request();
             let reply = queued.await.expect("review");
-            assert_eq!(reply.expect("withheld proof"), "cannot_check");
+            observed.outcome = reply.unwrap_or_default();
+            observed.sent = control.sent(Method::OwnerConfirmationComplete) - completions;
             assert_eq!(ceremony.asked().len(), 1);
-            assert_eq!(control.sent(Method::OwnerConfirmationComplete), completions);
-            assert!(page.call("owner_confirmation_review", review).is_err());
-            assert!(page.call("setup_finish", ask).is_err());
+            if observed.sent == 0 {
+                assert!(page.call("owner_confirmation_review", review).is_err());
+                assert!(page.call("setup_finish", ask).is_err());
+            }
             assert_eq!(control.sent(Method::PluginSetup), 0);
             drop(phone);
             adopted.stop().await;
@@ -403,12 +497,15 @@ async fn paired(scenario: Scenario) {
             }
             if matches!(
                 scenario,
-                Scenario::ChangeGrantSpend | Scenario::LoseLeaseSpend
+                Scenario::ChangeGrantSpend | Scenario::LoseLeaseSpend | Scenario::BackgroundSpend
             ) {
                 control.hold_next_request(Method::PluginSetup);
                 let queued = page.start_call("setup_finish", ask);
                 control.until_request_held().await;
-                if scenario == Scenario::ChangeGrantSpend {
+                if scenario == Scenario::BackgroundSpend {
+                    use tauri::Manager;
+                    page.app.state::<companion_tauri::AppState>().background();
+                } else if scenario == Scenario::ChangeGrantSpend {
                     let device = page.device();
                     let mut paired = device.owner_hosts().pop().expect("pairing");
                     paired.grant_id = kr_protocol::ids::GrantId::new(kr_ipc::new_uuid());
@@ -423,8 +520,11 @@ async fn paired(scenario: Scenario) {
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                 }
                 control.release_request();
-                assert_eq!(queued.await.expect("finish").expect("withheld"), "not_sent");
-                assert_eq!(control.sent(Method::PluginSetup), 0);
+                observed.outcome = queued.await.expect("finish").unwrap_or_default();
+                observed.sent = control.sent(Method::PluginSetup);
+                if scenario == Scenario::BackgroundSpend {
+                    observed.after = list().expect("after suspension");
+                }
                 drop(phone);
                 adopted.stop().await;
                 return;
@@ -463,6 +563,7 @@ async fn paired(scenario: Scenario) {
                 assert_eq!(control.sent(Method::PluginSetup), 0);
                 use tauri::Manager;
                 let first_actions = control.sent_actions(Method::OwnerConfirmationRequest);
+                observed.original = control.setup_spends.lock().expect("original").clone();
                 assert_eq!(first_actions.len(), 1);
                 control.unreachable(true);
                 page.call(
@@ -518,7 +619,8 @@ async fn paired(scenario: Scenario) {
                 let fresh = read();
                 let row = &fresh["rows"][0];
                 assert_eq!(row["status"], "available", "{fresh}");
-                assert_eq!(row["earlier_unknown"], true);
+                observed.fresh = row.clone();
+                assert_eq!(row["previous_attempt"], new["rows"][0]["attempt"]);
                 assert!(row["previous"].is_null());
                 assert_ne!(row["reference"], *reference);
                 let next = json!({"request":{"reference":row["reference"]}});
@@ -546,7 +648,8 @@ async fn paired(scenario: Scenario) {
                 assert!(restarted.call("setup_finish", next).is_err());
                 let finished = read();
                 assert_eq!(finished["rows"][0]["status"], "completed");
-                assert_eq!(finished["rows"][0]["earlier_unknown"], true);
+                observed.after = finished["rows"][0].clone();
+                observed.replacement = control.setup_spends.lock().expect("replacement").clone();
                 assert_eq!(ceremony.asked().len(), 2);
                 let requests = control.sent_actions(Method::OwnerConfirmationRequest);
                 assert_eq!(requests.len(), 1);
@@ -598,6 +701,39 @@ async fn paired(scenario: Scenario) {
                         json!(null)
                     }
                 );
+                if scenario == Scenario::RefusedSpend {
+                    let second = &next["rows"][0];
+                    assert_eq!(second["previous_attempt"], new["rows"][0]["attempt"]);
+                    let again = json!({"request":{"reference":second["reference"]}});
+                    let review = page
+                        .call("setup_ask", again.clone())
+                        .expect("new challenge");
+                    let consent =
+                        json!({"request":{"reference":review["requests"][0]["reference"]}});
+                    assert_eq!(
+                        page.call("owner_confirmation_review", consent)
+                            .expect("confirm"),
+                        "confirmed"
+                    );
+                    control.hold_next_request(Method::PluginSetup);
+                    let queued = page.start_call("setup_finish", again);
+                    control.until_request_held().await;
+                    remove_winner();
+                    control.release_request();
+                    assert_eq!(
+                        queued.await.expect("finish").expect("second refusal"),
+                        "refused"
+                    );
+                    host.controller()
+                        .catalogue()
+                        .search_path()
+                        .report_at(&[programs.path().display().to_string()], Instant::now())
+                        .expect("restore offer");
+                    observed.fresh = second.clone();
+                    observed.after = list().expect("both refusals")["rows"][0].clone();
+                    assert_eq!(ceremony.asked().len(), 2);
+                    assert_eq!(control.sent(Method::PluginSetup), 2);
+                }
                 assert!(!marker.exists());
                 drop(phone);
                 adopted.stop().await;
@@ -662,7 +798,7 @@ async fn paired(scenario: Scenario) {
             );
             let waiting = list().expect("unanswered challenge");
             assert_eq!(waiting["rows"][0]["status"], "pending");
-            assert!(waiting["rows"][0]["reference"].is_null());
+            observed.fresh = waiting["rows"][0].clone();
             host.controller()
                 .owner_authority()
                 .pass(Duration::from_secs(121));
@@ -693,16 +829,22 @@ async fn one_local_answer_spends_one_setup_without_a_launch() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_declined_setup_cannot_be_spent() {
-    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::Decline))
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::Decline))
         .await
         .expect("bounded decline");
+    if seen.trusted {
+        assert!(seen.fresh["reference"].is_null());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn setup_needs_a_local_ceremony() {
-    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::NoCeremony))
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::NoCeremony))
         .await
         .expect("bounded setup");
+    if seen.trusted {
+        assert!(seen.fresh["reference"].is_null());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -777,16 +919,28 @@ async fn an_uncertain_write_needs_an_exact_receipt() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_definite_host_refusal_allows_a_fresh_decision() {
-    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::RefusedSpend))
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::RefusedSpend))
         .await
         .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.after["previous"], "refused");
+        assert_eq!(seen.after["previous_attempt"], seen.fresh["attempt"]);
+        assert_ne!(
+            seen.after["previous_attempt"],
+            seen.fresh["previous_attempt"]
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn cancelling_a_queued_completion_withholds_the_signature() {
-    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::CancelCompletion))
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::CancelCompletion))
         .await
         .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.outcome, "cannot_check");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -812,23 +966,35 @@ async fn a_restart_before_the_first_seed_lacks_creation_evidence() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn sign_out_withholds_a_queued_owner_proof() {
-    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::SignOutProof))
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::SignOutProof))
         .await
         .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.outcome, "cannot_check");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn lease_loss_withholds_a_queued_setup() {
-    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::LoseLeaseSpend))
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::LoseLeaseSpend))
         .await
         .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.outcome, "not_sent");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_replacement_grant_stops_a_queued_setup() {
-    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::ChangeGrantSpend))
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::ChangeGrantSpend))
         .await
         .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.outcome, "not_sent");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -840,7 +1006,58 @@ async fn a_preview_key_revision_preserves_the_reviewed_authority() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn interrupted_setup_needs_a_fresh_challenge_after_restart() {
-    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::InterruptedSpend))
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::InterruptedSpend))
         .await
         .expect("bounded restart");
+    if seen.trusted {
+        assert_eq!(seen.fresh["earlier_unknown"], true);
+        assert_eq!(seen.after["earlier_unknown"], true);
+        assert_eq!(seen.after["previous_attempt"], seen.fresh["attempt"]);
+        assert_eq!(seen.original.len(), 1);
+        assert_eq!(seen.replacement.len(), 1);
+        assert_ne!(seen.original, seen.replacement);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn cancellation_during_the_final_pairing_read_withholds_proof() {
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::CancelAtRead))
+        .await
+        .expect("bounded setup");
+    assert_eq!(seen.sent, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn background_withholds_the_queued_spend_without_page_cancellation() {
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::BackgroundSpend))
+        .await
+        .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.outcome, "not_sent");
+        assert_eq!(seen.after["rows"][0]["status"], "pending");
+        assert!(seen.after["rows"][0]["previous"].is_null());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_hidden_challenge_refuses_the_ask_without_a_local_prompt() {
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::Hidden))
+        .await
+        .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.fresh["rows"][0]["status"], "available");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_busy_ask_holds_the_reservation_until_expiry() {
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::Busy))
+        .await
+        .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.fresh["rows"][0]["status"], "pending");
+        assert_eq!(seen.after["rows"][0]["status"], "available");
+        assert!(seen.after["rows"][0]["previous"].is_null());
+    }
 }

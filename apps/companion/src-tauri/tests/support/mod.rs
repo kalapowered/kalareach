@@ -1673,6 +1673,10 @@ pub async fn phone_paired_with(host: &Host, owner: &DeviceKeys, rights: &[Action
 /// them fail as a host that cannot be reached does, or makes the host refuse them at admission.
 #[derive(Default)]
 pub struct LinkControl {
+    pub setup_spends: Mutex<Vec<kr_protocol::ids::ActionId>>,
+    pub hide_setup: std::sync::atomic::AtomicBool,
+    pub setup_busy: std::sync::atomic::AtomicBool,
+    pub setup_clock: std::sync::OnceLock<Arc<kr_pairing::platform::TestClock>>,
     pub account: std::sync::OnceLock<
         tokio::sync::watch::Receiver<kr_client::services::account::AccountStatus>,
     >,
@@ -2480,6 +2484,16 @@ impl LinkControl {
         let mut state = self.state.lock().expect("the record");
         *state.sent.entry(method.to_owned()).or_default() += 1;
         if let ControlFrame::Mutation(request) = frame {
+            use kr_protocol::confirmation::{ConfirmationSubject, OwnerConfirmationRequestParams};
+            if let Ok(OwnerConfirmationRequestParams {
+                subject: ConfirmationSubject::PluginSetup(plan),
+            }) = request.params.to_typed::<OwnerConfirmationRequestParams>()
+            {
+                self.setup_spends
+                    .lock()
+                    .expect("setup record")
+                    .push(plan.action_id);
+            }
             state
                 .last_grant
                 .insert(method.to_owned(), request.grant_id.0);
@@ -3384,7 +3398,43 @@ impl kr_client::transport::ControlTransport for Tapped {
                     },
                 )));
             }
-            let frame = self.inner.recv().await?;
+            let mut frame = self.inner.recv().await?;
+            if let Some(ControlFrame::Response(response)) = &mut frame
+                && self
+                    .control
+                    .hide_setup
+                    .load(std::sync::atomic::Ordering::Acquire)
+            {
+                use kr_protocol::confirmation::OwnerConfirmationPendingResult;
+                use kr_protocol::envelope::{Outcome, ParamsValue};
+                use kr_protocol::error::{ErrorCode, ProtocolError};
+                use kr_protocol::method::Method;
+                let asked = self.asked.lock().expect("methods");
+                let method = asked.get(&response.request_id).map(String::as_str);
+                if method == Some(Method::OwnerConfirmationPending.as_str())
+                    && let Outcome::Ok(answer) = &response.outcome
+                    && let Ok(mut pending) = answer.to_typed::<OwnerConfirmationPendingResult>()
+                {
+                    pending.pending.clear();
+                    response.outcome =
+                        Outcome::Ok(ParamsValue::from_typed(&pending).expect("filtered"));
+                }
+                if method == Some(Method::OwnerConfirmationRequest.as_str()) {
+                    assert!(
+                        matches!(&response.outcome, Outcome::Error(error) if error.code == ErrorCode::OwnerConfirmationRequired)
+                    );
+                    if self
+                        .control
+                        .setup_busy
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        response.outcome = Outcome::Error(ProtocolError::new(
+                            ErrorCode::ResourceUnavailable,
+                            "catalogue busy",
+                        ));
+                    }
+                }
+            }
             if let Some(ControlFrame::Response(response)) = &frame
                 && let Some(refusal) = self.the_connection_refused_at(response)
             {
@@ -4245,6 +4295,9 @@ impl kr_client::pairing::link::Preauth for LosingSurface {
 
 /// `parts`, with the connections to a paired host governed by `control`.
 pub fn govern(parts: &mut Parts, control: &Arc<LinkControl>) {
+    if let Some(clock) = control.setup_clock.get() {
+        parts.clock = clock.clone();
+    }
     let control = Arc::clone(control);
     parts.link = Some(Box::new(move |own, pool| {
         *control.pool.lock().expect("the record") = Some(pool);

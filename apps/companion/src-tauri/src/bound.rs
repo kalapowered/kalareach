@@ -23,7 +23,7 @@
 //! person only while the keeper of this sign-in holds a lease the host took: until then its
 //! requests end it, so a link opened after a switch to an account whose lease the host refuses is
 //! not served on the lease of the account before. A connection that presents its own is judged by
-//! the host on that lease.
+//! the host on that lease. Owner decisions and setup also check the keeper at dispatch.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -128,6 +128,16 @@ impl Binding {
         if method == Method::MembershipPresent.as_str() {
             self.presented.store(true, Ordering::Release);
             return None;
+        }
+        if [
+            Method::OwnerConfirmationRequest,
+            Method::OwnerConfirmationComplete,
+            Method::PluginSetup,
+        ]
+        .iter()
+        .any(|protected| method == protected.as_str())
+        {
+            return (self.lease)().err().map(|stop| self.end(&stop));
         }
         self.gate_use()
     }
@@ -253,7 +263,7 @@ impl ControlTransport for BoundTransport {
                 return Ok(SendOutcome::NoneWent);
             }
             let authorised =
-                || self.binding.check().is_none() && self.binding.gate(frame).is_none() && wanted();
+                || wanted() && self.binding.gate(frame).is_none() && self.binding.check().is_none();
             self.binding
                 .inner
                 .send_before(frame, not_after, &authorised)
@@ -420,6 +430,36 @@ mod tests {
             "the account left, and the connection is not ended"
         );
         assert!(inner.0.load(Ordering::SeqCst), "the connection was closed");
+    }
+
+    #[test]
+    fn owner_decisions_require_a_current_lease_even_after_presentation() {
+        use kr_protocol::envelope::{ParamsValue, Request};
+        for method in [
+            Method::OwnerConfirmationRequest,
+            Method::OwnerConfirmationComplete,
+            Method::PluginSetup,
+        ] {
+            let (_account, status) = watch::channel(signed_in("first"));
+            let binding = Binding::new(
+                Arc::new(Closing::default()),
+                "first".to_owned(),
+                status,
+                Arc::new(|| Err(LeaseStop::NotAMember)),
+            );
+            binding.presented.store(true, Ordering::Release);
+            let frame = ControlFrame::Request(Request {
+                request_id: kr_protocol::ids::RequestId::new(1),
+                method: method.into(),
+                method_version: method.entry().version,
+                params: ParamsValue::from_typed(
+                    &kr_protocol::agent_programs::HostAgentProgramsListParams {},
+                )
+                .expect("empty"),
+            });
+            assert!(binding.gate(&frame).is_some());
+            assert!(binding.inner.is_closed());
+        }
     }
 
     #[tokio::test]
