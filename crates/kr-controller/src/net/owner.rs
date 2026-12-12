@@ -462,6 +462,7 @@ pub struct Challenges {
     ledger: ConfirmationLedger,
     entries: BTreeMap<[u8; 16], Entry>,
     issued: u64,
+    setup_spends: BTreeMap<(ActorId, ActionId), u64>,
 }
 
 /// The host's owner-confirmation service.
@@ -646,6 +647,7 @@ impl OwnerAuthority {
                 ledger: ConfirmationLedger::new(),
                 entries: BTreeMap::new(),
                 issued: 0,
+                setup_spends: BTreeMap::new(),
             }),
             recovery: None,
             #[cfg(test)]
@@ -940,15 +942,24 @@ impl OwnerAuthority {
         }
         // A pending list hides other devices. Unanswered and answered challenges
         // both reserve the same prior state until consumption or expiry.
-        if let ConfirmationDisplay::PluginSetup(next) = &resolved.display
-            && state.entries.values().any(|entry| {
-                matches!(&entry.display,
-                ConfirmationDisplay::PluginSetup(old)
-                    if old.params.environment_id == next.params.environment_id
-                        && old.params.plugin_id == next.params.plugin_id)
-            })
-        {
-            return Err(confirmation_required("setup is unavailable at present"));
+        if let ConfirmationDisplay::PluginSetup(next) = &resolved.display {
+            // A frame sent just before challenge expiry can still arrive under its
+            // original window. Restart retires all windows with this ledger.
+            let now_ms = self.clock.monotonic_ms();
+            state.setup_spends.retain(|_, until| now_ms < *until);
+            if state.setup_spends.len() >= 4096
+                || state
+                    .setup_spends
+                    .contains_key(&(next.actor_id.clone(), next.params.action_id))
+                || state.entries.values().any(|entry| {
+                    matches!(&entry.display,
+                        ConfirmationDisplay::PluginSetup(old)
+                            if old.params.environment_id == next.params.environment_id
+                                && old.params.plugin_id == next.params.plugin_id)
+                })
+            {
+                return Err(confirmation_required("setup is unavailable at present"));
+            }
         }
         // The standing is asked inside the transaction that records the request, after every wait
         // before it; nothing is issued unless that record is written.
@@ -985,6 +996,18 @@ impl OwnerAuthority {
         bootstrap: bool,
     ) {
         state.ledger.issue(request, &self.clock);
+        if let ConfirmationDisplay::PluginSetup(plan) = &display {
+            let until =
+                state
+                    .ledger
+                    .deadline(request.confirmation_id)
+                    .map_or(u64::MAX, |(_, deadline)| {
+                        deadline.saturating_add(kr_protocol::limits::MAX_ACTION_WINDOW.get())
+                    });
+            state
+                .setup_spends
+                .insert((plan.actor_id.clone(), plan.params.action_id), until);
+        }
         state.issued += 1;
         let order = state.issued;
         state.entries.insert(
@@ -1975,6 +1998,7 @@ impl OwnerAuthority {
         &self,
         plan: &kr_protocol::confirmation::PluginSetupPlan,
         confirmed: &ConfirmedAction,
+        verify: impl FnOnce() -> Result<()>,
         commit: impl FnOnce() -> T,
     ) -> Result<T> {
         self.devices().try_setup(|transaction| {
@@ -1990,6 +2014,7 @@ impl OwnerAuthority {
                 ));
             }
             let caller = Caller::device(record);
+            verify()?;
             if !caller.initiated_setup(plan) || !caller.is_owner_now(self.rows.lifetimes()) {
                 return Err(confirmation_required(
                     "the owner's setup grant has changed or expired",

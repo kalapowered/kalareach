@@ -62,7 +62,14 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
         prior: kr_protocol::agent_programs::SetupPrior::UntouchedSeed,
         grant: vec!["terminal.input".to_owned()],
     };
-    assert!(owner.setup_pairing(&params, &sibling.actor_id).is_err());
+    let required = kr_protocol::error::ErrorCode::OwnerConfirmationRequired;
+    assert_eq!(
+        owner
+            .setup_pairing(&params, &sibling.actor_id)
+            .err()
+            .map(|e| e.to_protocol_error().code),
+        Some(required)
+    );
     let plan = PluginSetupPlan {
         selection_digest: Digest256::from_bytes([8; 32]),
         pairing_digest: owner
@@ -93,7 +100,13 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
         display: ConfirmationDisplay::PluginSetup(Box::new(next.clone())),
         bootstrap: false,
     };
-    assert!(owner.challenge(resolved(&plan)).is_err());
+    assert_eq!(
+        owner
+            .challenge(resolved(&plan))
+            .err()
+            .map(|e| e.to_protocol_error().code),
+        Some(required)
+    );
     let ask = |who: &Caller, next: &PluginSetupPlan| {
         owner.request(
             who,
@@ -115,16 +128,8 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
     competing.pairing_digest = owner
         .setup_pairing(&competing.params, &competing.actor_id)
         .expect("second grant");
-    let blocked = || {
-        let error = ask(&sibling, &competing)
-            .expect_err("same plugin")
-            .to_protocol_error();
-        assert_eq!(
-            error.code,
-            kr_protocol::error::ErrorCode::OwnerConfirmationRequired
-        );
-    };
-    blocked();
+    let refusal = |who, next| ask(who, next).err().map(|e| e.to_protocol_error().code);
+    assert_eq!(refusal(&sibling, &competing), Some(required));
     let pending =
         |who: &Caller, setup| owner.pending_for(who, setup).expect("pending").full.pending;
     assert!(pending(&caller, false).is_empty());
@@ -155,25 +160,37 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
             .map(|error| error.code),
         Some(kr_protocol::error::ErrorCode::PermissionDenied)
     );
-    assert!(spend().is_err());
-    assert!(answer(&sibling, &other, ConfirmationChannel::OwnerDevicePresence).is_err());
-    assert!(answer(&caller, &first, ConfirmationChannel::PairedOwnerDevice).is_err());
+    assert_eq!(
+        spend().err().map(|e| e.to_protocol_error().code),
+        Some(required)
+    );
+    assert_eq!(
+        answer(&sibling, &other, ConfirmationChannel::OwnerDevicePresence)
+            .err()
+            .map(|e| e.to_protocol_error().code),
+        Some(required)
+    );
+    assert_eq!(
+        answer(&caller, &first, ConfirmationChannel::PairedOwnerDevice)
+            .err()
+            .map(|e| e.to_protocol_error().code),
+        Some(required)
+    );
     assert!(!pending(&caller, true)[0].answered);
     answer(&caller, &first, ConfirmationChannel::OwnerDevicePresence).expect("presence");
     assert!(pending(&caller, true)[0].answered);
-    blocked();
+    assert_eq!(refusal(&sibling, &competing), Some(required));
     let mut independent = competing.clone();
     independent.params.plugin_id = PluginId::new("kalareach/other").expect("plugin");
     independent.params.action_id = ActionId::new(kr_ipc::new_uuid());
-    ask(&sibling, &independent).expect("other plugin");
+    assert!(ask(&sibling, &independent).is_ok(), "other plugin");
     independent.params = competing.params.clone();
     independent.params.environment_id = kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid());
     independent.params.action_id = ActionId::new(kr_ipc::new_uuid());
-    ask(&sibling, &independent).expect("other environment");
+    assert!(ask(&sibling, &independent).is_ok(), "other environment");
     assert_eq!(pending(&sibling, true).len(), 2);
     let mut altered = plan.clone();
     altered.params.version.push('1');
-    let required = kr_protocol::error::ErrorCode::OwnerConfirmationRequired;
     assert_eq!(
         owner
             .spend_setup(&altered, digest)
@@ -185,23 +202,34 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
     let accepted = spend();
     assert!(accepted.is_ok(), "{accepted:?}");
     let confirmed = accepted.expect("checked");
-    assert!(spend().is_err());
+    assert_eq!(
+        spend().err().map(|e| e.to_protocol_error().code),
+        Some(required)
+    );
     assert!(pending(&caller, true).is_empty());
     assert_eq!(
         owner
-            .under_setup_owner(&plan, &confirmed, || 7)
+            .under_setup_owner(&plan, &confirmed, || Ok(()), || 7)
             .expect("standing"),
         7
     );
     let mut wrong = confirmed;
     wrong.signer = other.authorisation.key_id();
-    assert!(owner.under_setup_owner(&plan, &wrong, || ()).is_err());
+    assert_eq!(
+        owner
+            .under_setup_owner(&plan, &wrong, || Ok(()), || ())
+            .err()
+            .map(|e| e.to_protocol_error().code),
+        Some(required)
+    );
     let mut changed = plan.clone();
     changed.pairing_digest = Digest256::from_bytes([0; 32]);
-    assert!(
+    assert_eq!(
         owner
-            .under_setup_owner(&changed, &confirmed, || ())
-            .is_err()
+            .under_setup_owner(&changed, &confirmed, || Ok(()), || ())
+            .err()
+            .map(|e| e.to_protocol_error().code),
+        Some(required)
     );
     assert!(owner.covers(&confirmed, digest, "setup").is_ok());
     let mut delayed = plan.clone();
@@ -229,21 +257,75 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
         .expect("answered before expiry");
     owner.pass(std::time::Duration::from_secs(121));
     assert!(pending(&sibling, true).is_empty());
-    ask(&sibling, &competing).expect("new request after expiry");
-    assert!(
+    assert_eq!(refusal(&caller, &delayed), Some(required));
+    owner.pass(std::time::Duration::from_secs(190));
+    assert_eq!(refusal(&caller, &delayed), Some(required));
+    let mut fresh = delayed.clone();
+    fresh.params.action_id = ActionId::new(kr_ipc::new_uuid());
+    let next = ask(&caller, &fresh);
+    assert!(next.is_ok());
+    let next = next.expect("checked").request;
+    assert_ne!(next.confirmation_id, waiting.request.confirmation_id);
+    let proof = kr_pairing::confirm::sign_confirmation(
+        &first.authorisation,
+        &next,
+        ConfirmationChannel::OwnerDevicePresence,
+    )
+    .expect("fresh proof");
+    let answered = owner.complete(
+        &caller,
+        &OwnerConfirmationCompleteParams {
+            proof,
+            bootstrap_signer: Nullable::null(),
+        },
+        (
+            ActionId::new(kr_ipc::new_uuid()),
+            Digest256::from_bytes([6; 32]),
+        ),
+        &AtomicBool::new(false),
+    );
+    assert!(answered.is_ok());
+    assert_eq!(
         owner
             .spend_setup(&delayed, delayed.action_digest().expect("delayed digest"))
-            .is_err()
+            .err()
+            .map(|e| e.to_protocol_error().code),
+        Some(required)
     );
+    let fresh_digest = fresh.action_digest().expect("fresh digest");
+    let spent = owner.spend_setup(&fresh, fresh_digest);
+    assert!(spent.is_ok());
+    let current = spent.expect("checked");
+    assert!(owner.covers(&current, fresh_digest, "setup").is_ok());
+    assert!(ask(&sibling, &competing).is_ok());
     assert_eq!(pending(&sibling, true).len(), 1);
     owner.pass_the_wall(std::time::Duration::from_secs(600));
+    assert_eq!(
+        owner
+            .covers(&current, fresh_digest, "setup")
+            .err()
+            .map(|e| e.to_protocol_error().code),
+        Some(kr_protocol::error::ErrorCode::PermissionDenied)
+    );
     assert!(owner.covers(&confirmed, digest, "setup").is_err());
     controller
         .devices()
         .revoke(record.device_id, kr_ipc::now_ms())
         .expect("revoked");
-    assert!(owner.under_setup_owner(&plan, &confirmed, || ()).is_err());
-    assert!(owner.setup_pairing(&plan.params, &caller.actor_id).is_err());
+    assert_eq!(
+        owner
+            .under_setup_owner(&plan, &confirmed, || Ok(()), || ())
+            .err()
+            .map(|e| e.to_protocol_error().code),
+        Some(required)
+    );
+    assert_eq!(
+        owner
+            .setup_pairing(&plan.params, &caller.actor_id)
+            .err()
+            .map(|e| e.to_protocol_error().code),
+        Some(required)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -269,18 +351,24 @@ async fn setup_admission_ends_with_the_original_authority_bounds() {
     let live = BoundCell::new(id, end, Some(utc + 30_000), false);
     let held = HeldBound::load(&live);
     admission.setup_bounds = vec![held.clone()];
-    admission.check().expect("live lease");
+    assert!(admission.check().is_ok());
     for expired in [
         BoundCell::new(id, Some(now), None, false),
         BoundCell::new(id, None, Some(utc), false),
         BoundCell::new(id, None, None, true),
     ] {
         admission.setup_bounds = vec![held.clone(), HeldBound::load(&expired)];
-        assert!(admission.check().is_err());
+        assert_eq!(
+            admission.check().err().map(|e| e.code()),
+            Some(kr_protocol::error::ErrorCode::PermissionDenied)
+        );
     }
     admission.setup_bounds = vec![held];
     live.publish(id, end, Some(utc + 60_000), false, false);
-    assert!(admission.check().is_err());
+    assert_eq!(
+        admission.check().err().map(|e| e.code()),
+        Some(kr_protocol::error::ErrorCode::PermissionDenied)
+    );
     admission.setup_bounds = vec![HeldBound::load(&live)];
-    admission.check().expect("fresh decision");
+    assert!(admission.check().is_ok());
 }

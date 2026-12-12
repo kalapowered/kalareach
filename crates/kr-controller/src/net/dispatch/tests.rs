@@ -9733,7 +9733,7 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
     use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
     for scenario in [
-        "viewer", "expired", "changed", "revoked", "missing", "replaced",
+        "viewer", "expired", "changed", "revoked", "missing", "replaced", "late",
     ] {
         let (temp, controller, _clock) = daemon().await;
         let (_, owner) = admitted(&controller).await;
@@ -9804,7 +9804,7 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
         assert_eq!(first.setup.len(), 1, "{first:?}");
         assert_eq!(first.setup[0].plugin_id.as_str(), "kalareach/codex");
         let plugin = first.setup[0].plugin_id.clone();
-        if scenario == "missing" {
+        if matches!(scenario, "missing" | "late") {
             let db = catalogue.catalogue().lock().await;
             let seed = db
                 .installation(environment, &plugin)
@@ -9813,9 +9813,24 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
             let directory = db.store_of(&seed).package_dir(seed.package_digest);
             drop(db);
             let connector = directory.join("connector.json");
-            std::fs::rename(&connector, directory.join("removed")).expect("remove connector");
+            if scenario == "late" {
+                let moved = directory.join("removed");
+                catalogue.at_testing_point(move |point| {
+                    if point == TestingPoint::Resolved {
+                        std::fs::rename(&connector, &moved).expect("remove connector");
+                    }
+                });
+            } else {
+                std::fs::rename(&connector, directory.join("removed")).expect("remove connector");
+            }
             let second: HostAgentProgramsListResult = answered(connection.read(&request).await);
             assert!(second.setup.is_empty(), "{second:?}");
+            if scenario == "late" {
+                assert!(second.packages.iter().any(|row| row.plugin_id == plugin
+                    && row.integration
+                        == kr_protocol::hostinfo::CommandIntegrationState::Unreadable));
+                continue;
+            }
             let offer = &first.setup[0];
             let row = first
                 .packages
@@ -9834,12 +9849,13 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
                 grant: offer.grant.clone(),
                 prior: offer.prior,
             };
-            let Err(refusal) = controller.setup_winner(&params).await else {
-                panic!("missing connector was accepted")
-            };
             assert_eq!(
-                refusal.to_protocol_error().code,
-                kr_protocol::error::ErrorCode::StorageUnavailable
+                controller
+                    .setup_winner(&params)
+                    .await
+                    .err()
+                    .map(|e| e.to_protocol_error().code),
+                Some(kr_protocol::error::ErrorCode::StorageUnavailable)
             );
             assert!(directory.join("plugin.json").exists());
             continue;

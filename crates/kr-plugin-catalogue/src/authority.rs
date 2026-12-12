@@ -72,7 +72,10 @@ pub trait Authority: Send + Sync {
     /// # Errors
     ///
     /// Returns any refusal of the current admission.
-    fn prepare_setup(&self) -> CatalogueResult<()> {
+    fn prepare_setup(&self, files: Option<crate::setup::SetupFiles>) -> CatalogueResult<()> {
+        if let Some(files) = files {
+            files.check()?;
+        }
         self.check()
     }
 

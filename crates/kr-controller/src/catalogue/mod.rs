@@ -77,6 +77,10 @@ pub type Answer<T> = std::result::Result<T, ProtocolError>;
 /// It is the catalogue's [`Authority`], asked again where each change becomes durable, and it
 /// says which wall-clock deadline the mutation was accepted under, which its receipt records.
 pub trait Admission: Authority {
+    /// Stop at a selected point in the real setup transaction.
+    #[cfg(feature = "testing")]
+    fn setup_point(&self, _point: TestingPoint) {}
+
     /// Wait for earlier registration changes before checking files.
     ///
     /// # Errors
@@ -282,18 +286,45 @@ struct SetupAuthority<'a> {
     plan: &'a kr_protocol::confirmation::PluginSetupPlan,
     selection: &'a agent_programs::Selection,
     confirmed: std::sync::OnceLock<(ConfirmedAction, Digest256)>,
+    files: std::sync::OnceLock<kr_plugin_catalogue::setup::SetupFiles>,
 }
 
 fn missing_setup() -> CatalogueError {
     CatalogueError::Refused(setup_refused())
 }
 
+impl SetupAuthority<'_> {
+    // The device read has finished. Only stat the exact signed files and the
+    // selected program here. Owner, registration and proof clocks follow.
+    fn verify_files(&self, effect: &Effect) -> crate::Result<()> {
+        if matches!(effect, Effect::Records) {
+            #[cfg(feature = "testing")]
+            self.registration.setup_point(TestingPoint::DeviceRead);
+            self.files
+                .get()
+                .ok_or_else(missing_setup)
+                .and_then(kr_plugin_catalogue::setup::SetupFiles::check)
+                .map_err(|error| crate::ControllerError::refused(&ProtocolError::from(error)))?;
+        }
+        if !self.selection.same_program() {
+            return Err(crate::ControllerError::refused(&setup_refused()));
+        }
+        Ok(())
+    }
+}
+
 impl Authority for SetupAuthority<'_> {
-    fn prepare_setup(&self) -> CatalogueResult<()> {
+    fn prepare_setup(
+        &self,
+        files: Option<kr_plugin_catalogue::setup::SetupFiles>,
+    ) -> CatalogueResult<()> {
+        if let Some(files) = files {
+            self.files.set(files).map_err(|_| missing_setup())?;
+        }
         let (proof, _) = self.confirmed.get().ok_or_else(missing_setup)?;
         self.registration.wait_for_setup(&mut || {
             self.owner
-                .under_setup_owner(self.plan, proof, || ())
+                .under_setup_owner(self.plan, proof, || Ok(()), || ())
                 .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))
         })
     }
@@ -314,7 +345,7 @@ impl Authority for SetupAuthority<'_> {
                     .set((answer, digest))
                     .map_err(|_| missing_setup())
             })
-            .ok_or_else(missing_setup)?
+            .map_err(CatalogueError::Refused)?
     }
 
     fn check(&self) -> CatalogueResult<()> {
@@ -331,19 +362,28 @@ impl Authority for SetupAuthority<'_> {
         commit: &mut dyn FnMut() -> CatalogueResult<()>,
     ) -> CatalogueResult<()> {
         let (proof, _) = self.confirmed.get().ok_or_else(missing_setup)?;
+        #[cfg(feature = "testing")]
+        if matches!(effect, Effect::Records) {
+            self.registration.setup_point(TestingPoint::Verified);
+        }
         // The executable walk finishes before any registration or device lock.
         self.selection
             .while_current(|| {
                 self.admission.commit(effect, &mut || {
                     self.owner
-                        .under_setup_owner(self.plan, proof, || {
-                            self.check()?;
-                            commit()
-                        })
+                        .under_setup_owner(
+                            self.plan,
+                            proof,
+                            || self.verify_files(effect),
+                            || {
+                                self.check()?;
+                                commit()
+                            },
+                        )
                         .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?
                 })
             })
-            .ok_or_else(missing_setup)?
+            .map_err(CatalogueError::Refused)?
     }
 
     fn owner_confirmed(&self) -> bool {
@@ -516,6 +556,12 @@ pub enum TestingPoint {
     Look,
     /// The initial look is complete and the final checks have not started.
     Resolved,
+    /// Setup has checked all package hashes.
+    Verified,
+    /// Setup holds the pairing transaction and has read the device.
+    DeviceRead,
+    /// The first plan is ready and the catalogue is free.
+    BeforeIssue,
 }
 
 /// A hook a test runs at each [`TestingPoint`].
@@ -560,6 +606,10 @@ impl Authority for Committing {
 
 #[cfg(feature = "testing")]
 impl Admission for Committing {
+    fn setup_point(&self, point: TestingPoint) {
+        (self.hook.0)(point);
+    }
+
     fn wait_for_setup(
         &self,
         check: &mut dyn FnMut() -> CatalogueResult<()>,
@@ -1273,45 +1323,43 @@ impl CatalogueModule {
         host: kr_protocol::ids::DeviceId,
         pairing: Digest256,
         winner: (u64, agent_programs::Selection),
+        deadline: tokio::time::Instant,
     ) -> Answer<(
         kr_protocol::confirmation::PluginSetupPlan,
         agent_programs::Selection,
     )> {
         self.check_environment(params.environment_id)?;
-        self.read_within(
-            tokio::time::Instant::now() + std::time::Duration::from_secs(30),
-            move |catalogue| {
-                let plan = catalogue
-                    .setup_plan(&params, host, &actor, pairing, winner.1.identity())
-                    .map_err(ProtocolError::from)?;
-                require_setup_revision(&plan, winner.0)?;
-                if winner.1.while_current(|| ()).is_none() {
-                    return Err(setup_refused());
-                }
-                Ok((plan, winner.1))
-            },
-        )
+        self.read_within(deadline, move |catalogue| {
+            let plan = catalogue
+                .setup_plan(&params, host, &actor, pairing, winner.1.identity())
+                .map_err(ProtocolError::from)?;
+            require_setup_revision(&plan, winner.0)?;
+            winner.1.while_current(|| ())?;
+            Ok((plan, winner.1))
+        })
         .await
     }
 
-    // The route claim takes the device lock outside the catalogue. Resolve again after
-    // that wait and hold the catalogue until the owner has recorded the challenge.
-    pub(crate) async fn issue_setup<T: Send + 'static>(
+    // Hold this guard across the route claim and issuance. No route exists for
+    // a request that timed out before the final check.
+    pub(crate) async fn lock_setup(
         &self,
+        deadline: tokio::time::Instant,
         (plan, selection): (
             kr_protocol::confirmation::PluginSetupPlan,
             agent_programs::Selection,
         ),
-        issue: impl FnOnce(crate::service::net::owner::Resolved) -> T + Send + 'static,
-    ) -> Answer<T> {
-        let catalogue = tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            Arc::clone(&self.catalogue).lock_owned(),
-        )
-        .await
-        .map_err(|_| busy())?;
-        // After issuance starts only the pairing transaction can decide its outcome.
-        tokio::task::spawn_blocking(move || {
+    ) -> Answer<(
+        tokio::sync::OwnedMutexGuard<Catalogue>,
+        agent_programs::Selection,
+        crate::service::net::owner::Resolved,
+    )> {
+        #[cfg(feature = "testing")]
+        self.reached(TestingPoint::BeforeIssue);
+        let catalogue = tokio::time::timeout_at(deadline, Arc::clone(&self.catalogue).lock_owned())
+            .await
+            .map_err(|_| busy())?;
+        let checked = tokio::task::spawn_blocking(move || {
             let current = catalogue
                 .setup_plan(
                     &plan.params,
@@ -1321,22 +1369,29 @@ impl CatalogueModule {
                     selection.identity(),
                 )
                 .map_err(ProtocolError::from)?;
-            if current != plan || selection.while_current(|| ()).is_none() {
+            if current != plan {
                 return Err(setup_refused());
             }
-            Ok(issue(crate::service::net::owner::Resolved {
-                action: kr_protocol::pairing::SensitiveAction::GrantExecutableCapability,
-                digest: plan.action_digest().map_err(plan_error)?,
-                destination: None,
-                rights: kr_protocol::scalars::CanonicalSet::new(),
-                display: kr_protocol::confirmation::ConfirmationDisplay::PluginSetup(Box::new(
-                    plan,
-                )),
-                bootstrap: false,
-            }))
-        })
-        .await
-        .map_err(|error| ProtocolError::new(ErrorCode::OutcomeUnknown, error.to_string()))?
+            selection.while_current(|| ())?;
+            Ok((
+                catalogue,
+                selection,
+                crate::service::net::owner::Resolved {
+                    action: kr_protocol::pairing::SensitiveAction::GrantExecutableCapability,
+                    digest: plan.action_digest().map_err(plan_error)?,
+                    destination: None,
+                    rights: kr_protocol::scalars::CanonicalSet::new(),
+                    display: kr_protocol::confirmation::ConfirmationDisplay::PluginSetup(Box::new(
+                        plan,
+                    )),
+                    bootstrap: false,
+                },
+            ))
+        });
+        tokio::time::timeout_at(deadline, checked)
+            .await
+            .map_err(|_| busy())?
+            .map_err(|error| ProtocolError::new(ErrorCode::StorageUnavailable, error.to_string()))?
     }
 
     /// Returns the disable policy in force.
@@ -2305,6 +2360,7 @@ impl CatalogueModule {
                     admission,
                     selection,
                     confirmed: std::sync::OnceLock::new(),
+                    files: std::sync::OnceLock::new(),
                 };
                 let mut render = settle(&mut answer, |transition| match transition {
                     Transition::Installed(view) => Ok(wire::PluginInstallResult {

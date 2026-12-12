@@ -16,10 +16,23 @@ struct Answer {
     stand: bool,
     spent: AtomicUsize,
     published: AtomicBool,
+    before_verification: Option<std::path::PathBuf>,
     after_package: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Authority for Answer {
+    fn prepare_setup(
+        &self,
+        files: Option<kr_plugin_catalogue::setup::SetupFiles>,
+    ) -> CatalogueResult<()> {
+        if let Some(files) = files {
+            files.check()?;
+            if let Some(file) = &self.before_verification {
+                std::fs::write(file, b"changed manifest").expect("replace manifest");
+            }
+        }
+        self.check()
+    }
     fn check(&self) -> CatalogueResult<()> {
         if self.published.swap(false, Ordering::SeqCst)
             && let Some(change) = &self.after_package
@@ -157,6 +170,7 @@ async fn setup_settles_one_enabled_installation_and_the_exact_receipt() {
             stand: true,
             spent: AtomicUsize::new(0),
             published: AtomicBool::new(false),
+            before_verification: None,
             after_package: None,
         };
         let before = installed(&catalogue);
@@ -188,7 +202,9 @@ async fn setup_settles_one_enabled_installation_and_the_exact_receipt() {
         );
         let applied = apply(&mut catalogue, &plan, &key, &answer, true);
         assert!(applied.is_ok(), "{applied:?}");
-        let item = installed(&catalogue).expect("installed");
+        let item = installed(&catalogue);
+        assert!(item.is_some());
+        let item = item.expect("checked");
         assert!(item.enabled);
         assert_eq!(item.package_digest.to_string(), plan.params.package_digest);
         assert_eq!(
@@ -259,6 +275,7 @@ async fn setup_refuses_a_different_offer_or_an_intervening_owner_decision() {
         stand: true,
         spent: AtomicUsize::new(0),
         published: AtomicBool::new(false),
+        before_verification: None,
         after_package: None,
     };
     catalogue
@@ -291,6 +308,7 @@ async fn setup_rechecks_the_snapshot_after_staging_before_any_row_changes() {
         stand: true,
         spent: AtomicUsize::new(0),
         published: AtomicBool::new(false),
+        before_verification: None,
         after_package: Some(Box::new(move || {
             let old = old_connection(&path);
             assert_eq!(old.execute("UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='admission_revision'",[]).expect("advance revision"),1);
@@ -326,6 +344,7 @@ async fn setup_never_settles_a_replaced_claim() {
             stand: true,
             spent: AtomicUsize::new(0),
             published: AtomicBool::new(false),
+            before_verification: None,
             after_package: Some(Box::new(move || {
                 assert_eq!(old_connection(&path).execute(sql, []).expect("replace"), 1);
             })),
@@ -415,6 +434,7 @@ async fn setup_checks_the_claim_and_repository_before_spending_or_staging() {
             stand: true,
             spent: AtomicUsize::new(0),
             published: AtomicBool::new(false),
+            before_verification: None,
             after_package: None,
         };
         let result = apply(&mut catalogue, &plan, &key, &answer, true);
@@ -434,7 +454,11 @@ async fn setup_checks_the_claim_and_repository_before_spending_or_staging() {
 
 #[tokio::test]
 async fn setup_requires_the_published_bytes_and_a_readable_seed() {
-    for prior in [SetupPrior::NeverInstalled, SetupPrior::UntouchedSeed] {
+    for (prior, corrupt) in [
+        (SetupPrior::NeverInstalled, false),
+        (SetupPrior::UntouchedSeed, false),
+        (SetupPrior::UntouchedSeed, true),
+    ] {
         let (home, mut catalogue, plan, key) = fixture(prior).await;
         let store = catalogue
             .store(&kr_plugin_catalogue::RepositoryId::new("official").expect("repo"))
@@ -446,6 +470,7 @@ async fn setup_requires_the_published_bytes_and_a_readable_seed() {
             .expect("digest");
         let directory = store.package_dir(digest);
         let moved = home.path().join("moved");
+        let manifest = directory.join("plugin.json");
         let displace = move || std::fs::rename(&directory, &moved).expect("move");
         let before = installed(&catalogue);
         let mut answer = Answer {
@@ -454,9 +479,12 @@ async fn setup_requires_the_published_bytes_and_a_readable_seed() {
             stand: true,
             spent: AtomicUsize::new(0),
             published: AtomicBool::new(false),
+            before_verification: None,
             after_package: None,
         };
-        if prior == SetupPrior::UntouchedSeed {
+        if corrupt {
+            answer.before_verification = Some(manifest);
+        } else if prior == SetupPrior::UntouchedSeed {
             displace();
         } else {
             answer.after_package = Some(Box::new(displace));
@@ -468,7 +496,7 @@ async fn setup_requires_the_published_bytes_and_a_readable_seed() {
         );
         assert_eq!(
             answer.spent.load(Ordering::SeqCst),
-            usize::from(prior == SetupPrior::NeverInstalled)
+            usize::from(corrupt || prior == SetupPrior::NeverInstalled)
         );
         assert_eq!(
             catalogue.admission_revision().expect("revision"),
@@ -530,6 +558,7 @@ async fn setup_rejects_a_reversed_owner_write_even_at_the_original_revision() {
         stand: true,
         spent: AtomicUsize::new(0),
         published: AtomicBool::new(false),
+        before_verification: None,
         after_package: None,
     };
     assert!(matches!(apply(&mut catalogue, &plan, &key, &answer, true),

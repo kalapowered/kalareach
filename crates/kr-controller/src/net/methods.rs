@@ -489,6 +489,7 @@ impl Controller {
                         detail: "setup authority could not be read".to_owned(),
                     })??;
                     let revision = self.setup_winner(request).await?;
+                    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
                     let resolved = self
                         .catalogue
                         .resolve_setup(
@@ -497,18 +498,24 @@ impl Controller {
                             pairing.host_device_id(),
                             digest,
                             revision,
+                            deadline,
                         )
                         .await
                         .map_err(|error| ControllerError::refused(&error))?;
-                    claim_setup()?;
-                    let request = self
+                    let (catalogue, selection, resolved) = self
                         .catalogue
-                        .issue_setup(resolved, move |resolved| {
-                            pairing.request_resolved(&caller, resolved, action, &copied)
-                        })
+                        .lock_setup(deadline, resolved)
                         .await
-                        .map_err(|error| ControllerError::refused(&error))??;
-                    return encode(&request);
+                        .map_err(|error| ControllerError::refused(&error))?;
+                    claim_setup()?;
+                    return blocking(move || {
+                        let _catalogue = catalogue;
+                        selection
+                            .check_after_claim()
+                            .map_err(|error| ControllerError::refused(&error))?;
+                        pairing.request_resolved(&caller, resolved, action, &copied)
+                    })
+                    .await;
                 }
                 // A repository's root and an installation are described by the catalogue, from
                 // the exact request and the records it holds, and the pairing service issues the
