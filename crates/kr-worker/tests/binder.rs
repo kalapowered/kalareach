@@ -2992,6 +2992,103 @@ impl Acting {
     }
 }
 
+/// An open action keeps the binding live while an end and a later revocation report arrive.
+#[test]
+fn an_end_without_the_index_does_not_clear_and_repeat_a_revocation_notice() {
+    let acting = Acting::open(Kind::Prepared);
+    let open = acting.admit();
+    let apply = |round, state| {
+        acting.worker.hand_over(Snapshot {
+            policy: RevocationPolicy::DisableAtNextAdmission,
+            releases: vec![state],
+            ..Snapshot::admitting(round, Vec::new())
+        });
+    };
+    let state = testing::release_of(&acting.package);
+    apply(2, revoked(state.clone()));
+    let notices = acting.broker().take_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].transition, AdapterTransition::Revoked);
+    let end = ReleaseState {
+        grant_cap: Vec::new(),
+        ends_at_next_boundary: true,
+        ..state
+    };
+    apply(3, end.clone());
+    let mut repeated = acting.broker().take_notices();
+    apply(4, revoked(end));
+    repeated.extend(acting.broker().take_notices());
+    let held = acting
+        .broker()
+        .binding_record(binding(1))
+        .expect("open action");
+    assert!(held.ending && held.grants.is_empty());
+    assert!(
+        repeated.is_empty(),
+        "an end cannot clear or repeat a revocation: {repeated:?}"
+    );
+    acting.broker().abandon(&open);
+}
+
+/// A cap without an admitted package only removes authority. A healthy neighbour keeps serving.
+#[test]
+fn a_cap_alone_neither_lifts_a_revocation_nor_widens_a_binding() {
+    let worker = Worker::open();
+    let package = testing::admitted(&worker.claude_code());
+    let healthy = testing::admitted(&worker.package(&fixture::Shape::gemini_cli(&[])));
+    let first = worker.admit(1, vec![package.clone(), healthy.clone()]);
+    for (number, admitted) in [(1, &package), (2, &healthy)] {
+        worker.register(number);
+        worker
+            .bind(number, number, admitted.package_digest, first)
+            .expect("binds");
+        worker
+            .rich_admission(number, number)
+            .expect("initial grant");
+    }
+    let apply = |round, state| {
+        worker.hand_over(Snapshot {
+            policy: RevocationPolicy::DisableAtNextAdmission,
+            releases: vec![state, testing::release_of(&healthy)],
+            ..Snapshot::admitting(round, vec![healthy.clone()])
+        });
+        worker
+            .rich_admission(2, 2)
+            .expect("the other package still serves");
+    };
+    let state = testing::release_of(&package);
+    apply(2, revoked(state.clone()));
+    let notices = worker.broker.take_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].transition, AdapterTransition::Revoked);
+    apply(3, state.clone());
+    assert!(worker.grants(1).holds(BrokerGrant::UpstreamAction));
+    assert!(
+        matches!(worker.rich_admission(1, 1), Err(BrokerError::UnsupportedCapability { detail }) if detail.contains("revoked")),
+        "a cap alone cannot lift the revocation"
+    );
+    apply(
+        4,
+        capped(state.clone(), &[PluginCapability::ApprovalDecode]),
+    );
+    apply(5, state.clone());
+    assert!(!worker.grants(1).holds(BrokerGrant::UpstreamAction));
+    assert!(
+        !worker
+            .row(1)
+            .expect("stored")
+            .grants
+            .holds(BrokerGrant::UpstreamAction)
+    );
+    apply(6, revoked(state));
+    assert!(worker.broker.take_notices().is_empty());
+    worker.admit(7, vec![package, healthy]);
+    worker.rich_admission(1, 1).expect("verified readmission");
+    let notices = worker.broker.take_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].transition, AdapterTransition::Cleared);
+}
+
 /// KR-REQ-23.30: a plugin action is admitted when the binding's package holds the grants the
 /// token's spend and the effect's validation need, and a narrower installation removes one of
 /// them at once and moves no revision. The repeat asks the grants the admission required, once
