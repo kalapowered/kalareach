@@ -14,6 +14,8 @@ import to.kala.reach.companion.push.FirebaseCurrentToken
 import to.kala.reach.companion.voice.PeerHook
 import to.kala.reach.companion.voice.VoiceCallBridge
 
+private const val AFTER_UPDATE = "to.kala.reach.webview.returned"
+
 // A replacement activity inherits this flag. A new process starts with its own Tauri setup.
 internal class BackRegistration : ViewModel() {
   var bound = false
@@ -21,6 +23,7 @@ internal class BackRegistration : ViewModel() {
 
 class MainActivity : TauriActivity() {
   private val backRegistration by viewModels<BackRegistration>()
+  private var afterUpdate = false
   private var page: WebView? = null
 
   override fun onWebViewCreate(webView: WebView) {
@@ -37,6 +40,13 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    val restored = savedInstanceState?.takeUnless { it.containsKey(UPDATE_STATE) }
+    // Android may supply the original task intent again on a later recreation.
+    if (savedInstanceState != null && (restored == null || restored.containsKey(AFTER_UPDATE))) {
+      afterUpdate = true
+      val pending = savedInstanceState.getBoolean(if (restored == null) UPDATE_STATE else AFTER_UPDATE)
+      setIntent(freshLaunch(this, pending))
+    }
     enableEdgeToEdge()
     // Before the platform plugin loads, which finds the voice call through this. It holds the
     // application's context and no activity, so a call outlives the activity that started it, and
@@ -50,9 +60,19 @@ class MainActivity : TauriActivity() {
     // A start with no saved state is a new one, and no file chooser is open yet, so a photo left in
     // the camera's folder was read by an earlier page or abandoned. It is emptied before the web
     // view exists, so a chooser cannot make a file while this runs.
-    if (savedInstanceState == null) removeCameraPhotos()
-    super.onCreate(savedInstanceState)
+    if (restored == null) removeCameraPhotos()
+    super.onCreate(restored)
     installKeyboardInsets(findViewById(android.R.id.content)) { page }
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    // PlatformPlugin removes the route from this intent as soon as it reads it.
+    if (afterUpdate) outState.putBoolean(AFTER_UPDATE, intent.requestsAttention())
+  }
+
+  override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+    super.onRestoreInstanceState(if (savedInstanceState.containsKey(UPDATE_STATE)) Bundle() else savedInstanceState)
   }
 
   /**
