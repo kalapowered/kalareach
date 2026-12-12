@@ -1174,30 +1174,6 @@ test.describe('a passing message', () => {
       .toBe(0)
 
   /**
-   * Waits until the session's composer has come to rest: two readings of its height in a row, a frame or more
-   * apart, that are equal. What the composer holds (a picked file's row, and the path of the file once it is
-   * sent) comes a moment after the message does, and the card rests above the composer, so the card is read
-   * once the composer is at rest. A state is waited for and no time; the readings have a bound of their own,
-   * and where more than two were needed they are printed.
-   */
-  const composerAtRest = async (page: Page) => {
-    const composer = page.locator('.m-session > .m-composer')
-    const readings: number[] = []
-    await expect
-      .poll(
-        async () => {
-          readings.push(await composer.evaluate((element) => element.getBoundingClientRect().height))
-          return readings.length >= 2 && readings.at(-1) === readings.at(-2)
-        },
-        { message: 'the composer comes to rest: its height still changes', intervals: [50], timeout: 10_000 }
-      )
-      .toBe(true)
-    if (readings.length > 2) {
-      console.log(`COMPOSER-REST ${test.info().project.name}: ${String(readings.length)} readings: ${readings.join(', ')}`)
-    }
-  }
-
-  /**
    * Takes the picked file off the draft as a person does, and waits until the composer has come to rest
    * without it. The file's row stands in the composer from the pick, the file's path list comes into it once
    * the upload is done, and the host's answer for the path changes the list again after the message is up;
@@ -1218,11 +1194,12 @@ test.describe('a passing message', () => {
     const holdToast = () => page.locator('.toast').dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
     const rows = page.getByTestId('draft-attachments')
     await expect(rows, 'the picked file stands on the draft').toBeVisible()
+    await expect(page.getByTestId('attachment-path'), 'the host gave this file a path').toBeVisible()
     await rows.getByRole('button', { name: /^Remove /u }).click()
     if (holding) await holdToast()
     await expect(rows, 'the file is taken off the draft').toHaveCount(0)
     await expect(page.getByTestId('attachment-paths'), 'and its path with it').toHaveCount(0)
-    await composerAtRest(page)
+    await fileMessageAtRest(page, 'removed')
     await installNoticeCheck(page)
     const layout = await page.evaluate(() => {
       window.checkNoticeRoom()
@@ -1476,6 +1453,64 @@ test.describe('the connection text in the top bar', () => {
   }
 })
 
+// The upload notice can arrive before the path. Keep the file for the cases that need
+// its row under the notice. After removal neither the row nor the path may return.
+async function fileMessageAtRest(page: Page, draft: 'attached' | 'removed' | 'failed', observeMs = 100): Promise<void> {
+  await page.locator('.m-shell > .toast').evaluate(
+    (toast, { draft, observeMs }) =>
+      new Promise<void>((done, fail) => {
+        const composer = document.querySelector('.m-session > .m-composer')
+        const frame = toast.parentElement
+        if (!composer || !frame) throw new Error('the file message has no composer or frame')
+        let last = ''
+        let since = 0
+        let frames = 0
+        let next = 0
+        const timeout = setTimeout(() => {
+          cancelAnimationFrame(next)
+          fail(new Error(`File message did not settle with file ${draft}: ${last}`))
+        }, 10_000)
+        const look = (time: number): void => {
+          const row = composer.querySelector('[data-testid="draft-attachments"]')
+          const paths = composer.querySelector('[data-testid="attachment-paths"]')
+          const ready = draft === 'attached'
+            ? !!row && !!paths?.querySelector('[data-testid="attachment-path"]')
+            : !paths && (draft === 'failed' ? !!row?.querySelector('[data-upload="failed"]') : !row)
+          const box = composer.getBoundingClientRect()
+          const card = toast.getBoundingClientRect()
+          const room = Number.parseFloat(document.documentElement.style.getPropertyValue('--toast-composer-room'))
+          const reach = Math.max(0, Math.ceil(frame.getBoundingClientRect().bottom - box.top))
+          const moving = toast.getAnimations({ subtree: true }).length > 0
+          const current = JSON.stringify({
+            ready, room, reach, moving, held: toast.hasAttribute('data-held'),
+            composer: [box.top, box.height], message: [card.top, card.height]
+          })
+          if (!toast.isConnected || !composer.isConnected || toast.hasAttribute('data-leaving')) {
+            clearTimeout(timeout)
+            fail(new Error('the composer or file message left before the measurement'))
+            return
+          }
+          if (last !== current || !ready || moving || room !== reach || document.fonts.status !== 'loaded') {
+            last = current
+            since = time
+            frames = 0
+          } else {
+            frames += 1
+          }
+          if (frames >= 4 && time - since >= observeMs) {
+            clearTimeout(timeout)
+            done()
+            return
+          }
+          next = requestAnimationFrame(look)
+        }
+        next = requestAnimationFrame(look)
+      }),
+    { draft, observeMs },
+    { timeout: 10_000 }
+  )
+}
+
 /**
  * Waits, with a bound, until the composer's resize has published its reach on the document
  * (`--toast-composer-room`, which the message is held by): when a keyboard comes, the message's foot
@@ -1525,6 +1560,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
           await expect(toast).toContainText('notes.png')
           await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
 
+          await fileMessageAtRest(page, 'attached')
           const where = () =>
             page.evaluate(() => {
               const toast = document.querySelector('.toast')
@@ -1577,6 +1613,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
           await page.evaluate(() => {
             document.documentElement.style.setProperty('--safe-bottom', '34px')
           })
+          await fileMessageAtRest(page, 'attached')
           await expect
             .poll(async () => {
               const now = await where()
@@ -1590,6 +1627,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
           // A software keyboard over the page: the message goes up with it, and the bar is under it.
           const covered = 336
           await raiseKeyboard(page, covered)
+          await fileMessageAtRest(page, 'attached')
           await expect
             .poll(async () => {
               const now = await where()
@@ -1603,6 +1641,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
 
           // Lower the keyboard and check the space again.
           await keyboard(page, 0)
+          await fileMessageAtRest(page, 'attached')
           await expect
             .poll(async () => {
               const now = await where()
@@ -1685,6 +1724,7 @@ for (const [surface, outcome] of [
     await expect(toast.locator('.toast-detail')).toContainText(name)
     await toast.hover()
     await raiseKeyboard(page, 336)
+    await fileMessageAtRest(page, outcome === 'Failed' ? 'failed' : 'attached')
     await expectHeldUpload(page, name, outcome)
     await page.screenshot({ path: screenshotPath(`kr-held-file-${surface}-${outcome}-${test.info().project.name}`) })
     await toast.getByRole('button', { name: 'Dismiss' }).click()
@@ -1714,6 +1754,7 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
       await expect(toast).toContainText('notes.png')
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
       await raiseKeyboard(page, 336)
+      await fileMessageAtRest(page, 'attached')
       const read = () =>
         page.evaluate(() => {
           const message = document.querySelector('.toast')?.getBoundingClientRect()
@@ -1776,6 +1817,7 @@ test.describe('a held file notice with a keyboard up', () => {
       await expect(toast).toContainText('notes.png')
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
       await raiseKeyboard(page, 336)
+      await fileMessageAtRest(page, 'attached')
       await expect(toast, 'the message is held under the top bar').toHaveAttribute('data-held', '')
       await expectHeldUpload(page, 'notes.png', 'Uploaded')
       const held = await page.evaluate(() => {
@@ -1818,16 +1860,8 @@ test.describe('a held file notice with a keyboard up', () => {
       const field = page.getByLabel('Message this session')
       await expect(field).toBeFocused()
       await toast.locator('.toast-text').click()
-      await page.evaluate(
-        () =>
-          new Promise<void>((done) => {
-            requestAnimationFrame(() => {
-              requestAnimationFrame(() => {
-                setTimeout(done, 400)
-              })
-            })
-          })
-      )
+      // Observe the message over the full post-press interval, including delayed clicks.
+      await fileMessageAtRest(page, 'attached', 400)
       const after = await state()
       expect(after, 'a press on the held message changes nothing under it').toEqual(before)
       await expect(field).toBeFocused()
@@ -2086,6 +2120,7 @@ test.describe('a passing message and reduced motion', () => {
         await expect(toast).toContainText('notes.png')
         await expectEntrance(toast, !reduced && !held)
         await expect(page.getByTestId('attachment-paths')).toBeVisible()
+        await fileMessageAtRest(page, 'attached')
         if (held) {
           await expect(toast).toHaveAttribute('data-compact', /row|title/)
           await expect(toast).toHaveAttribute('data-still', '')
