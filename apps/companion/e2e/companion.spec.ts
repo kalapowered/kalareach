@@ -774,6 +774,40 @@ test.describe('the semantic view', () => {
     await page.screenshot({ path: shot('conversation-13.03'), fullPage: true })
   })
 
+  // A slash that a person writes is ordinary text: the field does not hint at a command, and nothing draws a list of
+  // commands under it while the draft starts with one.
+  test('draws no list of commands under the field for a draft that starts with a slash', async ({ page }) => {
+    await openSession(page)
+    const field = page.getByTestId('composer-input')
+    await expect(field).toHaveAttribute('placeholder', 'Ask for something')
+    const composer = page.getByTestId('composer')
+    /** What the composer holds of controls: each button by its test id or its words. */
+    const controls = (): Promise<string[]> =>
+      composer.evaluate((node) =>
+        Array.from(node.querySelectorAll('button')).map(
+          (button) => button.getAttribute('data-testid') ?? (button.textContent ?? '').trim()
+        )
+      )
+    const before = await controls()
+
+    await field.pressSequentially('/com')
+    await expect(field).toHaveValue('/com')
+    // Two frames, so that a list that a change of the draft would draw has been drawn before it is looked for.
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              done()
+            })
+          })
+        })
+    )
+    await expect(page.getByTestId('slash-commands')).toHaveCount(0)
+    await expect(composer.locator('ul, ol, [role="listbox"], [role="menu"]')).toHaveCount(0)
+    expect(await controls(), 'the controls of the composer, with a slash typed').toEqual(before)
+  })
+
   test('offers a way past an action nobody knows the end of, and fits a narrow window', async ({ page }) => {
     await openSession(page)
     await page.setViewportSize({ width: 360, height: 720 })
