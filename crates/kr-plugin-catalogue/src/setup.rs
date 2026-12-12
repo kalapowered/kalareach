@@ -1,16 +1,21 @@
 //! Local setup eligibility for a single catalogue snapshot.
 
+use crate::{ActiveGeneration, BudgetLedger, Enrolled, Stage};
 use kr_plugin_sdk::bundle::BundledPackage;
 use kr_plugin_sdk::capability::PluginCapability;
-use kr_plugin_sdk::plugin::PluginManifest;
+use kr_plugin_sdk::catalogue::CatalogueIndex;
+use kr_plugin_sdk::digest::PayloadDigest;
+use kr_plugin_sdk::ids::PluginId;
+use kr_plugin_sdk::package::Package;
 use kr_protocol::agent_programs::{AgentSetupOffer, SetupPrior};
 use kr_protocol::ids::EnvironmentId;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::db::{Records, SetupHistory};
 use crate::seed::{OFFICIAL, Permitted};
 use crate::{
     Catalogue, CatalogueResult, Installation, InstallationGrant, RepositoryId, Store, ceiling,
-    extract, publisher, tester,
+    extract, tester,
 };
 
 /// Verified release, before discovery.
@@ -21,6 +26,8 @@ pub struct Candidate {
     pub digest: String,
     /// Grant and prior state.
     pub offer: AgentSetupOffer,
+    /// Checked files for a prospective connector.
+    pub prospective: Option<Package>,
 }
 
 /// The installations and verified suggestions at one admission revision.
@@ -29,6 +36,65 @@ pub struct Discovery {
     pub installations: Vec<Installation>,
     /// Candidates before command selection.
     pub candidates: Vec<Candidate>,
+    /// The facts to check after program resolution.
+    pub evidence: Evidence,
+}
+
+/// The revision and histories that supplied discovery.
+pub struct Evidence {
+    /// Admission revision at the installation read.
+    pub revision: u64,
+    enrolled: Option<Enrolled>,
+    prior: Vec<(PluginId, PayloadDigest, SetupHistory)>,
+}
+
+struct Index {
+    enrolled: Enrolled,
+    active: ActiveGeneration,
+    store: Store,
+    index: CatalogueIndex,
+    ledger: BudgetLedger,
+    capacity: std::cell::OnceCell<Option<Capacity>>,
+}
+
+struct Capacity {
+    ledger: BudgetLedger,
+    cached: BTreeMap<PayloadDigest, u64>,
+}
+
+impl Index {
+    fn capacity(&self) -> Option<Capacity> {
+        let mut ledger = self.ledger.clone();
+        let cached = self.store.cached_payloads().ok()?;
+        for size in cached
+            .values()
+            .chain(self.store.package_trees().ok()?.values())
+        {
+            ledger.add_payload_bytes(*size);
+        }
+        Some(Capacity { ledger, cached })
+    }
+
+    fn fits(&self, package: &BundledPackage) -> Option<()> {
+        // Discovery never assumes it can evict another package.
+        let capacity = self.capacity.get_or_init(|| self.capacity()).as_ref()?;
+        let mut needed = 0_u64;
+        let mut unseen = BTreeSet::new();
+        for file in package.files() {
+            let size = file.size_bytes.get();
+            needed = needed.checked_add(size)?;
+            if unseen.insert(file.digest)
+                && !(capacity.cached.get(&file.digest) == Some(&size)
+                    && self.store.holds_payload(file.digest, size).ok()?)
+            {
+                needed = needed.checked_add(size)?;
+            }
+        }
+        capacity
+            .ledger
+            .check_payload_bytes(needed, Stage::Declared, package.plugin_id.as_str())
+            .ok()
+    }
 }
 
 pub(crate) struct SetupSource<'a> {
@@ -56,10 +122,15 @@ impl Catalogue {
                 .into_iter()
                 .filter(|item| item.environment_id == environment)
                 .collect();
+            let mut evidence = Evidence {
+                revision: records.admission_revision()?,
+                enrolled: None,
+                prior: Vec::new(),
+            };
             let mut candidates = Vec::new();
             if let Some(bundle) = &self.embedded
                 && let Some(revision) = revision
-                && records.admission_revision()? == revision
+                && evidence.revision == revision
             {
                 let source = SetupSource {
                     root: &self.root,
@@ -68,27 +139,63 @@ impl Catalogue {
                     allowed: self.allowed_adapters.as_ref(),
                     limits: &self.limits,
                 };
-                for package in bundle.packages() {
-                    if let Some(candidate) = source.candidate(records, environment, package) {
-                        candidates.push(candidate);
+                if let Some(index) = source.prepare(records) {
+                    for package in bundle.packages() {
+                        if let Some((candidate, history)) =
+                            source.candidate(records, environment, package, &index)
+                        {
+                            evidence.prior.push((
+                                package.plugin_id.clone(),
+                                package.manifest.digest,
+                                history,
+                            ));
+                            candidates.push(candidate);
+                        }
                     }
+                    evidence.enrolled = Some(index.enrolled);
                 }
             }
             Ok(Discovery {
                 installations,
                 candidates,
+                evidence,
             })
+        })
+    }
+
+    /// Checks the read after program resolution, including changes outside admission rounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the records are unavailable.
+    pub fn discovery_current(
+        &self,
+        environment: EnvironmentId,
+        evidence: &Evidence,
+    ) -> CatalogueResult<bool> {
+        self.db.read(|records| {
+            if records.admission_revision()? != evidence.revision {
+                return Ok(false);
+            }
+            if let Some(previous) = &evidence.enrolled {
+                if records.enrolment_by_key(&previous.key)?.as_ref() != Some(previous) {
+                    return Ok(false);
+                }
+                for (plugin, digest, prior) in &evidence.prior {
+                    if records.setup_history(environment, plugin, &previous.key, *digest)?
+                        != Some(*prior)
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok(true)
         })
     }
 }
 
 impl SetupSource<'_> {
-    pub(crate) fn candidate(
-        &self,
-        records: &Records<'_>,
-        environment: EnvironmentId,
-        package: &BundledPackage,
-    ) -> Option<Candidate> {
+    fn prepare(&self, records: &Records<'_>) -> Option<Index> {
         let bundle = self.bundle;
         let permission = self.trust.permit(bundle.highest_root()).ok()?;
         let enrolled = records
@@ -96,75 +203,111 @@ impl SetupSource<'_> {
             .ok()??;
         let repository = &enrolled.enrolment;
         let key = &enrolled.key;
+        let origin = tester::origin(records, key).ok()?;
+        if origin == tester::Origin::Owner
+            || (origin == tester::Origin::Tester) != (permission == Permitted::Tester)
+            || self
+                .trust
+                .permit_met(&repository.root, crate::trust::Met::Rotation)
+                .ok()?
+                != permission
+        {
+            return None;
+        }
+        let active = enrolled.active?;
+        let signed = records
+            .accepted_target(key, active.generation, crate::trust::INDEX_TARGET)
+            .ok()??;
+        if signed.record.length == 0
+            || signed.record.length > repository.budgets.metadata_bytes.get()
+        {
+            return None;
+        }
+        if active.generation == bundle.generation().get() {
+            let original = bundle.file("targets/index.json")?;
+            if active.index_digest != bundle.index_digest()
+                || signed.record.digest != PayloadDigest::of(original)
+                || signed.record.length != original.len() as u64
+            {
+                return None;
+            }
+        }
+        let store = Store::at(self.root, key);
+        let index = store.index(&active).ok()?;
+        if index.generation.get() != active.generation
+            || index.entries.len() as u64 != active.entries
+        {
+            return None;
+        }
+        let ledger =
+            BudgetLedger::new(repository.budgets).with_package_limits(self.limits.get().package);
+        Some(Index {
+            enrolled,
+            active,
+            store,
+            index,
+            ledger,
+            capacity: std::cell::OnceCell::new(),
+        })
+    }
+
+    fn candidate(
+        &self,
+        records: &Records<'_>,
+        environment: EnvironmentId,
+        package: &BundledPackage,
+        checked: &Index,
+    ) -> Option<(Candidate, SetupHistory)> {
+        let bundle = self.bundle;
+        let active = checked.active;
+        let repository = &checked.enrolled.enrolment;
+        let key = &checked.enrolled.key;
         let plugin = &package.plugin_id;
         let digest = package.manifest.digest;
         let history = records
             .setup_history(environment, plugin, key, digest)
             .ok()??;
-        let origin = tester::origin(records, key).ok()?;
-        if origin == tester::Origin::Owner
-            || (origin == tester::Origin::Tester) != (permission == Permitted::Tester)
-            || self.trust.permit(&repository.root).ok()? != permission
-            || !tester::honours(self.trust, records, key).ok()?
-            || self
-                .allowed
-                .is_some_and(|allowed| !allowed.contains(plugin))
+        if self
+            .allowed
+            .is_some_and(|allowed| !allowed.contains(plugin))
         {
             return None;
         }
-        let active = enrolled.active?;
-        let store = Store::at(self.root, key);
-        let index = store.index(&active).ok()?;
-        let entry = index.find(plugin, &package.version)?;
-        if index.generation.get() != active.generation
-            || entry.manifest_digest != digest
-            || entry.revocation.0.is_some()
-        {
+        let entry = checked.index.find(plugin, &package.version)?;
+        if entry.manifest_digest != digest || entry.revocation.0.is_some() {
             return None;
         }
         tester::refuse_unpinned(self.trust, records, key, entry).ok()?;
-        publisher::check(
-            records,
-            self.root,
-            key,
-            &[&repository.root],
-            &std::collections::BTreeSet::from([entry.publisher_id.to_string()]),
-            publisher::Doing::Installing,
-        )
-        .ok()?;
-        let ledger = crate::ledger_of(&store, &enrolled, self.limits.get().package).ok()?;
-        extract::check_declared(entry, &ledger).ok()?;
-        extract::check_sdk_range(entry).ok()?;
-        let target = |path: &str, hash, size| {
+        extract::check_declared(entry, &checked.ledger).ok()?;
+        let mut files = BTreeMap::new();
+        for file in package.files() {
             let name = format!(
                 "{}{}/{}/{}",
                 crate::trust::PACKAGE_PREFIX,
                 plugin,
                 entry.version,
-                path
+                file.path
             );
             let signed = records
                 .accepted_target(key, active.generation, &name)
                 .ok()??;
-            if signed.record.digest != hash || signed.record.length != size {
+            if signed.record.digest != file.digest || signed.record.length != file.size_bytes.get()
+            {
                 return None;
             }
-            bundle.payload(hash, size)
-        };
-        let bytes = target(
-            kr_plugin_sdk::package::MANIFEST_FILE,
-            digest,
-            entry.manifest_size_bytes.get(),
-        )?;
-        let manifest: PluginManifest = serde_json::from_slice(bytes).ok()?;
-        for payload in &entry.payloads {
-            target(
-                payload.path.as_str(),
-                payload.digest,
-                payload.size_bytes.get(),
-            )?;
+            let bytes = bundle.payload(file.digest, file.size_bytes.get())?;
+            files.insert(file.path, bytes);
         }
-        extract::reconcile(entry, &manifest, plugin.as_str()).ok()?;
+        let validated = kr_plugin_sdk::validate::validate_package_bytes(&files);
+        if !validated.report.is_valid() {
+            return None;
+        }
+        let verified = validated.package?;
+        let manifest = &verified.manifest;
+        extract::reconcile(entry, manifest, plugin.as_str()).ok()?;
+        if entry.manifest_size_bytes != package.manifest.size_bytes {
+            return None;
+        }
         crate::this_host().check(&manifest.platforms).ok()?;
         let grant = InstallationGrant::with(
             ceiling::decide(
@@ -176,18 +319,25 @@ impl SetupSource<'_> {
             .filter(|decision| !decision.permitted)
             .map(|decision| decision.capability),
         );
-        if manifest.native_bridge.0.is_some() || grant.holds(PluginCapability::NativeBridgeInstall)
-        {
+        if grant.holds(PluginCapability::NativeBridgeInstall) {
             return None;
         }
         let previous = records.installation(environment, plugin).ok()?;
         let prior = match (history, previous.as_ref()) {
-            (SetupHistory::NeverInstalled, None) => SetupPrior::NeverInstalled,
+            (SetupHistory::NeverInstalled, None) => {
+                checked.fits(package)?;
+                SetupPrior::NeverInstalled
+            }
             (SetupHistory::UntouchedSeed, Some(item))
                 if item.version == entry.version
                     && item.publisher_id == entry.publisher_id
                     && item.plugin_name == entry.plugin_name
                     && item.requested == entry.capabilities
+                    && item
+                        .payloads
+                        .iter()
+                        .copied()
+                        .eq(manifest.payloads.iter().map(|payload| payload.digest))
                     && item.ceiling == repository.ceiling
                     && !grant.capabilities().is_empty() =>
             {
@@ -204,19 +354,23 @@ impl SetupSource<'_> {
             true,
         )
         .ok()?;
-        Some(Candidate {
-            version: entry.version.to_string(),
-            digest: digest.to_string(),
-            offer: AgentSetupOffer {
-                plugin_id: plugin.clone(),
-                prior,
-                grant: grant
-                    .capabilities()
-                    .into_iter()
-                    .map(|cap| cap.to_string())
-                    .collect(),
+        Some((
+            Candidate {
+                prospective: (prior == SetupPrior::NeverInstalled).then_some(verified),
+                version: entry.version.to_string(),
+                digest: digest.to_string(),
+                offer: AgentSetupOffer {
+                    plugin_id: plugin.clone(),
+                    prior,
+                    grant: grant
+                        .capabilities()
+                        .into_iter()
+                        .map(|cap| cap.to_string())
+                        .collect(),
+                },
             },
-        })
+            history,
+        ))
     }
 }
 
