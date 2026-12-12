@@ -342,6 +342,148 @@ fn a_journal_that_records_privacy_mode_serves_no_result_and_recovery_and_collect
     }
 }
 
+mod closed_privacy {
+    use super::*;
+    use kr_controller::privacy::Published;
+    use kr_describe::metadata::Title;
+    use kr_describe::store::DescriptionStore;
+    use kr_worker::privacy::PrivacyGeneration;
+
+    fn private() -> Published {
+        Published {
+            generation: PrivacyGeneration::new(1),
+            private: true,
+            ..Published::default()
+        }
+    }
+
+    // An earlier worker could leave an application row beside its final privacy record.
+    fn closed(archive: &ArchiveService, id: SessionId) -> rusqlite::Connection {
+        journal_with_a_settled_receipt_holding_content(archive, id, true);
+        let mut journal = journal_for(archive, id);
+        let mut stored = summary(id);
+        stored.application = Some("Build report".to_owned());
+        journal.record_session(&stored).expect("the last summary");
+        journal
+            .record_closure(&closure(id, ClosureReason::CloseRequested))
+            .expect("the closure");
+        drop(journal);
+        let db = rusqlite::Connection::open(archive.paths().journal_database(id)).expect("opens");
+        assert_eq!(names(&db, id), 1);
+        db
+    }
+
+    // The reader already hides the name. Check what remains on disk.
+    fn names(db: &rusqlite::Connection, id: SessionId) -> i64 {
+        db.query_row(
+            "SELECT COUNT(*) FROM session_application WHERE session_id = ?1",
+            [id.get().as_bytes().as_slice()],
+            |row| row.get(0),
+        )
+        .expect("counts the names")
+    }
+
+    #[test]
+    fn repeated_cleanup_removes_the_old_name_without_moving_the_cutoffs() {
+        let (_temp, archive) = host();
+        let id = session();
+        let db = closed(&archive, id);
+        let other = session();
+        db.execute(
+            "INSERT INTO session_application SELECT ?1, application FROM session_application",
+            [other.get().as_bytes().as_slice()],
+        )
+        .expect("an unrelated row");
+        db.execute_batch(
+            "UPDATE privacy SET recorded_at_ms = 17, questions_head = 3, host_events_head = 5;",
+        )
+        .expect("cutoffs from before collection");
+        let store = DescriptionStore::open(archive.paths().state_dir()).expect("descriptions");
+        let title = Title::new("Release prep").expect("title");
+        store.pin(&id, &title, "local:owner", 12).expect("pin");
+        let ownership = archive.own_closed(id, || Ok(false)).expect("ownership");
+        for _ in 0..2 {
+            let removed = archive
+                .remove_retained_content(&ownership, private())
+                .expect("cleanup");
+            assert!(removed.is_complete(), "{removed:?}");
+            assert_eq!(names(&db, id), 0, "the old application survived cleanup");
+            assert_eq!(names(&db, other), 1, "an unrelated name was removed");
+            let unchanged: bool = db
+                .query_row(
+                    "SELECT generation = 1 AND enabled = 1 AND recorded_at_ms = 17
+                     AND questions_head = 3 AND host_events_head = 5 FROM privacy WHERE id = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("the privacy record");
+            assert!(unchanged, "cleanup rewrote the privacy record");
+            assert_eq!(store.pinned(&id).expect("reads").expect("pin").title, title);
+        }
+        let read = archive.archive(id).expect("reads the archive");
+        assert!(read.summary.is_some() && read.closure.is_some());
+        assert_eq!(read.receipts, 1);
+    }
+
+    #[test]
+    fn a_failed_name_removal_stays_outstanding_until_retry() {
+        let (_temp, archive) = host();
+        let id = session();
+        let db = closed(&archive, id);
+        db.execute_batch(
+            "CREATE TRIGGER refuse_name AFTER DELETE ON session_application
+             BEGIN SELECT RAISE(ABORT, 'name removal refused'); END;",
+        )
+        .expect("refuses the deletion");
+        let ownership = archive.own_closed(id, || Ok(false)).expect("ownership");
+        let removed = archive
+            .remove_retained_content(&ownership, private())
+            .expect("cleanup");
+        assert!(!removed.is_complete(), "cleanup ignored a refused deletion");
+        assert_eq!(names(&db, id), 1, "the deletion rolled back");
+        assert!(removed.receipts > 0, "receipt cleanup still ran");
+        db.execute_batch("DROP TRIGGER refuse_name").expect("retry");
+        let retry = archive
+            .remove_retained_content(&ownership, private())
+            .expect("retries");
+        assert!(retry.is_complete(), "{retry:?}");
+        assert_eq!(names(&db, id), 0);
+    }
+
+    #[test]
+    fn a_worker_descriptor_after_ownership_stops_cleanup() {
+        let (_temp, archive) = host();
+        let id = session();
+        let db = closed(&archive, id);
+        let ownership = archive.own_closed(id, || Ok(false)).expect("ownership");
+        let alive = kr_ipc::identity::current_process_start_identity().expect("this process");
+        publish_descriptor(&archive, id, &alive);
+        assert!(
+            matches!(
+                archive.remove_retained_content(&ownership, private()),
+                Err(kr_controller::ControllerError::InvalidArgument(_))
+            ),
+            "cleanup accepted an active worker"
+        );
+        assert_eq!(names(&db, id), 1);
+    }
+
+    #[test]
+    fn a_journal_from_before_application_names_needs_no_name_row() {
+        let (_temp, archive) = host();
+        let id = session();
+        let db = closed(&archive, id);
+        db.execute_batch("DROP TABLE session_application")
+            .expect("the earlier schema");
+        let ownership = archive.own_closed(id, || Ok(false)).expect("ownership");
+        let removed = archive
+            .remove_retained_content(&ownership, private())
+            .expect("cleanup");
+        assert!(removed.is_complete(), "{removed:?}");
+        assert_eq!(names(&db, id), 0);
+    }
+}
+
 #[test]
 fn recovery_of_a_session_with_no_journal_creates_none() {
     let (_temp, archive) = host();
