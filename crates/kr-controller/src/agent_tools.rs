@@ -5747,9 +5747,270 @@ mod tests {
         assert!(guided().is_err(), "accepted an unreadable journal");
         std::fs::remove_file(&legacy).expect("journal absent");
         let bad = write(params.agent, params.scope);
-        std::fs::write(bad, "{}").expect("damage receipt");
-        assert!(guided().is_err(), "accepted an unreadable receipt");
+        std::fs::write(&bad, "{}").expect("damage receipt");
+        let Err(Declined::ByARecord(error)) = guided() else {
+            panic!("expected a refusal for the damaged receipt");
+        };
+        let error = error.into_answer_for_test();
+        assert!(
+            error.to_string().contains(&display(&bad)),
+            "missing receipt path: {error}"
+        );
         assert!(!file.exists());
+    }
+
+    fn keep_receipt(installer: &Installer, result: &impl serde::Serialize) -> PathBuf {
+        let actor = kr_protocol::ids::ActorId::new("local:owner").expect("actor");
+        let id = kr_protocol::ids::ActionId::new(kr_ipc::new_uuid());
+        let result = kr_protocol::envelope::ParamsValue::from_typed(result).expect("encodes");
+        installer
+            .settle(&actor, id, &digest_of(b"payload"), &result)
+            .expect("retains");
+        installer.action_path(&actor, id)
+    }
+
+    #[test]
+    fn a_surviving_legacy_installation_cannot_cancel_a_removal() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let user = params(AgentTarget::Codex, InstallScope::User);
+        let file = installer
+            .layout(&user)
+            .expect("layout")
+            .skills
+            .join("SKILL.md");
+        let current = installer.record_path(&user);
+        let legacy = installer.records.join("codex-user-aabb.json");
+        user_change(&installer, &user, InstallIntent::Setup);
+        let original = std::fs::read(&current).expect("installed");
+        let journal: Value = serde_json::from_slice(&original).expect("journal");
+        assert_eq!(journal["version"], 2);
+        assert_eq!(journal["state"], "installed");
+
+        let removal = installer.remove(&user).expect("remove");
+        keep_receipt(&installer, &removal);
+        // An older controller removed only the current journal, leaving a second copy.
+        std::fs::remove_file(&current).expect("current journal");
+        std::fs::write(&legacy, &original).expect("surviving record");
+        for change in [Change::User(InstallIntent::Setup), Change::Install] {
+            let Err(Declined::ByARecord(error)) = tree.installer().prepare(&user, change) else {
+                panic!("accepted a stale installation");
+            };
+            let detail = error.into_answer_for_test().to_string();
+            assert!(
+                detail.contains(&display(&legacy)) && detail.contains("kr skill install"),
+                "{detail}"
+            );
+        }
+        assert!(!file.exists() && !current.exists());
+        assert_eq!(std::fs::read(&legacy).expect("still owned"), original);
+        let mut project = params(user.agent, InstallScope::Project);
+        project.project_dir = Nullable::some(display(&tree.home()));
+        assert_eq!(
+            installer
+                .prepare(&project, Change::Install)
+                .expect("separate project"),
+            Prepared::Install
+        );
+
+        let answer = user_change(&tree.installer(), &user, InstallIntent::Explicit);
+        assert!(
+            matches!(answer, AgentToolsInstallUserResult::Install { install } if install.unresolved.is_empty())
+        );
+        assert!(file.exists() && !legacy.exists());
+        let restored: Value =
+            serde_json::from_slice(&std::fs::read(&current).expect("restored")).expect("journal");
+        assert_eq!(restored["version"], 3);
+        assert_eq!(restored["state"], "installed");
+        std::fs::remove_file(&file).expect("drift");
+        user_change(&tree.installer(), &user, InstallIntent::Setup);
+        assert!(file.exists(), "ignored a completed explicit installation");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn protected_changes_keep_legacy_claims_before_migration() {
+        for reinstall in [true, false] {
+            let tree = Tree::create();
+            let installer = tree.installer();
+            let user = codex_params();
+            let current = installer.record_path(&user);
+            let legacy = installer.records.join("codex-user-aabb.json");
+            let installed = installer.install(&user).expect("install");
+            let mut saved = installer.recorded(&user).expect("read").expect("record");
+            saved.version = 2;
+            saved.pending.push(ChangeOperation::CreateDirectory {
+                path: display(&tree.home()),
+            });
+            let removal = installer.remove(&user).expect("remove");
+            keep_receipt(&installer, &removal);
+            std::fs::remove_file(&current).expect("released removal");
+            std::fs::write(&legacy, serde_json::to_vec(&saved).expect("encodes")).expect("legacy");
+            let refused = kr_flush::testing::refuse_flushes_of(installer.records.clone());
+            let result = if reinstall {
+                let Prepared::User { seed, left_off } = installer
+                    .prepare(&user, Change::User(InstallIntent::Explicit))
+                    .expect("explicit")
+                else {
+                    panic!("expected an installation");
+                };
+                installer.install_user(&user, seed, left_off).map(|_| ())
+            } else {
+                installer.remove(&user).map(|_| ())
+            };
+            drop(refused);
+            assert!(matches!(result, Err(ControllerError::Storage { .. })));
+            assert!(!current.exists(), "migrated before protection");
+            let record: InstallationRecord =
+                serde_json::from_slice(&std::fs::read(&legacy).expect("legacy")).expect("journal");
+            assert_eq!(record.version, 3);
+            assert_eq!(
+                record.state,
+                if reinstall {
+                    InstallationState::Reinstalling
+                } else {
+                    InstallationState::Removing
+                }
+            );
+            assert_eq!(record.manifest, installed.manifest);
+            assert_eq!(record.pending, saved.pending);
+            assert!(tree.installer().prepare(&user, Change::Install).is_err());
+            assert!(!codex_hooks(&tree).exists());
+        }
+    }
+
+    #[test]
+    fn a_left_off_receipt_alone_preserves_only_that_agents_choice() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let user = params(AgentTarget::Codex, InstallScope::User);
+        installer.remove(&user).expect("remove");
+        let skipped = user_change(&installer, &user, InstallIntent::Setup);
+        assert!(matches!(
+            skipped,
+            AgentToolsInstallUserResult::LeftOff { .. }
+        ));
+        keep_receipt(&installer, &skipped);
+        let journal = installer.record_path(&user);
+        std::fs::remove_file(&journal).expect("lost journal");
+        let other = params(AgentTarget::ClaudeCode, InstallScope::User);
+        let guided = Change::User(InstallIntent::Setup);
+        assert_eq!(
+            tree.installer()
+                .prepare(&other, guided)
+                .expect("separate agent"),
+            Prepared::User {
+                seed: false,
+                left_off: false
+            }
+        );
+        assert!(
+            tree.installer().prepare(&user, Change::Install).is_err(),
+            "unmarked request ignored left_off"
+        );
+        assert_eq!(
+            user_change(&tree.installer(), &user, InstallIntent::Setup),
+            skipped
+        );
+        assert_eq!(
+            installer
+                .recorded(&user)
+                .expect("read")
+                .expect("choice")
+                .state,
+            InstallationState::Removed
+        );
+    }
+
+    #[test]
+    fn early_receipts_distinguish_installation_from_user_removal() {
+        for version in [0, 1] {
+            let tree = Tree::create();
+            let installer = tree.installer();
+            let user = params(AgentTarget::Codex, InstallScope::User);
+            let keep = |value: Value| {
+                let path = keep_receipt(&installer, &value);
+                let mut receipt: Value =
+                    serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("receipt");
+                if version == 0 {
+                    receipt.as_object_mut().expect("object").remove("version");
+                } else {
+                    receipt["version"] = json!(version);
+                }
+                std::fs::write(path, receipt.to_string()).expect("early receipt");
+            };
+            let mut manifest = manifest_value();
+            manifest["operations"] = json!([]);
+            keep(json!({"manifest": manifest, "already_installed": true}));
+            let guided = || installer.prepare(&user, Change::User(InstallIntent::Setup));
+            assert_eq!(
+                guided().expect("install"),
+                Prepared::User {
+                    seed: false,
+                    left_off: false
+                }
+            );
+            keep(json!({"agent": "codex", "scope": "user", "removed": [], "retained": []}));
+            assert_eq!(
+                guided().expect("removal"),
+                Prepared::User {
+                    seed: true,
+                    left_off: true
+                }
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reinstall_from_a_receipt_starts_protected() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let user = codex_params();
+        keep_receipt(&installer, &installer.remove(&user).expect("remove"));
+        let path = installer.record_path(&user);
+        std::fs::remove_file(&path).expect("no journal");
+        let Prepared::User { seed, left_off } = installer
+            .prepare(&user, Change::User(InstallIntent::Explicit))
+            .expect("explicit")
+        else {
+            panic!("expected an installation");
+        };
+        let refused = kr_flush::testing::refuse_flushes_of(installer.records.clone());
+        let stopped = installer.install_user(&user, seed, left_off);
+        drop(refused);
+        assert!(matches!(stopped, Err(ControllerError::Storage { .. })));
+        let journal: Value =
+            serde_json::from_slice(&std::fs::read(path).expect("journal")).expect("JSON");
+        assert_eq!(journal["version"], 3);
+        assert_eq!(journal["state"], "reinstalling");
+        assert!(matches!(
+            user_change(&tree.installer(), &user, InstallIntent::Setup),
+            AgentToolsInstallUserResult::LeftOff { .. }
+        ));
+        assert!(!codex_hooks(&tree).exists());
+    }
+
+    #[test]
+    fn inconsistent_removal_journals_are_refused() {
+        let record =
+            json!({"version":3, "state":"removed", "manifest":manifest_value(), "pending":[]});
+        let mut old = record.clone();
+        old["version"] = json!(2);
+        let mut project = record.clone();
+        project["manifest"]["scope"] = json!("project");
+        let duplicate = record
+            .to_string()
+            .replacen('{', r#"{"state":"installed","#, 1);
+        for (text, reason) in [
+            (old.to_string(), "version 3"),
+            (project.to_string(), "user installation"),
+            (record.to_string(), "cannot own files"),
+            (duplicate, "duplicate field `state`"),
+        ] {
+            let error = read_record(&text).expect_err("invalid protection");
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     #[test]
