@@ -4032,13 +4032,16 @@ async fn setup_uses_the_signed_targets_and_only_the_outstanding_grant() {
     }
     writer.execute_batch("CREATE TEMP TABLE original AS SELECT * FROM installations; CREATE TEMP TABLE evidence AS SELECT * FROM setup_history;
     CREATE TEMP TABLE decisions AS SELECT * FROM settings WHERE name GLOB 'setup:decision:*' ").expect("save");
+    let original = installed(&catalogue).expect("seed");
+    assert_eq!(original.ceiling, CapabilityCeiling::default_ceiling());
+    let widen = r#"UPDATE installations SET ceiling='["terminal.input"]'"#;
     for change in [
         "UPDATE installations SET version='0.2.0'",
         "UPDATE installations SET plugin_name='different'",
         "UPDATE installations SET publisher_id='other'",
         "UPDATE installations SET requested='[]'",
         "UPDATE installations SET payloads='[]'",
-        "UPDATE installations SET ceiling='[]'",
+        widen,
     ] {
         writer.execute_batch(change).expect("change installation");
         writer
@@ -4047,9 +4050,21 @@ async fn setup_uses_the_signed_targets_and_only_the_outstanding_grant() {
             INSERT OR REPLACE INTO settings SELECT * FROM decisions",
             )
             .expect("restore proof");
+        let altered = installed(&catalogue).expect("changed installation");
+        assert_ne!(altered, original, "{change}");
+        if change == widen {
+            assert!(original.ceiling.widens(&altered.ceiling));
+            assert!(altered.ceiling.permits(PluginCapability::TerminalInput));
+        }
+        assert_eq!(
+            history(&catalogue, original.package_digest),
+            Some(UntouchedSeed),
+            "{change}"
+        );
         assert!(suggestions(&catalogue).is_empty(), "{change}");
         writer.execute_batch("DELETE FROM installations; INSERT INTO installations SELECT * FROM original; INSERT OR REPLACE INTO setup_history SELECT * FROM evidence;
             INSERT OR REPLACE INTO settings SELECT * FROM decisions").expect("restore control");
+        assert_eq!(installed(&catalogue).as_ref(), Some(&original), "{change}");
         check(&catalogue, SetupPrior::UntouchedSeed);
     }
     writer
