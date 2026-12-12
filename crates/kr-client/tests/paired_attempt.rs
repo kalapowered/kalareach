@@ -272,10 +272,23 @@ fn stored_as(records: &PairedHosts, paired: &PairedHost, stored: &str, mode: Att
         "another" => records
             .keep_attempt(&waiting(paired, 2, mode))
             .expect("another attempt is kept"),
-        _ => std::fs::write(attempt_file(records), b"this is not an attempt")
-            .expect("a file that cannot be read"),
+        _ => {
+            // The owner check must pass before the store can reject the JSON.
+            let path = attempt_file(records);
+            let bytes = b"this is not an attempt";
+            kr_ipc::paths::write_owner_only_file(&path, bytes).expect("a damaged attempt");
+            assert_eq!(
+                kr_ipc::paths::read_owner_only_file(&path, 1024)
+                    .expect("an owner-only file")
+                    .as_deref(),
+                Some(bytes.as_slice())
+            );
+        }
     }
 }
+
+const MALFORMED_ATTEMPT: &str =
+    "the waiting attempt in attempt.json cannot be read: it is not JSON at line 1 column 2";
 
 /// KR-REQ-13.12: the update of an attempt that is not the stored one is refused with the existing
 /// kind and a detail that says what was found, in both modes and for each state of the stored
@@ -299,6 +312,9 @@ fn kr_req_13_12_an_update_of_an_ended_attempt_refuses_with_the_kind_that_says_it
             advanced.value_confirmed = true;
             let update = answered(records.update_attempt(&advanced));
             assert!(is_refusal(&update, found), "{what}: update: {update}");
+            if stored == "unreadable" {
+                assert!(update.contains(MALFORMED_ATTEMPT), "{what}: {update}");
+            }
             assert!(listed(&records).is_empty(), "{what}: no host is recorded");
             assert_eq!(
                 std::fs::read(attempt_file(&records)).ok(),
@@ -324,7 +340,12 @@ fn kr_req_13_12_the_first_write_of_an_ended_attempt_records_nothing_and_says_why
             let before = std::fs::read(attempt_file(&records)).ok();
             let what = format!("{mode:?}, stored {stored}");
 
-            let answer = first_answered(records.record_first(paired.clone(), mine.key()));
+            let result = records.record_first(paired.clone(), mine.key());
+            if stored == "unreadable" {
+                let failure = result.as_ref().expect_err("the attempt is damaged");
+                assert_eq!(failure.detail.as_str(), MALFORMED_ATTEMPT, "{what}");
+            }
+            let answer = first_answered(result);
             match stored {
                 "none" => assert_eq!(answer, "AttemptGone", "{what}"),
                 "another" => assert_eq!(answer, "NewerAttempt", "{what}"),
