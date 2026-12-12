@@ -2395,3 +2395,110 @@ async fn a_closed_session_publishes_its_closure() {
     );
     assert_eq!(domain_state(&host), SessionState::Closed);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_does_not_save_or_return_the_foreground_script() {
+    let host = host().await;
+    let mut client = host.client().await;
+    host.runtime
+        .session()
+        .set_application(Some("sample-script.py".to_owned()));
+    let (_, live) = read_within_its_bound(&mut client, &host, "before close").await;
+    assert_eq!(
+        live.session.application.as_deref(),
+        Some("sample-script.py")
+    );
+    let action = ActionId::new(kr_ipc::new_uuid());
+    let closed: SessionCloseResult = tokio::time::timeout(
+        ANSWER_BOUND,
+        client.mutate(
+            Method::SessionClose,
+            action,
+            host.target(),
+            &SessionCloseParams {
+                session_id: host.session_id,
+            },
+        ),
+    )
+    .await
+    .expect("the stop was answered in time")
+    .expect("a response")
+    .expect("accepted")
+    .to_typed()
+    .expect("a close");
+    assert_eq!(closed.state, SessionState::Closing);
+    let (_, receipt) = receipt_within_its_bound(&mut client, action, "close receipt").await;
+    let receipt = receipt.expect("a receipt");
+    let bytes = host
+        .runtime
+        .session()
+        .journal_mut()
+        .expect("durable")
+        .read_result(&receipt.receipt.actor_id, action)
+        .expect("reads")
+        .expect("the result");
+    let saved: SessionCloseResult = kr_protocol::envelope::ParamsValue::new(
+        kr_cbor::decode(&bytes, &kr_cbor::Limits::DEFAULT).expect("canonical"),
+    )
+    .to_typed()
+    .expect("a saved close");
+    let replayed: SessionCloseResult = receipt
+        .result
+        .0
+        .expect("retained")
+        .to_typed()
+        .expect("a close");
+    assert!(
+        saved
+            .session
+            .as_ref()
+            .expect("a summary")
+            .application
+            .is_none(),
+        "the journal saved a foreground script"
+    );
+    assert_eq!(replayed, saved);
+    assert_eq!(closed, saved);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_snapshot_does_not_copy_the_foreground_script() {
+    use kr_protocol::recovery::{EventsSnapshotParams, EventsSnapshotResult};
+
+    let host = host().await;
+    let mut client = host.client().await;
+    host.runtime
+        .session()
+        .set_application(Some("sample-script.py".to_owned()));
+    let (_, live) = read_within_its_bound(&mut client, &host, "before snapshot").await;
+    assert_eq!(
+        live.session.application.as_deref(),
+        Some("sample-script.py")
+    );
+    let snapshot: EventsSnapshotResult = tokio::time::timeout(
+        READ_BOUND,
+        client.request(
+            Method::EventsSnapshot,
+            &EventsSnapshotParams {
+                session_id: host.session_id,
+                agent_resources_from: Nullable::null(),
+            },
+        ),
+    )
+    .await
+    .expect("the snapshot arrived in time")
+    .expect("a response")
+    .expect("a snapshot")
+    .to_typed()
+    .expect("decodes");
+    assert_eq!(snapshot.session.session_id, live.session.session_id);
+    assert_eq!(snapshot.geometry.dimensions, live.session.dimensions);
+    assert!(
+        snapshot.session.application.is_none(),
+        "the snapshot copied a foreground script"
+    );
+    assert_eq!(
+        host.runtime.session().summary().application,
+        live.session.application
+    );
+}

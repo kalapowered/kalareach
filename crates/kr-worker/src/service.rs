@@ -13257,7 +13257,7 @@ impl WorkerService {
                 // The record travels once: when the answer carries it, the summary leaves its own
                 // copy out, because a record sent twice can be too large for the frame it is
                 // answered in.
-                let mut summary = session.summary();
+                let mut summary = session.summary_without_application();
                 if acceptance.closure.is_some() {
                     summary.closure = Nullable::null();
                 }
