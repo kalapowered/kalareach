@@ -205,6 +205,7 @@ export function useKeyboardInset(): void {
       // keyboard and the platform's pan do, but it is neither: the shell stays where it is, so the
       // whole of it can be reached, and nothing is taken for a keyboard.
       if (Math.abs(viewport.scale - 1) > 0.01) {
+        root.style.removeProperty('--visible-height')
         root.style.setProperty('--keyboard', '0px')
         root.style.setProperty('--pan', '0px')
         return
@@ -215,6 +216,9 @@ export function useKeyboardInset(): void {
       const panned = Math.max(0, viewport.offsetTop)
       const whole = Math.max(window.innerHeight, viewport.height + panned)
       const taken = Math.max(0, whole - viewport.height)
+      // A webview can shrink the layout viewport as it pans. Subtracting the keyboard
+      // from that smaller height would take the same space twice.
+      root.style.setProperty('--visible-height', `${viewport.height}px`)
       root.style.setProperty('--keyboard', `${Math.round(taken)}px`)
       root.style.setProperty('--pan', `${Math.round(panned)}px`)
     }
@@ -224,6 +228,7 @@ export function useKeyboardInset(): void {
     return () => {
       viewport.removeEventListener('resize', measure)
       viewport.removeEventListener('scroll', measure)
+      root.style.removeProperty('--visible-height')
       root.style.removeProperty('--keyboard')
       root.style.removeProperty('--pan')
     }

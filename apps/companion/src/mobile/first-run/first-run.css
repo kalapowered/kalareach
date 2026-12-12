@@ -26,6 +26,24 @@
   overflow-wrap: anywhere;
 }
 
+/* Keep the field and its actions in one scroll area above the keyboard. */
+.first-run-page:has(input) {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-start: var(--pan, 0px);
+  min-block-size: 0;
+  block-size: var(--visible-height, 100dvh);
+  overflow-y: auto;
+}
+
+.first-run-page:has(input) > * {
+  flex-shrink: 0;
+}
+
+.first-run-page input {
+  scroll-margin-block: 6px;
+}
+
 .first-run-body {
   display: flex;
   flex-direction: column;

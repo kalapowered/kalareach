@@ -6,6 +6,7 @@ import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 
 import type { PairingModel } from '../../pairing/PairingFlow'
 import { STOP_LATE_WORDS } from '../../pairing/words'
+import { useKeyboardInset } from '../useLifecycle'
 import './first-run.css'
 
 /** The line that says what a stop is doing, which the controls that wait on a stop point at. */
@@ -54,6 +55,8 @@ export function Page({
   readonly settled?: boolean
   readonly onKeyDown?: (event: KeyboardEvent) => void
 }): ReactNode {
+  useKeyboardInset()
+  const page = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     // A new screen starts at its top: the screen before it may have been scrolled.
@@ -61,8 +64,20 @@ export function Page({
     root.scrollTop = 0
     if (focusHeading) heading.current?.focus({ preventScroll: true })
   }, [focusHeading])
+  useEffect(() => {
+    const formPage = page.current
+    if (!formPage?.querySelector('input') || typeof ResizeObserver === 'undefined') return
+    // Focus can precede the keyboard. Check again when it arrives or the phone turns.
+    const observer = new ResizeObserver(() => {
+      const field = formPage.querySelector('input:focus')
+      if (field) field.scrollIntoView({ block: 'nearest' })
+    })
+    observer.observe(formPage)
+    return () => { observer.disconnect() }
+  }, [])
   return (
     <main
+      ref={page}
       className="first-run-page"
       data-center={center}
       data-quiet={quiet}
