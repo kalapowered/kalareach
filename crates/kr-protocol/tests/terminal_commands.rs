@@ -29,10 +29,13 @@ fn the_read_of_terminal_commands_has_the_standing_reads_row() {
     assert_eq!(read.ingress, standing.ingress);
     assert_eq!(read.resource_selectors, standing.resource_selectors);
     assert_eq!(read.history_filter, standing.history_filter);
+    assert_eq!(read.freshness, standing.freshness);
+    assert_eq!(read.confirmation, standing.confirmation);
+    assert_eq!(read.idempotency, standing.idempotency);
     assert_eq!(read.capability, standing.capability);
 }
 
-/// The three states are spelled as the page reads them, and a state with no list carries none.
+/// The three states are spelled as the page reads them.
 #[test]
 fn the_three_states_are_spelled_as_the_page_reads_them() {
     for (state, spelled) in [
@@ -90,6 +93,9 @@ fn an_entry_is_a_name_and_a_summary() {
         commands: vec![entry],
     })
     .expect("the result serialises");
+    let mut extra = result.clone();
+    extra["extra"] = json!(true);
+    assert!(serde_json::from_value::<AgentTerminalCommandsResult>(extra).is_err());
     let mut members: Vec<_> = result
         .as_object()
         .expect("the result is an object")

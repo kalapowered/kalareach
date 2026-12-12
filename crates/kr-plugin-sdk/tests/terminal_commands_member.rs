@@ -317,3 +317,64 @@ fn a_package_with_the_member_states_a_range_that_starts_at_its_version() {
         validated.report.findings
     );
 }
+
+#[test]
+fn names_are_visible_ascii_and_case_sensitive() {
+    for name in ["\u{034f}", "\u{fe0f}", "\u{2800}", "é", "e\u{301}"] {
+        assert!(!passes(&named(name)), "{name:?}");
+    }
+    for name in ["a\u{200b}", "b\u{202e}"] {
+        assert!(
+            findings_of(&named(name))
+                .iter()
+                .any(|f| f.detail.contains("hidden character"))
+        );
+    }
+    for name in ["\r", "\n", "\u{0}"] {
+        assert!(!passes(&named(name)));
+    }
+    let mut list = member();
+    list[1]["name"] = json!("Help");
+    assert!(passes(&list));
+}
+
+#[test]
+fn entries_refuse_extra_fields_and_bad_summaries() {
+    let mut list = member();
+    list[0]["other"] = json!(true);
+    assert!(!passes(&list));
+    for summary in ["", "\n", "\u{200b}", "\u{202e}"] {
+        assert!(!passes(&json!([{"name":"help","summary": summary}])));
+    }
+}
+
+#[test]
+fn null_is_present_but_never_a_list() {
+    assert!(!passes(&Value::Null));
+    let findings = validate_with(Some(&Value::Null), ">=0.1.13, <0.2.0")
+        .report
+        .findings;
+    assert!(has(
+        &findings,
+        "the table carries ConnectorManifest.terminal_commands"
+    ));
+}
+
+#[test]
+fn the_encoded_list_has_a_byte_limit() {
+    let mut list: Vec<_> = (0..17)
+        .map(|i| json!({"name":format!("n{i}"),"summary":""}))
+        .collect();
+    for entry in &mut list[..16] {
+        entry["summary"] = json!("𐀀".repeat(1000));
+    }
+    let remaining = 65536 - serde_json::to_vec(&list).expect("list").len();
+    assert!(remaining < 1000);
+    list[16]["summary"] = json!("s".repeat(remaining));
+    assert!(passes(&json!(list)));
+    list[16]["summary"] = json!("s".repeat(remaining + 1));
+    assert!(has(
+        &findings_of(&json!(list)),
+        "the terminal_commands member exceeds 65536 bytes"
+    ));
+}
