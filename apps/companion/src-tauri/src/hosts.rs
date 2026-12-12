@@ -3,7 +3,8 @@
 //! A phone has no host of its own. It pairs with one, and from then on the commands the page calls
 //! are asked of that host over the connection this device is authorised for, with the rights its
 //! grant carries and no more. The host the person chose is remembered across runs; a connection
-//! that ends is taken up again ([`connection::keep`]) until another is chosen.
+//! that ends is taken up again ([`connection::keep`]) until another is chosen or the host is
+//! forgotten.
 //!
 //! The application says what is true at each moment: connected, with the rights, or not connected,
 //! with why. A command made while it is not connected is refused as such, and none is sent down a
@@ -170,8 +171,7 @@ pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> R
     let (link, forgotten) = (Arc::clone(&device.pairing().link), host.clone());
     // A task that panics has left nothing to wait for, and the person's forgetting has been done.
     let _ = tauri::async_runtime::spawn(async move { link.forget_host(&forgotten).await }).await;
-    // What the records could not prove: told once the rest of the forgetting is done, which the
-    // sentence says.
+    // What the records could not prove: told once the rest of the forgetting has run.
     unproved.map_or_else(
         || Ok(state.connection_state()),
         |error| {

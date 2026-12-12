@@ -670,7 +670,7 @@ impl UseWrite {
     }
 }
 
-/// How a forget that did not remove the host failed, as the act itself tells it: a failure or a
+/// How a forget that did not come to proof failed, as the act itself tells it: a failure or a
 /// refusal of the forget, one of its unproved removal among them.
 #[derive(Debug)]
 pub enum ForgetFailure {
@@ -1612,8 +1612,8 @@ impl Device {
     /// The caller holds the choice gate, which is the file's one lock against another writer.
     ///
     /// Answers `None` when the removal ran and the records prove it durable, and the failure when
-    /// the removal ran and the records could not prove that: it does not say that the file lists no
-    /// host, since no read here shows it.
+    /// the write ran and the records could not prove what it left: it does not say that the file
+    /// lists no host, since no read here shows it.
     ///
     /// # Errors
     ///

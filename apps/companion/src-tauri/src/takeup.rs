@@ -624,8 +624,7 @@ fn read_and_decide<R: Runtime>(
             };
             let written = write(device, &listed, &next, for_what, step);
             // Where the records changed, the decision is made again. Where the choice moved and
-            // its write failed, the file names no listed pairing: no keeper starts, and the next
-            // paced decision tries again.
+            // its write failed, no keeper starts, and the next paced decision tries again.
             if !written && (moved || matches!(step, Step::Changed)) {
                 return None;
             }

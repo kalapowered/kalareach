@@ -401,17 +401,19 @@ module:
 - Which computer a paired phone talks to is decided in one place, from these records: the list of
   paired computers, `command-host` and the attempt that may still wait. The decision runs when a
   pairing ends and when the application starts, and it never takes a pairing that the person
-  left, that is still being made or that the person stopped. After every decision, choice, forget
-  or stop, one step reads `command-host` and the list of computers together under one lock. What
-  that step reads is what the application remembers of the host in use. A file or list that cannot
-  be read leaves the choice not known, which is not none. When a read or a write fails, the
+  left, that is still being made or that the person stopped. After every decision, choice and
+  forget, and after a stop's step that sees the pairings, one step reads `command-host` and the
+  list of computers together under one lock. A stop whose owner ends first makes no such step.
+  What that step reads is what the application remembers of the host in use. A file or list that
+  cannot be read leaves the choice not known, which is not none. When a read or a write fails, the
   connection's state says in one plain sentence that the decision could not choose a computer and
   tries again by itself, at the pace of the keeper's own retries. Where the decision read the saved
   choice as damaged and the step read the choice as not known, it says instead that the saved
   choice is damaged and to pick a computer by hand. Neither sentence names a host, a path or a
   system number; those go to the log. A sentence is shown only while no connection is held and no
   choice or keeper has words of its own. Every end of a choice, every forget that goes through, a
-  choice by hand and a step that reads the choice otherwise than before takes it away.
+  choice by hand that goes through and a step that reads the choice otherwise than before takes it
+  away.
 - The last release matrix this computer accepted from the managed service is kept in
   `release-matrix`, and it is read again at start, when a pairing attempt starts, when the
   application comes to the front and when the phone unlocks, whenever the kept copy is six hours old

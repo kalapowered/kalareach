@@ -362,10 +362,10 @@ impl AppState {
     /// have been in the middle of reaching the host, and its result is dropped because its choice
     /// is no longer the current one.
     ///
-    /// Answers what `forget` answered once it removed the host. An answer that says the removal is
-    /// not proved durable still ends the connection and runs the clean-up, as the removal ran, and
-    /// sets no `reason`: the settle step's read says what stands, and the answer tells the person.
-    /// The `reason` is set only where the removal is proved.
+    /// Answers what `forget` answered. An answer that says the removal is not proved (the file may
+    /// or may not hold it) still ends the connection and runs the clean-up, and sets no `reason`:
+    /// the settle step's read says what stands, and the answer tells the person. The `reason` is
+    /// set only where the removal is proved.
     ///
     /// The settle step ends the act whatever `forget` answered: where `forget` failed, what the
     /// file and the records then say decides which choice stands, and the answer says that the act
