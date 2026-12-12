@@ -716,9 +716,11 @@ if highest and "metadata/root.json" in contents and roots.get(highest) in conten
     except (ValueError, KeyError) as error:
         problems.append(f"{roots[highest]} is not a root document: {error}")
 if root_document is not None:
-    # A root role whose key identifiers are absent or null lists none here: the check of each root
-    # below gives the finding of that member, and a traceback gives none.
-    listed = (root_document.get("roles") or {}).get("root") or {}
+    # A `roles` member or a root role that is no object, and key identifiers that are absent or
+    # null, list none here: the check of each root below gives the finding of that member, and a
+    # traceback gives none.
+    roles = root_document.get("roles") if isinstance(root_document, dict) else None
+    listed = roles.get("root") if isinstance(roles, dict) else None
     listed = listed.get("keyids") if isinstance(listed, dict) else None
     root_role = (
         sorted(listed)
@@ -739,10 +741,12 @@ if root_document is not None:
         if path not in contents:
             continue
         try:
-            role = json.loads(contents[path])["signed"]["roles"]["root"]
-            # An absent or a null member lists no key: the checks below refuse it by their own
-            # finding, as they refuse an empty list.
-            absent = isinstance(role, dict) and role.get("keyids") is None
+            roles = json.loads(contents[path])["signed"]["roles"]
+            role = roles["root"] if isinstance(roles, dict) else None
+            # A `roles` member or a root role that is no object, and an absent or a null key
+            # member, list no key: the checks below refuse each by their own finding, as they
+            # refuse an empty list.
+            absent = not isinstance(role, dict) or role.get("keyids") is None
             keys = [] if absent else sorted(role["keyids"])
         except (ValueError, KeyError, TypeError) as error:
             problems.append(f"{path} is not a root document: {error}")
@@ -864,7 +868,8 @@ if release_scan is not None:
 # What the host compiles in and the trust it commits, regenerated and compared.
 if generated == "true":
     if flavour == "tester":
-        top_role = (root_document or {}).get("roles", {}).get("root", {})
+        roles = root_document.get("roles") if isinstance(root_document, dict) else None
+        top_role = roles.get("root") if isinstance(roles, dict) else None
         # A root whose shape is refused above is not rendered: its finding stands, and nothing of
         # it is put into source even as the text that the held file is compared with.
         wanted = {}
