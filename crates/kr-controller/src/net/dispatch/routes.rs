@@ -918,6 +918,14 @@ impl RemoteConnection {
         };
         *asked = Some(decided.clone());
         let rights = decided.decision.decided.permitted.rights.clone();
+        if entry.method == Method::PluginSetup
+            && !setup_allowed(self.setup_negotiated, decided.acting.held, &rights)
+        {
+            return Err(ProtocolError::new(
+                ErrorCode::PermissionDenied,
+                "setup needs a paired owner on a connection that supports setup",
+            ));
+        }
         // One decision per method, and it is [`DeviceWrite::of`]'s: every write the method table
         // admits for a paired device is served below or refused by name, and a test walks the
         // table to hold it so. Only a method the table does not admit for a device has no
@@ -1459,18 +1467,12 @@ impl RemoteConnection {
             DeviceWrite::ChangeSet => {
                 return Err(unserved_change_set_method(entry.method));
             }
-            // The ten catalogue and plugin mutations. They are the daemon's own effect: a catalogue
+            // The catalogue and plugin mutations. They are the daemon's own effect: a catalogue
             // and an installed package belong to the environment, so no worker owns them and the
             // module performs them under its own lock.
             DeviceWrite::Catalogue => {
                 // Busy or failed discovery leaves the route and action unclaimed.
                 let setup = if entry.method == Method::PluginSetup {
-                    if !setup_allowed(self.setup_negotiated, decided.acting.held, &rights) {
-                        return Err(ProtocolError::new(
-                            ErrorCode::PermissionDenied,
-                            "setup needs a paired owner",
-                        ));
-                    }
                     let params = mutation
                         .params
                         .to_typed::<kr_protocol::catalogue::PluginSetupParams>()

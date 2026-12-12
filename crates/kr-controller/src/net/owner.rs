@@ -1952,9 +1952,8 @@ impl OwnerAuthority {
             None,
             &rights,
         );
-        self.spend_answered(&expected,&|display| {
-            matches!(display,ConfirmationDisplay::PluginSetup(shown) if shown.as_ref()==plan)
-        },"catalogue")
+        let exact = |display: &ConfirmationDisplay| matches!(display, ConfirmationDisplay::PluginSetup(shown) if shown.as_ref() == plan);
+        self.spend_answered(&expected, &exact, "catalogue")
     }
 
     pub(crate) fn under_setup_owner<T>(

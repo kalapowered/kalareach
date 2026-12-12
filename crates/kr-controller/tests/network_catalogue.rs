@@ -1341,6 +1341,10 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                 refused(ask(&legacy, new_id(), params.clone()).await),
                 Some(ErrorCode::PermissionDenied)
             );
+            let legacy_action = wire::PluginSetupParams {
+                action_id: new_id(),
+                ..params.clone()
+            };
             assert_eq!(
                 refused(
                     legacy
@@ -1348,9 +1352,9 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                             grant,
                             legacy.action_window_id(),
                             Method::PluginSetup,
-                            new_id(),
+                            legacy_action.action_id,
                             target.clone(),
-                            &params
+                            &legacy_action
                         )
                         .await
                 ),
@@ -1794,6 +1798,14 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                 Some(ReceiptState::Refused),
                 "{race}: {receipt:?}"
             );
+            if matches!(race, "program" | "report") {
+                assert!(
+                    host.controller()
+                        .owner_authority()
+                        .outstanding(&challenge.request),
+                    "{race}"
+                );
+            }
             let expected = if race == "revoked" {
                 ErrorCode::OwnerConfirmationRequired
             } else {
