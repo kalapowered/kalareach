@@ -1568,8 +1568,18 @@ for (const surface of ['ios', 'android'] as const) {
       test(`the session notice keeps the keyboard controls clear on ${surface} at scale ${String(scale)} and width ${String(screen.width)}`, async ({ page }) => {
         const target = surface === 'ios' ? 44 : 48
         const narrow = screen.width === 320
-        await page.emulateMedia({ reducedMotion: (scale === LARGEST) !== narrow ? 'reduce' : 'no-preference' })
+        const reducedMotion = (scale === LARGEST) !== narrow ? 'reduce' : 'no-preference'
+        await page.emulateMedia({ reducedMotion })
         await openSessionConversation(page, surface, screen, scale)
+        const capture = async (place: 'title' | 'row') => {
+          for (const colorScheme of ['dark', 'light'] as const) {
+            await page.emulateMedia({ colorScheme, reducedMotion })
+            await atRest(page)
+            const size = `${String(screen.width)}x${String(screen.height)}-${String(Math.round(100 * scale))}`
+            const name = `notice-${place}-${surface}-${size}-${colorScheme}-${test.info().project.name}`
+            await page.screenshot({ path: screenshotPath(name) })
+          }
+        }
         const bar = page.locator('.m-sessionbar')
         await expect(bar.getByRole('button', { name: 'Session actions' })).toBeVisible()
         const heading = await bar.getByRole('heading').innerText()
@@ -1620,6 +1630,7 @@ for (const surface of ['ios', 'android'] as const) {
         expect(await bar.locator('.m-sessionbar-title').ariaSnapshot()).toContain(heading)
         await expect(bar.locator('.m-sessionbar-state')).toHaveText(state)
         if (state !== '') expect(await bar.locator('.m-sessionbar-title').ariaSnapshot()).toContain(state)
+        await capture('title')
         const review = toast.getByRole('button', { name: 'Review request', exact: true })
         await expect(review.locator('.toast-reason')).toBeVisible()
         expect(await review.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true)
@@ -1632,6 +1643,7 @@ for (const surface of ['ios', 'android'] as const) {
         await keyboard(page, rowKeyboard)
         await settle(page)
         await expect(toast).toHaveAttribute('data-compact', 'row')
+        await capture('row')
         await checkDraftFocus(page, 'compact row')
         await keyboard(page, PROBE_KEYBOARD)
         await settle(page)
