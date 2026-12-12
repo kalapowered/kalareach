@@ -1805,12 +1805,37 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
     connection
         .busy_timeout(std::time::Duration::from_secs(30))
         .expect("a bound on the wait for the records");
+    let retired_cap = || {
+        connection.query_row(
+            "SELECT cap FROM retired_releases
+             WHERE environment_id = ?1 AND plugin_id = ?2 AND package_digest = ?3
+               AND enrolment_key = ?4 AND repository_id = ?5",
+            rusqlite::params![
+                installation.environment_id.to_string(),
+                installation.plugin_id.as_str(),
+                installation.package_digest.to_string(),
+                installation.enrolment.as_str(),
+                installation.repository.as_str()
+            ],
+            |row| row.get::<_, String>(0),
+        )
+    };
+    let cap = retired_cap().expect("the live release retains its exact retirement");
+    let grants: Vec<String> = serde_json::from_str(&cap).expect("a readable cap");
+    assert!(
+        grants.is_empty(),
+        "the unreadable enrolment leaves no retired cap"
+    );
     connection
         .execute("UPDATE enrolments SET kind = ?1", [kind])
         .expect("the enrolment reads again");
     catalogue.trust_as(no_tester_set());
     let retired = states(&catalogue, std::slice::from_ref(&release));
     assert_eq!(retired.len(), 1);
+    assert!(
+        retired[0].ends_at_next_boundary,
+        "the removal ends the live release"
+    );
     assert!(
         retired[0].grant_cap.is_empty(),
         "the unreadable enrolment leaves no retired cap"
@@ -1830,6 +1855,16 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
         retired[0].ends_at_next_boundary,
         "and it ends at the next boundary: {retired:?}"
     );
+    drop(catalogue);
+    let mut after = holding(home.path(), Vec::new());
+    after
+        .remove_repository(&installation.repository)
+        .expect("the owner removes the repository");
+    assert!(
+        matches!(retired_cap(), Err(rusqlite::Error::QueryReturnedNoRows)),
+        "the next change collects the released retirement"
+    );
+    assert!(states(&after, &[]).is_empty());
 }
 
 /// In a build WITH a tester set, an enrolment the development seed made, whose root the build does
