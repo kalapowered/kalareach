@@ -2075,7 +2075,7 @@ async fn kr_req_01_01_a_phone_that_exited_finds_the_session_it_left_and_attaches
         Arc::new(support::NoOwner),
         support::StubIntake::holding("", false),
     );
-    companion_tauri::hosts::take_up_now(again.app.handle()).await;
+    support::took_up(again.app.handle()).await;
     connected(&again).await;
 
     // The session is still the host's, live, and the screen attaches to it again.
@@ -5879,21 +5879,25 @@ async fn a_list_that_cannot_be_read_at_the_step_lets_go_of_the_opened_and_the_am
     .await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
-    let opened = opening_call(companion, session, None, "before-the-list-is-spoiled")
-        .await
-        .expect("the call ran")
-        .expect("the host opens the session");
+    // The call that names no opening is made before the open: once a session is open, such a call
+    // goes to the open session's link and adds no ambient one.
+    answered_within(companion.start_call(
+        "question_read",
+        json!({
+            "params": { "session_id": session.to_string(), "question_id": null, "include_resolved": false },
+        }),
+    ))
+    .await
+    .expect("the call is answered");
+    let opened = answered_within(opening_call(
+        companion,
+        session,
+        None,
+        "before-the-list-is-spoiled",
+    ))
+    .await
+    .expect("the host opens the session");
     assert_eq!(opened["state"], "open", "{opened}");
-    companion
-        .start_call(
-            "question_read",
-            json!({
-                "params": { "session_id": session.to_string(), "question_id": null, "include_resolved": false },
-            }),
-        )
-        .await
-        .expect("the call ran")
-        .expect("the call is answered");
     assert_eq!(
         (
             state.paired_links().opened(),
@@ -5975,9 +5979,8 @@ async fn a_refused_choice_leaves_the_ambient_link_of_the_host_in_use_and_it_serv
             }),
         )
     };
-    read_questions()
+    answered_within(read_questions())
         .await
-        .expect("the call ran")
         .expect("the call is answered");
     assert_eq!(
         state.paired_links().ambient(),
@@ -6002,9 +6005,8 @@ async fn a_refused_choice_leaves_the_ambient_link_of_the_host_in_use_and_it_serv
     );
 
     let asked = control.asked();
-    read_questions()
+    answered_within(read_questions())
         .await
-        .expect("the call ran")
         .expect("the link that stayed serves a call");
     assert_eq!(
         control.asked(),
@@ -6154,9 +6156,8 @@ async fn a_session_opened_while_a_choice_is_cleaning_up_survives_the_cleanup() {
 }
 
 /// KR-REQ-19.08: an opening that replaces the session's earlier opening ends it as it is admitted,
-/// under the choice gate. A choice that waits before the gate while the second opening is admitted
-/// then finds nothing of the earlier opening to let go of: its link is already closed, and no dial
-/// has followed the admission.
+/// under the choice gate: while a choice waits before the gate, the admission has already closed
+/// the link of the earlier opening.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_opening_that_replaces_another_closes_the_earlier_link_as_it_is_admitted() {
     use companion_tauri::state::testing::ChoicePoint;
@@ -6173,9 +6174,8 @@ async fn an_opening_that_replaces_another_closes_the_earlier_link_as_it_is_admit
         .as_str()
         .expect("a host")
         .to_owned();
-    let opened = opening_call(companion, session, None, "the-first-opening")
+    let opened = answered_within(opening_call(companion, session, None, "the-first-opening"))
         .await
-        .expect("the call ran")
         .expect("the host opens the session");
     assert_eq!(opened["state"], "open", "{opened}");
     let closed = control.closed();
@@ -6279,17 +6279,20 @@ async fn an_opening_that_is_let_go_before_its_dial_asks_for_no_connection() {
             .under_the_choice_gate(|| links.admit(session, &opening))
             .expect("the opening is admitted");
         links.close_all();
-        let standing = links
-            .open(
+        let standing = tokio::time::timeout(
+            WATCHDOG,
+            links.open(
                 &dial,
                 Arc::new(|_event: StandingEvent| {}),
                 session,
                 None,
                 &opening,
                 admitted,
-            )
-            .await
-            .expect("the opening is answered");
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("round {round}: the opening answers within its bound"))
+        .expect("the opening is answered");
         assert_eq!(standing, SessionStanding::Superseded, "round {round}");
         assert_eq!(
             control.asked(),
