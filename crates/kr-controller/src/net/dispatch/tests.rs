@@ -1898,7 +1898,7 @@ async fn within_the_bound<T>(step: impl std::future::Future<Output = T>) -> T {
 fn a_viewing_share(
     world: &crate::service::a_close_a_worker_never_answers::Silent,
     connection: &super::RemoteConnection,
-) -> kr_protocol::ids::GrantId {
+) -> kr_protocol::grant::Grant {
     let (mut grant, _) = crate::service::net::tests::granted(
         kr_protocol::grant::GrantExpiry::Never,
         world.controller.policy().authority_revision(),
@@ -1926,7 +1926,7 @@ fn a_viewing_share(
             || Ok(()),
         )
         .expect("the share is written");
-    grant.grant_id
+    grant
 }
 
 /// The attach of the fake worker's session that `connection` sends, naming no grant.
@@ -1990,12 +1990,13 @@ fn the_attach_waits_for_privacy_mode(answer: &kr_protocol::envelope::ControlFram
     )
 }
 
-/// Asserts that exactly one attach reached the stand-in worker, forwarded under `basis` and, where
-/// `history` is given, with the history scope of the grant it was decided under: a case that only
-/// says an attach was not refused for one reason would pass whatever happened to the attach.
+/// Asserts that exactly one attach reached the stand-in worker, decided under `grant`: forwarded
+/// under that grant's identifier, with its rights and its history scope, and under `basis`. A case
+/// that only says an attach was not refused for one reason would pass whatever happened to the
+/// attach.
 fn one_attach_reached_the_worker(
     recorded: &crate::service::a_close_a_worker_never_answers::Recorded,
-    history: Option<&kr_protocol::grant::HistoryScope>,
+    grant: &kr_protocol::grant::Grant,
     basis: kr_protocol::local::ScreenBasis,
 ) {
     let frames = recorded
@@ -2017,13 +2018,20 @@ fn one_attach_reached_the_worker(
         1,
         "one attach reached the worker: {frames:?}"
     );
-    if let Some(history) = history {
-        assert_eq!(
-            attaches[0].history.as_ref(),
-            Some(history),
-            "under the history scope of the grant it was decided under"
-        );
-    }
+    assert_eq!(
+        attaches[0].actor.grant_id,
+        Nullable::some(grant.grant_id),
+        "under the identifier of the grant it was decided under"
+    );
+    assert_eq!(
+        attaches[0].grant_rights, grant.actions,
+        "with the rights of the grant it was decided under"
+    );
+    assert_eq!(
+        attaches[0].history.as_ref(),
+        Some(&grant.history),
+        "under the history scope of the grant it was decided under"
+    );
     assert_eq!(
         attaches[0].screen_basis,
         Some(basis),
@@ -2069,7 +2077,7 @@ async fn an_attach_with_rows_above_is_not_refused_once_its_worker_has_taken_priv
     );
     one_attach_reached_the_worker(
         &recorded,
-        Some(&connection.device.grant.history),
+        &connection.device.grant,
         kr_protocol::local::ScreenBasis::Pairing,
     );
     world.serving.abort();
@@ -2093,7 +2101,7 @@ async fn an_attach_without_rows_above_is_not_refused_while_its_worker_has_not_ta
     );
     one_attach_reached_the_worker(
         &recorded,
-        Some(&connection.device.grant.history),
+        &connection.device.grant,
         kr_protocol::local::ScreenBasis::Pairing,
     );
     world.serving.abort();
@@ -2113,12 +2121,12 @@ async fn an_attach_under_a_share_is_not_refused_while_its_worker_has_not_taken_p
     let connection = a_viewing_pairing(controller, 35, 1);
     let share = a_viewing_share(&world, &connection);
     privacy_mode_is_turned_on(controller).await;
-    let answer = a_share_attaches(&world, &connection, share, 1).await;
+    let answer = a_share_attaches(&world, &connection, share.grant_id, 1).await;
     assert!(
         !the_attach_waits_for_privacy_mode(&answer),
         "an attach under a share does not wait: {answer:?}"
     );
-    one_attach_reached_the_worker(&recorded, None, kr_protocol::local::ScreenBasis::Share);
+    one_attach_reached_the_worker(&recorded, &share, kr_protocol::local::ScreenBasis::Share);
     world.serving.abort();
 }
 
@@ -2138,7 +2146,7 @@ async fn an_attach_with_rows_above_is_not_refused_while_privacy_mode_is_off() {
     );
     one_attach_reached_the_worker(
         &recorded,
-        Some(&connection.device.grant.history),
+        &connection.device.grant,
         kr_protocol::local::ScreenBasis::Pairing,
     );
     world.serving.abort();
