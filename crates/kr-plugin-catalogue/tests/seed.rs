@@ -4404,6 +4404,49 @@ fn suggestions(catalogue: &Catalogue) -> Vec<kr_plugin_catalogue::setup::Candida
 }
 
 #[tokio::test]
+async fn setup_and_seed_honour_the_same_scoped_removal() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(home.path(), agent_spec(1)).await;
+    let bundle = seed_bundle(&generation);
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(bundle.trust().clone());
+    catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    let writer = old_connection(home.path());
+    let record = |id: EnvironmentId| {
+        writer
+            .execute(
+                "INSERT INTO settings VALUES (?1, 'left')",
+                [format!("seed_installed:{id}:{}", plugin())],
+            )
+            .expect("record a scoped removal");
+    };
+    record(EnvironmentId::new(Uuid::from_bytes([1; 16])));
+    assert_eq!(suggestions(&catalogue).len(), 1);
+    record(environment());
+    assert!(suggestions(&catalogue).is_empty(), "a removal vetoes setup");
+
+    writer
+        .execute_batch(
+            "DELETE FROM setup_history;
+             DELETE FROM settings WHERE name GLOB 'setup:decision:*'",
+        )
+        .expect("lose the package history");
+    catalogue.stop_seed_at(None);
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    assert!(outcome.installed.is_empty());
+    assert_eq!(
+        writer
+            .query_row("SELECT count(*) FROM setup_history", [], |row| row
+                .get::<_, i64>(0))
+            .expect("history count"),
+        0,
+        "a removal prevents new package history"
+    );
+}
+
+#[tokio::test]
 async fn setup_uses_the_signed_targets_and_only_the_outstanding_grant() {
     use kr_protocol::agent_programs::SetupPrior;
 

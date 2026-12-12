@@ -202,6 +202,16 @@ impl Records<'_> {
              [environment.to_string(),key.to_string()],|row| row.get(0)).map_err(|source| self.failure(&source))
     }
 
+    fn removed_here(&self, environment: EnvironmentId, plugin: &PluginId) -> CatalogueResult<bool> {
+        self.transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE name=?1)",
+                [crate::seed::uninstalled(environment, plugin)],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.failure(&source))
+    }
+
     fn candidate(
         &self,
         environment: EnvironmentId,
@@ -210,6 +220,7 @@ impl Records<'_> {
     ) -> CatalogueResult<bool> {
         let plugin = &package.plugin_id;
         if self.setting(&format!("seed_installed:{plugin}"))?.is_some()
+            || self.removed_here(environment, plugin)?
             || self.installation(environment, plugin)?.is_some()
         {
             return Ok(false);
@@ -278,7 +289,7 @@ impl Records<'_> {
         key: &EnrolmentKey,
         digest: PayloadDigest,
     ) -> CatalogueResult<Option<SetupHistory>> {
-        if !self.tracking(environment, key)? {
+        if !self.tracking(environment, key)? || self.removed_here(environment, plugin)? {
             return Ok(None);
         }
         let state = self.transaction.query_row(

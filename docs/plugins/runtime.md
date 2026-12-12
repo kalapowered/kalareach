@@ -1187,7 +1187,8 @@ catalogue is consistent with the record kept in the state root. If these records
 host will not offer to perform a setup. Restoring both records to an earlier value can restore the
 offer to perform an earlier setup. The host cannot detect every direct edit to the database. Being
 offered a setup does not grant any permissions.
-If the seed marker disappears, a recorded removal still prevents reinstallation.
+A recorded removal blocks setup and automatic reinstallation in that environment, even if the
+seed marker disappears.
 
 **What a build leaves out.** A build does not honour the mark where it knows no tester set, where
 its set does not permit the enrolment's root, and, in a build that has a tester set, for an
