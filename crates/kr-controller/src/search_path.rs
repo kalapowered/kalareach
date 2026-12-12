@@ -90,13 +90,9 @@ impl Snapshot {
     }
 
     pub(crate) fn while_current<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
-        let held = self
-            .source
-            .record
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let held = self.source.record.try_lock().ok()?;
         let current = match (&*held, &self.record) {
-            (Some(actual), Some(expected)) => Arc::ptr_eq(actual, expected),
+            (Some(actual), Some(expected)) => actual.generation == expected.generation,
             (None, None) => {
                 absolute_directories(std::env::var_os("PATH").as_deref()) == self.directories
             }
@@ -143,7 +139,10 @@ impl SearchPath {
             Err(std::sync::TryLockError::WouldBlock) => return Err(Refused::Busy),
         };
         *held = Some(Arc::new(Record {
-            generation: kr_ipc::new_uuid(),
+            generation: held
+                .as_ref()
+                .filter(|current| current.directories == directories)
+                .map_or_else(kr_ipc::new_uuid, |current| current.generation),
             directories,
             source: SearchPathSource::KrCommand,
             received: now,
@@ -396,5 +395,16 @@ mod tests {
         );
         assert!(path.report_at(&[], now).is_ok());
         assert_eq!(snapshot.while_current(|| true), None);
+        let (empty, _) = path.snapshot_at(now);
+        let later = now + Duration::from_secs(12);
+        path.report_at(&[], later).expect("refresh");
+        assert_eq!(empty.while_current(|| true), Some(true));
+        let (refreshed, report) = path.snapshot_at(later);
+        assert_eq!(refreshed.generation(), empty.generation());
+        assert_eq!(report.expect("refreshed").age_seconds, U64::new(0));
+        path.report_at(&text(&[dir("one")]), later)
+            .expect("changed");
+        path.report_at(&[], later).expect("back");
+        assert_eq!(empty.while_current(|| true), None);
     }
 }

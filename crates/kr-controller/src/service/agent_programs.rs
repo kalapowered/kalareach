@@ -12,9 +12,10 @@ use kr_protocol::agent_programs::{
     AgentAdmission, HostAgentProgramsListParams, HostAgentProgramsListResult,
     HostSearchPathReportParams, HostSearchPathReportResult,
 };
-use kr_protocol::catalogue::PluginAdmission;
+use kr_protocol::catalogue::{PluginAdmission, PluginLeftOutReason};
 use kr_protocol::envelope::{MutationRequest, ParamsValue};
 use kr_protocol::error::ErrorCode;
+use kr_protocol::hostinfo::CommandIntegrationState;
 use kr_protocol::ids::PluginId;
 use kr_protocol::scalars::U64;
 
@@ -112,7 +113,7 @@ impl Controller {
         // The parameters are checked before anything is read: a member the list does not take is
         // refused, and no look starts for it.
         let HostAgentProgramsListParams {} = parse(params)?;
-        let (answer, _, _) = self.agent_programs(device_manages_host).await?;
+        let (answer, _, _) = self.agent_programs(device_manages_host, None).await?;
         encode(&answer)
     }
 
@@ -120,10 +121,35 @@ impl Controller {
         self: &Arc<Self>,
         params: &kr_protocol::catalogue::PluginSetupParams,
     ) -> Result<(u64, agent_programs::Selection)> {
-        let (answer, revision, mut selections) = self.agent_programs(true).await?;
+        let (answer, revision, mut selections) =
+            self.agent_programs(true, Some(&params.plugin_id)).await?;
         let revision = revision.ok_or_else(|| {
             ControllerError::supervision("the setup catalogue is busy; try again".to_owned())
         })?;
+        if let Some(row) = answer
+            .packages
+            .iter()
+            .find(|row| row.plugin_id == params.plugin_id && row.installed)
+        {
+            let code = match row.admission.0 {
+                Some(AgentAdmission::LeftOut {
+                    reason: PluginLeftOutReason::Incomplete | PluginLeftOutReason::Unrecordable,
+                }) => Some(ErrorCode::StorageUnavailable),
+                Some(AgentAdmission::LeftOut {
+                    reason: PluginLeftOutReason::PastALimit,
+                }) => Some(ErrorCode::QuotaExceeded),
+                _ if row.integration == CommandIntegrationState::Unreadable => {
+                    Some(ErrorCode::StorageUnavailable)
+                }
+                _ => None,
+            };
+            if let Some(code) = code {
+                return Err(ControllerError::Refused {
+                    code,
+                    detail: "the host cannot verify the installed package".to_owned(),
+                });
+            }
+        }
         selections
             .remove(&params.plugin_id)
             .map(|selection| (revision, selection))
@@ -142,6 +168,7 @@ impl Controller {
     async fn agent_programs(
         self: &Arc<Self>,
         device_manages_host: bool,
+        requested: Option<&PluginId>,
     ) -> Result<(
         HostAgentProgramsListResult,
         Option<u64>,
@@ -176,10 +203,16 @@ impl Controller {
                     }
                 }
             })?;
+        if let Some(code) = requested.and_then(|id| evidence.failures.get(id)) {
+            return Err(ControllerError::Refused {
+                code: *code,
+                detail: "the catalogue cannot verify this package for setup".to_owned(),
+            });
+        }
         // What is in force, as the last acceptance put it. A document edited since is not put into
         // force by a read, which would write records.
         let enabled = self.in_force().command_integrations;
-        let integrations_read = Arc::clone(&self.integrations);
+
         let search_path = self.catalogue.search_path();
         #[cfg(any(feature = "testing", all(test, unix)))]
         let module = Arc::clone(&self.catalogue);
@@ -187,19 +220,18 @@ impl Controller {
         let snapshot = matching_snapshot(snapshot, evidence.revision);
         let deadline = tokio::time::Instant::now() + READS;
         let answered = tokio::task::spawn_blocking(move || {
-            let _look = permit;
             #[cfg(feature = "testing")]
             module.reached(crate::catalogue::TestingPoint::Look);
             let reading = snapshot
                 .as_ref()
-                .map(|snapshot| integrations_read.read(&snapshot.packages));
+                .map(|snapshot| integrations::Integrations::new().read(&snapshot.packages));
             let left_out = snapshot
                 .as_ref()
                 .map_or(&[][..], |snapshot| snapshot.left_out.as_slice());
             let candidates =
                 agent_programs::worker_candidates(reading.as_ref(), &standings, candidates);
             let installed = standings
-                .into_iter()
+                .iter()
                 .map(|standing| Installed {
                     integration: integrations::state_of(
                         reading.as_ref(),
@@ -213,8 +245,8 @@ impl Controller {
                     admission: snapshot.as_ref().and_then(|snapshot| {
                         admission_of(snapshot, &standing.plugin_id, standing.package_digest)
                     }),
-                    plugin_id: standing.plugin_id,
-                    manifest: standing.manifest,
+                    plugin_id: standing.plugin_id.clone(),
+                    manifest: standing.manifest.clone(),
                     enabled: standing.enabled,
                     grant_held: standing.grant_held,
                 })
@@ -222,7 +254,7 @@ impl Controller {
             let walk = agent_programs::Walk::of_this_host();
             #[cfg(all(test, unix))]
             let walk = module.program_walk.get().cloned().or(walk);
-            agent_programs::resolve_programs(
+            let result = agent_programs::resolve_programs(
                 &Inputs {
                     installed,
                     generation: agent_programs::compiled_generation(),
@@ -234,22 +266,27 @@ impl Controller {
                 },
                 candidates,
                 snapshot.map_or_else(|| Arc::from([]), |state| Arc::from(state.packages)),
-            )
+                Arc::from(standings),
+            );
+            #[cfg(feature = "testing")]
+            module.reached(crate::catalogue::TestingPoint::Resolved);
+            (result, permit)
         });
-        let (mut answer, mut selections) = match tokio::time::timeout_at(deadline, answered).await {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(error)) => return Err(ControllerError::supervision(error.to_string())),
-            Err(_) => {
-                return Err(ControllerError::supervision(
-                    "the look for agent programs did not finish in time".to_owned(),
-                ));
-            }
-        };
+        let ((mut answer, mut selections), permit) =
+            match tokio::time::timeout_at(deadline, answered).await {
+                Ok(Ok(answer)) => answer,
+                Ok(Err(error)) => return Err(ControllerError::supervision(error.to_string())),
+                Err(_) => {
+                    return Err(ControllerError::supervision(
+                        "the look for agent programs did not finish in time".to_owned(),
+                    ));
+                }
+            };
         let current = self
             .catalogue
             .discovery_current(deadline, evidence)
             .await
-            .map_err(|error| ControllerError::refused(&error))?;
+            .unwrap_or(false);
         let revision = revision.filter(|_| current);
         if !current {
             answer.setup.clear();
@@ -260,12 +297,24 @@ impl Controller {
                 }
             }
         }
-        answer.setup.retain(|offer| {
-            selections
-                .get(&offer.plugin_id)
-                .is_some_and(agent_programs::Selection::path_current)
-        });
-        selections.retain(|id, _| answer.setup.iter().any(|offer| &offer.plugin_id == id));
+        if current && !selections.is_empty() {
+            let checked = tokio::task::spawn_blocking(move || {
+                let _look = permit;
+                agent_programs::Selection::retain_current(&mut selections);
+                selections
+            });
+            selections = tokio::time::timeout_at(deadline, checked)
+                .await
+                .map_err(|_| {
+                    ControllerError::supervision("the final setup check timed out".to_owned())
+                })?
+                .map_err(|error| ControllerError::supervision(error.to_string()))?;
+            answer
+                .setup
+                .retain(|offer| selections.contains_key(&offer.plugin_id));
+        } else {
+            selections.clear();
+        }
         Ok((answer, revision, selections))
     }
 }

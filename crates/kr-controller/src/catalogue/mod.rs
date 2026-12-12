@@ -77,6 +77,18 @@ pub type Answer<T> = std::result::Result<T, ProtocolError>;
 /// It is the catalogue's [`Authority`], asked again where each change becomes durable, and it
 /// says which wall-clock deadline the mutation was accepted under, which its receipt records.
 pub trait Admission: Authority {
+    /// Wait for earlier registration changes before checking files.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a missing or expired registration.
+    fn wait_for_setup(
+        &self,
+        _check: &mut dyn FnMut() -> CatalogueResult<()>,
+    ) -> CatalogueResult<()> {
+        Err(missing_setup())
+    }
+
     /// The revision at which a paired caller's agent won its command.
     fn setup_selection(&self) -> Option<(u64, &agent_programs::Selection)> {
         None
@@ -136,9 +148,12 @@ impl DaemonAdmission {
 
 impl Authority for DaemonAdmission {
     fn check(&self) -> CatalogueResult<()> {
-        self.controller
-            .check_registration(&self.admitted)
-            .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?;
+        if self.setup.is_some() {
+            self.controller.check_setup_registration(&self.admitted)
+        } else {
+            self.controller.check_registration(&self.admitted)
+        }
+        .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?;
         if self.setup_bounds.iter().any(|bound| {
             bound.stands_at(
                 self.controller.continuous_now(),
@@ -155,9 +170,13 @@ impl Authority for DaemonAdmission {
         _effect: &Effect,
         commit: &mut dyn FnMut() -> CatalogueResult<()>,
     ) -> CatalogueResult<()> {
-        self.controller
-            .under_registration(&self.admitted, commit)
-            .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?
+        if self.setup.is_some() {
+            self.controller
+                .try_setup_registration(&self.admitted, commit)
+        } else {
+            self.controller.under_registration(&self.admitted, commit)
+        }
+        .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?
     }
 
     fn owner_confirmed(&self) -> bool {
@@ -166,6 +185,15 @@ impl Authority for DaemonAdmission {
 }
 
 impl Admission for DaemonAdmission {
+    fn wait_for_setup(
+        &self,
+        check: &mut dyn FnMut() -> CatalogueResult<()>,
+    ) -> CatalogueResult<()> {
+        self.controller
+            .under_registration(&self.admitted, check)
+            .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?
+    }
+
     fn setup_selection(&self) -> Option<(u64, &agent_programs::Selection)> {
         self.setup
             .as_ref()
@@ -248,6 +276,7 @@ pub(crate) fn require_setup_revision(
 }
 
 struct SetupAuthority<'a> {
+    registration: &'a dyn Admission,
     admission: &'a dyn Authority,
     owner: &'a crate::service::net::owner::OwnerAuthority,
     plan: &'a kr_protocol::confirmation::PluginSetupPlan,
@@ -260,6 +289,15 @@ fn missing_setup() -> CatalogueError {
 }
 
 impl Authority for SetupAuthority<'_> {
+    fn prepare_setup(&self) -> CatalogueResult<()> {
+        let (proof, _) = self.confirmed.get().ok_or_else(missing_setup)?;
+        self.registration.wait_for_setup(&mut || {
+            self.owner
+                .under_setup_owner(self.plan, proof, || ())
+                .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))
+        })
+    }
+
     fn confirm_setup(&self, digest: Digest256) -> CatalogueResult<()> {
         if self.plan.selection_digest != self.selection.identity() || self.confirmed.get().is_some()
         {
@@ -471,12 +509,13 @@ pub enum TestingPoint {
     /// The start of a change, a read or a seed that holds the catalogue, once it holds a thread
     /// of its own and the executor's other tasks have been handed on.
     Held,
-    /// Each commit a change of the catalogue makes, inside the admission it runs under, which
-    /// holds the change's registration standing until the commit is over.
+    /// A commit inside its registration hold. Setup releases this first hold to verify files.
     Commit,
     /// The look for agent programs, on the blocking thread that holds its permit, before it reads
     /// anything.
     Look,
+    /// The initial look is complete and the final checks have not started.
+    Resolved,
 }
 
 /// A hook a test runs at each [`TestingPoint`].
@@ -504,6 +543,9 @@ impl Authority for Committing {
         effect: &Effect,
         commit: &mut dyn FnMut() -> CatalogueResult<()>,
     ) -> CatalogueResult<()> {
+        if self.inner.setup_selection().is_some() {
+            return self.inner.commit(effect, commit);
+        }
         let hook = &self.hook;
         self.inner.commit(effect, &mut || {
             (hook.0)(TestingPoint::Commit);
@@ -518,6 +560,16 @@ impl Authority for Committing {
 
 #[cfg(feature = "testing")]
 impl Admission for Committing {
+    fn wait_for_setup(
+        &self,
+        check: &mut dyn FnMut() -> CatalogueResult<()>,
+    ) -> CatalogueResult<()> {
+        self.inner.wait_for_setup(&mut || {
+            (self.hook.0)(TestingPoint::Commit);
+            check()
+        })
+    }
+
     fn setup_selection(&self) -> Option<(u64, &agent_programs::Selection)> {
         self.inner.setup_selection()
     }
@@ -1950,8 +2002,8 @@ impl CatalogueModule {
                 confirmations,
                 &recording,
                 actor_id,
-                admission.setup_selection(),
-                key.clone(),
+                &*admission,
+                &claim,
                 removal,
             )
             .await;
@@ -1966,7 +2018,7 @@ impl CatalogueModule {
                 // later reader is told that is unknown: the action is never performed again, and
                 // nobody is told it had no effect on the strength of a record that was never
                 // written.
-                let _ = catalogue.settle_failure(&key, &failure, kr_ipc::now_ms().get());
+                let _ = catalogue.settle_failure(&claim, &failure, kr_ipc::now_ms().get());
                 Err(failure.into_answer())
             }
         };
@@ -2065,11 +2117,12 @@ impl CatalogueModule {
         confirmations: Option<&dyn OwnerConfirmations>,
         admission: &dyn Authority,
         actor: &ActorId,
-        setup_selection: Option<(u64, &agent_programs::Selection)>,
-        key: ReceiptKey,
+        registration: &dyn Admission,
+        claim: &ReceiptClaim,
         removal: Option<(u64, u64)>,
     ) -> Answer<ParamsValue> {
         let now = kr_ipc::now_ms().get();
+        let key = claim.key.clone();
         let mut answer: Option<ParamsValue> = None;
         match method {
             Method::CatalogueAdd => {
@@ -2191,7 +2244,8 @@ impl CatalogueModule {
                 }
                 let confirmations = confirmations.ok_or_else(setup_refused)?;
                 let owner = confirmations.setup_owner().ok_or_else(setup_refused)?;
-                let (revision, selection) = setup_selection.ok_or_else(setup_refused)?;
+                let (revision, selection) =
+                    registration.setup_selection().ok_or_else(setup_refused)?;
                 let pairing = owner
                     .setup_pairing(&params, actor)
                     .map_err(|e| e.to_protocol_error())?;
@@ -2206,6 +2260,7 @@ impl CatalogueModule {
                     .map_err(ProtocolError::from)?;
                 require_setup_revision(&plan, revision)?;
                 let authority = SetupAuthority {
+                    registration,
                     plan: &plan,
                     owner,
                     admission,
@@ -2222,6 +2277,7 @@ impl CatalogueModule {
                 catalogue
                     .setup_with(
                         &plan,
+                        claim,
                         &mut Change::settling(&authority, key, now, &mut render),
                     )
                     .map_err(ProtocolError::from)?;

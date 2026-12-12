@@ -819,6 +819,47 @@ impl Controller {
         checked.map(|()| commit())
     }
 
+    pub(crate) fn check_setup_registration(
+        &self,
+        admission: &crate::authority::AdmittedMutation,
+    ) -> Result<()> {
+        let table = self.admitted.try_read().map_err(|_| {
+            ControllerError::supervision("the registration table is busy".to_owned())
+        })?;
+        self.check_registration_with(&table, admission, |connection| {
+            if connection.door == Door::Network {
+                let shares = connection.shares.try_lock().map_err(|_| {
+                    ControllerError::supervision("the connection shares are busy".to_owned())
+                })?;
+                if let Some(refusal) = self.feed_refusal(connection.grant.as_ref()).or_else(|| {
+                    shares
+                        .values()
+                        .find_map(|share| self.feed_refusal(Some(share)))
+                }) {
+                    return Err(ControllerError::PermissionDenied {
+                        detail: refusal.detail(),
+                    });
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn try_setup_registration<T>(
+        &self,
+        admission: &crate::authority::AdmittedMutation,
+        commit: impl FnOnce() -> T,
+    ) -> Result<T> {
+        let _hold: CommitHold<'_> = Held {
+            guard: Some(self.commit_hold.try_read().map_err(|_| {
+                ControllerError::supervision("a registration is changing".to_owned())
+            })?),
+            controller: self,
+        };
+        self.check_setup_registration(admission)?;
+        Ok(commit())
+    }
+
     /// [`Self::under_registration`] for a service that reads the record of an action under the
     /// hold and gives back what it finds there.
     ///
@@ -892,6 +933,20 @@ impl Controller {
         admitted: &BTreeMap<ConnectionId, AdmittedConnection>,
         admission: &crate::authority::AdmittedMutation,
     ) -> Result<()> {
+        self.check_registration_with(admitted, admission, |connection| {
+            if let Some(refused) = self.refusal_of_the_feed_for(Some(connection)) {
+                return Err(refused);
+            }
+            Ok(())
+        })
+    }
+
+    fn check_registration_with(
+        &self,
+        admitted: &BTreeMap<ConnectionId, AdmittedConnection>,
+        admission: &crate::authority::AdmittedMutation,
+        feed: impl FnOnce(&AdmittedConnection) -> Result<()>,
+    ) -> Result<()> {
         self.check_fence()?;
         let Some(connection) = admitted.get(&admission.connection_id) else {
             return Err(ControllerError::PermissionDenied {
@@ -903,9 +958,7 @@ impl Controller {
                 detail: crate::authority::AdmissionLapse::Revoked.to_string(),
             });
         }
-        if let Some(refused) = self.refusal_of_the_feed_for(Some(connection)) {
-            return Err(refused);
-        }
+        feed(connection)?;
         // The feed's check took the connection's shares lock, and what lands while it waited is
         // read here, after that lock, as the last reading of the check: the footing's one question
         // takes no lock, so nothing can be waited for after it. It asks the fence, the revision,

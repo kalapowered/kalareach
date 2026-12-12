@@ -67,6 +67,15 @@ pub trait Authority: Send + Sync {
     /// ceremony accepted, and it checks that confirmation again inside [`Self::commit`].
     fn owner_confirmed(&self) -> bool;
 
+    /// Wait for a setup commit before the final file checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns any refusal of the current admission.
+    fn prepare_setup(&self) -> CatalogueResult<()> {
+        self.check()
+    }
+
     /// Spend the exact setup answer after the locked catalogue checks.
     ///
     /// # Errors

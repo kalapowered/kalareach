@@ -435,6 +435,17 @@ impl Pending<'_> {
         })
     }
 
+    // Changes here are private until run commits them with a permit.
+    pub(crate) fn prepare<T>(
+        &self,
+        change: impl FnOnce(&Changes<'_>) -> CatalogueResult<T>,
+    ) -> CatalogueResult<T> {
+        change(&Changes(Records {
+            transaction: &self.transaction,
+            path: self.path,
+        }))
+    }
+
     /// Makes the change under the admitting authority's permit and commits it.
     ///
     /// An error from `change` leaves nothing changed. A failure of the commit itself is
@@ -450,10 +461,7 @@ impl Pending<'_> {
         _permit: &Permit,
         change: impl FnOnce(&Changes<'_>) -> CatalogueResult<T>,
     ) -> CatalogueResult<T> {
-        let value = change(&Changes(Records {
-            transaction: &self.transaction,
-            path: self.path,
-        }))?;
+        let value = self.prepare(change)?;
         let path = self.path;
         self.transaction
             .commit()
@@ -1671,10 +1679,19 @@ impl ReceiptChanges<'_> {
     /// Returns [`CatalogueError::StorageUnavailable`] when it cannot be written.
     pub fn settle_failure(
         &self,
-        key: &ReceiptKey,
+        claim: &ReceiptClaim,
         failure: &Failure,
         now_ms: u64,
     ) -> CatalogueResult<()> {
+        let key = &claim.key;
+        if !self
+            .receipt(key)?
+            .is_some_and(|record| record.claim == *claim)
+        {
+            return Err(CatalogueError::StorageUnavailable {
+                detail: "the receipt no longer matches the submitted action".to_owned(),
+            });
+        }
         let state = failure.state();
         let error = failure.answer();
         self.0

@@ -1342,14 +1342,14 @@ impl Controller {
             return Vec::new();
         };
         let integrations = Arc::clone(&self.integrations);
-        let search_path = self.catalogue.search_path().directories();
+        let search_path = self.catalogue.search_path();
         let directory = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
         let walk = crate::catalogue::agent_programs::Walk::of_this_host();
         let probed = tokio::task::spawn_blocking(move || {
             let reading = integrations.read(&snapshot.packages);
             crate::catalogue::launch_probes::report(
                 &reading,
-                &search_path,
+                &search_path.directories(),
                 &directory,
                 kr_worker::broker::probe::DEADLINE,
                 walk.as_ref(),
@@ -1381,13 +1381,17 @@ impl Controller {
         let unread = snapshot.is_none();
         // The first answer starts a process of its own to find out, which a thread of the runtime
         // does not wait for.
-        let backends_failure = tokio::task::spawn_blocking(
-            kr_worker::broker::process::ManagedProcess::command_backends_failure,
-        )
+        let path = self.catalogue.search_path();
+        let (backends_failure, search_path) = tokio::task::spawn_blocking(move || {
+            (
+                kr_worker::broker::process::ManagedProcess::command_backends_failure(),
+                path.directories(),
+            )
+        })
         .await
-        .unwrap_or(Some("the check of them did not finish"));
+        .unwrap_or((Some("the check of them did not finish"), Vec::new()));
         let host = crate::catalogue::integrations::Host {
-            search_path: self.catalogue.search_path().directories(),
+            search_path,
             backends: backends_failure.is_none(),
             backends_failure,
             // A worker runs an integrated invocation through the launcher beside it, held to the

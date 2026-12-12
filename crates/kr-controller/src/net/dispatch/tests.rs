@@ -9732,7 +9732,9 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
     use kr_protocol::rights::ActionRight;
     use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
-    for scenario in ["viewer", "expired", "changed", "revoked"] {
+    for scenario in [
+        "viewer", "expired", "changed", "revoked", "missing", "replaced",
+    ] {
         let (temp, controller, _clock) = daemon().await;
         let (_, owner) = admitted(&controller).await;
         let environment = temp.environment_id();
@@ -9791,13 +9793,72 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
                 .is_err()
         );
         if matches!(scenario, "viewer" | "expired") {
-            refusal(connection.read(&request).await);
+            assert_eq!(
+                refusal(connection.read(&request).await).code,
+                kr_protocol::error::ErrorCode::PermissionDenied,
+                "{scenario}"
+            );
             continue;
         }
         let first: HostAgentProgramsListResult = answered(connection.read(&request).await);
         assert_eq!(first.setup.len(), 1, "{first:?}");
         assert_eq!(first.setup[0].plugin_id.as_str(), "kalareach/codex");
         let plugin = first.setup[0].plugin_id.clone();
+        if scenario == "missing" {
+            let db = catalogue.catalogue().lock().await;
+            let seed = db
+                .installation(environment, &plugin)
+                .expect("read")
+                .expect("installed");
+            let directory = db.store_of(&seed).package_dir(seed.package_digest);
+            drop(db);
+            let connector = directory.join("connector.json");
+            std::fs::rename(&connector, directory.join("removed")).expect("remove connector");
+            let second: HostAgentProgramsListResult = answered(connection.read(&request).await);
+            assert!(second.setup.is_empty(), "{second:?}");
+            let offer = &first.setup[0];
+            let row = first
+                .packages
+                .iter()
+                .find(|row| row.plugin_id == plugin)
+                .expect("offer");
+            let params = kr_protocol::catalogue::PluginSetupParams {
+                action_id: kr_protocol::ids::ActionId::new(kr_ipc::new_uuid()),
+                device_id: id,
+                grant_id: connection.device.grant.grant_id,
+                environment_id: environment,
+                catalogue_id: row.build_catalogue_id.0.clone().expect("id"),
+                plugin_id: plugin.clone(),
+                version: row.build_version.0.clone().expect("version"),
+                package_digest: row.build_package_digest.0.clone().expect("digest"),
+                grant: offer.grant.clone(),
+                prior: offer.prior,
+            };
+            let Err(refusal) = controller.setup_winner(&params).await else {
+                panic!("missing connector was accepted")
+            };
+            assert_eq!(
+                refusal.to_protocol_error().code,
+                kr_protocol::error::ErrorCode::StorageUnavailable
+            );
+            assert!(directory.join("plugin.json").exists());
+            continue;
+        }
+        if scenario == "replaced" {
+            catalogue.at_testing_point(move |point| {
+                if point == TestingPoint::Resolved {
+                    std::fs::rename(&executable, executable.with_extension("old"))
+                        .expect("replace");
+                    std::fs::write(&executable, b"replacement").expect("file");
+                    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+                        .expect("mode");
+                }
+            });
+            let second: HostAgentProgramsListResult = answered(connection.read(&request).await);
+            assert!(second.setup.is_empty(), "{second:?}");
+            assert!(temp.root().join("codex.old").exists());
+            continue;
+        }
         let weak = Arc::downgrade(&controller);
         let registration = connection.connection_id();
         let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -9844,10 +9905,20 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
                 row.integration,
                 kr_protocol::hostinfo::CommandIntegrationState::Unknown
             );
-        } else if let Some(reply) = reply {
-            let _ = connection.write_answer(connection.output(), reply).await;
-            for frame in kept.frames() {
-                refusal(frame);
+        } else {
+            let reply = reply.expect("a read produces one answer");
+            let open = connection.write_answer(connection.output(), reply).await;
+            let frames = kept.frames();
+            if open {
+                assert_eq!(frames.len(), 1);
+            } else {
+                assert!(frames.is_empty());
+            }
+            for frame in frames {
+                assert_eq!(
+                    refusal(frame).code,
+                    kr_protocol::error::ErrorCode::PermissionDenied
+                );
             }
         }
     }
