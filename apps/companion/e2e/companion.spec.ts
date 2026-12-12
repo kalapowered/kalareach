@@ -2827,6 +2827,61 @@ test.describe('how the host presents a raw view', () => {
     })
   }
 
+  test.describe('session tab clicks', () => {
+    test.use({ hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+
+    for (const first of ['mouse', 'touch'] as const) {
+      test(`a separate click still chooses after a ${first} press loses its click`, async ({ page }) => {
+        await page.goto(`/harness.html?surface=android&session=${SESSION_MAIN}`)
+        const terminal = page.getByRole('tab', { name: 'Terminal' })
+        const chat = page.getByRole('tab', { name: 'Chat' })
+        await expect(chat).toHaveAttribute('aria-selected', 'true')
+        // Let the first lift through but keep its click from the document. For the second
+        // activation, deliver only the engine's click, with its native identity and position.
+        await page.evaluate(() => {
+          const stop = (event: Event) => event.stopPropagation()
+          const once = { capture: true, once: true }
+          window.addEventListener('click', (event) => {
+            stop(event)
+            window.addEventListener('pointerdown', stop, once)
+            window.addEventListener('pointerup', stop, once)
+          }, once)
+        })
+        if (first === 'mouse') await terminal.click()
+        else await terminal.tap()
+        await expect(terminal).toHaveAttribute('aria-selected', 'true')
+        if (first === 'mouse') await chat.tap()
+        else await chat.click()
+        await expect(chat).toHaveAttribute('aria-selected', 'true')
+        await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+      })
+    }
+
+    test('the click of a tap leaves an intervening activation in place', async ({ page }) => {
+      await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+      const terminal = page.getByRole('tab', { name: 'Terminal' })
+      const chat = page.getByRole('tab', { name: 'Chat' })
+      // Activate a different tab just before the native click reaches the document.
+      await expect(chat).toHaveAttribute('aria-selected', 'true')
+      const selection = await chat.evaluateHandle((tab) => {
+        const state = { beforeClick: null as string | null }
+        window.addEventListener('click', () => {
+          state.beforeClick = tab.getAttribute('aria-selected')
+          ;(tab as HTMLButtonElement).click()
+        }, { capture: true, once: true })
+        return state
+      })
+      await terminal.tap()
+      expect(await selection.jsonValue(), 'the lift first chose Terminal').toEqual({ beforeClick: 'false' })
+      await expect(chat).toHaveAttribute('aria-selected', 'true')
+      await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+      await terminal.press('Enter')
+      await expect(terminal).toHaveAttribute('aria-selected', 'true')
+      await chat.press('Space')
+      await expect(chat).toHaveAttribute('aria-selected', 'true')
+    })
+  })
+
   // KR-REQ-13.12: a press on a tab that moves between the press and the lift (a mouse's, which a click
   // always chose the tab for) chooses the tab where the press began: the pane takes that tab's value and
   // no other. A second choice of the same tab changes nothing that a page shows, so this case cannot count

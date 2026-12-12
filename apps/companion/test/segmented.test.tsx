@@ -2,7 +2,7 @@
  * The tab row's press. A press begins on a tab with the primary pointer and chooses the tab where it
  * began, once, where it is lifted within the slop of its point or inside that tab's own box, also where
  * the row moved under the finger and the click that follows lands on the frame or on another tab of the
- * row; that click chooses nothing more, but only soon after the lift; a click with no detail (the
+ * row. A click with no pointer ID uses the time of the lift. A click with no detail (the
  * keyboard, an assistive tool) always chooses; a pointer that is not the press's changes nothing; a
  * press that was cancelled, or lost its capture, or was lifted away from its tab, chooses nothing.
  */
@@ -92,6 +92,53 @@ describe('a press on a tab', () => {
     fireEvent.click(other, { detail: 1 })
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenCalledWith('terminal')
+  })
+
+  it('accepts another touch at the same point and still recognises the first touch’s click', () => {
+    const onChange = vi.fn()
+    const { tab, other } = drawn(onChange)
+    const touch = { ...AT, pointerType: 'touch', bubbles: true, detail: 1 }
+    fireEvent.pointerDown(tab, touch)
+    fireEvent.pointerUp(tab, touch)
+    fireEvent(other, new PointerEvent('click', { ...touch, pointerId: AT.pointerId + 1 }))
+    expect(onChange.mock.calls).toEqual([['terminal'], ['conversation']])
+    fireEvent(tab, new PointerEvent('click', touch))
+    expect(onChange.mock.calls).toEqual([['terminal'], ['conversation']])
+  })
+
+  it('recognises a late click from the same pointer even on a different tab', () => {
+    let now = 1_000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const onChange = vi.fn()
+    const { tab, other } = drawn(onChange)
+    const mouse = { ...AT, pointerType: 'mouse' }
+    fireEvent.pointerDown(tab, mouse)
+    fireEvent.pointerUp(tab, mouse)
+    now += CLICK_WITHIN + 1
+    fireEvent(other, new PointerEvent('click', { ...mouse, bubbles: true, detail: 1 }))
+    expect(onChange.mock.calls).toEqual([['terminal']])
+  })
+
+  it('keeps a keyboard or assistive activation separate from a pointer click still to come', () => {
+    const onChange = vi.fn()
+    const { tab, other } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    fireEvent(other, new PointerEvent('click', { bubbles: true, pointerId: -1, detail: 1 }))
+    fireEvent.click(other, { detail: 0 })
+    fireEvent(tab, new PointerEvent('click', { ...AT, bubbles: true, detail: 1 }))
+    expect(onChange.mock.calls).toEqual([['terminal'], ['conversation'], ['conversation']])
+  })
+
+  it('ends the match when the mouse presses again outside the row', () => {
+    const onChange = vi.fn()
+    const { tab, other, frame } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    fireEvent.pointerDown(frame, AT)
+    fireEvent.pointerUp(frame, AT)
+    fireEvent(other, new PointerEvent('click', { ...AT, bubbles: true, detail: 1 }))
+    expect(onChange.mock.calls).toEqual([['terminal'], ['conversation']])
   })
 
   it('chooses again at the next click that has no press before it', () => {
