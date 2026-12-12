@@ -2719,8 +2719,9 @@ async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
         generations::GenerationSpec::default(),
     )
     .await;
-    let bundle = generations::seed_bundle(&generation);
-    for mode in ["local", "device", "uncertain", "reinstalled"] {
+    let trust = generations::tester_trust_of(&generation);
+    let bundle = generations::seed_bundle_trusting(&generation, trust.clone());
+    for mode in ["local", "device", "uncertain", "reinstalled", "fault"] {
         let mut host = host();
         let digest = installed(&host).await;
         let actor = if mode == "device" {
@@ -2837,6 +2838,55 @@ async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
             None,
         )
         .expect("the controller restarts");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue lock")
+        .trust_as(trust.clone());
+        let format = || {
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .expect("format")
+        };
+        if mode == "fault" {
+            db.execute_batch(
+                "CREATE TRIGGER refuse_recovery AFTER INSERT ON settings
+                 WHEN NEW.name GLOB 'seed_installed:*' AND NEW.value = 'left'
+                 BEGIN SELECT RAISE(ABORT, 'decision refused'); END;",
+            )
+            .expect("a failed recovery write");
+            let failed = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                host.module.seed(&bundle),
+            )
+            .await
+            .expect("seed finishes");
+            assert!(
+                matches!(
+                    failed.failure,
+                    Some(CatalogueError::StorageUnavailable { .. })
+                ),
+                "the receipt write failure stops enrolment"
+            );
+            assert!(!failed.enrolled && failed.installed.is_empty());
+            assert_eq!(format(), 2);
+            let changed: i64 = db
+                .query_row(
+                    "SELECT (SELECT count(*) FROM enrolments WHERE repository_id = 'official')
+                      + (SELECT count(*) FROM settings WHERE name GLOB 'seeded:*' OR name = ?1)
+                      + (SELECT count(*) FROM installations)",
+                    [&name],
+                    |row| row.get(0),
+                )
+                .expect("the state after the failure");
+            assert_eq!(
+                changed, 0,
+                "the failed recovery leaves no enrolment or decision"
+            );
+            db.execute_batch("DROP TRIGGER refuse_recovery")
+                .expect("writes work again");
+        }
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(60),
             host.module.seed(&bundle),
@@ -2844,6 +2894,14 @@ async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
         .await
         .expect("seed finishes");
         assert!(outcome.failure.is_none(), "{}", outcome.report());
+        assert!(outcome.enrolled);
+        assert_eq!(format(), 3, "the tester enrolment raises the format");
+        let mark: String = db.query_row(
+            "SELECT s.value FROM enrolments e JOIN settings s ON s.name = 'seeded:' || e.enrolment_key
+             WHERE e.repository_id = 'official' AND e.active_generation IS NOT NULL",
+            [], |row| row.get(0),
+        ).expect("the active enrolment's mark");
+        assert_eq!(mark, "tester");
         assert_eq!(outcome.activated, Some(bundle.generation()));
         assert!(outcome.skipped.is_empty(), "{}", outcome.report());
         if mode == "uncertain" {

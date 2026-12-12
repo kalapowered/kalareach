@@ -715,6 +715,28 @@ async fn install_from_owner(catalogue: &mut Catalogue, mine: &Generation, name: 
         .expect("the owner installs it");
 }
 
+/// Installs the same package in a second environment of a shared catalogue.
+async fn install_elsewhere(catalogue: &mut Catalogue, mine: &Generation) -> Installation {
+    let elsewhere = EnvironmentId::new(Uuid::from_bytes([1; 16]));
+    catalogue
+        .install_with(
+            &kr_plugin_catalogue::RepositoryId::new("mine").expect("a repository"),
+            elsewhere,
+            &plugin(),
+            &version(),
+            mine.manifest_digest(),
+            InstallationGrant::none(),
+            None,
+            &mut Change::new(&Owner::confirming()),
+        )
+        .await
+        .expect("the other installation");
+    catalogue
+        .installation(elsewhere, &plugin())
+        .expect("records")
+        .expect("installed")
+}
+
 /// The retirement, removal, revision and installation must agree if the decision cannot commit.
 #[tokio::test]
 async fn a_failed_decision_write_rolls_back_the_uninstall() {
@@ -794,6 +816,7 @@ async fn an_uninstall_before_the_first_seed_survives_restart_and_a_new_tester_ro
     drop(catalogue);
 
     let elsewhere = EnvironmentId::new(Uuid::from_bytes([1; 16]));
+    let mut old_installation = None;
     for round in 0..2 {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let generation = Generation::build(directory.path(), agent_spec(1)).await;
@@ -827,9 +850,128 @@ async fn an_uninstall_before_the_first_seed_survives_restart_and_a_new_tester_ro
                     .expect("records")
                     .expect("installed");
                 assert!(there.enabled && there.grant.capabilities().is_empty());
+                old_installation = Some(there);
+            } else if round == 1 {
+                let mut expected = old_installation.clone().expect("the old installation");
+                expected.enabled = false;
+                assert_eq!(
+                    catalogue
+                        .installation(elsewhere, &plugin())
+                        .expect("records"),
+                    Some(expected),
+                    "the old root is disabled in the other environment"
+                );
             }
         }
     }
+}
+
+/// The controller's per-plugin decision survives a root change without a receipt to restore it.
+#[tokio::test]
+async fn a_controller_keeps_the_removal_through_a_tester_root_change() {
+    let home = tempfile::tempdir().expect("a directory");
+    let other = tempfile::tempdir().expect("a directory");
+    let mine = adapter(other.path()).await;
+    let open = || {
+        Catalogue::open_environment(
+            &home.path().join("catalogue"),
+            Arc::new(kr_plugin_catalogue::UnboundBroker),
+            local(),
+            environment(),
+        )
+        .expect("the environment's catalogue")
+    };
+    let mut catalogue = open();
+    install_from_owner(&mut catalogue, &mine, "mine").await;
+    catalogue
+        .uninstall(environment(), &plugin())
+        .expect("removed");
+    assert_eq!(recorded_format(home.path()), 2);
+    let decision = (format!("seed_installed:{}", plugin()), "left".to_owned());
+    assert!(records(&catalogue).contains(&decision));
+    drop(catalogue);
+
+    let mut previous = None;
+    for _ in 0..2 {
+        let directory = tempfile::tempdir().expect("a directory");
+        let generation = Generation::build(directory.path(), agent_spec(1)).await;
+        let trust = support::tester_trust_of(&generation);
+        let bundle = seed_bundle_trusting(&generation, trust.clone());
+        for start in 0..2 {
+            let mut catalogue = open();
+            catalogue.trust_as(trust.clone());
+            let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+            assert!(outcome.failure.is_none(), "{}", outcome.report());
+            assert!(outcome.skipped.is_empty());
+            assert_eq!(outcome.enrolled, start == 0);
+            let (key, mark) = seeded_record(&catalogue);
+            assert_eq!(mark, "tester");
+            if start == 0 {
+                assert_eq!(outcome.activated, Some(bundle.generation()));
+                assert_ne!(previous.as_ref(), Some(&key));
+                previous = Some(key);
+            } else {
+                assert_eq!(previous.as_ref(), Some(&key));
+            }
+            assert!(
+                records(&catalogue).contains(&decision),
+                "the new root keeps the controller removal"
+            );
+            assert!(outcome.installed.is_empty() && installed(&catalogue).is_none());
+        }
+    }
+}
+
+/// A controller cannot remove or seed in a neighbouring environment, even if its rows exist.
+#[tokio::test]
+async fn another_environment_cannot_be_removed_or_seeded_by_the_controller() {
+    let home = tempfile::tempdir().expect("a directory");
+    let other = tempfile::tempdir().expect("a directory");
+    let mine = adapter(other.path()).await;
+    let mut shared = offline(home.path());
+    install_from_owner(&mut shared, &mine, "mine").await;
+    let there = install_elsewhere(&mut shared, &mine).await;
+    drop(shared);
+    let mut catalogue = Catalogue::open_environment(
+        &home.path().join("catalogue"),
+        Arc::new(kr_plugin_catalogue::UnboundBroker),
+        local(),
+        environment(),
+    )
+    .expect("opens");
+    let generation = Generation::build(home.path(), agent_spec(1)).await;
+    let trust = support::tester_trust_of(&generation);
+    catalogue.trust_as(trust.clone());
+    let bundle = seed_bundle_trusting(&generation, trust);
+    let before = catalogue.installations().expect("installations");
+    let repositories = catalogue.repositories().expect("repositories");
+    let revision = catalogue.admission_revision().expect("revision");
+    assert!(
+        matches!(
+            catalogue.uninstall(there.environment_id, &plugin()),
+            Err(CatalogueError::InvalidArgument { .. })
+        ),
+        "the controller refuses a foreign uninstall"
+    );
+    let outcome = catalogue
+        .seed(&bundle, there.environment_id, budgets())
+        .await;
+    assert!(
+        matches!(
+            outcome.failure,
+            Some(CatalogueError::InvalidArgument { .. })
+        ),
+        "the controller refuses a foreign seed"
+    );
+    assert!(!outcome.committed);
+    assert_eq!(catalogue.installations().expect("installations"), before);
+    assert_eq!(
+        catalogue.repositories().expect("repositories"),
+        repositories
+    );
+    assert_eq!(catalogue.admission_revision().expect("revision"), revision);
+    assert!(records(&catalogue).is_empty());
+    assert_eq!(recorded_format(home.path()), 2);
 }
 
 /// A retained release proves removal only in the absence of a current installation.
@@ -846,7 +988,7 @@ async fn an_upgrade_recovers_a_retired_uninstall_but_not_a_replacement() {
         },
     )
     .await;
-    for removed in [true, false] {
+    for (removed, fault) in [(true, false), (false, false), (true, true)] {
         let home = tempfile::tempdir().expect("a temporary directory");
         let broker = Arc::new(support::HoldingBroker::default());
         let mut catalogue = Catalogue::with_broker(
@@ -856,6 +998,7 @@ async fn an_upgrade_recovers_a_retired_uninstall_but_not_a_replacement() {
         )
         .expect("a catalogue");
         install_from_owner(&mut catalogue, &mine, "mine").await;
+        let there = install_elsewhere(&mut catalogue, &mine).await;
         broker.hold(vec![live_release(
             &installed(&catalogue).expect("installed"),
         )]);
@@ -888,6 +1031,32 @@ async fn an_upgrade_recovers_a_retired_uninstall_but_not_a_replacement() {
         .expect("older records");
         db.pragma_update(None, "user_version", 2)
             .expect("the older format");
+        if fault {
+            db.execute_batch(
+                "CREATE TRIGGER refuse_recovery AFTER INSERT ON settings
+                WHEN NEW.name GLOB 'seed_installed:*'
+                BEGIN SELECT RAISE(ABORT, 'decision refused'); END;",
+            )
+            .expect("a failed recovery write");
+            assert!(
+                matches!(
+                    Catalogue::open(&home.path().join("catalogue"), local()),
+                    Err(CatalogueError::StorageUnavailable { .. })
+                ),
+                "the retired decision write failure stops the open"
+            );
+            assert_eq!(recorded_format(home.path()), 2);
+            let count: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM settings WHERE name GLOB 'seed_installed:*'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("decisions");
+            assert_eq!(count, 0);
+            db.execute_batch("DROP TRIGGER refuse_recovery")
+                .expect("writes work again");
+        }
         drop(db);
 
         let mut catalogue = offline(home.path());
@@ -906,6 +1075,12 @@ async fn an_upgrade_recovers_a_retired_uninstall_but_not_a_replacement() {
         assert!(outcome.skipped.is_empty(), "{}", outcome.report());
         assert_eq!(outcome.left.contains(&plugin()), !removed);
         assert_eq!(installed(&catalogue), before);
+        assert_eq!(
+            catalogue
+                .installation(there.environment_id, &plugin())
+                .expect("records"),
+            Some(there)
+        );
     }
 }
 
