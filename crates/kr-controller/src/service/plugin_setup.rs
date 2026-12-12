@@ -118,10 +118,7 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
     assert!(pending(&caller, true).is_empty());
     assert_eq!(
         owner
-            .under_setup_owner(&plan, &confirmed, |in_force| {
-                assert!(in_force());
-                7
-            })
+            .under_setup_owner(&plan, &confirmed, || 7)
             .expect("standing"),
         7
     );
@@ -129,13 +126,13 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
     changed.pairing_digest = Digest256::from_bytes([0; 32]);
     assert!(
         owner
-            .under_setup_owner(&changed, &confirmed, |_| ())
+            .under_setup_owner(&changed, &confirmed, || ())
             .is_err()
     );
     controller
         .devices()
         .revoke(record.device_id, kr_ipc::now_ms())
         .expect("revoked");
-    assert!(owner.under_setup_owner(&plan, &confirmed, |_| ()).is_err());
+    assert!(owner.under_setup_owner(&plan, &confirmed, || ()).is_err());
     assert!(owner.setup_pairing(&plan.params, &caller.actor_id).is_err());
 }

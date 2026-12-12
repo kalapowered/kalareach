@@ -256,7 +256,44 @@ impl Unserved {
     }
 }
 
+fn setup_allowed(
+    negotiated: bool,
+    held: super::acting::Held,
+    rights: &kr_protocol::scalars::CanonicalSet<kr_protocol::rights::ActionRight>,
+) -> bool {
+    negotiated
+        && held == super::acting::Held::Pairing
+        && rights.contains(&kr_protocol::rights::ActionRight::HostManage)
+}
+
+#[test]
+fn setup_requires_negotiation_and_effective_management_on_the_pairing() {
+    use super::acting::Held;
+    use kr_protocol::rights::ActionRight;
+    let manager = [ActionRight::HostManage].into_iter().collect();
+    assert!(setup_allowed(true, Held::Pairing, &manager));
+    assert!(!setup_allowed(false, Held::Pairing, &manager));
+    assert!(!setup_allowed(true, Held::Share, &manager));
+    assert!(!setup_allowed(
+        true,
+        Held::Pairing,
+        &[ActionRight::SessionView].into_iter().collect()
+    ));
+}
+
 impl RemoteConnection {
+    fn pairing_caller(&self, decided: &Asked) -> super::super::owner::Caller {
+        let permitted = &decided.decision.decided.permitted;
+        super::super::owner::Caller::device(self.device.clone())
+            .with_setup(setup_allowed(
+                self.setup_negotiated,
+                decided.acting.held,
+                &permitted.rights,
+            ))
+            .confirming_the_clock_only(permitted.confirms_the_clock_only)
+            .confirming_recovery_only(permitted.confirms_recovery_only)
+    }
+
     /// Answers one frame from the device, which the listener read when `received` says.
     ///
     /// A mutation's requested lifetime is measured from then: the frame can have waited behind
@@ -615,14 +652,7 @@ impl RemoteConnection {
                 }
             }
             DeviceRead::Pairing => {
-                let caller = super::super::owner::Caller::device(self.device.clone())
-                    .with_setup(self.setup_negotiated)
-                    .confirming_the_clock_only(
-                        decided.decision.decided.permitted.confirms_the_clock_only,
-                    )
-                    .confirming_recovery_only(
-                        decided.decision.decided.permitted.confirms_recovery_only,
-                    );
+                let caller = self.pairing_caller(&decided);
                 match self
                     .controller
                     .pairing_read(caller, entry.method, &request.params)
@@ -1460,6 +1490,9 @@ impl RemoteConnection {
                 let mutation = mutation.clone();
                 let request_id = mutation.request_id;
                 let method = entry.method;
+                let setup_bounds = (method == Method::PluginSetup
+                    && setup_allowed(self.setup_negotiated, decided.acting.held, &rights))
+                .then(|| decided.decision.bounds());
                 // On a task that outlives this connection: a sync writes verified metadata and an
                 // installation extracts a package onto disk, and dropping that future part way
                 // through is a cancellation. The admission travels with it, because the module
@@ -1470,12 +1503,16 @@ impl RemoteConnection {
                         .as_deref()
                         .map(|host| host as &dyn crate::sharing::OwnerConfirmations);
                     let mut admission = crate::catalogue::DaemonAdmission::new(admitting, carried);
-                    if method == Method::PluginSetup
+                    if let Some(bounds) = setup_bounds
                         && let Ok(params) = mutation
                             .params
                             .to_typed::<kr_protocol::catalogue::PluginSetupParams>()
                     {
-                        admission.setup_revision = controller.setup_winner(&params).await.ok();
+                        admission.setup = controller
+                            .setup_winner(&params)
+                            .await
+                            .ok()
+                            .map(|revision| (revision, bounds));
                     }
                     let admission: Arc<dyn crate::catalogue::Admission> = Arc::new(admission);
                     controller
@@ -2021,14 +2058,7 @@ impl RemoteConnection {
                              run",
                     ));
                 }
-                let caller = super::super::owner::Caller::device(self.device.clone())
-                    .with_setup(self.setup_negotiated)
-                    .confirming_the_clock_only(
-                        decided.decision.decided.permitted.confirms_the_clock_only,
-                    )
-                    .confirming_recovery_only(
-                        decided.decision.decided.permitted.confirms_recovery_only,
-                    );
+                let caller = self.pairing_caller(&decided);
                 let caller = caller.landed(self.controller.pairing_landing(
                     self.connection_id(),
                     Some(validated),

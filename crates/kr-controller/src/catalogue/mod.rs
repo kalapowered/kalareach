@@ -112,7 +112,7 @@ impl Admission for Owner {
 /// withdrawing a connection wait for the commit, so neither can be ordered between the check and
 /// the change.
 pub struct DaemonAdmission {
-    pub(crate) setup_revision: Option<u64>,
+    pub(crate) setup: Option<(u64, Vec<crate::grants::policy::HeldBound>)>,
     controller: Arc<crate::service::Controller>,
     admitted: crate::authority::AdmittedMutation,
 }
@@ -127,7 +127,7 @@ impl DaemonAdmission {
         Self {
             controller,
             admitted,
-            setup_revision: None,
+            setup: None,
         }
     }
 }
@@ -136,7 +136,18 @@ impl Authority for DaemonAdmission {
     fn check(&self) -> CatalogueResult<()> {
         self.controller
             .check_registration(&self.admitted)
-            .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))
+            .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?;
+        if let Some((_, bounds)) = &self.setup
+            && bounds.iter().any(|bound| {
+                bound.stands_at(
+                    self.controller.continuous_now(),
+                    self.controller.settled_utc_now(),
+                ) != crate::grants::policy::Stands::Holds
+            })
+        {
+            return Err(CatalogueError::Refused(setup_refused()));
+        }
+        Ok(())
     }
 
     fn commit(
@@ -156,7 +167,7 @@ impl Authority for DaemonAdmission {
 
 impl Admission for DaemonAdmission {
     fn setup_revision(&self) -> Option<u64> {
-        self.setup_revision
+        self.setup.as_ref().map(|(revision, _)| *revision)
     }
     fn accepted_deadline_ms(&self) -> Option<u64> {
         self.controller.receipt_deadline_ms(&self.admitted)
@@ -243,16 +254,16 @@ impl Authority for SetupAuthority<'_> {
         effect: &Effect,
         commit: &mut dyn FnMut() -> CatalogueResult<()>,
     ) -> CatalogueResult<()> {
-        self.owner
-            .under_setup_owner(self.plan, &self.checked.confirmed, |in_force| {
-                self.checked.commit(effect, &mut || {
-                    if !in_force() {
-                        return Err(CatalogueError::Refused(setup_refused()));
-                    }
+        // Registration precedes the device directory in the daemon's lock order.
+        // Check both deadlines again after the directory's write lock is ours.
+        self.checked.commit(effect, &mut || {
+            self.owner
+                .under_setup_owner(self.plan, &self.checked.confirmed, || {
+                    self.checked.check()?;
                     commit()
                 })
-            })
-            .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?
+                .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?
+        })
     }
 
     fn owner_confirmed(&self) -> bool {
@@ -2129,9 +2140,7 @@ impl CatalogueModule {
                     .spend_answered(
                         &expectation,
                         &|display| {
-                            matches!(
-                    display, kr_protocol::confirmation::ConfirmationDisplay::PluginSetup(shown)
-                    if **shown == plan)
+                            matches!(display, kr_protocol::confirmation::ConfirmationDisplay::PluginSetup(shown) if **shown == plan)
                         },
                         "catalogue",
                     )

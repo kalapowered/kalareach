@@ -1939,7 +1939,7 @@ impl OwnerAuthority {
         &self,
         plan: &kr_protocol::confirmation::PluginSetupPlan,
         confirmed: &ConfirmedAction,
-        commit: impl FnOnce(&dyn Fn() -> bool) -> T,
+        commit: impl FnOnce() -> T,
     ) -> Result<T> {
         self.devices().transaction(|transaction| {
             let record = DeviceDirectory::record_in(transaction, plan.params.device_id)
@@ -1959,7 +1959,7 @@ impl OwnerAuthority {
                     "the owner's setup grant has changed or expired",
                 ));
             }
-            Ok(commit(&|| caller.is_owner_now(self.rows.lifetimes())))
+            Ok(commit())
         })
     }
 
