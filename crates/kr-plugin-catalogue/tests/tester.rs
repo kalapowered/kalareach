@@ -663,7 +663,10 @@ async fn a_build_with_a_tester_set_is_not_let_go_on_after_a_failed_settle() {
 
 /// The owner's removal of a package does not wait on a read of the enrolment's record that it did
 /// not make before: in a build that has a tester set, the record of an enrolment the development
-/// seed made cannot be read, and the removal still goes through, with its release retired.
+/// seed made cannot be read, and the removal still goes through, with its release retired with no
+/// cap. The control: before the record is damaged, the installed release holds its grants. Once
+/// the record is put back, a build with no tester set, which honours the enrolment, reads the
+/// retired release with an empty cap that ends at the next boundary.
 #[tokio::test]
 async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_cannot_be_read() {
     let home = tempfile::tempdir().expect("a temporary directory");
@@ -681,6 +684,14 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
         .installation(environment(), &plugin())
         .expect("records")
         .expect("installed");
+    catalogue.trust_as(no_tester_set());
+    let intact = states(&catalogue, &[]);
+    assert!(
+        intact[0]
+            .grant_cap
+            .contains(&PluginCapability::MetadataMatch),
+        "the control: the installed release holds its grants: {intact:?}"
+    );
     drop(catalogue);
     let connection =
         rusqlite::Connection::open(home.path().join("catalogue").join("catalogue.sqlite3"))
@@ -688,6 +699,14 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
     connection
         .busy_timeout(std::time::Duration::from_secs(30))
         .expect("a bound on the wait for the records");
+    let kinds = connection
+        .prepare("SELECT DISTINCT kind FROM enrolments")
+        .expect("the kinds the seed recorded")
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("the kinds are read")
+        .collect::<Result<Vec<String>, _>>()
+        .expect("every kind is read");
+    assert_eq!(kinds.len(), 1, "the seed made enrolments of one kind");
     connection
         .execute("UPDATE enrolments SET kind = 'not a kind'", [])
         .expect("a record this build cannot read");
@@ -697,7 +716,7 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
         package_digest: installation.package_digest,
         ..earlier_release(&installation)
     };
-    let mut catalogue = holding(home.path(), vec![release]);
+    let mut catalogue = holding(home.path(), vec![release.clone()]);
     catalogue.trust_as(another_tester_set());
     let removed = catalogue.uninstall(environment(), &plugin());
     assert!(
@@ -711,6 +730,35 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
             .expect("records")
             .is_none(),
         "the package is removed"
+    );
+
+    // The record put back, read by a build with no tester set: it honours a seeded enrolment, so
+    // the release is read for the cap its retirement recorded.
+    drop(catalogue);
+    let connection =
+        rusqlite::Connection::open(home.path().join("catalogue").join("catalogue.sqlite3"))
+            .expect("the records open");
+    connection
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .expect("a bound on the wait for the records");
+    connection
+        .execute(
+            "UPDATE enrolments SET kind = ?1",
+            rusqlite::params![kinds[0]],
+        )
+        .expect("the record put back");
+    drop(connection);
+    let mut catalogue = holding(home.path(), vec![release.clone()]);
+    catalogue.trust_as(no_tester_set());
+    let retired = states(&catalogue, std::slice::from_ref(&release));
+    assert_eq!(retired.len(), 1, "{retired:?}");
+    assert!(
+        retired[0].grant_cap.is_empty(),
+        "a release retired where the record could not be read keeps no cap: {retired:?}"
+    );
+    assert!(
+        retired[0].ends_at_next_boundary,
+        "and it ends at the next boundary: {retired:?}"
     );
 }
 
