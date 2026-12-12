@@ -397,9 +397,16 @@ test.describe("a session's retained output of returns and erases with nothing pr
     // a read that starts before the last bytes it keeps in memory short, where that memory begins: the
     // page comes back in two answers, one page each, the second from where the memory begins.
     const memory = await memoryStart(page)
+    // Hold a live read across the scroll, even when the regular poll falls outside this frame.
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(() => heldCount(page)).toBe(answered + 1)
     await scroll.evaluate((element) => {
       element.scrollTop -= 8
     })
+    await expect(scroll).toHaveAttribute('data-following', 'false')
+    expect(await heldCount(page)).toBe(answered + 1)
     await expect
       .poll(async () => {
         await settle()

@@ -1526,6 +1526,57 @@ describe('an older page and the live end, at a window that is full (KR-REQ-13.15
     expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'false')
   })
 
+  it('reads one older page after a live poll when the reader scrolled up while it was out', async () => {
+    laidOut()
+    const { port, asked, controls, release, answered } = holding(5)
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    await openFull(port, asked)
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => {
+      expect(asked[4]?.from_cursor).toBe(String(controls.records.outputEnd(SESSION_BUILD)))
+    })
+    scrollTo(50)
+    scrollTo(20)
+    expect(asked).toHaveLength(5)
+    expect(held()).toEqual(FULL)
+    await act(async () => {
+      release()
+      await answered()
+    })
+    await waitFor(() => {
+      expect(held()).toEqual(['4119', '8215', '12311'])
+    })
+    expect(asked).toHaveLength(6)
+    expect(asked[5]?.from_cursor).toBe('4119')
+    expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'false')
+  })
+
+  it.each([400, 800])('drops the scroll request when the reader returns to %i before the live poll ends', async (top) => {
+    laidOut()
+    const { port, asked, controls, release, answered } = holding(5)
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    await openFull(port, asked)
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => {
+      expect(asked[4]?.from_cursor).toBe(String(controls.records.outputEnd(SESSION_BUILD)))
+    })
+    scrollTo(50)
+    expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'false')
+    scrollTo(top)
+    await act(async () => {
+      release()
+      await answered()
+    })
+    await turn()
+    expect(asked).toHaveLength(5)
+    expect(held()).toEqual(FULL)
+    expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', String(top === 800))
+  })
+
   it('keeps the newest page where the person was back at the foot by the time the older page came', async () => {
     laidOut()
     const { port, asked, controls, release, answered } = holding(5)

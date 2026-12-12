@@ -116,6 +116,13 @@ type Again =
   | { readonly read: 'newer'; readonly toEnd: boolean }
   | { readonly read: 'older'; readonly by: OlderBy }
 
+interface Reading {
+  readonly under: string | undefined
+  readonly live: boolean
+  done: Promise<void>
+  afterLive?: () => void
+}
+
 /** How close to the foot of the text the view must stand to be at it. */
 const FOOT_PX = 4
 
@@ -233,7 +240,7 @@ export function RetainedOutput({
   const keep = useRef<Kept | null>(null)
   // One read at a time under an opening: the opening that made it, while one is on its way, and the
   // promise that ends when it has.
-  const reading = useRef<{ readonly under: string | undefined; done: Promise<void> } | null>(null)
+  const reading = useRef<Reading | null>(null)
   // What the reads that fill a short view have used, and whether they are over.
   const filling = useRef<Fill>(phone?.fill ?? {
     requests: 0,
@@ -382,11 +389,19 @@ export function RetainedOutput({
       if (waiting || (reading.current !== null && reading.current.under === token)) {
         return Promise.resolve()
       }
-      const mine = { under: token, done: Promise.resolve() }
+      const mine: Reading = {
+        under: token,
+        live: again.read === 'newer' && !again.toEnd && now().following,
+        done: Promise.resolve()
+      }
       reading.current = mine
       mine.done = read()
         .then(() => {
           if (current()) setFailure(null)
+          if (reading.current === mine && mine.afterLive) {
+            reading.current = null
+            mine.afterLive()
+          }
         })
         .catch((error: unknown) => {
           if (!current()) return
@@ -398,7 +413,7 @@ export function RetainedOutput({
         })
       return mine.done
     },
-    [waiting, token, current]
+    [waiting, token, current, now]
   )
 
   /** Finds where the output ends now, and reads the page before it. */
@@ -777,8 +792,22 @@ export function RetainedOutput({
     const following = bottom < FOOT_PX && atEnd(window)
     position.current = following ? null : anchorOf(element)
     if (following !== window.following) change((held) => placed(held, following, position.current))
-    if (element.scrollTop < NEAR_EDGE_PX) void readOlder('person')
-    else if (bottom < NEAR_EDGE_PX && !atEnd(window)) void readNewer()
+    if (element.scrollTop < NEAR_EDGE_PX) {
+      const pending = reading.current
+      if (!pending?.live || pending.under !== token) {
+        void readOlder('person')
+      } else {
+        // A live poll can own the only read when the reader scrolls up. Keep one request
+        // and check the reader's position again when the poll succeeds.
+        pending.afterLive = () => {
+          if (scroller.current !== element || element.clientHeight === 0 || !overflows(element)) return
+          if (latest.current.token !== token || latest.current.waiting || !current()) return
+          if (!now().following && element.scrollTop < NEAR_EDGE_PX && underFoot(element) >= FOOT_PX) {
+            void readOlder('person')
+          }
+        }
+      }
+    } else if (bottom < NEAR_EDGE_PX && !atEnd(window)) void readNewer()
   }
 
   /**
