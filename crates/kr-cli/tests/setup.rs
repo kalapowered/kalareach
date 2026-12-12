@@ -8183,22 +8183,22 @@ fn a_boot_start_that_is_on_beside_each_file_word_and_each_record_is_reported_by_
     }
 }
 
-/// The words that the boot step says of a file that only the person's hand cures, where the keys
-/// are in the owner-only directory and no boot start is chosen.
-fn by_hand_sentence(word: &str) -> String {
-    let install = "`kr host startup --set service --boot`";
+/// The words that a left-off boot step says of a file that only the person's hand cures, where the
+/// keys are in the owner-only directory and no boot start is chosen: what is wrong with the file
+/// and what to do with it, and no command that sets the boot start.
+fn left_off_sentence(word: &str) -> String {
     let show = "`kr host startup`";
     match word {
         "changed" => format!(
-            "the service definition was changed after kr wrote it; restore it or remove it, then run {install}; {show} says more"
+            "the service definition was changed after kr wrote it; restore it or remove it; {show} says more"
         ),
         "foreign" => format!(
-            "a file that kr did not write stands where the service definition belongs; remove it, then run {install}; {show} says more"
+            "a file that kr did not write stands where the service definition belongs; remove it; {show} says more"
         ),
         "unrecorded" => format!(
-            "the service definition is what kr writes, and kr has no record of writing it; remove it, then run {install}; {show} says more"
+            "the service definition is what kr writes, and kr has no record of writing it; remove it; {show} says more"
         ),
-        other => panic!("no by-hand words for {other}"),
+        other => panic!("no left-off words for {other}"),
     }
 }
 
@@ -8239,7 +8239,7 @@ fn a_left_off_boot_start_beside_a_file_that_needs_the_persons_hand_says_the_file
             let line = format!(
                 "{}: left off: {}",
                 Step::Boot.title(),
-                by_hand_sentence(word)
+                left_off_sentence(word)
             );
             let said = stand.said();
             assert_eq!(
@@ -8247,12 +8247,16 @@ fn a_left_off_boot_start_beside_a_file_that_needs_the_persons_hand_says_the_file
                 1,
                 "{name}: {said:?}"
             );
-            // The boot command stands only after the repair.
-            let repair = line.find("remove it, then run").expect("the repair");
+            // A person who left the boot start off is not told to turn it on: no line and no
+            // step's words name the command that sets it.
             assert!(
-                repair < line.find("--boot").expect("the boot command"),
-                "{name}"
+                said.iter().all(|one| !one.contains("--boot")),
+                "{name}: {said:?}"
             );
+            for (step, found) in &results {
+                let words = found.detail().map(ToString::to_string).unwrap_or_default();
+                assert!(!words.contains("--boot"), "{name}: {step:?}: {words}");
+            }
             // Lingering copies the boot step's words and says nothing of its own.
             let linger = format!("{}: ", Step::Linger.title());
             assert!(
@@ -8269,6 +8273,47 @@ fn a_left_off_boot_start_beside_a_file_that_needs_the_persons_hand_says_the_file
             assert_eq!(next_commands(&results), ["kr host startup"], "{name}");
         }
     }
+}
+
+#[test]
+fn a_left_off_boot_start_that_is_still_chosen_names_the_boot_starts_service_definition() {
+    let world = World::new();
+    let directory = Some(("directory", Manager::Answers));
+    let on = written_startup("service", directory, "matches", true);
+    // The choice stands in the writer's record and the file was changed, but the manager no longer
+    // enables the unit.
+    let off = with_the_member(
+        written_startup("service", directory, "changed", true),
+        r#""boot_enabled":true"#,
+        r#""boot_enabled":false"#,
+    );
+    let stand =
+        Stand::new().answering_in_turn("kr host startup --set standalone", &[Some(on), Some(off)]);
+    let results = execute(
+        &linux(&world, false, false),
+        &only(&[Step::Startup, Step::Boot, Step::Linger], false),
+        &stand,
+        &mut record_of(&["boot"]),
+    );
+    let boot = outcome(&results, Step::Boot);
+    assert!(matches!(boot, Outcome::LeftOff(_)), "{boot:?}");
+    let line = format!(
+        "{}: left off: the boot start's service definition was changed after kr wrote it; restore it or remove it; `kr host startup` says more",
+        Step::Boot.title()
+    );
+    let said = stand.said();
+    assert_eq!(
+        said.iter().filter(|one| **one == line).count(),
+        1,
+        "{said:?}"
+    );
+    assert!(
+        said.iter().all(|one| !one.contains("--boot")),
+        "no line turns the boot start on: {said:?}"
+    );
+    assert!(!stand.actions().contains(&Call::StartupBoot));
+    assert!(stand.past_the_answers().is_empty());
+    assert_eq!(next_commands(&results), ["kr host startup"]);
 }
 
 #[test]
@@ -8678,11 +8723,12 @@ fn a_service_start_whose_definition_is_not_right_is_reported_by_exactly_one_step
         );
         // Where the writer refuses the boot install (the keys are not in the directory, or the file
         // is one that only the person's hand cures), a said line names the boot command only
-        // inside the by-hand words of the file's state, which name the repair before it. The case
+        // inside the by-hand words of the file's state, which name the repair before it. A boot
+        // start that is left off has no such words: no line of it names the command. The case
         // reads every said line and every step's words.
         let refused = row.keys != "directory" || row.by_hand();
         if refused {
-            let by_hand_words = row.keys == "directory" && row.by_hand();
+            let by_hand_words = row.keys == "directory" && row.by_hand() && !row.left_off;
             let names_it_after_the_repair = |line: &str| {
                 by_hand_words
                     && line
