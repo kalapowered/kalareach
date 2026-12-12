@@ -1698,9 +1698,9 @@ const TWO_LINKS = [...TEXT_AFTER_LINK, '[other](https://example.org/other) and m
 type DownOn = { readonly href: string } | 'outside'
 
 /**
- * The pointer id of the finger that the cases hold down: a touch has an id of its own, never the mouse's, which is 1. Desktop WebKit
- * makes a mouse move at the mouse's last place about 100 ms after a scroll, with the mouse's id, and a press that carried that id
- * would take it for its own pointer moving far from its first point and end.
+ * The pointer id of the finger that the cases hold down: a touch has an id of its own, never the mouse's, which is 1. The page reads
+ * a move, an up, a cancel and a lost capture by their pointer id alone, so a press that carried the mouse's id would answer to the
+ * mouse's moves.
  */
 const HELD_TOUCH_ID = 7
 
