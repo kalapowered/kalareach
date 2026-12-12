@@ -268,6 +268,42 @@ pub struct AgentToolsParams {
     pub project_dir: Nullable<String>,
 }
 
+/// Who requested a user installation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallIntent {
+    /// Connect detected agents unless the owner removed the integration.
+    Setup,
+    /// The owner asked to install this agent, even after a removal.
+    Explicit,
+}
+
+/// Parameters of `agent_tools.install_user`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentToolsInstallUserParams {
+    /// The agent whose settings the host may change.
+    pub agent: AgentTarget,
+    /// Required even when the host has no record of a removal.
+    pub intent: InstallIntent,
+}
+
+/// The result of `agent_tools.install_user`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentToolsInstallUserResult {
+    /// The installer ran. Unresolved changes still need attention.
+    Install {
+        /// The same report as an installation at project scope.
+        install: AgentToolsInstallResult,
+    },
+    /// Setup respected a removal and left the agent's files alone.
+    LeftOff {
+        /// The agent the owner removed.
+        agent: AgentTarget,
+    },
+}
+
 /// The result of `agent_tools.install`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

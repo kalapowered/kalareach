@@ -2458,7 +2458,14 @@ pub struct QuestionAnswerArguments {
 #[derive(Subcommand)]
 pub enum SkillCommand {
     /// Install the skill and register the tool server.
-    Install(SkillArguments),
+    Install {
+        /// Which installation.
+        #[command(flatten)]
+        arguments: SkillArguments,
+        /// Keep an integration the owner removed off during setup.
+        #[arg(long, hide = true)]
+        from_setup: bool,
+    },
     /// Report what is installed, and what no longer matches what was written.
     Status(SkillArguments),
     /// Undo exactly what an installation recorded.

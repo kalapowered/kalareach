@@ -100,12 +100,26 @@ fn agent_tools_results_carrying_change_operations_decode_in_a_rust_client() {
         ],
         operations: operations(),
     };
-    travels(&AgentToolsInstallResult {
+    use kr_protocol::skill::{
+        AgentToolsInstallUserParams, AgentToolsInstallUserResult, InstallIntent,
+    };
+    for intent in [InstallIntent::Setup, InstallIntent::Explicit] {
+        travels(&AgentToolsInstallUserParams {
+            agent: manifest.agent,
+            intent,
+        });
+    }
+    travels(&AgentToolsInstallUserResult::LeftOff {
+        agent: manifest.agent,
+    });
+    let install = AgentToolsInstallResult {
         manifest: manifest.clone(),
         already_installed: false,
         unresolved: Vec::new(),
         next_steps: Vec::new(),
-    });
+    };
+    travels(&install);
+    travels(&AgentToolsInstallUserResult::Install { install });
     travels(&AgentToolsStatusResult {
         agent: AgentTarget::Codex,
         scope: InstallScope::Project,

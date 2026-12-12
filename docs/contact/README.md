@@ -222,7 +222,9 @@ applied to something else.
 ## Installing the skill
 
 `kr skill install --agent <agent> --scope <user|project> [--project-dir <path>]` writes the skill
-package and registers the tool server, through `agent_tools.install`. `kr skill status` reports what
+package and registers the tool server. User installations use `agent_tools.install_user`. Project
+installations use `agent_tools.install`. Only an explicit user installation reverses a removal.
+`kr skill status` reports what
 is installed and what has changed since, through `agent_tools.status`; `kr skill remove` undoes
 exactly what the installation recorded, through `agent_tools.remove`.
 

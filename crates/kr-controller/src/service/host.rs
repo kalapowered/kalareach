@@ -23,6 +23,7 @@ use kr_protocol::update::{
 
 use kr_transport::clock::{ContinuousClock, ContinuousInstant};
 
+use crate::agent_tools::{Change, Prepared};
 use crate::error::{ControllerError, Result};
 use crate::given::Given;
 
@@ -64,9 +65,42 @@ impl Controller {
         method: Method,
         carried: crate::authority::AdmittedMutation,
     ) -> Given<Result<ParamsValue>> {
-        let params: kr_protocol::skill::AgentToolsParams = match parse(&mutation.params) {
-            Ok(params) => params,
-            Err(refusal) => return Given::fresh(Err(refusal)),
+        use kr_protocol::skill::{AgentToolsInstallUserParams, AgentToolsParams, InstallScope};
+        let (params, change) = match method {
+            Method::AgentToolsInstallUser => {
+                let request: AgentToolsInstallUserParams = match parse(&mutation.params) {
+                    Ok(request) => request,
+                    Err(refusal) => return Given::fresh(Err(refusal)),
+                };
+                (
+                    AgentToolsParams {
+                        agent: request.agent,
+                        scope: InstallScope::User,
+                        project_dir: Nullable::null(),
+                    },
+                    Change::User(request.intent),
+                )
+            }
+            Method::AgentToolsInstall | Method::AgentToolsRemove => {
+                let params = match parse(&mutation.params) {
+                    Ok(params) => params,
+                    Err(refusal) => return Given::fresh(Err(refusal)),
+                };
+                (
+                    params,
+                    if method == Method::AgentToolsRemove {
+                        Change::Remove
+                    } else {
+                        Change::Install
+                    },
+                )
+            }
+            _ => {
+                return Given::fresh(Err(ControllerError::InvalidArgument(format!(
+                    "{} is not an installation this daemon serves",
+                    method.as_str()
+                ))));
+            }
         };
         let installer = match self.installer() {
             Ok(installer) => installer,
@@ -104,18 +138,8 @@ impl Controller {
         // scope, a file or entry this host did not write, a record it cannot read, a document whose
         // protection it cannot keep. A refusal after the marker below would be reported as a change
         // whose outcome nobody knows, for a change that never began.
-        let declined = match method {
-            Method::AgentToolsInstall => installer.declined_before_writing(&params, false),
-            Method::AgentToolsRemove => installer.declined_before_writing(&params, true),
-            _ => {
-                return Given::fresh(Err(ControllerError::InvalidArgument(format!(
-                    "{} is not an installation this daemon serves",
-                    method.as_str()
-                ))));
-            }
-        };
-        match declined {
-            Ok(()) => {}
+        let prepared = match installer.prepare(&params, change) {
+            Ok(plan) => plan,
             Err(crate::agent_tools::Declined::ByTheRequest(refusal)) => {
                 return Given::fresh(Err(refusal));
             }
@@ -123,10 +147,10 @@ impl Controller {
             Err(crate::agent_tools::Declined::ByARecord(record)) => {
                 return record.copied().map(Err);
             }
-        }
+        };
         Given::fresh(
             self.install_or_remove(
-                actor_id, mutation, method, carried, &params, &installer, &digest,
+                actor_id, mutation, prepared, carried, &params, &installer, &digest,
             )
             .await,
         )
@@ -141,7 +165,7 @@ impl Controller {
         &self,
         actor_id: &ActorId,
         mutation: &MutationRequest,
-        method: Method,
+        prepared: Prepared,
         carried: crate::authority::AdmittedMutation,
         params: &kr_protocol::skill::AgentToolsParams,
         installer: &crate::agent_tools::Installer,
@@ -169,7 +193,7 @@ impl Controller {
                 self.project()
                     .service()
                     .writer_in_directory(
-                        if method == Method::AgentToolsInstall {
+                        if prepared == Prepared::Install {
                             "an agent-tool installation"
                         } else {
                             "an agent-tool removal"
@@ -193,15 +217,12 @@ impl Controller {
         self.under_registration(&carried, || {
             installer.mark_dispatching(actor_id, mutation.action_id, digest)
         })??;
-        let result = match method {
-            Method::AgentToolsInstall => encode(&installer.install(params)?)?,
-            Method::AgentToolsRemove => encode(&installer.remove(params)?)?,
-            _ => {
-                return Err(ControllerError::InvalidArgument(format!(
-                    "{} is not an installation this daemon serves",
-                    method.as_str()
-                )));
+        let result = match prepared {
+            Prepared::Install => encode(&installer.install(params)?)?,
+            Prepared::User { seed, left_off } => {
+                encode(&installer.install_user(params, seed, left_off)?)?
             }
+            Prepared::Remove => encode(&installer.remove(params)?)?,
         };
         installer.settle(actor_id, mutation.action_id, digest, &result)?;
         Ok(result)

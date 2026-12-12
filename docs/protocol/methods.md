@@ -137,6 +137,7 @@ document.
 | Method | Effect | Ingress | Summary | Described in |
 | --- | --- | --- | --- | --- |
 | `agent_tools.install` | write | `local_ipc` | Install the contact skill for a target agent under an exact change manifest. | [Agent contact: Installing the skill](../contact/README.md) |
+| `agent_tools.install_user` | write | `local_ipc` | Install a user's agent tools. Only an explicit request can reverse a removal. | [Agent contact: Installing the skill](../contact/README.md) |
 | `agent_tools.status` | read | `local_ipc` | Report what is installed for a target agent, at which scope and version. | [Agent contact: Installing the skill](../contact/README.md) |
 | `agent_tools.remove` | write | `local_ipc` | Remove the contact skill from a target agent under an exact change manifest. | [Agent contact: Installing the skill](../contact/README.md) |
 

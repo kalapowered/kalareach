@@ -6870,6 +6870,54 @@ async fn a_rollback_to_a_release_without_the_store_of_binding_revisions_states_t
     }
 }
 
+/// KR-REQ-26.10: an older host must refuse a removal decision and a tagged receipt independently.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_checks_user_agent_removals_and_their_receipts_separately() {
+    for store in ["agent-tools", "agent-tool-actions"] {
+        let mut host = Host::bare();
+        let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+        host.install(&two);
+        let controller = host.store.stable(Program::Controller);
+        host.start_daemon(&controller).await;
+        let (out, answer) = host.kr_json(&[
+            "skill", "remove", "--scope", "user", "--agent", "codex", "--json",
+        ]);
+        assert!(out.status.success() && answer["ok"] == true, "{answer}");
+        let (out, answer) = host.kr_json(&[
+            "skill",
+            "install",
+            "--from-setup",
+            "--scope",
+            "user",
+            "--agent",
+            "codex",
+            "--json",
+        ]);
+        assert!(
+            out.status.success() && answer["left_off"] == "codex",
+            "{answer}"
+        );
+        assert!(host.stop_the_daemon().await);
+        let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1)
+            .reading(reading_a_store_at(store, 0, 2));
+        host.put(&one);
+        let (out, report) = host.roll_back_to(&one);
+        assert_eq!(out.status.code(), Some(1), "{report}");
+        let reason = report["message"].as_str().expect("the refusal");
+        assert!(
+            reason.contains(store)
+                && reason.contains("records version 3")
+                && reason.contains("reads versions 0 to 2"),
+            "{report}"
+        );
+        assert_eq!(
+            host.store.current().expect("current"),
+            Some(two.name().clone())
+        );
+    }
+}
+
 /// KR-REQ-26.10: a rollback is refused, naming the document, when the configuration document is at a
 /// version the older release does not read: the document this build writes is at the configuration
 /// version, and a release that reads versions 1 to 2 cannot take it. Nothing is switched, and the document

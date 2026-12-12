@@ -404,6 +404,7 @@ const WITHOUT_A_FIXTURE: &[Method] = &[
     Method::PluginEnable,
     Method::PluginDisable,
     Method::PluginGrant,
+    Method::AgentToolsInstallUser,
     Method::AgentToolsRemove,
     Method::SessionCreate,
     Method::SessionRename,

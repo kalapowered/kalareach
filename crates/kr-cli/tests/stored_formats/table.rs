@@ -1478,7 +1478,7 @@ pub fn table() -> Vec<Store> {
                 protocol::<skill::ChangeManifest>("ChangeManifest"),
                 Kept::Source(
                     "crates/kr-controller/src/agent_tools.rs",
-                    &["InstallationRecord"],
+                    &["InstallationRecord", "InstallationState"],
                 ),
             ],
         },
@@ -1496,6 +1496,7 @@ pub fn table() -> Vec<Store> {
             owned: Vec::new(),
             kept: vec![
                 protocol::<skill::AgentToolsInstallResult>("AgentToolsInstallResult"),
+                protocol::<skill::AgentToolsInstallUserResult>("AgentToolsInstallUserResult"),
                 protocol::<skill::AgentToolsRemoveResult>("AgentToolsRemoveResult"),
                 Kept::Source("crates/kr-controller/src/agent_tools.rs", &["ActionRecord"]),
             ],
