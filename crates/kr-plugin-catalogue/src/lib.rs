@@ -2542,6 +2542,31 @@ impl Catalogue {
                 detail: format!("the manifest of {subject} is not a manifest: {source}"),
             })?;
         extract::reconcile(&entry, &manifest, &subject)?;
+        // A package that declares where its bridge is placed gets the host's reading of it, written
+        // from the table the verified manifest pins, which is read only after the range test and
+        // by the one function the controller reads it with. A table that cannot be fetched, read
+        // or used is a refusal, never a statement without the reading.
+        let placement = match manifest
+            .native_bridge
+            .0
+            .as_ref()
+            .filter(|_| grant.holds(PluginCapability::NativeBridgeInstall))
+        {
+            Some(recipe) => {
+                self.placement_reading(&enrolled, &store, &entry, &manifest, recipe, &subject)
+                    .await?
+            }
+            None => None,
+        };
+        Self::manifest_statement(&manifest, grant, placement.as_deref(), &subject)
+    }
+
+    fn manifest_statement(
+        manifest: &kr_plugin_sdk::plugin::PluginManifest,
+        grant: &InstallationGrant,
+        placement: Option<&str>,
+        subject: &str,
+    ) -> CatalogueResult<Option<String>> {
         let bridge = manifest
             .native_bridge
             .0
@@ -2637,22 +2662,6 @@ impl Catalogue {
                 });
             }
         }
-        // A package that declares where its bridge is placed gets the host's reading of it, written
-        // from the table the verified manifest pins, which is read only after the range test and
-        // by the one function the controller reads it with. A table that cannot be fetched, read
-        // or used is a refusal, never a statement without the reading.
-        let placement = match manifest
-            .native_bridge
-            .0
-            .as_ref()
-            .filter(|_| grant.holds(PluginCapability::NativeBridgeInstall))
-        {
-            Some(recipe) => {
-                self.placement_reading(&enrolled, &store, &entry, &manifest, recipe, &subject)
-                    .await?
-            }
-            None => None,
-        };
         // A release that asks for the integration and declares none is told so in the reading.
         let integration = grant
             .holds(PluginCapability::CommandIntegrationLaunch)
@@ -2684,7 +2693,7 @@ impl Catalogue {
         });
         let statement = kr_protocol::confirmation::install_statement(
             publisher.as_deref(),
-            placement.as_deref(),
+            placement,
             integration.as_deref(),
         );
         if statement
