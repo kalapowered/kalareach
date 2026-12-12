@@ -425,7 +425,11 @@ export function RetainedOutput({
           return
         }
         const joins = BigInt(answer.page.next) === upTo
-        const fits = mayDrop || roomForOlder(now(), answer.page.bytes.length, windowBytes)
+        // The newest page goes only where the reader is still away from it: the window does not follow
+        // and the text still overflows the pane. A reader who came back to the foot while the read was
+        // out leaves the page where it is, and the answer is added with room or not at all, as a fill's.
+        const away = scroller.current !== null && overflows(scroller.current) && !now().following
+        const fits = (mayDrop && away) || roomForOlder(now(), answer.page.bytes.length, windowBytes)
         // The reader keeps their place as the answer comes in: the character they were at is put back
         // once the text it changes has been laid out. At the live end they stay there as older pages
         // are read to fill the view.

@@ -1380,6 +1380,32 @@ describe('an older page and the live end, at a window that is full (KR-REQ-13.15
     expect(asked).toHaveLength(5)
     expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'false')
   })
+
+  it('keeps the newest page where the person was back at the foot by the time the older page came', async () => {
+    laidOut()
+    const { port, asked, controls, release, answered } = holding(5)
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    await openFull(port, asked)
+    // The person is 50 px down a text that is far over the view, and the read of the older page is out.
+    scrollTo(50)
+    await waitFor(() => {
+      expect(asked).toHaveLength(5)
+    })
+    // They go back to the foot, which is the live end, before the answer comes.
+    scrollTo(800)
+    expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
+    act(() => {
+      release()
+    })
+    await act(async () => {
+      await answered()
+    })
+    await turn()
+    // The window has no room for the page, and nobody is away from the newest page: it stays, and the pane follows.
+    expect(held()).toEqual(FULL)
+    expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
+    expect(asked).toHaveLength(5)
+  })
 })
 
 describe('a pane that cannot scroll, away from the live end (KR-REQ-13.15)', () => {
