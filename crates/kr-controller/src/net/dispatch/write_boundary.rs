@@ -595,6 +595,141 @@ async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_decisi
     drop(controller);
 }
 
+/// The grant of a connection is revoked while a batch of rows above the live screen waits for the
+/// writer, and the batch is not written: the revocation withdraws the connection's registration,
+/// which sets the latch that stops a frame that already waits, whatever the privacy generation
+/// says. Nothing of the batch went, and the connection is closed with the revocation. The control:
+/// with no revocation the same batch goes when the writer comes free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_grant_is_revoked() {
+    use crate::service::Reach;
+
+    for revoked in [false, true] {
+        let temp = kr_ipc::testing::TempHost::create();
+        let controller = super::super::tests::daemon(&temp).await;
+        let stream = HeldStream::new(false);
+        let connection = paired_connection_writing_to(
+            &controller,
+            77,
+            &[ActionRight::SessionView],
+            Box::new(Arc::clone(&stream)),
+        );
+        let frame = batch();
+        let redecide = || true;
+        let relaying = Relaying {
+            grant: decided_for_rows_above(&controller),
+            redecide: &redecide,
+        };
+        let (written, ()) = tokio::join!(
+            ends(connection.output().write(&frame, &[], Some(relaying))),
+            async {
+                stream.waited(1).await;
+                if revoked {
+                    let device_id = connection.device_id();
+                    let debt = controller
+                        .owe_debt("the revocation of a device", Reach::Device(device_id))
+                        .expect("the debt is written");
+                    let own = controller.publish_debts(&[(debt, Reach::Device(device_id))]);
+                    tokio::time::timeout(WAIT_BOUND, controller.barrier(own))
+                        .await
+                        .unwrap_or_else(|_| {
+                            panic!("the barrier was not raised within {WAIT_BOUND:?}")
+                        })
+                        .expect("the barrier is raised");
+                }
+                stream.writer.add_permits(1);
+            }
+        );
+        if revoked {
+            assert_eq!(
+                written,
+                Written::Withdrawn,
+                "the revocation ends the batch that waits"
+            );
+            assert!(stream.reached().is_empty(), "nothing reached the peer");
+            assert!(
+                stream.frames().is_empty(),
+                "no row above was received once the grant was revoked"
+            );
+            assert!(stream.closed(), "and the connection is closed with it");
+        } else {
+            assert_eq!(
+                written,
+                Written::Sent,
+                "under a grant that stands the batch goes"
+            );
+            assert_eq!(stream.reached(), vec![Reached::Whole]);
+            assert_eq!(stream.frames().len(), 1, "and the peer received it");
+            assert!(!stream.closed());
+        }
+        drop(connection);
+        drop(controller);
+    }
+}
+
+/// The pairing grant that a connection writes under runs out while a batch of rows above the live
+/// screen waits for the writer, and the batch is not written: the connection's own expiry is read
+/// at every attempt, whatever the batch's decision and the privacy generation say. The decision has
+/// no moment of its own here (`lapses_at_ms` is none), so it is the connection's grant alone that
+/// ends the batch. Nothing of it went, and the connection is closed. The control: with the clock
+/// before the expiry the same batch goes when the writer comes free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_connections_own_grant_expires()
+ {
+    for lapsed in [false, true] {
+        let temp = kr_ipc::testing::TempHost::create();
+        let (_continuous, wall, clocks) = super::super::tests::manual_clocks();
+        let controller = super::super::tests::daemon_on(&temp, clocks).await;
+        let expires_at_ms = wall.load(Ordering::SeqCst) + 10 * 60 * 1000;
+        let stream = HeldStream::new(false);
+        let connection = paired_connection_expiring(
+            &controller,
+            78,
+            &[ActionRight::SessionView],
+            kr_protocol::grant::GrantExpiry::At {
+                expires_at_ms: kr_protocol::scalars::TimestampMs::new(expires_at_ms),
+            },
+            Box::new(Arc::clone(&stream)),
+        );
+        let frame = batch();
+        let redecide = || true;
+        let relaying = Relaying {
+            grant: decided_for_rows_above(&controller),
+            redecide: &redecide,
+        };
+        let (written, ()) = tokio::join!(
+            ends(connection.output().write(&frame, &[], Some(relaying))),
+            async {
+                stream.waited(1).await;
+                if lapsed {
+                    wall.store(expires_at_ms + 1_000, Ordering::SeqCst);
+                }
+                stream.writer.add_permits(1);
+            }
+        );
+        if lapsed {
+            assert_eq!(
+                written,
+                Written::Withdrawn,
+                "the connection's own expiry ends the batch that waits"
+            );
+            assert!(stream.reached().is_empty(), "nothing reached the peer");
+            assert!(
+                stream.frames().is_empty(),
+                "no row above was received once the connection's grant had run out"
+            );
+            assert!(stream.closed(), "and the connection is closed with it");
+        } else {
+            assert_eq!(written, Written::Sent, "before the expiry the batch goes");
+            assert_eq!(stream.reached(), vec![Reached::Whole]);
+            assert_eq!(stream.frames().len(), 1, "and the peer received it");
+            assert!(!stream.closed());
+        }
+        drop(connection);
+        drop(controller);
+    }
+}
+
 /// A sink whose attempt, the hand-over of one frame's bytes, starts a change of privacy mode on
 /// another thread and keeps the attempt going for a while. It says whether the change had ended
 /// when the attempt did.
