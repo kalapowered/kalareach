@@ -1170,8 +1170,15 @@ seed records an untouched installation in the transaction that installs it. A la
 removal cancels this proof. If a grant is withdrawn this proof is cancelled. All current builds
 will read this mark but older releases will refuse formats they cannot read, leaving the
 catalogue, sessions and pairings intact.
-The record stays when its enrolment is removed, so what came
+The tester mark stays when its enrolment is removed, so what came
 through that enrolment stays left out; only a change of root deletes it.
+
+Any of the following events will lead to a proof being canceled for this enrolment, while a normal
+synchronisation of the repository will leave it in place: the repository pin changes; the ceiling
+or budget for the repository changes; the root changes. A later addition to the bundle can be
+tracked on the host if the full history is present. If the release is new, it will not replace any
+earlier decision. If the seed marker is missing, it is allowed for the normal seed to install the
+package, even though there will be no proof for the offer to be setup.
 
 **What a build leaves out.** A build does not honour the mark where it knows no tester set, where
 its set does not permit the enrolment's root, and, in a build that has a tester set, for an

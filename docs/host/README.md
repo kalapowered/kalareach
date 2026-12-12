@@ -1712,7 +1712,7 @@ It keeps them under `catalogue/` in the environment's state directory:
 
 ```text
 catalogue/
-  catalogue.sqlite3            the enrolments, installations and action receipts
+  catalogue.sqlite3            enrolments, installations, action receipts and optional package history
   repositories/<enrolment>/    one directory per enrolment, named by this host's key for it
     datastore/                 the client's own trusted metadata
     index/<digest>.json        each verified generation's index, whole and named by its own digest
