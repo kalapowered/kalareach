@@ -4992,6 +4992,56 @@ mod tests {
     }
 
     #[test]
+    fn only_the_published_identity_keeps_its_allocation() {
+        let root = temporary_root("competing");
+        let paths = HostPaths::new(root.join("run"), root.join("state")).expect("roots");
+        let other = paths.clone();
+        BEFORE_PUBLISHING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |temporary| {
+                let text = std::fs::read_to_string(temporary).expect("private file");
+                let Ok(id) = text.trim().parse::<Uuid>() else {
+                    return;
+                };
+                let proof = allocation_path(other.state_root(), EnvironmentId::new(id));
+                assert_eq!(
+                    read_owner_only_file(&proof, 128).expect("private witness"),
+                    Some(format!("1 {id} allocated\n").into_bytes())
+                );
+                let winner = other.clone();
+                std::thread::spawn(move || winner.open_environment_id().expect("winner"))
+                    .join()
+                    .expect("published");
+            }));
+        });
+        let id = paths
+            .open_environment_id()
+            .expect("the losing allocator reads the winner");
+        BEFORE_PUBLISHING.with(|hook| *hook.borrow_mut() = None);
+        let proof = allocation_path(paths.state_root(), id);
+        assert_eq!(
+            read_owner_only_file(&proof, 128).expect("private winner"),
+            Some(format!("1 {id} allocated\n").into_bytes())
+        );
+        assert_eq!(
+            std::fs::read_dir(paths.state_root())
+                .expect("state")
+                .filter(|entry| entry
+                    .as_ref()
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("environment-new-"))
+                .take(2)
+                .count(),
+            1
+        );
+        std::fs::remove_file(proof).expect("lost witness");
+        assert_eq!(paths.open_environment_id().expect("read"), id);
+        assert!(!allocation_path(paths.state_root(), id).exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn an_environment_identity_is_allocated_once_and_then_read() {
         let root = temporary_root("identity");
         let paths = HostPaths::new(root.join("run"), root.join("state")).expect("roots");
