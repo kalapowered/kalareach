@@ -1707,6 +1707,7 @@ fn the_state_of_an_installed_package_is_the_doctors_and_none_declared_where_it_h
         plugin_id: plugin("left"),
         reason: kr_protocol::catalogue::PluginLeftOutReason::Revoked,
         detail: "kalareach/left at 00 is installed and revoked".to_owned(),
+        tester_not_trusted: false,
     };
     let named = enabled(&["claude-code"]);
     let state = |name: &str, read: Option<&Reading>| {
