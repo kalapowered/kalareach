@@ -1,12 +1,10 @@
 package to.kala.reach.platform
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import app.tauri.PermissionState
 import java.util.UUID
 import to.kala.reach.companion.mobile.CameraPermission
 import to.kala.reach.companion.mobile.ScreenRequest
@@ -52,28 +50,14 @@ internal class CameraRequest(
             CameraPermission.Action.WAIT -> return
             CameraPermission.Action.CANCEL -> request.finish(null, ScanOutcome.Cancelled)
             CameraPermission.Action.DENIED -> {
-                remember(false)
+                host.rememberPermission(Manifest.permission.CAMERA, false)
                 request.finish(foreground(), ScanOutcome.CameraDenied)
             }
             CameraPermission.Action.SCAN -> {
-                remember(true)
+                host.rememberPermission(Manifest.permission.CAMERA, true)
                 show()
             }
         }
-    }
-
-    // cameraAccess reads Tauri's permission cache. Follow PluginHandle.validatePermissions,
-    // which only updates entries actually present in the system response.
-    private fun remember(allowed: Boolean) {
-        val camera = Manifest.permission.CAMERA
-        val edit = host.getSharedPreferences("PluginPermStates", Context.MODE_PRIVATE).edit()
-        when {
-            allowed -> edit.remove(camera)
-            host.shouldShowRequestPermissionRationale(camera) ->
-                edit.putString(camera, PermissionState.PROMPT_WITH_RATIONALE.toString())
-            else -> edit.putString(camera, PermissionState.DENIED.toString())
-        }
-        edit.apply()
     }
 
     private fun granted() = host.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED

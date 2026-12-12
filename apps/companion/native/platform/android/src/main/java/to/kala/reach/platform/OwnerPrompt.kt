@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators
 import androidx.biometric.BiometricPrompt
@@ -44,6 +45,7 @@ class OwnerPrompt(
     // response retained across recreation cannot confirm the next request.
     private val scope = Fragment()
     private val request = ScreenRequest(activity, "not_confirmed", reply)
+    private var deadline = 0L
     private var successPending = false
     private val observer = object : DefaultLifecycleObserver {
         override fun onResume(owner: LifecycleOwner) {
@@ -62,6 +64,7 @@ class OwnerPrompt(
             finish("not_confirmed", withdraw = false)
             return
         }
+        deadline = SystemClock.elapsedRealtime() + wait
         activity.supportFragmentManager.beginTransaction().add(scope, SCOPE).commitNow()
         activity.lifecycle.addObserver(observer)
         main.postDelayed(expire, wait)
@@ -112,7 +115,9 @@ class OwnerPrompt(
             }
         } finally {
             prompt = null
-            request.finish(current, outcome)
+            // Handler delays exclude deep sleep. Check both direct and deferred success here.
+            val expired = SystemClock.elapsedRealtime() >= deadline
+            request.finish(current, if (outcome == "confirmed" && expired) "not_confirmed" else outcome)
         }
     }
 
