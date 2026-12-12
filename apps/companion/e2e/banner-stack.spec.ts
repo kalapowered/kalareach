@@ -676,17 +676,27 @@ test('a key that brings Dismiss into view puts it clear of the soft edge, at the
   await openWithNotices(page, LARGE, '312%')
   const stack = page.locator('.ms-banners')
   await expect(stack).toHaveAttribute('role', 'region')
-  // Scrolled so that only the top of Dismiss shows above the lower edge.
-  await stack.evaluate((node) => {
-    const control = Array.from(node.querySelectorAll('button')).find((each) => each.textContent === 'Dismiss')
-    if (control === undefined) throw new Error('the stack holds no Dismiss control')
-    const inside = control.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop
-    node.scrollTop = Math.max(0, inside - (node.clientHeight - 60))
-  })
-  await expect(stack).toHaveAttribute('data-below', '')
+  await expect(stack).toHaveAttribute('data-count', '1')
+  const dismiss = restartNotice(page).getByRole('button', { name: 'Dismiss' })
+  await expect(dismiss).toBeVisible()
   await stack.focus()
-  await page.keyboard.press('Tab')
-  await expect(restartNotice(page).getByRole('button', { name: 'Dismiss' })).toBeFocused()
+  await dismiss.evaluate((button) => {
+    const node = button.closest<HTMLElement>('.ms-banners')
+    if (node === null) throw new Error('Missing banner stack')
+    const box = button.getBoundingClientRect()
+    node.scrollTop += box.top + box.height / 2 - node.getBoundingClientRect().bottom
+  })
+  // The lower edge also shows at rest. Check that the stack has scrolled before Tab.
+  await expect(stack).toHaveAttribute('data-below', '')
+  await expect(stack).toHaveAttribute('data-above', '')
+  await expect.poll(() => dismiss.evaluate((button) => {
+    const edge = button.closest('.ms-banners')?.getBoundingClientRect().bottom
+    const box = button.getBoundingClientRect()
+    return edge !== undefined && box.top < edge && box.bottom > edge
+  }), { message: 'Dismiss crosses the lower edge before Tab' }).toBe(true)
+  await expect(stack).toBeFocused()
+  await stack.press('Tab')
+  await expect(dismiss).toBeFocused()
   // A STATED LIMIT: where the stack's share is under what one control needs clear of two soft edges, no scroll can
   // put the control clear of both. The case then asserts the scroll's reach: the control lies in the stack's box.
   const room = await stack.evaluate((node) => {
