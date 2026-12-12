@@ -209,6 +209,25 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
     );
     let first = Daemon::start(&program, &host, true);
     let (_, plugins) = answers(&host).await;
+    let identities = |plugins: &PluginListResult| {
+        plugins
+            .plugins
+            .iter()
+            .map(|p| {
+                (
+                    p.plugin_id.clone(),
+                    p.package_digest.clone(),
+                    p.version.clone(),
+                    p.catalogue_id.clone(),
+                    p.environment_id,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = identities(&plugins);
+    let tester = kr_plugin_catalogue::SeedTrust::compiled()
+        .tester()
+        .is_some();
     let installed = plugins.plugins.len();
     assert!(installed > 0, "the control: the first start seeded");
     drop(first);
@@ -234,10 +253,36 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
             .expect("the owner removes the repository");
     }
 
-    let _second = Daemon::start(&program, &host, true);
+    let second = Daemon::start(&program, &host, true);
     let (doctor, plugins) = answers(&host).await;
 
     assert_eq!(plugins.plugins.len(), installed, "what was installed stays");
+    assert_eq!(identities(&plugins), original);
+    let file = host
+        .environment()
+        .state_dir()
+        .join("catalogue")
+        .join(kr_plugin_catalogue::db::DATABASE_FILE);
+    let writer = rusqlite::Connection::open(file).expect("catalogue");
+    assert_eq!(
+        writer
+            .query_row("SELECT count(*) FROM enrolments", [], |row| row
+                .get::<_, i64>(0))
+            .expect("enrolments"),
+        0
+    );
+    for plugin in &plugins.plugins {
+        use kr_protocol::catalogue::{PluginAdmission, PluginLeftOutReason};
+        if tester {
+            assert!(
+                matches!(&plugin.admission.0, Some(PluginAdmission::LeftOut { reason: PluginLeftOutReason::NotAllowed, detail })
+                if detail.contains("the owner removed its tester repository") && !detail.contains(kr_plugin_catalogue::tester::NOT_TRUSTED)),
+                "{plugin:?}"
+            );
+        } else {
+            assert_eq!(plugin.admission.0, Some(PluginAdmission::Admitted));
+        }
+    }
     let catalogue = doctor
         .checks
         .iter()
@@ -248,6 +293,77 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
         DoctorStatus::NotApplicable,
         "no repository is enrolled again and nothing is warned about: {catalogue:?}"
     );
+    drop(second);
+    if tester {
+        assert_eq!(
+            writer
+                .execute("DELETE FROM settings WHERE name GLOB 'removed:*'", [])
+                .expect("lose removal record"),
+            1
+        );
+        let damaged = Daemon::start(&program, &host, true);
+        let (doctor, plugins) = answers(&host).await;
+        assert_eq!(identities(&plugins), original);
+        let check = doctor
+            .checks
+            .iter()
+            .find(|check| check.id() == "catalogue")
+            .expect("catalogue check");
+        assert_eq!(
+            check.status,
+            DoctorStatus::Warning,
+            "unproven removal must warn"
+        );
+        assert_eq!(
+            check.detail().matches("[message withheld,").count(),
+            installed
+        );
+        for plugin in &plugins.plugins {
+            assert!(
+                matches!(&plugin.admission.0, Some(kr_protocol::catalogue::PluginAdmission::LeftOut { reason: kr_protocol::catalogue::PluginLeftOutReason::NotAllowed, detail })
+                if detail.contains(kr_plugin_catalogue::tester::NOT_TRUSTED))
+            );
+        }
+
+        drop(damaged);
+        let id = &plugins.plugins[0].plugin_id;
+        assert_eq!(
+            writer
+                .execute(
+                    "UPDATE installations SET enabled=0 WHERE plugin_id=?1",
+                    [id.as_str()]
+                )
+                .expect("disabled installation"),
+            1
+        );
+        let _disabled = Daemon::start(&program, &host, true);
+        let (doctor, plugins) = answers(&host).await;
+        let disabled = plugins
+            .plugins
+            .iter()
+            .find(|p| p.plugin_id == *id)
+            .expect("disabled");
+        assert!(matches!(
+            disabled.admission.0,
+            Some(kr_protocol::catalogue::PluginAdmission::LeftOut {
+                reason: kr_protocol::catalogue::PluginLeftOutReason::Disabled,
+                ..
+            })
+        ));
+        let check = doctor
+            .checks
+            .iter()
+            .find(|check| check.id() == "catalogue")
+            .expect("check");
+        assert_eq!(
+            check.detail().matches("[message withheld,").count(),
+            installed - 1,
+            "other exclusions still warn"
+        );
+        if installed > 1 {
+            assert_eq!(check.status, DoctorStatus::Warning);
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

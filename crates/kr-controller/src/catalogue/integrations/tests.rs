@@ -387,6 +387,7 @@ fn the_doctor_reports_each_integration_and_its_resolution() {
         reason: kr_protocol::catalogue::PluginLeftOutReason::Disabled,
         detail: "kalareach/left at 00 is installed and disabled".to_owned(),
         tester_not_trusted: false,
+        tester_repository_removed: false,
     };
     let reports = report(
         Some(&reading),
@@ -1710,6 +1711,7 @@ fn the_state_of_an_installed_package_is_the_doctors_and_none_declared_where_it_h
         reason: kr_protocol::catalogue::PluginLeftOutReason::Revoked,
         detail: "kalareach/left at 00 is installed and revoked".to_owned(),
         tester_not_trusted: false,
+        tester_repository_removed: false,
     };
     let named = enabled(&["claude-code"]);
     let digest = |name: &str| {

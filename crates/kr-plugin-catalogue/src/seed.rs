@@ -1011,6 +1011,21 @@ impl Catalogue {
             }
             enrolled
         } else {
+            // The decision survives loss of the seed mark. Replacing a tester
+            // root writes tester_left instead, so it can still enrol its successor.
+            if self.db.read(|records| {
+                Ok(records
+                    .settings_with_prefix(REMOVED)?
+                    .iter()
+                    .any(|(name, value)| {
+                        value == "1" && EnrolmentKey::parse(&name[REMOVED.len()..]).is_ok()
+                    }))
+            })? {
+                outcome
+                    .choices
+                    .push("the owner removed the seeded repository".to_owned());
+                return Ok(());
+            }
             let declined = format!("{DECLINED}{}", key_set_digest(&bundle_keys));
             if self
                 .db

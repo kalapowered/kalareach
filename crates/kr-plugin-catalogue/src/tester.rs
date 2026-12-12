@@ -307,7 +307,7 @@ impl TesterPin {
     }
 
     /// The pinned package of this identifier, version and manifest digest, or what differs.
-    fn named(
+    pub(crate) fn named(
         &self,
         plugin_id: &PluginId,
         version: &PackageVersion,

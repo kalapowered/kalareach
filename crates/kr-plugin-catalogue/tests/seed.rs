@@ -3421,6 +3421,10 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     assert_eq!(recorded_format(home.path()), 4);
     assert_eq!(history(&catalogue, second.manifest_digest()), None);
     assert_eq!(value, "tester");
+    assert!(
+        !has_record(&catalogue, "removed:"),
+        "root replacement is not an owner removal"
+    );
     assert_eq!(
         catalogue.repositories().expect("records")[0].root,
         new_bundle.highest_root()
@@ -3581,6 +3585,17 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
         !has_record(&catalogue, "tester_left:"),
         "the record of the old key's origin goes with its last release"
     );
+    catalogue
+        .remove_repository(&new_id)
+        .expect("owner removes the replacement");
+    let after = catalogue
+        .admissions(environment(), &[], &this_host())
+        .expect("admissions");
+    assert_eq!(
+        after.not_admitted[0].reason,
+        kr_plugin_catalogue::NotAdmittedReason::TesterRepositoryRemoved
+    );
+    assert!(after.releases[0].grant_cap.is_empty() && after.releases[0].ends_at_next_boundary);
 }
 
 /// A build without the feature trusts no tester root: nothing compiled here names one. A build
@@ -5289,6 +5304,159 @@ fn a_missing_or_unrecognised_witness_does_not_prove_a_new_store() {
             assert!(!witness.exists());
         }
     }
+}
+
+#[tokio::test]
+async fn losing_the_seed_mark_cannot_reverse_an_owner_removal() {
+    let source = tempfile::tempdir().expect("generation");
+    let generation = adapter(source.path()).await;
+    for bundle in [
+        seed_bundle(&generation),
+        seed_bundle_trusting(&generation, support::tester_trust_of(&generation)),
+    ] {
+        for before in [false, true] {
+            let home = tempfile::tempdir().expect("directory");
+            let mut catalogue = offline(home.path());
+            catalogue.trust_as(bundle.trust().clone());
+            catalogue.seed(&bundle, environment(), budgets()).await;
+            let (key, _) = seeded_record(&catalogue);
+            let id = installed(&catalogue).expect("installed").repository;
+            let writer = old_connection(home.path());
+            let lose = || {
+                assert_eq!(
+                    writer
+                        .execute(
+                            "DELETE FROM settings WHERE name=?1",
+                            [format!("seeded:{key}")]
+                        )
+                        .expect("lose seed mark"),
+                    1
+                )
+            };
+            if before {
+                lose();
+            }
+            catalogue.remove_repository(&id).expect("owner removal");
+            if !before {
+                lose();
+            }
+            assert!(records(&catalogue).contains(&(format!("removed:{key}"), "1".to_owned())));
+            assert!(!has_record(&catalogue, "seed_provenance:"));
+            drop(catalogue);
+            let mut reopened = offline(home.path());
+            reopened.trust_as(bundle.trust().clone());
+            let outcome = reopened.seed(&bundle, environment(), budgets()).await;
+            assert!(
+                !outcome.enrolled && !outcome.committed && outcome.failure.is_none(),
+                "{}",
+                outcome.report()
+            );
+            assert!(reopened.repositories().expect("records").is_empty());
+            assert_eq!(installed(&reopened).expect("retained").enrolment, key);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_removal_reason_requires_matching_uncontradicted_tester_evidence() {
+    use kr_plugin_catalogue::NotAdmittedReason;
+    let source = tempfile::tempdir().expect("generation");
+    let generation = adapter(source.path()).await;
+    let bundle = seed_bundle_trusting(&generation, support::tester_trust_of(&generation));
+    let home = tempfile::tempdir().expect("directory");
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(bundle.trust().clone());
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    let installation = installed(&catalogue).expect("installed");
+    let key = &installation.enrolment;
+    let live = live_release(&installation);
+    let reason = |catalogue: &Catalogue| {
+        let answer = catalogue
+            .admissions(environment(), std::slice::from_ref(&live), &this_host())
+            .expect("admissions");
+        assert!(answer.packages.is_empty());
+        let state = state_of(&answer.releases, &live.origin);
+        assert!(state.grant_cap.is_empty() && state.ends_at_next_boundary);
+        assert_eq!(answer.not_admitted.len(), 1);
+        answer.not_admitted[0].reason.clone()
+    };
+    catalogue
+        .remove_repository(&installation.repository)
+        .expect("remove");
+    assert_eq!(
+        reason(&catalogue),
+        NotAdmittedReason::TesterRepositoryRemoved
+    );
+    catalogue.trust_as(SeedTrust::named(Vec::new(), 1, None));
+    assert_eq!(
+        reason(&catalogue),
+        NotAdmittedReason::TesterCatalogueNotTrusted
+    );
+    catalogue.trust_as(SeedTrust::named(Vec::new(), 1, None).with_tester(
+        kr_plugin_catalogue::tester::TesterSet::new(
+            bundle.trust().tester().expect("tester").keys().to_vec(),
+            1,
+            kr_plugin_catalogue::tester::TesterPin::new(Vec::new()),
+        ),
+    ));
+    assert!(matches!(
+        reason(&catalogue),
+        NotAdmittedReason::TesterPackageNotPinned(_)
+    ));
+    catalogue.trust_as(bundle.trust().clone());
+    catalogue
+        .set_allowed_adapters(Some(BTreeSet::new()), &Owner::acting())
+        .expect("block");
+    assert_eq!(reason(&catalogue), NotAdmittedReason::NotAllowed);
+    catalogue
+        .set_allowed_adapters(None, &Owner::acting())
+        .expect("allow");
+    let writer = old_connection(home.path());
+    writer
+        .execute_batch("CREATE TEMP TABLE original AS SELECT * FROM settings")
+        .expect("snapshot");
+    for sql in [
+        "DELETE FROM settings WHERE name GLOB 'removed:*'",
+        "UPDATE settings SET value='0' WHERE name GLOB 'removed:*'",
+        "UPDATE settings SET name='removed:00000000000000000000000000000000' WHERE name GLOB 'removed:*'",
+        "UPDATE settings SET value='lost' WHERE name GLOB 'seeded:*'",
+        "DELETE FROM settings WHERE name GLOB 'seeded:*'",
+        "UPDATE settings SET value='1' WHERE name='setup:lineage'",
+        "UPDATE settings SET value='damaged' WHERE name='setup:key'",
+        "UPDATE settings SET value='active' WHERE name='setup:origin'",
+        "DELETE FROM settings WHERE name='setup:origin'",
+        "INSERT INTO settings VALUES ('setup:pending','pending')",
+        "INSERT INTO settings VALUES ('seeded:00000000000000000000000000000000','tester')",
+        &format!("INSERT INTO settings VALUES ('tester_left:{key}','1')"),
+        &format!("INSERT INTO settings VALUES ('seed_provenance:{key}','unexpected')"),
+    ] {
+        writer.execute_batch(sql).expect("damage");
+        assert_eq!(
+            reason(&catalogue),
+            NotAdmittedReason::TesterCatalogueNotTrusted,
+            "{sql}"
+        );
+        writer
+            .execute_batch("DELETE FROM settings; INSERT INTO settings SELECT * FROM original")
+            .expect("restore");
+        assert_eq!(
+            reason(&catalogue),
+            NotAdmittedReason::TesterRepositoryRemoved
+        );
+    }
+    writer.execute("INSERT INTO enrolments VALUES (?1, 'official', 'damaged', '', '', X'00', '{}','[]',NULL,NULL,0)", [key.as_str()]).expect("unreadable enrolment");
+    assert_eq!(
+        reason(&catalogue),
+        NotAdmittedReason::TesterCatalogueNotTrusted
+    );
+    writer
+        .execute("DELETE FROM enrolments", [])
+        .expect("restore removal");
+    catalogue
+        .set_enabled(environment(), &plugin(), false)
+        .await
+        .expect("disable");
+    assert_eq!(reason(&catalogue), NotAdmittedReason::Disabled);
 }
 
 #[tokio::test]

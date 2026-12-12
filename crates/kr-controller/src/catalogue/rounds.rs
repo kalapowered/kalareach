@@ -92,6 +92,7 @@ impl Controller {
                     // A disabled installation is its owner's decision, and nothing anybody needs
                     // telling.
                     .filter(|left| left.reason != PluginLeftOutReason::Disabled)
+                    .filter(|left| !left.tester_repository_removed)
                     .filter(|left| !(said_once && left.tester_not_trusted))
                     .map(|left| format!("{}, so no new binding uses it", left.detail)),
             );
