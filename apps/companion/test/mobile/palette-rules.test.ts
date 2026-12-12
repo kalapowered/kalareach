@@ -101,7 +101,7 @@ describe("the palette of a bound agent's own commands", () => {
       kind: 'unlisted',
       act: false
     })
-    expect(UNLISTED_WORDS).toBe("This version's commands are not listed. Type them in Terminal.")
+    expect(UNLISTED_WORDS).toBe('This version has no command list, so use Terminal.')
   })
 
   it('draws_nothing_new_for_a_package_that_declares_none_or_a_read_that_gave_nothing', () => {

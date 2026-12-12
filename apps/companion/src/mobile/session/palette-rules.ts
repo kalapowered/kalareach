@@ -36,7 +36,7 @@ export const NO_OFFER_WORDS = 'No agent is set up on this computer.'
 export const IN_TERMINAL_WORDS = 'This agent shows in Terminal.'
 
 /** The line where an agent's package is not qualified for the installed version: its commands are typed in the terminal. */
-export const UNLISTED_WORDS = "This version's commands are not listed. Type them in Terminal."
+export const UNLISTED_WORDS = 'This version has no command list, so use Terminal.'
 
 /** What an entry of the agent's commands says to assistive technology: the press shows the terminal and nothing more. */
 export const SHOWS_TERMINAL_WORDS = 'Shows Terminal'

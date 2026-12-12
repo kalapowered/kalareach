@@ -32,7 +32,7 @@ const HISTORY = 'Looking into why the reconnect test is flaky.'
 
 /** The words of the screen. */
 const HEADING = 'Claude Code commands'
-const UNLISTED = "This version's commands are not listed. Type them in Terminal."
+const UNLISTED = 'This version has no command list, so use Terminal.'
 const SHOWS_TERMINAL = 'Shows Terminal'
 
 /** The narrowest phone of each platform. */
