@@ -57,6 +57,9 @@ pub const DATABASE_FILE: &str = "catalogue.sqlite3";
 /// Only the first seed of a new catalogue can record package history.
 pub const SCHEMA_VERSION: i64 = 4;
 
+/// The first format with an allocation claim and package history.
+pub const SETUP_SCHEMA_VERSION: i64 = 4;
+
 /// The base format before a tester mark or package history.
 pub const UNMARKED_SCHEMA_VERSION: i64 = 2;
 
@@ -288,7 +291,7 @@ impl Db {
                 .map_err(error)?;
         }
         if newest == SCHEMA_VERSION {
-            history::reconcile(&tx).map_err(error)?;
+            history::reconcile(&tx, db.allocation.as_ref()).map_err(error)?;
             history::prepare(&tx, db.allocation.as_ref(), fresh).map_err(error)?;
         }
         tx.commit().map_err(error)?;
@@ -352,11 +355,7 @@ impl Db {
     ///
     /// Returns [`CatalogueError::StorageUnavailable`] when the write lock cannot be taken.
     pub(crate) fn begin(&mut self) -> CatalogueResult<Pending<'_>> {
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|source| failed(&self.path, &source))?;
-        history::reconcile(&transaction).map_err(|source| failed(&self.path, &source))?;
+        let transaction = self.locked_history()?;
         Ok(Pending {
             allocation: self.allocation.as_ref(),
             transaction,
@@ -379,11 +378,7 @@ impl Db {
         record: impl FnOnce(&ReceiptChanges<'_>) -> CatalogueResult<T>,
     ) -> CatalogueResult<T> {
         let path = self.path.clone();
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|source| failed(&path, &source))?;
-        history::reconcile(&transaction).map_err(|source| failed(&path, &source))?;
+        let transaction = self.locked_history()?;
         let value = record(&ReceiptChanges(Records {
             transaction: &transaction,
             allocation: self.allocation.as_ref(),
@@ -2138,6 +2133,38 @@ mod tests {
             db.connection.execute(sql, []).expect("prior write");
             assert_eq!(count(), 0);
         }
+    }
+
+    #[test]
+    fn an_abandoned_change_cannot_undo_the_format_floor() {
+        let root = tempfile::tempdir().expect("root");
+        let host =
+            kr_ipc::paths::HostPaths::new(root.path().join("run"), root.path().join("state"))
+                .expect("paths");
+        let id = host.open_environment_id().expect("identity");
+        let mut db =
+            Db::open_reading_through(root.path(), SCHEMA_VERSION, Some((id, host.state_root())))
+                .expect("open");
+        let writer = Connection::open(&db.path).expect("second connection");
+        assert!(has_setup_state(&writer).expect("state"));
+        assert_eq!(recorded(&db.path), SETUP_SCHEMA_VERSION);
+        writer
+            .pragma_update(None, "user_version", MARKED_SCHEMA_VERSION)
+            .expect("downgrade");
+        drop(db.begin().expect("take the lock"));
+        assert_eq!(recorded(&db.path), SETUP_SCHEMA_VERSION);
+        assert_eq!(
+            db.read(|records| records.setting("setup:origin"))
+                .expect("origin")
+                .as_deref(),
+            Some("retired")
+        );
+        writer
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .expect("newer build");
+        assert!(db.begin().is_err());
+        assert!(db.receipts(|_| Ok(())).is_err());
+        assert_eq!(recorded(&db.path), SCHEMA_VERSION + 1);
     }
 
     fn recorded(path: &Path) -> i64 {

@@ -4,7 +4,7 @@
 use kr_plugin_sdk::bundle::BundledPackage;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
-use super::{Changes, Db, Records, SCHEMA_VERSION, SetupHistory, failed};
+use super::{Changes, Db, Records, SCHEMA_VERSION, SETUP_SCHEMA_VERSION, SetupHistory, failed};
 use crate::{CatalogueResult, EnrolmentKey, EnvironmentId, Installation, PayloadDigest, PluginId};
 
 const HISTORY: &[(&str, &str)] = &[
@@ -94,39 +94,66 @@ pub fn has_setup_state(connection: &Connection) -> rusqlite::Result<bool> {
 
 // A downgrade by a connected old writer or damage to optional objects must not grant
 // a second first start. Retire proof and detach only our triggers, under the write lock.
-pub(super) fn reconcile(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+pub(super) fn reconcile(
+    tx: &Transaction<'_>,
+    allocation: Option<&Allocation>,
+) -> rusqlite::Result<bool> {
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if !(super::OLDEST_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&version) {
         return Err(rusqlite::Error::InvalidQuery);
     }
-    if version < SCHEMA_VERSION {
+    let downgraded = version < SETUP_SCHEMA_VERSION;
+    if downgraded {
         if !has_setup_state(tx)? {
-            return Ok(());
+            return Ok(false);
         }
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.pragma_update(None, "user_version", SETUP_SCHEMA_VERSION)?;
     } else if intact(tx)? {
-        return Ok(());
+        return Ok(false);
     }
     for &(name, _) in &HISTORY[1..] {
         tx.execute_batch(&format!("DROP TRIGGER IF EXISTS main.{name}"))?;
     }
-    tx.execute(
+    let retired = tx.execute(
         "INSERT INTO settings VALUES ('setup:origin','retired')
         ON CONFLICT(name) DO UPDATE SET value='retired' WHERE value <> 'retired'",
         [],
     )?;
-    Ok(())
+    if retired != 0
+        && let Some(allocation) = allocation
+        && allocation.current(tx)?
+    {
+        allocation.publish(tx)?;
+    }
+    Ok(retired != 0 || downgraded)
 }
 
 impl Db {
+    // A failed owner action must not roll back the retirement of damaged evidence.
+    // Release the lock only for a repair, then check the new snapshot under the lock.
+    pub(super) fn locked_history(&self) -> CatalogueResult<Transaction<'_>> {
+        let error = |source| failed(&self.path, &source);
+        for _ in 0..2 {
+            let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+                .map_err(error)?;
+            if !reconcile(&tx, self.allocation.as_ref()).map_err(error)? {
+                return Ok(tx);
+            }
+            tx.execute("UPDATE temp.changed SET id=0 WHERE id=1", [])
+                .map_err(error)?;
+            tx.commit().map_err(error)?;
+        }
+        Err(crate::CatalogueError::StorageUnavailable {
+            detail: "the catalogue format changed during recovery".to_owned(),
+        })
+    }
+
     pub(crate) fn read_history<T>(
         &self,
         read: impl FnOnce(&Records<'_>) -> CatalogueResult<T>,
     ) -> CatalogueResult<T> {
         let error = |source| failed(&self.path, &source);
-        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
-            .map_err(error)?;
-        reconcile(&tx).map_err(error)?;
+        let tx = self.locked_history()?;
         let value = read(&Records {
             transaction: &tx,
             allocation: self.allocation.as_ref(),
@@ -153,7 +180,7 @@ impl Records<'_> {
 
     fn tracking(&self, environment: EnvironmentId, key: &EnrolmentKey) -> CatalogueResult<bool> {
         if !self.continuous(environment)?
-            || self.format()? != SCHEMA_VERSION
+            || !(SETUP_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&self.format()?)
             || !intact(self.transaction).map_err(|source| self.failure(&source))?
         {
             return Ok(false);
@@ -269,7 +296,7 @@ impl Changes<'_> {
         ).map_err(|source| self.failure(&source))?;
         Ok(witnessed
             && self.continuous(environment)?
-            && self.format()? == SCHEMA_VERSION
+            && (SETUP_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&self.format()?)
             && intact(self.transaction).map_err(|source| self.failure(&source))?)
     }
 
@@ -402,7 +429,7 @@ pub(super) fn prepare(
         for &(_, sql) in HISTORY {
             tx.execute_batch(sql)?;
         }
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.pragma_update(None, "user_version", SETUP_SCHEMA_VERSION)?;
         allocation.publish(tx)?;
         tx.execute(
             "INSERT INTO settings VALUES ('setup:pending',?1)",
