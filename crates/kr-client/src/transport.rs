@@ -571,7 +571,7 @@ impl ControlTransport for NetworkTransport {
                 return Ok(SendOutcome::NoneWent);
             }
             let admits = |attempt: &mut dyn FnMut()| {
-                if Instant::now() > not_after || !wanted() {
+                if !wanted() || Instant::now() >= not_after {
                     return false;
                 }
                 attempt();
