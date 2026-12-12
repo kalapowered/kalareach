@@ -143,7 +143,7 @@ export function MobileSessions({
   const { rights } = useHeldConnection()
   const others = useOtherHosts()
   const { again } = others
-  const computers = usePairedComputers()
+  const { hosts: computers, choice } = usePairedComputers()
   const paired = computers === null || computers === 'unavailable' ? NO_COMPUTERS : computers
   const now = useNow(CLOCK_MS)
   // A pairing that holds no view of a session is refused the list of sessions outright, which for
@@ -321,9 +321,11 @@ export function MobileSessions({
         )
       ) : null}
 
+      {/* The title says that none is in use, which only a read of the choice can show. Until one has,
+          no title stands and no sentence takes its place: the way to Computers stays. */}
       {noComputer ? (
-        <div className="pl-offline" data-testid="no-computer-in-use">
-          <p className="pl-offline-title">No computer in use</p>
+        <div className="pl-offline" data-testid={choice === 'known' ? 'no-computer-in-use' : undefined}>
+          {choice === 'known' ? <p className="pl-offline-title">No computer in use</p> : null}
           <button
             type="button"
             className="pl-link"

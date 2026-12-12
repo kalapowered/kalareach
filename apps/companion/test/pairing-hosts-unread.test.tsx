@@ -26,7 +26,7 @@ const STUDIO: HostRow = {
   in_contact: true
 }
 
-const UNREAD = 'This computer could not read its list of computers.'
+const UNREAD = 'This device could not read its list of computers.'
 
 async function start(): Promise<{ controls: FakeHostControls }> {
   const { port, controls } = fakeHost()

@@ -48,12 +48,14 @@ import type { Notifications } from '../mobile/model/push'
 import { VerificationValue } from './VerificationValue'
 import {
   actionLabel,
+  choiceUnreadWords,
   clockTime,
   codeComplete,
   codeProblem,
   failureAlternatives,
   failureSentence,
   failureWords,
+  listUnreadWords,
   minutesLeft,
   readingFrom,
   STOP_LATE_MS,
@@ -914,7 +916,20 @@ export function PairingFlow({
 
       {screen === 'entry' && !view.hosts_known ? (
         <p role="status" className="small" data-testid="hosts-unread">
-          This computer could not read its list of computers.
+          {listUnreadWords(device)}
+        </p>
+      ) : null}
+
+      {/* The rows carry a mark and a use control only where a host can be chosen here. A choice that
+          no read has shown is not said: the sentence is for a read that ran and could not tell. The
+          control stays on each row, because a press writes the choice. */}
+      {screen === 'entry' &&
+      chooseHost !== undefined &&
+      view.hosts.length > 0 &&
+      view.in_use_settled &&
+      !view.in_use_known ? (
+        <p role="status" className="small" data-testid="choice-unread">
+          {choiceUnreadWords(device)}
         </p>
       ) : null}
 

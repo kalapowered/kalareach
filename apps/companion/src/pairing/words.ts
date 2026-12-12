@@ -449,6 +449,27 @@ export const STOPPING_WORDS = 'Stopping the attempt.'
 export const STOP_LATE_WORDS =
   'Stopping is taking longer than it should. If a system window asks for a password or a permission, answer it. If nothing changes, close KalaReach and open it again.'
 
+/** The device a view's sentence speaks for, as the application's own sentences call it. */
+export type Speaker = 'phone' | 'computer'
+
+/** What the device calls itself in these sentences: a phone, and a computer as "This device". */
+function subjectOf(speaker: Speaker): string {
+  return speaker === 'phone' ? 'This phone' : 'This device'
+}
+
+/**
+ * What is said where a read ran and could not tell which computer is in use. It is drawn only from
+ * a view that says so, and goes with the first view that does not.
+ */
+export function choiceUnreadWords(speaker: Speaker): string {
+  return `${subjectOf(speaker)} could not read which computer is in use.`
+}
+
+/** What is said where the list of paired computers could not be read. */
+export function listUnreadWords(speaker: Speaker): string {
+  return `${subjectOf(speaker)} could not read its list of computers.`
+}
+
 /** A grouped verification value spelled for a screen reader: "f 3 c 1, 4 6 f d". */
 export function spelledValue(value: string): string {
   return value
