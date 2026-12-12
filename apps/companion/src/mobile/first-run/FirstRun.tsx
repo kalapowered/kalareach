@@ -4,7 +4,9 @@
  * With no host paired the phone shows only pairing, then the value to compare, then one question
  * about notifications, and then the application. No tab, no session and no inbox shows before a host
  * is paired, and none shows between the host's confirmation and the person's answer to the
- * question. A phone that forgets its last host starts again from pairing.
+ * question. A phone that forgets its last host starts again from pairing. A phone whose list of hosts
+ * has not been read yet is not a phone with none: it says that the list could not be read and waits
+ * for a read, and a walk that has begun is not stopped by a later read that fails.
  *
  * The list of paired hosts is read from native code as the pairing flow reads it, and nothing here
  * pairs: the attempt, its checks and its calls stay in `PairingFlow`.
@@ -14,16 +16,36 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import { useApp } from '../../app/state'
 import { Toast } from '../../components/ui'
-import type { HostRow } from '../../host/port'
+import type { HostRow, PairingUnavailable, PairingView } from '../../host/port'
 import { PairingFlow } from '../../pairing/PairingFlow'
+import { listUnreadWords } from '../../pairing/words'
 import type { MobilePlatform } from '../platform'
 import { NotifyScreen, PairScreens } from './screens'
 import './first-run.css'
 
-/** The hosts this phone is paired with, or null until native code has answered once. */
-function usePairedHosts(): readonly HostRow[] | null {
+/**
+ * What the first launch has read of the hosts this phone is paired with: null until native code has
+ * answered once, `unread` while the only answers said that the list could not be read, and the list
+ * once one was read.
+ */
+type Hosts = readonly HostRow[] | 'unread' | null
+
+/**
+ * What `held` becomes when native code answers with `next`. A list that was read stays where a later
+ * answer cannot read it. Records that cannot be opened say nothing of the hosts: a phone that knew
+ * nothing starts from pairing, which says why it cannot pair. A list that could not be read, where
+ * none was read before, is not a phone with no host: the first launch says so and waits for a read.
+ */
+function afterAnswer(held: Hosts, next: PairingView | PairingUnavailable): Hosts {
+  if ('unavailable' in next) return held ?? []
+  if (next.hosts_known) return next.hosts
+  return held ?? 'unread'
+}
+
+/** The hosts this phone is paired with, as the first launch has read them. */
+function usePairedHosts(): Hosts {
   const { port } = useApp()
-  const [hosts, setHosts] = useState<readonly HostRow[] | null>(null)
+  const [hosts, setHosts] = useState<Hosts>(null)
   useEffect(() => {
     let watching = true
     let stop: (() => void) | null = null
@@ -33,14 +55,7 @@ function usePairedHosts(): readonly HostRow[] | null {
     port
       .onPairing((next) => {
         heard = true
-        // Records that cannot be opened, and a list that could not be read, say nothing of the hosts:
-        // what was known stays, and a phone that knew nothing starts from pairing, which says why it
-        // cannot pair.
-        if (watching) {
-          setHosts((held) =>
-            'unavailable' in next || !next.hosts_known ? (held ?? []) : next.hosts
-          )
-        }
+        if (watching) setHosts((held) => afterAnswer(held, next))
       })
       .then(async (unlisten) => {
         if (!watching) {
@@ -49,9 +64,7 @@ function usePairedHosts(): readonly HostRow[] | null {
         }
         stop = unlisten
         const current = await port.pairingView()
-        if (watching && !heard) {
-          setHosts((held) => (current.hosts_known ? current.hosts : (held ?? [])))
-        }
+        if (watching && !heard) setHosts((held) => afterAnswer(held, current))
       })
       .catch(() => {
         if (watching && !heard) setHosts((held) => held ?? [])
@@ -79,7 +92,10 @@ export function FirstRun({
   readonly children: ReactNode
 }): ReactNode {
   const { toast, dismissToast } = useApp()
-  const hosts = usePairedHosts()
+  const read = usePairedHosts()
+  // A list that was not read yet holds no host, and says that none is paired no more than the
+  // hosts that it does not hold.
+  const hosts = read === 'unread' ? null : read
   const [walk, setWalk] = useState<Walk>('idle')
   const unpaired = hosts !== null && hosts.length === 0
   // The walk starts the moment no host is paired, and goes on after the host confirms: the host
@@ -106,7 +122,20 @@ export function FirstRun({
     }
   }, [surface, showsApplication])
 
-  if (hosts === null) return <div className="first-run-page" aria-busy="true" />
+  if (read === null) return <div className="first-run-page" aria-busy="true" />
+  // The pairing walk has not started: no read showed that no host is paired. The view is read again
+  // by itself, and the walk goes on as it does once a read succeeds.
+  if (read === 'unread') {
+    return (
+      <main className="first-run-page">
+        <div className="first-run-body">
+          <p className="first-run-note" role="status" data-testid="hosts-unread">
+            {listUnreadWords('phone')}
+          </p>
+        </div>
+      </main>
+    )
+  }
   if (showsApplication) return children
   // The first launch draws the notices that the application draws elsewhere: a stop's words, a
   // failure of a read or a scan.
