@@ -8,8 +8,8 @@
 import { screen } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 
-/** Taps the row whose name matches `row`, then the Conversation tab of the screen it opens. */
+/** Taps the row whose name matches `row`, then the Chat choice of the screen it opens. */
 export async function openRow(person: UserEvent, row: RegExp = /Session 1/): Promise<void> {
   await person.click(await screen.findByRole('button', { name: row }))
-  await person.click(await screen.findByRole('tab', { name: 'Conversation' }))
+  await person.click(await screen.findByRole('tab', { name: 'Chat' }))
 }

@@ -85,6 +85,12 @@ export function replay(screen: TerminalScreen, moves: readonly TerminalMove[]): 
   return { across: across === 0 ? 0 : across, down: rows === 0 ? 0 : rows }
 }
 
+/** Whether the window will be above the live screen once `moves` have been applied to `screen`. */
+export function aboveAfter(screen: TerminalScreen, moves: readonly TerminalMove[]): boolean {
+  const start = held(screen.window.above) > 0 ? -held(screen.window.above) : held(screen.window.line)
+  return start + replay(screen, moves).down < 0
+}
+
 /** How far the window can still move each way once `moves` have been applied. */
 export function roomLeft(screen: TerminalScreen, moves: readonly TerminalMove[]): TerminalRoom {
   const shift = replay(screen, moves)

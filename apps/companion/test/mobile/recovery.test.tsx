@@ -23,6 +23,45 @@ import { openRow } from './open-row'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
+/**
+ * The observation's own seam. The session's bar reads the session too, with the same call and the
+ * same arguments, so a count of the host's reads or a failure armed on them cannot say whose they
+ * are. The observation is told apart where it starts: each start is counted, and `inside` is true
+ * while it makes its first call, which it makes before it first waits.
+ */
+const observation = vi.hoisted(() => ({ started: [] as string[], inside: false }))
+
+vi.mock('../../src/mobile/model/rebind', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/mobile/model/rebind')>()
+  return {
+    ...actual,
+    observeSession: (...given: Parameters<typeof actual.observeSession>) => {
+      observation.started.push(given[1])
+      observation.inside = true
+      try {
+        return actual.observeSession(...given)
+      } finally {
+        observation.inside = false
+      }
+    }
+  }
+})
+
+/** A port whose read of a session fails the first `times` times the observation makes it, as a host out of reach does. */
+function observationUnreachableAtFirst(port: HostPort, times: number): HostPort {
+  let failures = 0
+  return {
+    ...port,
+    sessionRead: (params) => {
+      if (observation.inside && failures < times) {
+        failures += 1
+        return Promise.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
+      }
+      return port.sessionRead(params)
+    }
+  }
+}
+
 /** A storage that behaves like the device's own, so a test can restart the application over it. */
 function fakeStorage(): Storage {
   const values = new Map<string, string>()
@@ -132,6 +171,7 @@ function shell(port: HostPort, storage: Storage) {
 
 afterEach(() => {
   cleanup()
+  observation.started.length = 0
   vi.useRealTimers()
   window.history.replaceState(null, '', '/')
 })
@@ -217,7 +257,7 @@ describe('a draft that came back is bound again when the host has said where it 
     const counted = unreachableAtFirst(port, 0)
     render(shell(counted.port, fakeStorage()))
     await person.type(await openMainSession(person), 'written in session one')
-    await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
+    await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
     counted.asked.length = 0
 
     comeBack()
@@ -286,13 +326,16 @@ describe('a draft that came back is bound again when the host has said where it 
   it('asks again by itself after a failed read, with a pause that grows, and no more once the draft binds', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     const { port, controls } = fakeHost()
-    const { port: flaky, asked } = unreachableAtFirst(port, 2)
+    // The observation's first two reads fail. The bar's reads of the session answer, and are not
+    // counted: what is counted is each time the observation asks.
+    const flaky = observationUnreachableAtFirst(port, 2)
+    const asked = observation.started
     // The session is opened by its address, and the page is written to and queried without waiting:
     // on a clock held still there is no turn on which a wait could end.
     window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
     render(shell(flaky, fakeStorage()))
     await advance(0)
-    fireEvent.click(screen.getByRole('tab', { name: 'Conversation' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
     fireEvent.change(screen.getByLabelText('Message this session'), {
       target: { value: 'kept through two failed reads' }
     })
@@ -325,11 +368,12 @@ describe('a draft that came back is bound again when the host has said where it 
   it('says the draft is kept and waits for the next check while contact holds, and does not say contact is lost', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     const { port } = fakeHost()
-    const { port: flaky, asked } = unreachableAtFirst(port, 2)
+    const flaky = observationUnreachableAtFirst(port, 2)
+    const asked = observation.started
     window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
     render(shell(flaky, fakeStorage()))
     await advance(0)
-    fireEvent.click(screen.getByRole('tab', { name: 'Conversation' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
     fireEvent.change(screen.getByLabelText('Message this session'), {
       target: { value: 'kept through two failed reads' }
     })
@@ -367,7 +411,7 @@ describe('a draft that came back is bound again when the host has said where it 
     window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
     render(shell(flaky, fakeStorage()))
     await advance(0)
-    fireEvent.click(screen.getByRole('tab', { name: 'Conversation' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
     const field = (): HTMLElement => screen.getByLabelText('Message this session')
     const send = (): HTMLElement => screen.getByRole('button', { name: 'Send' })
 
@@ -413,7 +457,7 @@ describe('a draft that came back is bound again when the host has said where it 
     run.unmount()
 
     // The next run is a new process whose connection read has not answered: the draft was kept and
-    // is detached, the header says it is still checking, and nothing has shown contact to be lost.
+    // is detached, the session's bar says nothing of the connection, and nothing has shown contact to be lost.
     const second = fakeHost({ drafts: device })
     const unanswered: HostPort = { ...second.port, watchConnection: () => () => undefined }
     render(shell(unanswered, storage))
@@ -421,7 +465,7 @@ describe('a draft that came back is bound again when the host has said where it 
     await waitFor(() => {
       expect(screen.queryByText(/checked the session again/)).toBeInTheDocument()
     })
-    expect(screen.queryByText('Checking the connection…')).toBeInTheDocument()
+    expect(screen.queryByText('Checking the connection…')).toBeNull()
     expect(screen.queryByText(/Not in contact/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
     expect(screen.getByLabelText('Message this session')).toHaveValue('half a thought')
@@ -573,15 +617,87 @@ describe('a draft that came back is bound again when the host has said where it 
         Promise.reject({ code: 'UNKNOWN_SESSION', message: 'No worker holds that session.', user_action: 'none' })
     }
     render(shell(closed, storage))
-    await openMainSession(person)
+    // The session opens on the conversation, where no field or Send stands for a session with no agent bound.
+    await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
+    await openRow(person)
 
     await waitFor(() => {
       expect(screen.getByText(/1 lost its session/)).toBeInTheDocument()
     })
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(screen.queryByLabelText('Message this session')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
     // The text is kept where it was, and nothing was sent to anywhere on its account.
-    expect(screen.getByLabelText('Message this session')).toHaveValue('for a session that closed')
+    expect(device.all().map((draft) => draft.text)).toEqual(['for a session that closed'])
     expect(second.controls.submissions).toBe(0)
+  })
+})
+
+/** The words of the state that the session's bar draws under the title, or null where it draws none. */
+function barState(): string | null {
+  return document.querySelector('.m-sessionbar [data-testid="status-pill"]')?.textContent ?? null
+}
+
+describe('the state the bar of a session draws is read by the bar, once for an opening and once for each time the page is shown', () => {
+  it('reads the session when the opening opens and when the page is shown again, and not while the page is hidden', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    const { port } = fakeHost()
+    const { port: counted, asked } = unreachableAtFirst(port, 0)
+    window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
+    render(shell(counted, fakeStorage()))
+    await advance(0)
+
+    // One read for the opening, and what it said is drawn. No draft is waiting for a check, so
+    // nobody else reads the session.
+    expect(asked).toHaveLength(1)
+    expect(barState()).toBe('Needs you')
+
+    // The page is shown again: one more read, at once.
+    comeBack()
+    await advance(0)
+    expect(asked).toHaveLength(2)
+
+    // A hidden page reads nothing, however long it stays hidden, and what was read ages out.
+    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await advance(60_000)
+    expect(asked).toHaveLength(2)
+    expect(barState()).toBeNull()
+
+    // Shown again, it reads at once and draws what the host says now.
+    hidden.mockRestore()
+    comeBack()
+    await advance(0)
+    expect(asked).toHaveLength(3)
+    expect(barState()).toBe('Needs you')
+  })
+
+  it('asks nothing while an answer of the observation stands that is still fresh at the next read, and asks again once it is not', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    const { port } = fakeHost()
+    const { port: counted, asked } = unreachableAtFirst(port, 0)
+    window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
+    render(shell(counted, fakeStorage()))
+    await advance(0)
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
+    fireEvent.change(screen.getByLabelText('Message this session'), {
+      target: { value: 'waiting for a check' }
+    })
+
+    // The page is shown again: the observation reads for the draft that came back, and so does the
+    // bar, since nothing had answered yet. The draft binds, so the observation reads no more.
+    comeBack()
+    await advance(0)
+    expect(observation.started).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    const readSoFar = asked.length
+
+    // The observation's answer is as young as the bar's next two reads would find it: they ask nothing.
+    await advance(10_000)
+    expect(asked).toHaveLength(readSoFar)
+    expect(barState()).toBe('Needs you')
+
+    // At the third it is too old to be drawn at the read after, and the bar asks again, once.
+    await advance(5_000)
+    expect(asked).toHaveLength(readSoFar + 1)
   })
 })
 

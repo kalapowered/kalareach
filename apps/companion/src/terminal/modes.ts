@@ -3,7 +3,9 @@
  *
  * A raw terminal view has one input and two possible owners. In control mode the application inside
  * the terminal owns the pointer: a wheel event is the application's scroll, and a control of the
- * view's that consumed it would make `less` and `vim` unusable. In view mode the person is reading
+ * view's that consumed it would make `less` and `vim` unusable. A program that reports no mouse
+ * has no wheel to lose, so there the wheel moves the window, which is a choice of presentation and
+ * never touches who holds the input. In view mode the person is reading
  * the screen rather than driving the program, so the view owns the wheel: it moves the window across
  * the session, up into its history and down its live screen, and a zoom gesture makes the text
  * larger or smaller.
@@ -60,18 +62,33 @@ export function noteWords(note: TerminalNote): string {
 export const MOVES_LATER = "You can move the window once the session's screen is here."
 
 /**
- * Why a wheel turn in control mode does not reach the program, in words that end with the way to
- * scroll, or null when it does reach it.
+ * What a view says of the wheel while it controls the program, after its keys: that the program
+ * gets it, or why a turn does not reach the program, in words that end with the way to scroll. A
+ * program that reports no mouse has no wheel to take a turn from, so the wheel moves the window and
+ * there is nothing to say. `null` is a screen the view does not hold yet: no turn is sent there, so
+ * nothing is said of one.
  */
-export function wheelHeldBack(wheel: TerminalWheel): string | null {
+export function wheelWords(wheel: TerminalWheel | null): string | null {
   switch (wheel) {
     case 'reaches':
-      return null
+      return 'The program gets the wheel.'
+    case null:
     case 'unreported':
-      return 'The program is not using the wheel. Look around to scroll.'
+      return null
     case 'unwritable':
       return 'The program asks for the wheel in a form this view cannot send. Look around to scroll.'
   }
+}
+
+/** The name of the control that brings a window in the history back to the live screen. */
+export const LIVE = 'Live'
+
+/** What that control is called to a screen reader, whose words say where it goes. */
+export const LIVE_NAME = 'Back to the live screen'
+
+/** Whether a screen's window is in the history, above the live screen. */
+export function aboveLive(screen: TerminalScreen | null): boolean {
+  return screen !== null && screen.window.above > 0
 }
 
 /** What a wheel event turns into. */
@@ -99,12 +116,15 @@ export interface Wheel {
 /**
  * Decides what one wheel event does.
  *
- * In control mode the answer is always the application's, including when a modifier is held: a
- * modifier is a thing the application may itself interpret, and the view taking it would be the
- * same theft in a different shape.
+ * In control mode the answer is the application's, including when a modifier is held: a modifier
+ * is a thing the application may itself interpret, and the view taking it would be the same theft
+ * in a different shape. The one exception is a program that reports no mouse (`program` is
+ * `unreported`): it has no wheel to take a turn from, so a turn moves the window as in view mode,
+ * except for a zoom gesture, which stays the application's. `program` is the program's wheel while
+ * this view controls it, and null otherwise.
  */
-export function routeWheel(mode: ViewMode, wheel: Wheel): WheelOutcome {
-  if (mode === 'control') {
+export function routeWheel(mode: ViewMode, wheel: Wheel, program: TerminalWheel | null): WheelOutcome {
+  if (mode === 'control' && (program !== 'unreported' || wheel.zoomGesture)) {
     return { kind: 'application' }
   }
   if (wheel.zoomGesture) {

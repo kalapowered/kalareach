@@ -24,9 +24,7 @@ import type {
   AgentCancelParams,
   AgentCapabilitiesParams,
   AgentCapabilitiesResult,
-  AgentCommand,
-  AgentCommandsParams,
-  AgentCommandsResult,
+  AgentConversationResult,
   AgentInstanceSummary,
   AgentMutationResult,
   AgentMutationTarget,
@@ -87,6 +85,9 @@ import {
 import { fakeRetryOf } from './fake-retry'
 import { receivedFailure } from './tauri'
 import type { GrantNotices, SessionAgents, Settled } from './port'
+import buildNotQualified from '../../../../fixtures/agent-terminal-commands/build_not_qualified.json'
+import listed from '../../../../fixtures/agent-terminal-commands/listed.json'
+import noneDeclared from '../../../../fixtures/agent-terminal-commands/none_declared.json'
 
 /** A refusal in the form a command's refusal arrives: data rather than an Error. */
 function refuse(code: string, message: string): never {
@@ -119,7 +120,6 @@ interface ScriptedAgent {
   ledger: Map<string, DecoderLedgerEntry>
   binding: AgentBindingState
   capabilities: Map<string, InstanceCapabilityRecord>
-  commands: AgentCommand[]
   entries: AgentSnapshotEntry[]
   /** How many of the oldest entries this host's filter withholds from this device. */
   withheld: number
@@ -294,7 +294,7 @@ export const ENDED_TABLET = idOf('d4d4d4d4', 6)
 /** What the main session's agent has said so far. */
 const MAIN_HISTORY: readonly (readonly [string, string])[] = [
   ['thread.started', 'Codex started a conversation in /Users/rs/work/kalareach.'],
-  ['message', 'Find why the reconnect test is flaky.'],
+  ['message', 'Looking into why the reconnect test is flaky.'],
   [
     'message',
     'The test waits on a **timer**, not on the subscription.\n\n- the deadline is 2 s\n- the host answers in 1.9 s under load\n\nSee [the reconnect notes](https://docs.example.org/reconnect).'
@@ -331,10 +331,42 @@ interface RetainedOutput {
   readonly bytes: Uint8Array
 }
 
+/**
+ * How the scripted host answers the read of whether it serves a conversation in a session: with
+ * `served` or `absent`, with a refusal, as a worker of an earlier release does (which has no row for
+ * the method), or not at all. A session with no answer set says `served` once its agent has had an
+ * instance and `absent` before that and for a shell.
+ */
+export type ConversationAnswer = 'served' | 'absent' | 'refused' | 'older-worker' | 'silent'
+
+/**
+ * How the scripted host answers the read of an agent's terminal commands: with the document of one of
+ * the three states (the fixtures folder holds one of each, as the host makes them), with a refusal, as a
+ * worker of an earlier release does, or with `raw`, a document of the case's own, to read what the page
+ * does with one outside the shape. A session with no answer set says `none_declared`.
+ */
+export type TerminalCommandsAnswer =
+  | 'listed'
+  | 'build_not_qualified'
+  | 'none_declared'
+  | 'refused'
+  | 'older-worker'
+  | { readonly raw: unknown }
+
+const TERMINAL_COMMANDS_DOCUMENTS = {
+  listed,
+  build_not_qualified: buildNotQualified,
+  none_declared: noneDeclared
+} as const
+
 /** The scripted host's records, and the host methods that read and change them. */
 export class ScriptedRecords {
   readonly #ids: ScriptedIds
   readonly #agents = new Map<string, ScriptedAgent>()
+  /** What a session's read of its agent's terminal commands answers, where a case has set it. */
+  readonly #terminalCommands = new Map<string, TerminalCommandsAnswer>()
+  /** What a session's read of its conversation answers, where a case has set it. */
+  readonly #conversations = new Map<string, ConversationAnswer>()
   /** The sessions created here, each running a shell with no agent in it yet. */
   readonly #shells = new Set<string>()
   readonly #output = new Map<string, RetainedOutput>()
@@ -499,11 +531,6 @@ export class ScriptedRecords {
         suspension_reason: null
       },
       capabilities: new Map(),
-      commands: [
-        { name: 'compact', summary: 'Shorten the conversation so far', parameter_encoding: 'none' },
-        { name: 'model', summary: 'Change the model for this session', parameter_encoding: 'text' },
-        { name: 'review', summary: 'Review the current change set', parameter_encoding: 'none' }
-      ],
       entries: history.map(([kind, text], index) => ({
         node: String(index + 1),
         kind,
@@ -712,7 +739,6 @@ export class ScriptedRecords {
             suspension_reason: null
           },
           capabilities: new Map(),
-          commands: [],
           entries: [],
           withheld: 0,
           withheldNodes: new Set(),
@@ -814,6 +840,60 @@ export class ScriptedRecords {
     }
   }
 
+  #historyRefusal: string | null = null
+
+  /** Makes every read of an agent's history refuse with `message` from now on, or answer again where it is null. */
+  refuseHistory(message: string | null): void {
+    this.#historyRefusal = message
+  }
+
+  /** Sets what the session's read of its conversation answers from now on. */
+  setConversation(sessionId: string, answer: ConversationAnswer | null): void {
+    if (answer === null) this.#conversations.delete(sessionId)
+    else this.#conversations.set(sessionId, answer)
+  }
+
+  /** Whether the session's read of its conversation is to be left without an answer. */
+  conversationSilent(sessionId: string): boolean {
+    return this.#conversations.get(sessionId) === 'silent'
+  }
+
+  /** What the session's read of its conversation answers, or the refusal it gives. */
+  conversationAnswer(sessionId: string): AgentConversationResult {
+    const set = this.#conversations.get(sessionId)
+    if (set === 'refused') refuse('PERMISSION_DENIED', 'This device may not view this session.')
+    if (set === 'older-worker') refuse('UNKNOWN_METHOD', 'This worker does not serve that method.')
+    if (set === 'served' || set === 'absent') return { state: set }
+    return { state: this.#agentOf(sessionId).instances.length > 0 ? 'served' : 'absent' }
+  }
+
+  /** Sets what the session's read of its agent's terminal commands answers; null takes the answer away. */
+  setTerminalCommands(sessionId: string, answer: TerminalCommandsAnswer | null): void {
+    if (answer === null) this.#terminalCommands.delete(sessionId)
+    else this.#terminalCommands.set(sessionId, answer)
+  }
+
+  /** Makes the plugin that recognised the session's live instance `pluginId`. */
+  bindPlugin(sessionId: string, pluginId: string): void {
+    const agent = this.#agentOf(sessionId)
+    agent.instances = agent.instances.map((each) => ({ ...each, plugin_id: pluginId }))
+  }
+
+  /** What the session's read of its agent's terminal commands answers, or the refusal it gives. */
+  terminalCommands(params: unknown): unknown {
+    const read = decodeParams<AgentCapabilitiesParams>(params, AGENT_SUBJECT_PARAMS)
+    const agent = this.#subjectAgent(read.subject)
+    const set = this.#terminalCommands.get(read.subject.session_id) ?? 'none_declared'
+    if (set === 'refused') refuse('PERMISSION_DENIED', 'This device may not view this session.')
+    if (set === 'older-worker') refuse('UNKNOWN_METHOD', 'This worker does not serve that method.')
+    if (typeof set === 'object') return set.raw
+    // The binding is the instance's own, as the host answers it; the state and the commands are the fixture's.
+    const { state } = TERMINAL_COMMANDS_DOCUMENTS[set]
+    const commands: readonly { readonly name: string; readonly summary: string }[] =
+      TERMINAL_COMMANDS_DOCUMENTS[set].commands
+    return { binding: { ...agent.binding }, state, commands: commands.map((each) => ({ ...each })) }
+  }
+
   capabilities(params: unknown): AgentCapabilitiesResult {
     const read = decodeParams<AgentCapabilitiesParams>(params, AGENT_SUBJECT_PARAMS)
     const agent = this.#subjectAgent(read.subject)
@@ -827,15 +907,10 @@ export class ScriptedRecords {
     }
   }
 
-  commands(params: unknown): AgentCommandsResult {
-    const read = decodeParams<AgentCommandsParams>(params, AGENT_SUBJECT_PARAMS)
-    const agent = this.#subjectAgent(read.subject)
-    return { binding: { ...agent.binding }, commands: [...agent.commands] }
-  }
-
   snapshot(params: unknown): AgentSnapshotResult {
     const read = decodeParams<AgentSnapshotParams>(params, AGENT_SNAPSHOT_PARAMS)
     const agent = this.#subjectAgent(read.subject)
+    if (this.#historyRefusal !== null) refuse('RESOURCE_UNAVAILABLE', this.#historyRefusal)
     const from = read.from_node === null ? 1 : Number(read.from_node)
     const first = agent.entries[0] === undefined ? agent.forgotten + 1 : Number(agent.entries[0].node)
     // The filter withholds the oldest entries, as a grant that reaches back only so far does, and
@@ -904,7 +979,6 @@ export class ScriptedRecords {
       )
     }
     const agent = this.#admit(read.target, queued ? 'agent.prompt.queue' : 'agent.prompt', null)
-    this.#observe(agent, 'message', read.text ?? 'The draft was submitted.')
     if (!queued && agent.binding.turn_id === null) {
       agent.turns += 1
       agent.binding = { ...agent.binding, turn_id: `turn-${agent.turns}` }
@@ -915,7 +989,6 @@ export class ScriptedRecords {
   steer(params: unknown): Settled<AgentMutationResult> {
     const read = decodeParams<AgentSteerParams>(params, AGENT_STEER_PARAMS)
     const agent = this.#admit(read.target, 'agent.steer', read.turn_id)
-    this.#observe(agent, 'message', read.text)
     return this.#performed(agent)
   }
 

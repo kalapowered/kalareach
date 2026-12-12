@@ -1,170 +1,136 @@
 /**
- * A session that this phone has just started, with no window of the computer's own, opens with
- * control taken (KR-REQ-12.25).
+ * An agent started from the conversation of a session with no agent (KR-REQ-12.25).
  *
- * The opening that follows such a start carries a mark. When the terminal view is ready and the
- * phone may type, the screen takes control once, with the call that a press of the switch makes.
- * The first try spends the mark, whatever comes of it, and the shell takes it out of the place and
- * out of every place it keeps: a place that comes back opens without it. An opening that carries no
- * mark takes nothing by itself. A take that was refused, a view that attaches again, a right to type
- * that goes and comes back, control that the person gave back or another person took, a screen that
- * the boundary draws anew and a mark that ran out never make the screen ask a second time.
- *
- * Every case counts the takes that the stand-in's views were asked for, and a take that should not
- * happen shows: it would end the control that another holder has.
+ * A session opens on the conversation, whatever started it, so the opening takes nothing. Where no agent
+ * runs the conversation holds the palette of starts, and a press of one is the one act that brings the
+ * terminal: it arms that offer and shows the terminal; the terminal view reads the launch surface on its
+ * own link, takes control only where that read says that nobody holds the input, and makes ONE launch on
+ * that link. Every case opens the working session of the stand-in, which has no agent bound (its listing says
+ * that an agent is busy), and counts the takes that the stand-in's views were asked for: a take that should
+ * not happen would end the control that another holder has.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ComponentProps, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 
-import { AppProvider } from '../../src/app/state'
+import { LAUNCH_SURFACE_CADENCE_MS } from '../../src/app/launch-surface'
+import { AppProvider, useApp } from '../../src/app/state'
+import { Toast } from '../../src/components/ui'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
-import { EVERY_RIGHT } from '../../src/host/fake-state'
-import type { HostPort } from '../../src/host/port'
-import { MobileApp } from '../../src/mobile/MobileApp'
+import type { HostPort, SessionStanding } from '../../src/host/port'
+import { SURFACE_WORDS, UNVERIFIED_WORDS } from '../../src/model/launch'
+import { READING_WORDS } from '../../src/mobile/session/palette-rules'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 
-const { SESSION_MAIN, fault } = vi.hoisted(() => {
-  const listeners = new Set<() => void>()
-  let on = false
-  return {
-    SESSION_MAIN: '8a7b6c50-22bb-4c3d-8e4f-000000000101',
-    /** Whether the session screen throws as it draws; a case sets it, and the screen then draws again. */
-    fault: {
-      read: () => on,
-      set: (next: boolean) => {
-        on = next
-        for (const listener of listeners) listener()
-      },
-      subscribe: (listener: () => void) => {
-        listeners.add(listener)
-        return () => {
-          listeners.delete(listener)
-        }
-      }
-    }
-  }
-})
-
-// The session screen is the real one. Under the shell it can be made to throw, as a screen that fails
-// while it draws does, so that the boundary around it shows its way on.
-vi.mock('../../src/mobile/views/MobileSession', async (importOriginal) => {
-  const real = await importOriginal<{ MobileSession: typeof MobileSession }>()
-  const { createElement, useSyncExternalStore } = await import('react')
-  function SessionThatCanFail(props: ComponentProps<typeof MobileSession>): ReactNode {
-    if (useSyncExternalStore(fault.subscribe, fault.read)) throw new Error('The screen failed as it drew.')
-    return createElement(real.MobileSession, props)
-  }
-  return { ...real, MobileSession: SessionThatCanFail }
-})
-
-// The list of sessions stands in for the sheet that starts one: its two buttons call what the sheet
-// calls when the host has applied a start, with a window of the computer's own or without one.
-vi.mock('../../src/mobile/views/Places', async (importOriginal) => {
-  const real = await importOriginal<Record<string, unknown>>()
-  const { createElement } = await import('react')
-  function StartedList({
-    onOpenStarted
-  }: {
-    readonly onOpenStarted: (sessionId: string, windowOpened: boolean) => void
-  }): ReactNode {
-    return createElement(
-      'div',
-      null,
-      createElement(
-        'button',
-        {
-          type: 'button',
-          onClick: () => {
-            onOpenStarted(SESSION_MAIN, false)
-          }
-        },
-        'Start without a window'
-      ),
-      createElement(
-        'button',
-        {
-          type: 'button',
-          onClick: () => {
-            onOpenStarted(SESSION_MAIN, true)
-          }
-        },
-        'Start with a window'
-      )
-    )
-  }
-  return { ...real, MobileSessions: StartedList }
-})
-
 const WAIT = { timeout: 8000 }
 const SWITCH = { name: 'Take control' }
-const NO_WINDOW = { name: 'Start without a window' }
-const WITH_WINDOW = { name: 'Start with a window' }
+const HOLDER = "Another connection holds this terminal's input."
 /** A refusal that the host gives a take: the program reads keys in a form the view does not send. */
 const REFUSAL = 'the program reads keys in a form the view does not send.'
+/** What the view says of a take that the host refused because the lease moved after the view read it. */
+const MOVED_ON = 'This view cannot take control: the input lease has moved on'
+/** A share under which the session is opened again: the same session, a new opening, with the live screen and the input. */
+const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
+const SHARE_STANDING: SessionStanding = {
+  state: 'open',
+  via: 'share',
+  grant_id: SHARE,
+  actions: ['session.view', 'terminal.input'],
+  includes_live_screen: true,
+  history_from_ms: null,
+  ends_at_ms: null
+}
 
 afterEach(() => {
   cleanup()
-  fault.set(false)
 })
 
-/** The session screen on its own, opened as the phone's shell opens it. */
+/** The session screen on its own, opened as the phone's shell opens a session that names no view. */
 function OnSession({
-  startedHere = false,
-  initialPane = 'terminal',
-  onStartSpent
+  sessionId,
+  grantId = null,
+  connected = true
 }: {
-  readonly startedHere?: boolean
-  readonly initialPane?: 'semantic' | 'terminal'
-  readonly onStartSpent?: () => void
+  readonly sessionId: string
+  readonly grantId?: string | null
+  readonly connected?: boolean
 }): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
     <MobileSession
-      sessionId={SESSION_MAIN}
+      sessionId={sessionId}
+      grantId={grantId}
       surface="ios"
       lifecycle={lifecycle}
-      connected={true}
-      initialPane={initialPane}
-      startedHere={startedHere}
-      onStartSpent={onStartSpent}
+      connected={connected}
       onBack={() => undefined}
     />
   )
 }
 
-function show(port: HostPort, screenNode: ReactNode): ReturnType<typeof render> {
-  return render(<AppProvider port={port}>{screenNode}</AppProvider>)
+/**
+ * The port with its terminal views' close held until `release` is called, which ends it, or fails it where `fails`,
+ * and with the reads of the launch surface that the session's own link makes counted. A close that fails never reaches
+ * the stand-in's view, so that view stays open and holds the input, as a close that did nothing leaves it: a case that
+ * reads the view's own `closed` after it reads the wrapper, and says nothing of the page.
+ */
+function withHeldClose(port: HostPort, fails = false) {
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const palette = { reads: 0 }
+  const held: HostPort = {
+    ...port,
+    launchSurface: (params) => {
+      palette.reads += 1
+      return port.launchSurface(params)
+    },
+    openTerminalView: async (...args) => {
+      const view = await port.openTerminalView(...args)
+      return {
+        ...view,
+        close: () => gate.then(() => (fails ? Promise.reject(new Error('The close failed.')) : view.close()))
+      }
+    }
+  }
+  return { held, palette, release: () => release() }
 }
 
-/** The phone's shell, on the list of sessions. */
-function openShell(port: HostPort): void {
-  window.history.replaceState(null, '', '/?tab=sessions')
-  try {
-    render(
-      <AppProvider port={port}>
-        <MobileApp surface="ios" storage={null} />
-      </AppProvider>
-    )
-  } finally {
-    window.history.replaceState(null, '', '/')
-  }
+/**
+ * The shell's own passing card, drawn beside the screen with the properties that `MobileApp` gives it: what the
+ * screen says in passing is seen there, and nowhere else on the screen.
+ */
+function PassingCard(): ReactNode {
+  const { toast, dismissToast } = useApp()
+  return <Toast message={toast} onDismiss={dismissToast} leaves />
+}
+
+/** The working session of the stand-in, which has no agent bound, and the screen on it. Answers the session's id. */
+function openShellSession(port: HostPort, controls: FakeHostControls): string {
+  const sessionId = controls.addWorkingSession()
+  render(
+    <AppProvider port={port}>
+      <OnSession sessionId={sessionId} />
+      <PassingCard />
+    </AppProvider>
+  )
+  return sessionId
+}
+
+/** What holds the focus now, as its role (or tag) and its words. */
+function focused(): string {
+  const node = document.activeElement
+  return node === null ? 'nothing' : `${node.getAttribute('role') ?? node.tagName.toLowerCase()} ${node.textContent}`
 }
 
 /** How many times any terminal view of the session was asked to take control. */
 function takes(controls: FakeHostControls): number {
   return controls.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length
-}
-
-/**
- * Whether any terminal view that is still open holds control now. A view the page has closed holds
- * nothing, as the host ends a lease with its view; the stand-in keeps the state it had when it closed.
- */
-function someoneControls(controls: FakeHostControls): boolean {
-  return controls.terminalViews.some((view) => !view.closed && view.control.state === 'controlling')
 }
 
 /** Lets what the screen would do by itself happen. */
@@ -174,250 +140,825 @@ async function quiet(milliseconds = 80): Promise<void> {
   })
 }
 
-/** Waits until the terminal view is ready and the switch is there for the person. */
-async function viewReady(): Promise<void> {
-  await screen.findAllByTestId('mobile-terminal-line', {}, WAIT)
+const paneShown = () => document.querySelector('[data-pane]')?.getAttribute('data-pane') ?? null
+
+/** Waits until the palette stands with its starts lit, and lets the settle time of a start that has just come pass. */
+async function litPalette(): Promise<HTMLElement> {
+  const group = await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
   await waitFor(() => {
-    expect(screen.getByRole('switch', SWITCH)).toBeEnabled()
+    expect(within(group).getAllByRole('button')[0]).toBeEnabled()
   }, WAIT)
+  await quiet(SETTLE_MS + 100)
+  return group
 }
 
-/** Starts a session from the shell with no window, and waits until the screen has taken control. */
-async function startedWithNoWindow(port: HostPort, controls: FakeHostControls): Promise<void> {
-  openShell(port)
-  await userEvent.click(await screen.findByRole('button', NO_WINDOW))
-  await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
-  await quiet()
-  expect(takes(controls)).toBe(1)
-}
-
-describe('the control a session takes when this phone has just started it', () => {
-  it('takes_control_once_when_the_view_is_ready_and_the_opening_carries_the_mark', async () => {
-    const { port, controls } = fakeHost()
-    show(port, <OnSession startedHere />)
-    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
-    await quiet()
-    expect(takes(controls)).toBe(1)
-    expect(controls.terminalViews[0]?.control.state).toBe('controlling')
-  })
-
-  it('takes_nothing_by_itself_when_the_opening_carries_no_mark', async () => {
-    const { port, controls } = fakeHost()
-    show(port, <OnSession />)
-    await viewReady()
-    await quiet()
-    expect(takes(controls)).toBe(0)
+/** The person takes control through the switch and the session grants it: the terminal view holds the input. */
+async function holdInput(person: ReturnType<typeof userEvent.setup>, controls: FakeHostControls): Promise<void> {
+  await waitFor(() => {
     expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
+  }, WAIT)
+  await person.click(screen.getByRole('switch', { ...SWITCH, checked: false }))
+  await waitFor(() => {
+    expect(takes(controls)).toBe(1)
+  }, WAIT)
+  act(() => {
+    controls.terminalViews[0]?.grantControl()
+  })
+  await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+}
+
+/** The first start of the palette; the case fails where there is none. */
+function firstStart(group: HTMLElement): HTMLElement {
+  const first = within(group).getAllByRole('button')[0]
+  if (first === undefined) throw new Error('The palette has no start.')
+  return first
+}
+
+/** Presses the first start of the palette, as a finger does. */
+async function pressFirstStart(person: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await person.click(firstStart(await litPalette()))
+}
+
+describe('the conversation of a session with no agent', () => {
+  it('opens_on_the_conversation_with_the_palette_and_takes_nothing', async () => {
+    const { port, controls } = fakeHost()
+    openShellSession(port, controls)
+    await litPalette()
+    await quiet()
+    expect(paneShown()).toBe('semantic')
+    expect(takes(controls)).toBe(0)
+    expect(controls.terminalViews).toHaveLength(0)
   })
 
-  it('takes_nothing_when_the_person_changes_pane_while_the_view_is_not_yet_ready_and_comes_back', async () => {
+  it('shows_the_terminal_takes_control_once_where_the_terminals_read_says_free_and_makes_one_launch', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
-    controls.holdTerminalViews()
-    show(port, <OnSession startedHere />)
+    openShellSession(port, controls)
+    await pressFirstStart(person)
+    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
     await waitFor(() => {
-      expect(controls.terminalViews.length).toBe(1)
+      expect(controls.launches).toHaveLength(1)
     }, WAIT)
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
-    await screen.findByTestId('mobile-conversation')
-    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await quiet()
+    expect(paneShown()).toBe('terminal')
+    expect(takes(controls)).toBe(1)
+    expect(controls.launches).toHaveLength(1)
+  })
+
+  it.each(['free', 'taken before grant', 'lost after grant'])(
+    'palette return to live with control %s',
+    async (lease) => {
+      const { port, controls } = fakeHost()
+      controls.holdTerminalControl()
+      const order: string[] = []
+      let answer: () => void = () => {
+        throw new Error('No return to the live screen.')
+      }
+      const held: HostPort = {
+        ...port,
+        openTerminalView: async (...args) => {
+          const view = await port.openTerminalView(...args)
+          return {
+            ...view,
+            move: async (move) => {
+              if (!('live' in move)) return await view.move(move)
+              order.push('return')
+              await new Promise<void>((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error('Return timed out.')), WAIT.timeout)
+                answer = () => {
+                  clearTimeout(timer)
+                  resolve()
+                }
+              })
+              await view.move(move)
+              order.push('live')
+            },
+            launch: (press) => {
+              order.push('launch')
+              return view.launch(press)
+            }
+          }
+        }
+      }
+      openShellSession(held, controls)
+      await pressFirstStart(userEvent.setup())
+      await waitFor(() => {
+        expect(takes(controls)).toBe(1)
+      }, WAIT)
+      const view = controls.terminalViews[0]
+      if (view === undefined) throw new Error('No terminal view opened.')
+      expect(order).toEqual(['return'])
+      expect(view.inputs).toEqual([expect.objectContaining({ kind: 'take', only_if_free: true })])
+      act(() => {
+        if (lease === 'taken before grant') view.anotherHolds(true)
+        view.grantControl()
+      })
+      if (lease === 'taken before grant') {
+        await waitFor(() => {
+          expect(screen.getByTestId('terminal-status')).toHaveTextContent(MOVED_ON)
+        }, WAIT)
+      } else {
+        // The start has reached the launch call and given the keyboard focus while the move waits.
+        await waitFor(() => {
+          expect(document.activeElement?.hasAttribute('data-program-keyboard')).toBe(true)
+        }, WAIT)
+        if (lease === 'lost after grant') {
+          act(() => {
+            view.loseControl()
+          })
+          await screen.findByRole('switch', { ...SWITCH, checked: false }, WAIT)
+        }
+      }
+      expect(order).toEqual(['return'])
+      await act(async () => {
+        answer()
+      })
+      await waitFor(() => {
+        expect(order).toContain('live')
+      }, WAIT)
+      await quiet()
+      expect(order).toEqual(lease === 'free' ? ['return', 'live', 'launch'] : ['return', 'live'])
+      expect(controls.launches).toHaveLength(lease === 'free' ? 1 : 0)
+      expect(takes(controls)).toBe(1)
+    }
+  )
+
+  it('stays_on_the_terminal_after_the_launch_and_does_not_change_the_view_by_itself', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    openShellSession(port, controls)
+    await pressFirstStart(person)
+    await waitFor(() => {
+      expect(controls.launches).toHaveLength(1)
+    }, WAIT)
+    await quiet(300)
+    expect(paneShown()).toBe('terminal')
+  })
+
+  it('puts_the_focus_on_the_programs_keyboard_after_the_launch', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    openShellSession(port, controls)
+    await pressFirstStart(person)
+    await waitFor(() => {
+      expect(controls.launches).toHaveLength(1)
+    }, WAIT)
+    await waitFor(() => {
+      expect(document.activeElement?.hasAttribute('data-program-keyboard')).toBe(true)
+    }, WAIT)
+  })
+
+  it('leaves_the_focus_on_the_terminal_tab_where_the_switchs_own_show_leaves_it', async () => {
+    const person = userEvent.setup()
+    // The switch's own show, by the keyboard: an arrow key from Chat shows the terminal and the focus follows to its tab.
+    const viaSwitch = fakeHost()
+    openShellSession(viaSwitch.port, viaSwitch.controls)
+    const chat = await screen.findByRole('tab', { name: 'Chat' }, WAIT)
+    chat.focus()
+    await person.keyboard('{ArrowRight}')
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    }, WAIT)
+    const left = focused()
+    expect(left).toBe('tab Terminal')
+    cleanup()
+    // An armed start's show leaves the focus on the same element, not on a button that went with the conversation.
+    const viaStart = fakeHost()
+    openShellSession(viaStart.port, viaStart.controls)
+    await pressFirstStart(person)
+    expect(paneShown()).toBe('terminal')
+    expect(focused()).toBe(left)
+  })
+
+  it('does_not_take_the_input_of_a_holder_and_names_the_holder_with_the_act_that_shows_the_terminal', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    controls.computerHoldsInput(true)
+    openShellSession(port, controls)
+    const group = await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
+    await screen.findByText(HOLDER, {}, WAIT)
+    const first = firstStart(group)
+    expect(first).toBeDisabled()
+    await quiet(SETTLE_MS + 100)
+    // A press on a dimmed start arms nothing: no take of the input and no launch were asked, and no terminal view opened.
+    await person.click(first)
+    await quiet()
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toHaveLength(0)
+    expect(controls.terminalViews).toHaveLength(0)
+    expect(paneShown()).toBe('semantic')
+    // The one act that is offered shows the terminal; there the person takes control by the terminal's own act.
+    await person.click(screen.getByRole('button', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    })
+    // The act leaves the focus on the Terminal tab, as the switch's own show does.
+    await waitFor(() => {
+      expect(focused()).toBe('tab Terminal')
+    }, WAIT)
+    await quiet(300)
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toHaveLength(0)
+  })
+
+  it('takes_nothing_and_launches_nothing_where_the_computer_takes_the_input_after_the_palette_was_read', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    openShellSession(port, controls)
+    // The palette lights from a read that said that nobody held the input.
+    const first = firstStart(await litPalette())
+    // Every read of the surface from here on is held on its way, so the stand-in's answers come in the order that
+    // the case gives them: the computer takes the input after the palette's read and before the press, and the start
+    // that the old read lit is still lit, with no wait for it.
+    const reads = controls.hold('launchSurface')
+    controls.computerHoldsInput(true)
+    expect(first).toBeEnabled()
+    await person.click(first)
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    }, WAIT)
+    // The press showed the terminal; its own read is released and says who holds the input: the start ended with no
+    // take and no launch, and the holder's words stand on the screen in the shell's passing card.
+    reads.release()
+    const words = await screen.findByText(HOLDER, {}, WAIT)
+    expect(words.closest('.toast')).not.toBeNull()
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toHaveLength(0)
+  })
+
+  it('takes_nothing_and_launches_nothing_where_the_opening_is_replaced_while_the_terminals_read_is_held', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    const sessionId = controls.addWorkingSession()
+    const under = (grantId: string | null) => (
+      <AppProvider port={port}>
+        <OnSession sessionId={sessionId} grantId={grantId} />
+      </AppProvider>
+    )
+    const view = render(under(null))
+    const first = firstStart(await litPalette())
+    controls.standings.answerOpens(sessionId, SHARE_STANDING)
+    // The press shows the terminal and its own read is held on its way.
+    const reads = controls.hold('launchSurface')
+    await person.click(first)
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    }, WAIT)
+    await waitFor(() => {
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    // The same session is opened again under a share: a new opening, and a new terminal view under it.
+    view.rerender(under(SHARE))
     await waitFor(() => {
       expect(controls.terminalViews.length).toBeGreaterThan(1)
     }, WAIT)
-    const view = controls.terminalViews.at(-1)
-    act(() => {
-      view?.attach()
-    })
-    act(() => {
-      view?.show()
-    })
-    await viewReady()
-    await quiet()
+    reads.release()
+    await quiet(500)
     expect(takes(controls)).toBe(0)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
+    expect(controls.launches).toHaveLength(0)
   })
 
-  it('takes_nothing_when_the_view_is_ready_only_after_the_mark_has_run_out', async () => {
+  it('draws_no_palette_before_the_agents_read_under_the_opening_has_settled_also_where_the_conversation_is_served', async () => {
     const { port, controls } = fakeHost()
-    controls.holdTerminalViews()
-    show(port, <OnSession startedHere />)
+    const sessionId = controls.addWorkingSession()
+    controls.records.setConversation(sessionId, 'served')
+    // The host's answer of the conversation comes at once and says served; the agent's read stays out.
+    const answers = controls.hold('sessionConversation')
+    const reads = controls.hold('sessionAgents')
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={sessionId} />
+      </AppProvider>
+    )
     await waitFor(() => {
-      expect(controls.terminalViews.length).toBe(1)
+      expect(answers.count).toBeGreaterThan(0)
+      expect(reads.count).toBeGreaterThan(0)
     }, WAIT)
-    await quiet(10_500)
-    const view = controls.terminalViews[0]
-    act(() => {
-      view?.attach()
-    })
-    act(() => {
-      view?.show()
-    })
-    await viewReady()
-    await quiet()
-    expect(takes(controls)).toBe(0)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
-  }, 30_000)
+    answers.release()
+    await screen.findByTestId('mobile-conversation', {}, WAIT)
+    await quiet(500)
+    expect(screen.queryByTestId('palette')).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    // The agent's read settles: the palette follows.
+    reads.release()
+    await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
+  })
 
-  it('takes_nothing_when_the_clock_is_past_the_deadline_before_the_marks_timer_has_run', async () => {
+  it('lights_no_start_after_a_return_from_the_terminal_before_that_visits_own_read_arrives_and_then_follows_it', async () => {
+    const person = userEvent.setup()
     const { port, controls } = fakeHost()
-    controls.holdTerminalViews()
-    const spent = vi.fn()
-    show(port, <OnSession startedHere onStartSpent={spent} />)
+    openShellSession(port, controls)
+    // The first visit's read said that nobody holds the input, and its starts are lit.
+    await litPalette()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     await waitFor(() => {
-      expect(controls.terminalViews.length).toBe(1)
+      expect(paneShown()).toBe('terminal')
     }, WAIT)
-    expect(spent).not.toHaveBeenCalled()
-    // The clock goes past the deadline and the timer is not called, as the timers of an application
-    // that the phone holds in the background are not: only the date is moved.
-    vi.useFakeTimers({ toFake: ['Date'] })
-    try {
-      vi.setSystemTime(Date.now() + 11_000)
-      const view = controls.terminalViews[0]
-      act(() => {
-        view?.attach()
-      })
-      act(() => {
-        view?.show()
-      })
-      await viewReady()
-      await quiet()
-      expect(takes(controls)).toBe(0)
-      expect(spent).toHaveBeenCalledTimes(1)
-      expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
-    } finally {
-      vi.useRealTimers()
+    await quiet()
+    // While the person is in the terminal the computer takes the input, and the next read is held on its way.
+    controls.computerHoldsInput(true)
+    const reads = controls.hold('launchSurface')
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('semantic')
+    }, WAIT)
+    await waitFor(() => {
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    await quiet(300)
+    // The old reading says free; none of it is drawn before this visit's own read has arrived.
+    const lit = screen
+      .queryAllByRole('button', { name: /^Start / })
+      .filter((start) => !start.hasAttribute('disabled'))
+    expect(lit).toHaveLength(0)
+    reads.release()
+    // The visit's own read says that another holds the input: the starts follow it, dimmed, with the holder named.
+    await screen.findByText(HOLDER, {}, WAIT)
+    const group = screen.getByRole('group', { name: 'Start an agent' })
+    for (const start of within(group).getAllByRole('button')) expect(start).toBeDisabled()
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toHaveLength(0)
+  })
+
+  it('draws_no_palette_and_no_reading_words_at_a_later_visit_until_that_visits_own_read_arrives', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    openShellSession(port, controls)
+    await litPalette()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    }, WAIT)
+    // The conversation and the agent were read at the first visit and are not asked again for the later one: only the
+    // palette's read is. It is held, and the screen draws neither the palette nor words about reading the conversation.
+    const reads = controls.hold('launchSurface')
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => {
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    expect(paneShown()).toBe('semantic')
+    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    expect(screen.queryByTestId('palette')).toBeNull()
+    expect(screen.queryByText(READING_WORDS)).toBeNull()
+    reads.release()
+    await litPalette()
+  })
+
+  it('lights_no_start_after_contact_returns_before_a_new_read_arrives_and_then_follows_it', async () => {
+    const { port, controls } = fakeHost()
+    const sessionId = controls.addWorkingSession()
+    const tree = (connected: boolean) => (
+      <AppProvider port={port}>
+        <OnSession sessionId={sessionId} connected={connected} />
+      </AppProvider>
+    )
+    const view = render(tree(true))
+    await litPalette()
+    view.rerender(tree(false))
+    await waitFor(() => {
+      expect(screen.getByTestId('palette-reason').textContent).toBe(SURFACE_WORDS.notInContact)
+    }, WAIT)
+    // Contact returns while the next read is held: the old reading, which said that nobody holds the input, is not
+    // drawn lit again before a read of the return has arrived.
+    const reads = controls.hold('launchSurface')
+    view.rerender(tree(true))
+    await waitFor(() => {
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    const lit = screen
+      .queryAllByRole('button', { name: /^Start / })
+      .filter((start) => !start.hasAttribute('disabled'))
+    expect(lit).toHaveLength(0)
+    reads.release()
+    await litPalette()
+  })
+
+  it('says_the_holder_and_offers_the_terminal_act_whatever_the_editors_state_where_this_device_may_type', async () => {
+    const { port, controls } = fakeHost()
+    // One reading says that the editor is not at a prompt and that another connection holds the input.
+    controls.launchScenario('not_at_prompt')
+    const both: HostPort = {
+      ...port,
+      launchSurface: async (params) => {
+        const read = await port.launchSurface(params)
+        return read.state === 'served' ? { ...read, surface: { ...read.surface, input: 'held_elsewhere' } } : read
+      }
     }
+    openShellSession(both, controls)
+    const group = await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
+    await screen.findByText(HOLDER, {}, WAIT)
+    // The holder is what the person can do something about: its words stand, the editor's own words do not, and the
+    // act that shows the terminal is offered with them.
+    expect(screen.queryByText(UNVERIFIED_WORDS.not_at_prompt)).toBeNull()
+    for (const start of within(group).getAllByRole('button')) expect(start).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Terminal' })).toBeEnabled()
   })
 
-  it('does_not_ask_again_after_the_take_is_refused_and_leaves_the_switch_to_the_person', async () => {
+  it('lights_no_start_after_an_agent_ends_before_that_visits_own_read_arrives_and_then_follows_it', async () => {
+    const { port, controls } = fakeHost()
+    const listed = port.sessionAgents.bind(port)
+    let ended = false
+    // The host's list of the session's agents once the agent that was started has ended: its history stays.
+    const wrapped: HostPort = {
+      ...port,
+      sessionAgents: async (sessionId, opening) => {
+        const found = await listed(sessionId, opening)
+        if (!ended) return found
+        const instances = found.instances.instances.map((each) => ({ ...each, ended_at: each.started_at }))
+        return { ...found, instances: { ...found.instances, instances } }
+      }
+    }
+    const sessionId = openShellSession(wrapped, controls)
+    // The first visit's read said that nobody holds the input, and its starts are lit.
+    await litPalette()
+    // An agent starts in the session: the palette goes while the agent is bound.
+    controls.records.restartAgent(sessionId)
+    act(() => {
+      controls.setConnected(true)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('palette')).toBeNull()
+    }, WAIT)
+    // The agent ends while the computer takes the input, and the next read of the palette is held on its way.
+    const reads = controls.hold('launchSurface')
+    controls.computerHoldsInput(true)
+    ended = true
+    act(() => {
+      controls.setConnected(true)
+    })
+    await waitFor(() => {
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    await quiet(300)
+    // The old reading says free; none of it is drawn before the read of this visit has arrived.
+    const lit = screen
+      .queryAllByRole('button', { name: /^Start / })
+      .filter((start) => !start.hasAttribute('disabled'))
+    expect(lit).toHaveLength(0)
+    reads.release()
+    // The visit's own read says that another holds the input: the starts follow it, dimmed, with the holder named.
+    await screen.findByText(HOLDER, {}, WAIT)
+    const group = screen.getByRole('group', { name: 'Start an agent' })
+    for (const start of within(group).getAllByRole('button')) expect(start).toBeDisabled()
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toHaveLength(0)
+  })
+
+  it('leaves_the_focus_where_the_person_put_it_while_the_start_waited_for_control', async () => {
+    const person = userEvent.setup()
     const { port, controls } = fakeHost()
     controls.holdTerminalControl()
-    show(port, <OnSession startedHere />)
+    openShellSession(port, controls)
+    await pressFirstStart(person)
+    await waitFor(() => {
+      expect(takes(controls)).toBe(1)
+    }, WAIT)
+    // The person moves the focus off the Terminal tab while the take is not answered; the launch does not take it back.
+    const chat = screen.getByRole('tab', { name: 'Chat' })
+    act(() => {
+      chat.focus()
+    })
+    act(() => {
+      controls.terminalViews[0]?.grantControl()
+    })
+    await waitFor(() => {
+      expect(controls.launches).toHaveLength(1)
+    }, WAIT)
+    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+    expect(document.activeElement).toBe(chat)
+  })
+
+  it('opens_no_read_of_the_palette_in_its_first_300_ms_while_the_terminal_views_close_is_held_and_draws_no_holder', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    controls.namesViewAsHolder(true)
+    const { held, palette, release } = withHeldClose(port)
+    openShellSession(held, controls)
+    await litPalette()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(controls.terminalViews).toHaveLength(1)
+    }, WAIT)
+    // The view holds the input when the person returns to the conversation, so a read made now would name it as the holder.
+    await holdInput(person, controls)
+    await quiet()
+    const before = palette.reads
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('semantic')
+    }, WAIT)
+    // The view's link may still hold the input: no read of the new visit starts, and no holder is drawn.
+    await quiet(300)
+    expect(palette.reads).toBe(before)
+    expect(screen.queryByText(HOLDER)).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    release()
+    await litPalette()
+    expect(palette.reads).toBeGreaterThan(before)
+    expect(screen.queryByText(HOLDER)).toBeNull()
+  })
+
+  it('reads_the_palette_once_a_close_that_failed_has_settled', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    const { held, palette, release } = withHeldClose(port, true)
+    openShellSession(held, controls)
+    await litPalette()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(controls.terminalViews).toHaveLength(1)
+    }, WAIT)
+    await quiet()
+    const before = palette.reads
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('semantic')
+    }, WAIT)
+    // The close fails: the failure does not hold the read back, and the screen says nothing of it.
+    release()
+    await litPalette()
+    expect(palette.reads).toBeGreaterThan(before)
+  })
+
+  it('reads_the_palette_at_its_next_time_where_the_terminal_views_close_never_settles', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    const { held, palette, release } = withHeldClose(port)
+    openShellSession(held, controls)
+    await litPalette()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(controls.terminalViews).toHaveLength(1)
+    }, WAIT)
+    await quiet()
+    const before = palette.reads
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('semantic')
+    }, WAIT)
+    // The close is not released: it holds the read back, and no longer than one cadence of the palette's reading.
+    expect(palette.reads).toBe(before)
+    await waitFor(
+      () => {
+        expect(palette.reads).toBeGreaterThan(before)
+      },
+      { timeout: LAUNCH_SURFACE_CADENCE_MS + 4000 }
+    )
+    await litPalette()
+    expect(screen.queryByText(HOLDER)).toBeNull()
+    release()
+  })
+
+  it('reads_the_palette_where_no_view_stood_before_the_visit', async () => {
+    const { port, controls } = fakeHost()
+    const { held, palette } = withHeldClose(port)
+    openShellSession(held, controls)
+    await litPalette()
+    expect(controls.terminalViews).toHaveLength(0)
+    expect(palette.reads).toBeGreaterThan(0)
+  })
+
+  it('makes_no_launch_where_the_take_is_refused', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    openShellSession(port, controls)
+    await pressFirstStart(person)
     await waitFor(() => {
       expect(takes(controls)).toBe(1)
     }, WAIT)
     act(() => {
       controls.terminalViews[0]?.refuseControl(REFUSAL)
     })
-    await waitFor(() => {
-      expect(screen.getByRole('switch', SWITCH)).not.toHaveAttribute('aria-busy', 'true')
-    })
-    await quiet()
+    await quiet(300)
     expect(takes(controls)).toBe(1)
+    expect(controls.launches).toHaveLength(0)
     expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
   })
 
-  it('does_not_ask_again_when_the_view_attaches_again', async () => {
+  it('sends_a_take_that_carries_its_condition_and_ends_the_start_where_another_device_takes_the_input_before_the_grant', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
-    show(port, <OnSession startedHere />)
-    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
-    await screen.findByTestId('mobile-conversation')
-    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    controls.holdTerminalControl()
+    openShellSession(port, controls)
+    await pressFirstStart(person)
     await waitFor(() => {
-      expect(controls.terminalViews.length).toBeGreaterThan(1)
-    }, WAIT)
-    await viewReady()
-    await quiet()
-    expect(takes(controls)).toBe(1)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
-  })
-
-  it('does_not_ask_again_when_the_right_to_type_goes_and_comes_back_on_the_terminal', async () => {
-    const { port, controls } = fakeHost()
-    show(port, <OnSession startedHere />)
-    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
-    await quiet()
-    expect(takes(controls)).toBe(1)
-    act(() => {
-      controls.setRights(EVERY_RIGHT.filter((right) => right !== 'terminal.input'))
-    })
-    await waitFor(() => {
-      expect(controls.terminalViews[0]?.control.state).toBe('watching')
-    }, WAIT)
-    act(() => {
-      controls.setRights(EVERY_RIGHT)
-    })
-    await waitFor(() => {
-      expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
-    }, WAIT)
-    await quiet(250)
-    expect(takes(controls)).toBe(1)
-    expect(someoneControls(controls)).toBe(false)
-  })
-
-  it('does_not_ask_again_after_the_person_gives_control_back', async () => {
-    const person = userEvent.setup()
-    const { port, controls } = fakeHost()
-    show(port, <OnSession startedHere />)
-    await person.click(await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT))
-    await screen.findByRole('switch', { ...SWITCH, checked: false }, WAIT)
-    await quiet()
-    expect(takes(controls)).toBe(1)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
-  })
-})
-
-describe('the mark that the shell keeps for a started session', () => {
-  it('takes_control_once_and_not_again_when_the_place_comes_back_from_the_account_page', async () => {
-    const person = userEvent.setup()
-    const { port, controls } = fakeHost()
-    await startedWithNoWindow(port, controls)
-    // Another person takes control from this phone; nothing of this phone's may take it back.
-    act(() => {
-      controls.terminalViews[0]?.loseControl()
-    })
-    await screen.findByRole('switch', { ...SWITCH, checked: false }, WAIT)
-    await person.click(screen.getByRole('button', { name: 'Settings' }))
-    const sheet = await screen.findByRole('dialog', { name: 'Settings' })
-    await person.click(within(sheet).getByTestId('settings-account'))
-    // The top bar comes first in the page, and its control is the first that names the way back.
-    const [back] = await screen.findAllByRole('button', { name: 'Back' }, WAIT)
-    if (back === undefined) throw new Error('The account page has no way back.')
-    await person.click(back)
-    await waitFor(() => {
-      expect(controls.terminalViews.length).toBeGreaterThan(1)
-    }, WAIT)
-    await viewReady()
-    await quiet()
-    expect(takes(controls)).toBe(1)
-    expect(someoneControls(controls)).toBe(false)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
-  })
-
-  it('does_not_take_again_when_the_boundary_draws_the_screen_anew', async () => {
-    const person = userEvent.setup()
-    const written = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    try {
-      const { port, controls } = fakeHost()
-      await startedWithNoWindow(port, controls)
-      act(() => {
-        fault.set(true)
-      })
-      const again = await screen.findByRole('button', { name: 'Try again' })
-      fault.set(false)
-      await person.click(again)
-      await waitFor(() => {
-        expect(controls.terminalViews.length).toBeGreaterThan(1)
-      }, WAIT)
-      await viewReady()
-      await quiet()
       expect(takes(controls)).toBe(1)
-      expect(someoneControls(controls)).toBe(false)
-      expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
-    } finally {
-      written.mockRestore()
-    }
+    }, WAIT)
+    const view = controls.terminalViews[0]
+    if (view === undefined) throw new Error('No terminal view opened.')
+    // The take that the start made says that it goes only where the lease was read free, and is not answered yet.
+    expect(view.inputs).toEqual([expect.objectContaining({ kind: 'take', only_if_free: true })])
+    // Another device takes the input before the grant: the host refuses the epoch that the take quoted.
+    act(() => {
+      view.anotherHolds(true)
+      view.grantControl()
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('terminal-status')).toHaveTextContent(MOVED_ON)
+    }, WAIT)
+    await quiet(300)
+    expect(controls.launches).toHaveLength(0)
+    expect(takes(controls)).toBe(1)
+    // The start is spent: the person's own take afterwards makes no launch.
+    act(() => {
+      view.anotherHolds(false)
+    })
+    await person.click(screen.getByRole('switch', { ...SWITCH, checked: false }))
+    act(() => {
+      view.grantControl()
+    })
+    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+    await quiet(300)
+    expect(controls.launches).toHaveLength(0)
   })
 
-  it('takes_nothing_for_a_start_that_opened_a_window_of_the_computers_own', async () => {
+  it('makes_no_launch_where_the_person_goes_back_to_the_conversation_before_control_is_taken', async () => {
+    const person = userEvent.setup()
     const { port, controls } = fakeHost()
-    openShell(port)
-    await userEvent.click(await screen.findByRole('button', WITH_WINDOW))
-    await viewReady()
-    await quiet()
-    expect(takes(controls)).toBe(0)
-    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
+    controls.holdTerminalControl()
+    openShellSession(port, controls)
+    await pressFirstStart(person)
+    await waitFor(() => {
+      expect(takes(controls)).toBe(1)
+    }, WAIT)
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await quiet(300)
+    expect(controls.launches).toHaveLength(0)
+    expect(paneShown()).toBe('semantic')
   })
 })
+
+/** Lets `ms` of the page's time pass, and what it started run. */
+async function pass(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+}
+
+/** The step of `passUntil`, in ms of the page's time: the surface's wake gap, so a wait of seconds is a few steps. */
+const STEP_MS = 250
+
+/** Moves the page's time on in steps of `STEP_MS` until `done`, and fails with `what` where `limit` ms have passed first. */
+async function passUntil(what: string, done: () => boolean, limit = 10_000): Promise<void> {
+  for (let spent = 0; !done(); spent += STEP_MS) {
+    if (spent >= limit) throw new Error(`Not within ${String(limit)} ms of the page's time: ${what}`)
+    await pass(STEP_MS)
+  }
+}
+
+/**
+ * A press of a control by its click alone, which ends at once. A `userEvent` click ends with a `setTimeout(0)` of
+ * testing-library's own, which a faked clock never fires and this case's clock moves only where the case moves it, so
+ * nothing here awaits a library call that stands on a timer.
+ */
+function press(control: HTMLElement): void {
+  fireEvent.click(control)
+}
+
+describe('the palette read of a session whose terminal view holds the input, on a clock that the case moves', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('opens_no_read_before_one_cadence_names_the_holder_from_it_on_and_waits_no_second_time_for_a_close_that_then_fails', async () => {
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    controls.namesViewAsHolder(true)
+    const { held, palette, release } = withHeldClose(port, true)
+    openShellSession(held, controls)
+    // The assertions below read by role and name; the waits read the page's own nodes, which costs a few ms of real time.
+    const group = () => screen.queryByRole('group', { name: 'Start an agent' })
+    const startOne = () => document.querySelector<HTMLButtonElement>('.m-palette [role="group"] button')
+    const take = () => document.querySelector<HTMLButtonElement>('button[role="switch"]')
+    await passUntil('the palette stands with its starts lit', () => startOne()?.disabled === false)
+    await pass(SETTLE_MS + 100)
+    press(screen.getByRole('tab', { name: 'Terminal' }))
+    await passUntil('the terminal view is open', () => controls.terminalViews.length === 1)
+    await passUntil('the switch can be pressed', () => take()?.getAttribute('aria-checked') === 'false' && take()?.disabled === false)
+    // The view takes control before the person returns to the conversation.
+    press(screen.getByRole('switch', { ...SWITCH, checked: false }))
+    await passUntil('the view is asked to take control', () => takes(controls) === 1)
+    act(() => {
+      controls.terminalViews[0]?.grantControl()
+    })
+    await passUntil('the view holds the input', () => take()?.getAttribute('aria-checked') === 'true')
+    await pass(300)
+    const before = palette.reads
+    // The close of that view is held, and its link still holds the input: a read of the session's link names the holder.
+    press(screen.getByRole('tab', { name: 'Chat' }))
+    await pass(0)
+    expect(paneShown(), 'the conversation is shown').toBe('semantic')
+
+    // Before the bound, one cadence from the return: no read has started, and no holder or start is drawn.
+    await pass(LAUNCH_SURFACE_CADENCE_MS - 1)
+    expect(palette.reads, 'reads started before the bound').toBe(before)
+    expect(screen.queryByText(HOLDER), 'the holder before the bound').toBeNull()
+    expect(group(), 'the starts before the bound').toBeNull()
+
+    // At the bound: the wait ends with the close still held, the read starts, and the holder is named, with every start dimmed.
+    await pass(1)
+    expect(palette.reads, 'reads started at the bound').toBeGreaterThan(before)
+    expect(screen.queryByText(HOLDER), 'the holder at the bound').not.toBeNull()
+    for (const start of within(group() ?? document.body).getAllByRole('button')) expect(start).toBeDisabled()
+
+    // The next read comes a cadence after that answer and does not wait for the same close again.
+    const atBound = palette.reads
+    await pass(LAUNCH_SURFACE_CADENCE_MS)
+    expect(palette.reads, 'reads started by the next read').toBeGreaterThan(atBound)
+    expect(screen.queryByText(HOLDER), 'the holder at the next read').not.toBeNull()
+
+    // The close fails and leaves the view holding the input: the next read names the holder still.
+    release()
+    await pass(0)
+    const atNext = palette.reads
+    await pass(LAUNCH_SURFACE_CADENCE_MS)
+    expect(palette.reads, 'reads started after the close failed').toBeGreaterThan(atNext)
+    expect(screen.queryByText(HOLDER), 'the holder after the close failed').not.toBeNull()
+    for (const start of within(group() ?? document.body).getAllByRole('button')) expect(start).toBeDisabled()
+    expect(takes(controls)).toBe(1)
+    expect(controls.launches).toHaveLength(0)
+  })
+})
+
+describe('agent setup eligibility', () => {
+  it.each(['pairing', 'guest', 'taken', 'running', 'unserved', 'local', 'owner', 'share'])('checks the opening for %s', async (kind) => {
+    const { port, controls } = fakeHost()
+    if (kind !== 'local') {
+      controls.reachAsPhone({
+        rights: kind === 'guest' ? ['session.view', 'terminal.input'] : ['session.view', 'terminal.input', 'host.manage']
+      })
+    }
+    if (kind === 'taken') controls.computerHoldsInput(true)
+    if (kind === 'running') controls.launchScenario('not_at_prompt')
+    if (kind === 'unserved') controls.launchScenario('not_served')
+    controls.offerAgents(2)
+    controls.setSetup({
+      host_device_id: 'studio', environment_id: 'local', visit: 'one',
+      rows: [{ label: 'OpenCode', plugin_id: 'agent', previous: null, status: 'available', reference: 'offer' }]
+    }, { requests: [], ceremony: 'none' }, 'refused')
+    const session = controls.addWorkingSession()
+    if (kind === 'share' || kind === 'owner') {
+      controls.standings.answerOpens(session, {
+        ...SHARE_STANDING, via: kind, grant_id: kind === 'share' ? SHARE : '',
+        actions: ['session.view', 'terminal.input', 'host.manage']
+      })
+    }
+    const opened = vi.spyOn(port, 'openSession')
+    render(<AppProvider port={port}><OnSession sessionId={session} /></AppProvider>)
+    await screen.findByTestId('palette', {}, WAIT)
+    const button = { name: 'Set up OpenCode' }
+    const via = kind === 'local' || kind === 'owner' ? 'owner' : kind === 'share' ? 'share' : 'pairing'
+    await expect(opened.mock.results[0]?.value).resolves.toMatchObject({ state: 'open', via })
+    if (kind === 'pairing') {
+      await screen.findByRole('button', button, WAIT)
+      expect(controls.setupCalls[0]).toMatch(new RegExp(`^list:${session}:.+`))
+      fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }))
+      await waitFor(() => { expect(controls.setupCalls).toContain('cancel:one') }, WAIT)
+    } else {
+      await quiet()
+      expect(screen.queryByRole('button', button)).toBeNull()
+      expect(controls.setupCalls).toEqual([])
+    }
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toEqual([])
+  })
+})
+
+it('keeps the setup sheet when a palette read fails and closes it when another device takes input', async () => {
+  const { port, controls } = fakeHost()
+  controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+  controls.offerAgents(0)
+  controls.setSetup({
+    host_device_id: 'studio', environment_id: 'local', visit: 'one',
+    rows: [{ label: 'OpenCode', plugin_id: 'agent', previous: null, status: 'available', reference: 'offer' }]
+  }, {
+    ceremony: 'face_id',
+    requests: [{
+      reference: 'review', host_name: 'Studio', title: 'Check OpenCode', detail: null, value: null,
+      facts: [{ label: 'Release', value: '1.2', code: true }], notice: 'Access requested',
+      placement: null, statement: null, reading: null, checkable: true, expires_at_ms: Date.now() + 60_000
+    }]
+  }, 'completed')
+  const session = controls.addShellSession()
+  const read = vi.spyOn(port, 'launchSurface')
+  render(<AppProvider port={port}><OnSession sessionId={session} /></AppProvider>)
+  const offer = await screen.findByRole('button', { name: 'Set up OpenCode' }, WAIT)
+  await quiet(SETTLE_MS + 100)
+  fireEvent.click(offer)
+  const heading = await screen.findByRole('heading', { name: 'Review setup on Studio' }, WAIT)
+  read.mockRejectedValueOnce(new Error('Connection interrupted'))
+  await waitFor(() => { expect(screen.getByTestId('palette')).toHaveAttribute('data-state', 'reason') }, WAIT)
+  expect(heading).toHaveFocus()
+  expect(controls.setupCalls).toEqual([expect.stringMatching(/^list:/), 'ask:offer'])
+  controls.computerHoldsInput(true)
+  await screen.findByText('Setup review closed. The session changed.', {}, WAIT)
+  expect(controls.setupCalls.at(-1)).toBe('cancel:one')
+  expect(controls.reviewed).toEqual([])
+  expect(controls.launches).toEqual([])
+}, 25_000)

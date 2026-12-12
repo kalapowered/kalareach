@@ -24,6 +24,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 import type { ProgramInput, TypedKey } from '../host/port'
+import { compositionSends } from './composition'
 import {
   focusEscape,
   identityOf,
@@ -65,6 +66,14 @@ export interface ProgramKeyboardOptions {
    * let go as it takes them if they were held for one key only.
    */
   readonly latched?: () => Latched
+  /**
+   * Where set, a composition is sent only if it ends inside the field, which still has the focus
+   * after one task, under the control it began with, and nothing has left it since: the field losing
+   * the focus, the page hidden, the field going, or the screen's own `drop`. An engine may end a
+   * composition before it blurs the field, so the decision waits for that one task. Where unset, a
+   * composition is sent at its end.
+   */
+  readonly dropLeftComposition?: boolean
 }
 
 /** The program's keyboard, for the textarea that is it. */
@@ -75,6 +84,15 @@ export interface ProgramKeyboard {
   readonly composing: string | null
   /** Puts the focus in the field, where it is while the view controls the program. */
   readonly focus: () => void
+  /** Takes the focus from the field if it has it, and gives it the field otherwise: the software keyboard goes or comes. */
+  readonly toggle: () => void
+  /** Marks a way out that the screen itself makes: a composition open now sends nothing. */
+  readonly drop: () => void
+}
+
+/** What the screen and the field both read: how many ways out have been marked. */
+interface Exits {
+  count: number
 }
 
 /** The input types of a composition, which belong to the input method and never send. */
@@ -130,9 +148,13 @@ export function moveFocus(from: HTMLElement, direction: 'next' | 'previous'): vo
 function attach(
   element: HTMLTextAreaElement,
   latest: RefObject<ProgramKeyboardOptions>,
-  setComposing: (composing: string | null) => void
+  setComposing: (composing: string | null) => void,
+  exits: RefObject<Exits>
 ): () => void {
   let composition = false
+  // The take and the count of exits at the composition's start.
+  let began: number | null = null
+  let begunAmong = 0
   let layout: KeyPlatform['layout'] = null
   const presses = new Map<string, Pressed>()
   const platform = (): KeyPlatform => ({ apple: latest.current.apple, layout })
@@ -235,6 +257,8 @@ function attach(
 
   const onCompositionStart = () => {
     composition = true
+    began = latest.current.controlTake()
+    begunAmong = exits.current.count
     setComposing('')
   }
 
@@ -245,8 +269,32 @@ function attach(
   const onCompositionEnd = (event: CompositionEvent) => {
     composition = false
     setComposing(null)
-    if (latest.current.controlTake() !== null) sendText(sendableText(event.data))
+    const text = sendableText(event.data)
+    if (latest.current.dropLeftComposition !== true) {
+      if (latest.current.controlTake() !== null) sendText(text)
+    } else {
+      const lease = began
+      const among = begunAmong
+      // One task later, when every way out that came with the end has been marked.
+      window.setTimeout(() => {
+        const sends = compositionSends({
+          dropped: exits.current.count !== among,
+          focused: document.activeElement === element,
+          began: lease,
+          now: latest.current.controlTake()
+        })
+        if (sends) sendText(text)
+      }, 0)
+    }
     restore()
+  }
+
+  /** The field losing the focus, or the page being hidden, is a way out of a composition. */
+  const onLeave = () => {
+    exits.current.count += 1
+  }
+  const onHidden = () => {
+    if (document.visibilityState === 'hidden') exits.current.count += 1
   }
 
   const onInput = (event: Event) => {
@@ -297,8 +345,14 @@ function attach(
   element.addEventListener('input', onInput)
   element.addEventListener('paste', onPaste)
   element.addEventListener('focus', onFocus)
+  element.addEventListener('blur', onLeave)
   document.addEventListener('selectionchange', onSelectionChange)
+  document.addEventListener('visibilitychange', onHidden)
   return () => {
+    // The field going is a way out of a composition too.
+    exits.current.count += 1
+    element.removeEventListener('blur', onLeave)
+    document.removeEventListener('visibilitychange', onHidden)
     element.removeEventListener('keydown', onKeyDown)
     element.removeEventListener('keyup', onKeyUp)
     element.removeEventListener('compositionstart', onCompositionStart)
@@ -319,11 +373,12 @@ export function useProgramKeyboard(options: ProgramKeyboardOptions): ProgramKeyb
     latest.current = options
   })
   const field = useRef<HTMLTextAreaElement | null>(null)
+  const exits = useRef<Exits>({ count: 0 })
 
   const attachTo = useCallback((element: HTMLTextAreaElement | null) => {
     if (element === null) return undefined
     field.current = element
-    const detach = attach(element, latest, setComposing)
+    const detach = attach(element, latest, setComposing, exits)
     return () => {
       detach()
       if (field.current === element) field.current = null
@@ -335,5 +390,16 @@ export function useProgramKeyboard(options: ProgramKeyboardOptions): ProgramKeyb
     field.current?.focus({ preventScroll: true })
   }, [])
 
-  return { attach: attachTo, composing, focus }
+  const toggle = useCallback(() => {
+    const element = field.current
+    if (element === null) return
+    if (document.activeElement === element) element.blur()
+    else element.focus({ preventScroll: true })
+  }, [])
+
+  const drop = useCallback(() => {
+    exits.current.count += 1
+  }, [])
+
+  return { attach: attachTo, composing, focus, toggle, drop }
 }

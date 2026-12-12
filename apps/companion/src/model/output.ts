@@ -8,7 +8,8 @@
  * far end so it never holds more than its bound. It decodes the pages in order, so a character or
  * an escape sequence that a page boundary cuts in two is read whole, and it shows what the session
  * printed rather than what it asked a terminal to do: colours, titles, cursor moves and clipboard
- * writes are left out, a carriage return starts a new line, and nothing is ever acted on.
+ * writes are left out, a carriage return that is not part of a line end starts a new line, and a run
+ * of them, with nothing printed between, starts one, and nothing is ever acted on.
  *
  * Where the host no longer keeps output, the page says so and the window keeps what it said.
  */
@@ -23,6 +24,12 @@ export const OUTPUT_WINDOW_BYTES = 512 * 1024
 
 /** A cursor past any a host can reach: a read from it answers where the output ends now. */
 export const PAST_THE_END = '18446744073709551615'
+
+/**
+ * The most requests the reads that fill a short view make in all since the view opened. An answer
+ * holds no more bytes than the request names, so this also bounds what they fetch.
+ */
+export const FILL_REQUESTS = 8
 
 /** One page of retained output. */
 export interface OutputPage {
@@ -111,6 +118,14 @@ export function withOlder(
 }
 
 /**
+ * Whether the window can take an older page of `size` bytes without a page going from its newest
+ * end, which is the live end while the reader is there.
+ */
+export function roomForOlder(window: OutputWindow, size: number, bound: number = OUTPUT_WINDOW_BYTES): boolean {
+  return held(window.pages) + size <= bound
+}
+
+/**
  * The window after a page newer than its last, or its first page. A page that does not begin where
  * the last ends is not the next one along, and changes nothing, unless the host said why: it no
  * longer keeps what came after the window's last page, and answered from where its output now
@@ -147,22 +162,120 @@ export function placed(
   return { ...window, following, anchor: following ? null : anchor }
 }
 
+/** Where the reader is in an escape sequence. */
+type Escape = 'none' | 'escape' | 'csi' | 'string' | 'string-escape' | 'charset'
+
 /**
- * Reads retained output as the text it printed.
+ * All that a page's text depends on besides its bytes: where an escape sequence stands, whether a
+ * carriage return is waiting for what follows it, and the start of a UTF-8 sequence that the page
+ * before ended in the middle of.
+ */
+export interface ReaderState {
+  readonly escape: Escape
+  readonly returned: boolean
+  readonly tail: Uint8Array
+}
+
+/** The state of a reader that has read nothing. */
+const NEUTRAL: ReaderState = { escape: 'none', returned: false, tail: new Uint8Array(0) }
+
+/**
+ * Decodes the bytes it is given as they stand: what a page ends in the middle of is held by the
+ * reader. `ignoreBOM` is on because each page is decoded by itself, so the default would take a real
+ * U+FEFF away at the start of every page, not only at the start of the output.
+ */
+const DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true })
+
+/** `tail` and `bytes`, one after the other. */
+function joined(tail: Uint8Array, bytes: Uint8Array): Uint8Array {
+  const whole = new Uint8Array(tail.length + bytes.length)
+  whole.set(tail)
+  whole.set(bytes, tail.length)
+  return whole
+}
+
+/** How many bytes the sequence that `first` begins has, or 0 where no valid sequence begins with it. */
+function sequenceLength(first: number): number {
+  if (first >= 0xc2 && first <= 0xdf) return 2
+  if (first >= 0xe0 && first <= 0xef) return 3
+  if (first >= 0xf0 && first <= 0xf4) return 4
+  return 0
+}
+
+/** Whether `byte` can be the second byte of a sequence that `first` begins, where the first limits it. */
+function secondByteFits(first: number, byte: number): boolean {
+  switch (first) {
+    case 0xe0:
+      return byte >= 0xa0 && byte <= 0xbf
+    case 0xed:
+      return byte >= 0x80 && byte <= 0x9f
+    case 0xf0:
+      return byte >= 0x90 && byte <= 0xbf
+    case 0xf4:
+      return byte >= 0x80 && byte <= 0x8f
+    default:
+      return byte >= 0x80 && byte <= 0xbf
+  }
+}
+
+/**
+ * Where the last UTF-8 sequence of `bytes` begins if it is a valid start that is cut short, or the
+ * length of `bytes`: the bytes from there on are held back for the page after, which finishes them.
+ * A byte that begins no sequence, and a start that its own second byte makes invalid, are not held:
+ * they decode at once, as the replacement character.
+ */
+function completeEnd(bytes: Uint8Array): number {
+  const length = bytes.length
+  for (let back = 1; back <= 3 && back <= length; back += 1) {
+    const byte = bytes[length - back] ?? 0
+    // The first byte of this sequence comes before this continuation byte.
+    if ((byte & 0xc0) === 0x80) continue
+    const needs = sequenceLength(byte)
+    if (needs === 0 || needs <= back) return length
+    if (back > 1 && !secondByteFits(byte, bytes[length - back + 1] ?? 0)) return length
+    return length - back
+  }
+  return length
+}
+
+/**
+ * The kept text of what the session wrote, with the terminal's moves left out: a line that the
+ * session wrote over reads as each version that it wrote.
  *
- * It keeps its place between pages: a UTF-8 sequence or an escape sequence that ends in the next
- * page is finished there. Printable text, tabs and line ends are kept; every escape sequence and
- * every other control is left out; a carriage return that is not part of a line end starts a new
- * line, so a line the session wrote over itself reads as each version it wrote.
+ * It keeps its place between pages: a UTF-8 sequence, an escape sequence or a carriage return that
+ * ends in the next page is finished there. Printable text, tabs and line ends are kept. It leaves
+ * out these escape forms and no others: ESC and the one character after it, ESC `[` and what follows
+ * to its final byte, ESC `]`, `P`, `X`, `^` or `_` and the string after it to BEL or ESC `\` (a BEL
+ * right after an ESC inside the string is not an end: only a BEL on its own, or ESC `\`, ends it), and one
+ * of `( ) * + - . / # %` after ESC with the character that follows it. It leaves out the controls
+ * that print nothing: those below the space but tab and line feed, DEL and the C1 controls.
+ * Anything else shows as the text it is. A carriage return that is not part of a line end starts a
+ * new line, and a run of them, with nothing printed between, starts one.
  */
 export class OutputReader {
-  readonly #text = new TextDecoder('utf-8', { fatal: false })
-  #escape: 'none' | 'escape' | 'csi' | 'string' | 'string-escape' | 'charset' = 'none'
-  #returned = false
+  #escape: Escape
+  #returned: boolean
+  #tail: Uint8Array
+
+  /** A reader that begins in `state`, which a reader that has read the pages before has. */
+  constructor(state: ReaderState = NEUTRAL) {
+    this.#escape = state.escape
+    this.#returned = state.returned
+    this.#tail = state.tail
+  }
+
+  /** What a page's text depends on besides its bytes, as this reader holds it now. */
+  get state(): ReaderState {
+    return { escape: this.#escape, returned: this.#returned, tail: this.#tail }
+  }
 
   /** The text in `bytes`, continuing from whatever the previous call left unfinished. */
   read(bytes: Uint8Array): string {
-    const decoded = this.#text.decode(bytes, { stream: true })
+    // A UTF-8 sequence that this page ends in the middle of is held back and finished by the next.
+    const whole = this.#tail.length === 0 ? bytes : joined(this.#tail, bytes)
+    const end = completeEnd(whole)
+    this.#tail = whole.slice(end)
+    const decoded = DECODER.decode(whole.subarray(0, end))
     let out = ''
     for (const character of decoded) {
       const code = character.codePointAt(0) ?? 0
@@ -196,40 +309,95 @@ export class OutputReader {
         this.#escape = 'escape'
         continue
       }
+      // A return that follows a return starts no line: the pending one stands for both.
+      if (character === '\r') {
+        this.#returned = true
+        continue
+      }
+      // A control that prints nothing is left out before it can end a pending return, so a run of
+      // returns with only such controls and escape sequences between them is one line end. The NUL
+      // that the host puts in place of a string it withholds is one of them.
+      const control = code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)
+      if (control && character !== '\n' && character !== '\t') continue
       if (this.#returned) {
         this.#returned = false
         // A carriage return and a line feed are one line end; a lone return starts another line.
         out += '\n'
         if (character === '\n') continue
       }
-      if (character === '\r') {
-        this.#returned = true
-        continue
-      }
-      if (character === '\n' || character === '\t') {
-        out += character
-        continue
-      }
-      if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue
       out += character
     }
     return out
   }
 }
 
+/** A page's text as it was read, with the state it was read from and the state it left. */
+interface Decoded {
+  readonly start: ReaderState
+  /** How many bytes at the start of the page were left out: a character the window does not hold. */
+  readonly skipped: number
+  readonly text: string
+  readonly end: ReaderState
+}
+
 /**
- * Each page's text, read in order from the first page of the window.
+ * What each page was read as. A page does not change, so it is read once, with the state that the
+ * pages before it left; it is read again only where that state, or what is left out of its start,
+ * is not what it was read with.
+ */
+const decoded = new WeakMap<OutputPage, Decoded>()
+
+/** How many bytes at the start of the first page belong to a character the window does not hold. */
+function cutAtStart(bytes: Uint8Array): number {
+  let start = 0
+  while (start < bytes.length && start < 3 && ((bytes[start] ?? 0) & 0xc0) === 0x80) start += 1
+  return start
+}
+
+/** Whether two states of a reader are the same. */
+function sameState(a: ReaderState, b: ReaderState): boolean {
+  return (
+    a.escape === b.escape &&
+    a.returned === b.returned &&
+    a.tail.length === b.tail.length &&
+    a.tail.every((byte, at) => byte === b.tail[at])
+  )
+}
+
+/**
+ * Each page's text, read in order from the first page of the window. `begins` says whether the window
+ * begins where the host's output does, at the first byte or at the end of what the host no longer keeps.
  *
  * The first page may begin partway through a character or an escape sequence the window no longer
- * holds; the bytes of a character cut there are left out rather than shown as another.
+ * holds; the bytes of a character cut there are left out rather than shown as another. Where the
+ * window does not begin where the output does, its text begins after the first line end of the
+ * window's text, which may lie in a later page than the first, so that the tail of a cut sequence
+ * or half a line is not the first row. The one exception: a window whose text holds no line end at
+ * all is shown whole, because it is all one line and the start of that line is not held.
+ *
+ * A page is read once and kept with the state it began in, so a page that comes in after the last,
+ * or before the first, is the only one read again, unless the state it leaves is not the one the
+ * page after it was read in, or what is left out of its start is not what it was read with, as it
+ * is where a page becomes the first of the window or stops being the first. A new first page is
+ * read from the reader's neutral state.
  */
-export function textOfPages(pages: readonly OutputPage[]): readonly string[] {
-  const reader = new OutputReader()
-  return pages.map((page, index) => {
-    if (index > 0) return reader.read(page.bytes)
-    let start = 0
-    // UTF-8 continuation bytes at the very start belong to a character the window does not hold.
-    while (start < page.bytes.length && start < 3 && ((page.bytes[start] ?? 0) & 0xc0) === 0x80) start += 1
-    return reader.read(page.bytes.subarray(start))
+export function textOfPages(pages: readonly OutputPage[], begins: boolean): readonly string[] {
+  let state: ReaderState = NEUTRAL
+  const texts = pages.map((page, index) => {
+    const skipped = index === 0 ? cutAtStart(page.bytes) : 0
+    const kept = decoded.get(page)
+    if (kept !== undefined && kept.skipped === skipped && sameState(kept.start, state)) {
+      state = kept.end
+      return kept.text
+    }
+    const reader = new OutputReader(state)
+    const text = reader.read(page.bytes.subarray(skipped))
+    decoded.set(page, { start: state, skipped, text, end: reader.state })
+    state = reader.state
+    return text
   })
+  if (begins) return texts
+  const first = texts.findIndex((text) => text.includes('\n'))
+  if (first < 0) return texts
+  return texts.map((text, index) => (index < first ? '' : index === first ? text.slice(text.indexOf('\n') + 1) : text))
 }

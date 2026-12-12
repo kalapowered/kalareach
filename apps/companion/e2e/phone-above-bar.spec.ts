@@ -89,7 +89,7 @@ async function openInControl(page: Page): Promise<void> {
 /** Opens the session on its conversation, where the composer stands. */
 async function openConversation(page: Page): Promise<void> {
   await page.waitForFunction(() => window.krTestHost !== undefined)
-  await page.getByRole('tab', { name: 'Conversation' }).click()
+  await page.getByRole('tab', { name: 'Chat' }).click()
 }
 
 /** The sheet that is open. */

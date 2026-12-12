@@ -94,8 +94,10 @@ the conversation cannot take that input yet; or the document does not say what t
 A session has three views: the conversation, the raw terminal and its output. The output view reads
 what the session wrote, as the host keeps it, with `history.page`: from the live end, a page at a
 time with a cursor and a byte bound, towards older output as the reader scrolls up and newer output
-as they scroll down. It holds a bounded run of pages and lets pages go from the far end, and the page
-the reader is looking at stays where it is as pages come and go. It shows the text the session
+as they scroll down. A pane whose text is short reads older output by itself until the text fills it, the
+window has no room for another page, or it has made eight requests. It holds a bounded run of
+pages and lets pages go from the far end, and once the text fills the view, the text the reader is looking
+at stays where it is as pages come and go. It shows the text the session
 printed, decoded across page boundaries, and leaves out what a terminal would act on: colours,
 titles, cursor moves and clipboard writes. Where the host no longer keeps output it says so, and
 why. Over a host this device is paired with, the host serves the output the device's grant reaches,
@@ -224,9 +226,9 @@ the program gets the wheel on both platforms, as wheel events at the session's c
 pointer, one turn for each row of scrolling, in the encoding the program chose, and only while the
 program reports the mouse. A wheel never becomes arrow keys. On the phone a one-finger drag turns
 the wheel the same way, once for each row the finger crosses, at the cell under the finger, and the
-terminal keys go to the program; while the view watches, they are disabled. When the program is not
-using the wheel, control mode says so and points to Look around, which gives control back at once.
-Control also ends when another view takes it, when the program starts reading keys in a form the
+terminal keys go to the program; while the view watches, they are disabled. Over a program that does
+not use the mouse, the wheel (and on the phone a drag) moves the window in control mode too; every
+input first returns the window to the live screen. Control also ends when another view takes it, when the program starts reading keys in a form the
 view does not send, or when the session refuses the view's input, and the view goes back to view
 mode with a sentence on why. Every write under a lease carries its number in the view's input
 stream, and after a refused write the view writes under that lease no more: taking control again

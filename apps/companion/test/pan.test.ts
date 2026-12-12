@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { terminalScreen } from '../src/host/fake'
 import type { TerminalMove, TerminalRoom, TerminalScreen } from '../src/host/port'
 import {
+  aboveAfter,
   beginDrag,
   dragTo,
   releaseDrag,
@@ -50,6 +51,23 @@ describe('where the frame is drawn while moves wait', () => {
     expect(replay(history, [pan(1, 0, -2), back(2)])).toEqual({ across: 0, down: 12 })
     const live = frameAt({ above: 0, line: 2 }, { up: 30, down: 2, left: 0, right: 0 })
     expect(replay(live, [pan(1, 0, 1), back(2)])).toEqual({ across: 0, down: 1 })
+  })
+
+  it('knows whether the window will be above the live screen once the moves waiting are applied', () => {
+    const history = frameAt({ above: 12, line: 0 }, { up: 3, down: 16, left: 0, right: 0 })
+    expect(aboveAfter(history, [])).toBe(true)
+    expect(aboveAfter(history, [back(1)])).toBe(false)
+    // Twelve rows down end exactly on the live screen's first line; one fewer is still above it.
+    expect(aboveAfter(history, [pan(1, 0, 12)])).toBe(false)
+    expect(aboveAfter(history, [pan(1, 0, 11)])).toBe(true)
+    // A window on the live screen is above it once a move goes past its first line, and not after a return.
+    const top = frameAt({ above: 0, line: 0 }, { up: 12, down: 0, left: 0, right: 0 })
+    expect(aboveAfter(top, [])).toBe(false)
+    expect(aboveAfter(top, [pan(1, 0, -3)])).toBe(true)
+    expect(aboveAfter(top, [pan(1, 0, -3), back(2)])).toBe(false)
+    // A move held to the room does not leave it.
+    const none = frameAt({ above: 0, line: 0 }, { up: 0, down: 0, left: 0, right: 0 })
+    expect(aboveAfter(none, [pan(1, 0, -3)])).toBe(false)
   })
 
   it('leaves the room the replayed moves did not use', () => {

@@ -1,0 +1,179 @@
+
+.m-palette {
+  display: grid;
+  gap: var(--gap-2, 8px);
+  min-inline-size: 0;
+  padding-block: var(--gap-2, 8px);
+}
+
+/* The act that shows the terminal stands under the line it belongs to, as the captions do, centred. */
+.m-palette > .btn {
+  justify-self: center;
+}
+
+/*
+ * The agent's commands: one entry for each, a touch target where the entry shows the terminal. The list
+ * stands in the conversation's foot, which the pane scrolls above the tab bar, and has no motion. A name and
+ * a summary wrap inside the room they have, so the largest text on the smallest screen cuts nothing off.
+ */
+.m-palette-commands {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--gap-2, 8px);
+  min-inline-size: 0;
+}
+
+.m-palette-commands > li {
+  min-inline-size: 0;
+}
+
+.m-palette-commands .btn {
+  inline-size: 100%;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.m-palette-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-2, 8px);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.m-palette-summary {
+  color: var(--faint);
+}
+
+.m-starts {
+  display: grid;
+  gap: var(--gap-2);
+  min-inline-size: 0;
+}
+
+.m-starts > .btn {
+  justify-content: space-between;
+  padding: var(--gap-1) var(--gap-3);
+  text-align: start;
+  font-size: calc(0.625rem + 6px);
+  line-height: 1.2;
+}
+
+.m-starts > .btn:enabled {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.m-starts > .btn:enabled:active {
+  background: var(--subtle);
+  border-color: var(--accent);
+  transform: none;
+}
+
+.m-starts svg {
+  flex: none;
+}
+
+.m-starts > .btn:enabled svg {
+  color: var(--accent);
+}
+
+.m-stream[data-launcher] > .m-images > .btn {
+  background: transparent;
+  text-align: start;
+  color: var(--faint);
+  padding-inline: var(--gap-3);
+}
+
+.m-stream[data-launcher] > .m-images > .btn:active {
+  background: var(--subtle);
+}
+
+.m-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+  padding-block: var(--gap-2);
+  border-block-start: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.m-setup p {
+  margin: 0;
+}
+
+.m-setup-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+
+.m-setup-row > .btn:first-child {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  text-align: start;
+}
+
+.m-setup .btn,
+.m-setup-review .btn {
+  min-block-size: max(44px, var(--target));
+}
+
+.m-setup-review {
+  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+}
+
+.m-setup-review p,
+.m-setup-review h3 {
+  margin: 0;
+}
+
+.m-setup-review h3 {
+  font-size: 1em;
+  line-height: 1.25;
+}
+
+.m-setup-review .confirmation-fact dd[data-code='true'] {
+  font-size: 0.8125rem;
+}
+
+.m-setup-row > p {
+  flex-basis: 100%;
+}
+
+.m-setup-review .confirmation-fact {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.sheet:has(.m-setup-review) {
+  inset-inline: var(--safe-left) var(--safe-right);
+  width: min(820px, calc(100vw - var(--safe-left) - var(--safe-right) - 32px));
+  max-height: min(88dvh, calc(100dvh - var(--safe-top)));
+}
+
+@media (max-height: 400px) {
+  /* Leave the switch in place and scroll the choices in the space below it. */
+  .m-session[data-pane='semantic'] > .ms-body > .ms-view:has(.m-setup) {
+    min-block-size: var(--target);
+  }
+
+  .sheet:has(.m-setup-review) .dialog-header {
+    padding-block: 4px;
+  }
+
+  .m-setup-review .btn,
+  .m-setup .btn {
+    font-size: calc(0.625rem + 6px);
+  }
+}
+
+.m-setup:has(.m-setup-row) + .m-palette[data-state='no-offer'] {
+  display: none;
+}

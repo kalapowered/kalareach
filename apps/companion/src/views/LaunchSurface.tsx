@@ -36,6 +36,7 @@ import { holds, offersOf, WORDS, type SavedOffer } from '../model/launch-command
 import {
   drawing,
   pressRefusal,
+  SURFACE_WORDS,
   UNVERIFIED_WORDS,
   type LaunchOffer,
   type LaunchOffers
@@ -110,7 +111,7 @@ export function LaunchSurface({
   if (reading === null || drawn === null) {
     return unread === null ? null : (
       <p className="small faint" data-testid="launch-unread">
-        The launch surface could not be read: {unread}
+        {SURFACE_WORDS.unread(unread)}
       </p>
     )
   }
@@ -119,19 +120,19 @@ export function LaunchSurface({
     case 'not_served':
       return (
         <p className="small faint" data-testid="launch-not-served">
-          Starting something here is not available on this host.
+          {SURFACE_WORDS.notServed}
         </p>
       )
     case 'cannot_start':
       return (
         <p className="small faint" data-testid="launch-cannot-start">
-          This device can look but not start.
+          {SURFACE_WORDS.cannotStart}
         </p>
       )
     case 'take_control':
       return (
         <p className="small faint" data-testid="launch-take-control">
-          Take control of the terminal to start something here.
+          {SURFACE_WORDS.takeControl}
         </p>
       )
     case 'unverified':
@@ -215,11 +216,11 @@ export function LaunchSurface({
       // is made in; a read that started after the last input settled lights them again.
       const lit = live && press !== null && connected && !stale && !pressing && readSince && !dark
       const why = !connected
-        ? 'Not in contact with this host, so nothing can be started on it.'
+        ? SURFACE_WORDS.notInContact
         : drawn.kind === 'not_held_here'
           ? drawn.input === 'held_elsewhere'
-            ? "Another connection holds this terminal's input."
-            : 'Take control of the terminal to start something here.'
+            ? SURFACE_WORDS.heldElsewhere
+            : SURFACE_WORDS.takeControl
           : press === null
             ? 'Start something from the terminal view, which holds the input.'
             : stale

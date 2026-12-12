@@ -276,11 +276,8 @@ export function NewSessionSheet({
   readonly onClose: () => void
   /** Goes to the computers place, as `Change` does after the sheet has closed. */
   readonly onOpenComputers: () => void
-  /**
-   * Opens the screen of the session that was made, as one that this phone has just started. The second
-   * argument is the switch for a terminal window as it was at the press, the value the request carried.
-   */
-  readonly onStarted: (sessionId: string, windowOpened: boolean) => void
+  /** Opens the screen of the session that was made. */
+  readonly onStarted: (sessionId: string) => void
   /** Called when the host did not say whether a session was made, so that the list is read again. */
   readonly onUnknown: () => void
 }): ReactNode {
@@ -362,7 +359,7 @@ export function NewSessionSheet({
     setFailure(null)
     const press = ++presses.current
     const mine = sitting.current
-    // The switch as it is at the press: the request carries it, and so does the route that opens.
+    // The switch as it is at the press: the request carries it.
     const windowed = windowOpen
     // Whether the request has left, and whether the sheet has stopped waiting for its answer.
     let sent = false
@@ -456,7 +453,7 @@ export function NewSessionSheet({
         case 'started':
           if (present) {
             onClose()
-            onStarted(outcome.sessionId, windowed)
+            onStarted(outcome.sessionId)
             if (outcome.windowFailed) say(NO_WINDOW, 'danger')
           } else {
             const done = `Session ${outcome.number} started.`

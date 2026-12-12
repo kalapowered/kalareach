@@ -3,7 +3,8 @@
  *
  * The session's bar carries `Session actions` where this device may close a session. Its sheet holds
  * one action, `Close session`, which asks first; the close is one call made under the opening of the
- * session screen, and an applied one leads back to the list with a message in passing.
+ * session screen, and an applied one leads where Back leads (the place the session was opened from, or
+ * Sessions) with a message in passing.
  */
 
 import { useLayoutEffect, type ReactNode } from 'react'

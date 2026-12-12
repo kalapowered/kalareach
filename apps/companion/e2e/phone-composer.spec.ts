@@ -16,7 +16,7 @@ import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
-import { bringAboveKeyboard, expectCaretInView, expectKeyboardDown, keyboard } from './keyboard'
+import { expectCaretInView, expectKeyboardDown, keyboard } from './keyboard'
 import { overrunning } from './layout'
 
 // A control that is not there fails its case at once, at the line that asks for it.
@@ -84,9 +84,9 @@ function shot(name: string): string {
 async function openSession(page: Page, phone: Phone): Promise<void> {
   await page.setViewportSize({ width: phone.width, height: phone.height })
   await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
-  // A session opened with no pane named shows its terminal first.
-  await page.getByRole('tab', { name: 'Conversation' }).click()
-  await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+  // A session whose conversation the host serves opens on Chat; the press makes sure of it.
+  await page.getByRole('tab', { name: 'Chat' }).click()
+  await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
   await expect(page.getByLabel('Message this session')).toBeVisible()
 }
 
@@ -215,36 +215,6 @@ async function expectInView(page: Page, controls: readonly Locator[], covered = 
   })
 }
 
-/**
- * Whether the field stands in view and every command of the list can be reached: whole in view as
- * the screen lies, or, where the list holds more than the room it has, brought into view by scrolling
- * the list, with the field still in view beside it.
- */
-async function expectCommandsReachable(page: Page, phone: Phone, covered = 0): Promise<void> {
-  const field = page.getByLabel('Message this session')
-  const list = page.getByTestId('slash-commands')
-  const commands = list.getByRole('button')
-  await expect(commands).toHaveCount(THREE_COMMANDS)
-  await expectInView(page, [field], covered)
-  for (let index = 0; index < THREE_COMMANDS; index += 1) {
-    const command = commands.nth(index)
-    await expectTouchTarget(command, phone.target)
-    const [lacking] = await hiddenOf(page, [command], covered)
-    if ((lacking ?? 0) > SHORT_OF_VIEW) {
-      // The list is what scrolls, as a finger scrolls it: a deliberate scroll of it brings the command
-      // in, and the field stays in view with it.
-      expect(await list.evaluate((node) => getComputedStyle(node).overflowY), 'how the list scrolls').toMatch(
-        /^(auto|scroll)$/
-      )
-      await command.scrollIntoViewIfNeeded()
-    }
-    await expectInView(page, [field, command], covered)
-  }
-}
-
-/** What the scripted host's agent advertises for a draft that is only a slash. */
-const THREE_COMMANDS = 3
-
 /** The time after Stop or Send takes the place of the other during which a press that begins commits nothing (the session's settle time, with room for a slow machine). */
 const SLOT_SETTLE_MS = 650
 
@@ -281,6 +251,60 @@ async function sheetAtRest(page: Page, name: string): Promise<void> {
     .toBe(0)
 }
 
+/**
+ * Records what a press on `opener` does in the page, so that a sheet that does not stand says why: each pointer, mouse,
+ * click and focus event and each resize of the visual viewport, with the time since the record began and where the
+ * control lay, how far the shell's scroll and the keyboard's measure stood; and each time a dialog came into the page
+ * or left it. The function that is returned gives the record.
+ */
+async function watchPress(page: Page, opener: Locator): Promise<() => Promise<string>> {
+  await opener.evaluate((node) => {
+    const held = window as typeof window & { stopPressRecord?: () => void; pressRecord?: string[] }
+    held.stopPressRecord?.()
+    const lines: string[] = []
+    const began = performance.now()
+    const named = (target: EventTarget | null): string =>
+      target instanceof Element ? `${target.tagName.toLowerCase()}.${target.getAttribute('class') ?? ''}` : 'not an element'
+    const stand = (): string => {
+      const at = node.getBoundingClientRect()
+      const keyboard = getComputedStyle(document.documentElement).getPropertyValue('--keyboard').trim()
+      const main = document.querySelector('.m-main')?.scrollTop ?? Number.NaN
+      return `control ${at.left.toFixed(1)},${at.top.toFixed(1)} ${at.width.toFixed(1)}x${at.height.toFixed(1)}, main scrolled ${main.toFixed(1)}, keyboard ${keyboard}, expanded ${String(node.getAttribute('aria-expanded'))}, focus on ${named(document.activeElement)}`
+    }
+    const note = (what: string): void => {
+      if (lines.length < 60) lines.push(`${(performance.now() - began).toFixed(0)} ms ${what}; ${stand()}`)
+    }
+    const types = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'focusin', 'focusout'] as const
+    const heard = (event: Event): void => {
+      note(`${event.type} on ${named(event.target)}`)
+    }
+    for (const type of types) document.addEventListener(type, heard, true)
+    const viewport = window.visualViewport
+    const resized = (): void => {
+      note('the visual viewport resized')
+    }
+    viewport?.addEventListener('resize', resized)
+    const holdsDialog = (part: Node): boolean =>
+      part instanceof Element && (part.matches('[role="dialog"]') || part.querySelector('[role="dialog"]') !== null)
+    const watcher = new MutationObserver((records) => {
+      for (const record of records) {
+        if (Array.from(record.addedNodes).some(holdsDialog)) note('a dialog came into the page')
+        if (Array.from(record.removedNodes).some(holdsDialog)) note('a dialog left the page')
+      }
+    })
+    watcher.observe(document.body, { childList: true, subtree: true })
+    held.stopPressRecord = () => {
+      for (const type of types) document.removeEventListener(type, heard, true)
+      viewport?.removeEventListener('resize', resized)
+      watcher.disconnect()
+    }
+    held.pressRecord = lines
+    note('the record begins')
+  })
+  return () =>
+    page.evaluate(() => (window as typeof window & { pressRecord?: string[] }).pressRecord?.join('\n') ?? 'no record')
+}
+
 /** Whether the stand-in keyboard is down: the visual viewport has the height of the window. */
 async function keyboardIsDown(page: Page): Promise<boolean> {
   return page.evaluate(
@@ -294,79 +318,14 @@ for (const phone of PHONES) {
       await openSession(page, phone)
     })
 
-    test('lists the commands the agent advertises, each a touch target in view, and the chosen one goes in the field', async ({
-      page
-    }) => {
-      const field = page.getByLabel('Message this session')
-      await field.fill('/re')
-      const list = page.getByTestId('slash-commands')
-      await expect(list).toBeVisible()
-      const commands = list.getByRole('button')
-      await expect(commands).toHaveCount(1)
-      await expectTouchTarget(commands.first(), phone.target)
-      await expectInView(page, [field, commands.first()])
-      expect(await overrunning(page, '[data-testid="slash-commands"]'), 'what runs past the window').toEqual([])
-      await page.screenshot({ path: shot(`slash-${phone.surface}-${phone.width}`) })
-
-      await commands.first().click()
-      await expect(field).toHaveValue('/review ')
-      await expect(list).toBeHidden()
-      // The field keeps the focus, so the person goes on typing what the command takes.
-      await expect(field).toBeFocused()
-    })
-
-    test('keeps the field and the commands in view above a keyboard, where the room is smallest', async ({ page }) => {
-      const field = page.getByLabel('Message this session')
-      await field.focus()
-      await keyboard(page, phone.keyboard)
-      await field.fill('/re')
-      const command = page.getByTestId('slash-commands').getByRole('button')
-      await expect(command).toHaveCount(1)
-      await expectInView(page, [field, command.first()], phone.keyboard)
-      await page.screenshot({ path: shot(`slash-keyboard-${phone.surface}-${phone.width}`) })
-    })
-
-    test('keeps the field and the commands in view on a window too short for the whole composer', async ({ page }) => {
-      await page.setViewportSize({ width: phone.width, height: SHORT.height })
-      const field = page.getByLabel('Message this session')
-      await field.fill('/re')
-      const command = page.getByTestId('slash-commands').getByRole('button')
-      await expect(command).toHaveCount(1)
-      await expectInView(page, [field, command.first()])
-      await page.screenshot({ path: shot(`slash-short-${phone.surface}-${phone.width}`) })
-    })
-
-    test('keeps the field in view and every one of the three commands reachable above a keyboard', async ({ page }) => {
+    test('draws no list under the field for a slash, and the field stays in view above a keyboard', async ({ page }) => {
       const field = page.getByLabel('Message this session')
       await field.focus()
       await keyboard(page, phone.keyboard)
       await field.fill('/')
-      await expectCommandsReachable(page, phone, phone.keyboard)
-      await page.screenshot({ path: shot(`slash-all-keyboard-${phone.surface}-${phone.width}`) })
-    })
-
-    test('keeps the field in view and every one of the three commands reachable when the list opens on a keyboard that has been up a while', async ({
-      page
-    }) => {
-      const field = page.getByLabel('Message this session')
-      await field.focus()
-      await keyboard(page, phone.keyboard)
-      // Past the time the view takes to settle after a keyboard, so the list opening is the only change
-      // left to move the field. A slow machine gets here by itself; this case does not wait for one.
-      await page.waitForTimeout(SETTLE_MS * 4)
-      await field.fill('/')
-      await expectCommandsReachable(page, phone, phone.keyboard)
-      const first = await liftOf(page)
-      // The list closes and opens again over the same layout: the lift is taken back as well as added, so the same layout has the same lift.
-      await field.fill('')
-      await expect(page.getByTestId('slash-commands'), 'the list of commands once the field is empty').toBeHidden()
+      await expect(field).toHaveValue('/')
+      await expect(page.getByTestId('slash-commands')).toHaveCount(0)
       await expectInView(page, [field], phone.keyboard)
-      await field.fill('/')
-      await expectCommandsReachable(page, phone, phone.keyboard)
-      expect(
-        Math.abs((await liftOf(page)) - first),
-        'pixels by which the lift under the composer differs between the second opening of the list and the first'
-      ).toBeLessThanOrEqual(1)
     })
 
     test('keeps the lift under the composer the same when the field is worked out again over the same keyboard', async ({
@@ -390,13 +349,52 @@ for (const phone of PHONES) {
       ).toBeLessThanOrEqual(1)
     })
 
-    test('keeps the field in view and every one of the three commands reachable on a window too short for the whole composer', async ({
+    test('has no extra lift under the foot in the terminal view when the keyboard stays up from the conversation, and no frame draws it', async ({
       page
     }) => {
-      await page.setViewportSize({ width: phone.width, height: SHORT.height })
-      await page.getByLabel('Message this session').fill('/')
-      await expectCommandsReachable(page, phone)
-      await page.screenshot({ path: shot(`slash-all-short-${phone.surface}-${phone.width}`) })
+      const field = page.getByLabel('Message this session')
+      await field.focus()
+      await keyboard(page, phone.keyboard)
+      await page.waitForTimeout(SETTLE_MS * 4)
+      // A correction that is not zero, as the conversation's lift is where the field cannot be scrolled to rest on the
+      // keyboard's edge: it is set on the session, which no measure of the keyboard changes from here on.
+      await page.locator('.m-session').evaluate((node) => {
+        node.style.setProperty('--lift-more', '24px')
+      })
+      expect(await liftOf(page), 'the conversation has an extra lift').toBeGreaterThan(0)
+      // Every frame from here on records the view and the lift that it draws with.
+      await page.evaluate(() => {
+        const frames: string[] = []
+        const state = window as unknown as { liftFrames: string[]; liftFrame: number }
+        state.liftFrames = frames
+        const read = () => {
+          const session = document.querySelector<HTMLElement>('.m-session')
+          if (session !== null) frames.push(`${session.dataset.pane ?? ''}:${session.style.getPropertyValue('--lift-more')}`)
+          state.liftFrame = requestAnimationFrame(read)
+        }
+        read()
+      })
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+      await page.waitForTimeout(SETTLE_MS * 4)
+      const frames = await page.evaluate(() => {
+        const state = window as unknown as { liftFrames: string[]; liftFrame: number }
+        cancelAnimationFrame(state.liftFrame)
+        return state.liftFrames
+      })
+      expect(
+        frames.filter((frame) => frame.startsWith('terminal:') && frame !== 'terminal:'),
+        'frames of the terminal view that were drawn with the conversation\'s extra lift'
+      ).toEqual([])
+      expect(await liftOf(page), 'the terminal view has no extra lift').toBe(0)
+      // The foot rests on the keyboard by its own padding and nothing more: what the keyboard covers beyond what lies under the session.
+      const padding = await page.locator('.m-session > .m-composer').evaluate((node) => {
+        const session = node.parentElement as HTMLElement
+        const covered = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--keyboard')) || 0
+        const under = parseFloat(session.style.getPropertyValue('--under-session')) || 0
+        return { has: parseFloat(getComputedStyle(node).paddingBottom), needs: Math.max(0, covered - under) }
+      })
+      expect(Math.abs(padding.has - padding.needs), `the foot's padding is ${String(padding.has)} px where ${String(padding.needs)} px is what the keyboard covers`).toBeLessThanOrEqual(1)
     })
 
     test('shows Send with the control beside it, and Steer, Queue and Stop in the panel, each a touch target', async ({
@@ -456,7 +454,8 @@ for (const phone of PHONES) {
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
       const control = page.getByRole('switch', { name: 'Take control' })
       const keys = page.getByRole('group', { name: 'Terminal keys' })
-      await expect(page.getByLabel('Message this session')).toHaveCount(0)
+      // The host offers a send, so the composer's short form stands above the keys: one field.
+      await expect(page.getByLabel('Message this session')).toHaveCount(1)
       await expectInView(page, [control, keys])
       await expectPressable(page, control, phone.target)
       for (const key of ['Escape', 'Tab']) await expectTouchTarget(keys.getByRole('button', { name: key }), phone.target)
@@ -467,7 +466,7 @@ for (const phone of PHONES) {
       // its own measured height and the dock's gap beside it.
       const thin = await page.locator('.ms-thin').evaluate((node) => {
         const standing = node.querySelector('.ms-thin-statement') !== null
-        const gap = parseFloat(getComputedStyle(node.parentElement as Element).rowGap) || 0
+        const gap = parseFloat(getComputedStyle((node.closest('.ms-thin-row') as Element).parentElement as Element).rowGap) || 0
         return standing ? node.getBoundingClientRect().height + gap : 0
       })
       expect(
@@ -490,10 +489,13 @@ for (const phone of PHONES) {
       await expect(page.getByRole('group', { name: 'More terminal keys' })).toHaveCount(0)
     })
 
-    test('stops the running turn from the terminal view', async ({ page }) => {
+    test('stops the running turn from the tray of the terminal view', async ({ page }) => {
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+      // Stop is the tray's first item: it is not in the page until the tray is open.
       const stop = page.getByTestId('composer-interrupt')
+      await expect(stop).toHaveCount(0)
+      await page.getByRole('button', { name: 'More keys and options' }).click()
       await expectInView(page, [stop])
       await expectTouchTarget(stop, phone.target)
       await stop.click()
@@ -648,12 +650,8 @@ for (const phone of [PHONES[1], PHONES[3]]) {
       await atTextSize(page, percent)
       await page.setViewportSize({ width: phone.width, height: where.height })
       await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
-      // A session opened with no pane named shows its terminal first. On a window of 530 or less the
-      // terminal's pane collapses the tab row, and the dock's control takes the conversation.
-      await (where.height <= 530
-        ? page.getByRole('button', { name: 'Show the conversation' })
-        : page.getByRole('tab', { name: 'Conversation' })
-      ).click()
+      // The switch row stands above both views at every height, a short window too.
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const field = page.getByLabel('Message this session')
       await expect(field).toBeVisible()
       await field.fill('use the other file')
@@ -682,8 +680,15 @@ for (const phone of [PHONES[1], PHONES[3]]) {
         await each.opener.evaluate((node) => {
           node.scrollIntoView({ block: 'center' })
         })
+        const record = await watchPress(page, each.opener)
         await each.opener.click()
-        await sheetAtRest(page, each.title)
+        try {
+          await sheetAtRest(page, each.title)
+        } catch (error) {
+          throw new Error(`the ${each.name} sheet does not stand after the press. What the page heard:\n${await record()}`, {
+            cause: error
+          })
+        }
         const sheet = page.getByRole('dialog', { name: each.title })
         // No keyboard stands while a sheet is open: the press took the focus from the field.
         await expect(field).not.toBeFocused()
@@ -737,7 +742,11 @@ async function expectFoundAbove(page: Page, control: Locator, covered: number, w
 // with a field that has text and with an empty one while the turn runs: the line of the field that
 // holds the caret stands above the keyboard, Send (with its control) or Stop stands in view above the
 // keyboard and a hit test at each centre finds it, and the openers of the attach sheet and of the sheet
-// of Send are each brought whole into view by a scroll of the page with the keyboard still up.
+// of Send stand whole in view above the keyboard as the page's own scroll leaves them. In the
+// conversation the area that holds the foot has `overflow: hidden`: no finger scrolls it, and the page
+// alone moves it, to rest the field's line on the keyboard's edge. So what a person sees of an opener
+// is what the page leaves once it has settled, and no scroll of the case moves it: a scroll that centres
+// a control in the whole window carries the opener under the keyboard, which no finger can do here.
 for (const [size, percent] of SIZES) {
 for (const screen of [
   { surface: 'ios', height: 568 },
@@ -750,7 +759,7 @@ for (const screen of [
       await atTextSize(page, percent)
       await page.setViewportSize({ width: 320, height: screen.height })
       await page.goto(`/harness.html?surface=${screen.surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const field = page.getByLabel('Message this session')
       await expect(field).toBeVisible()
       if (typed) {
@@ -764,21 +773,14 @@ for (const screen of [
       const more = page.getByRole('button', { name: 'More ways to send' })
       const stop = page.getByTestId('composer-interrupt')
       const attach = page.getByRole('button', { name: 'Attach a photo or file' })
-      // The row with Send or Stop is what the layout puts nearest the keyboard.
-      const row = typed ? [send, more] : [stop]
+      // The row with Send or Stop is what the layout puts nearest the keyboard, and the opener of the attach sheet stands in it.
+      const row = typed ? [attach, send, more] : [attach, stop]
       await expect(typed ? send : stop).toBeVisible()
       await expectInView(page, row, NARROW_KEYBOARD)
       await expectFoundAbove(page, typed ? send : stop, NARROW_KEYBOARD, typed ? 'Send' : 'Stop')
       if (typed) await expectFoundAbove(page, more, NARROW_KEYBOARD, 'the control beside Send')
+      await expectFoundAbove(page, attach, NARROW_KEYBOARD, 'the attach opener')
       await expectCaretInView(field, NARROW_KEYBOARD)
-      // Nothing is lost for good: each opener is brought whole into view by the page's scroll.
-      const openers: Array<[string, Locator]> = [['the attach opener', attach]]
-      if (typed) openers.push(['the opener of the sheet of Send', more])
-      for (const [name, opener] of openers) {
-        const seen = await bringAboveKeyboard(opener, NARROW_KEYBOARD)
-        expect(seen.lacking, `what of ${name} a person does not see after the scroll`).toBeLessThanOrEqual(SHORT_OF_VIEW)
-        expect(seen.found, `a hit test at the centre of ${name} finds it`).toBe(true)
-      }
     })
   }
 }
@@ -795,7 +797,7 @@ for (const motion of ['reduce', 'no-preference'] as const) {
     await page.emulateMedia({ reducedMotion: motion })
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     const field = page.getByLabel('Message this session')
     await expect(field).toBeVisible()
     await field.fill('use the other file')
@@ -1100,7 +1102,7 @@ for (const [size, percent] of SIZES) {
       await atTextSize(page, percent)
       await page.setViewportSize({ width: phone.width, height: phone.height })
       await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const field = page.getByLabel('Message this session')
       await expect(field).toBeVisible()
       await field.fill('use the other file')
@@ -1237,19 +1239,18 @@ for (const phone of PHONES) {
  *
  * The page counts a window low where the session shows fewer lines of the field's text than `--composer-low-room`
  * (17, `session.css`), each the field's line (`--field-size` 1rem by `--field-leading` 1.45, `mobile.css`: 23.2 points):
- * 394.4 points. Three things take the window's height from the session, on iOS at the ordinary text size (`--target`
- * 44, `--chrome-unit` 16, so `--gap-2` is 8, `--gap-4` 16 and `--gap-5` 24):
- * - the top bar, 61: `.m-topbar` pads 8 above and below the 44-point target and has a border of 1;
- * - the tab bar, 49.5: a row of 48.5 (`.m-tab` pads `--tab-pad`, 2, above and below its 26-point glyph, a gap of 2 and
- *   a label line of 12 by 1.375, 16.5) and a border of 1 on `.m-tabbar`;
+ * 394.4 points. A session has no tab bar, and two things take the window's height from it, on iOS at the ordinary text
+ * size (`--target` 44, `--chrome-unit` 16, so `--gap-2` is 8, `--gap-4` 16 and `--gap-5` 24):
+ * - the session's bar and margin, 63.15: it has `--gap-2` padding above and margin below and has a border of 1; its row is the title's
+ *   column, 46.15, which is taller than the 44-point target: the title's one line (`h1` of 21 by 1.15, 24.15) and the
+ *   state's line under it (`.m-sessionbar-state` keeps 12 by 1.3 and 0.4 of `--chrome-unit`, 22);
  * - the place, 40: `.m-main` pads `--gap-4` above and, around a session, `--gap-5` below.
- * They take 150.5 points of any window, so the session is 417.5 points high in the window of 568 that the case opens
- * in, 23.1 over the measure; in a window of 520 it is 369.5, 24.9 under. The tab bar's padding was 8 (`--gap-2`)
- * before it was cut to `--tab-pad`, the bars took 162.5, and a window of 548 stood 8.9 under; at the bars' present
- * height 548 is 3.1 OVER the measure and the page rightly keeps the whole form there. The window keeps a margin of at
- * least 20 points under the measure, so that a change of a few points to a bar does not turn it tall again.
+ * They take 103.15 points of any window, so the session is 464.85 points high in the window of 568 that the other cases
+ * open in, 70.45 over the measure, and the form changes at 497.55; in a window of 475 it is 371.85, 22.55 under. The
+ * window keeps a margin of at least 20 points under the measure, so that a change of a few points to the bar does not
+ * turn it tall again.
  */
-const LOW_WINDOW = 520
+const LOW_WINDOW = 475
 
 // KR-REQ-13.12, rule B: on the narrowest phone a window that is low by the style file's measure gives the
 // composer its short form with no keyboard too: the caret's line stays in the field with the keyboard up and
@@ -2096,19 +2097,22 @@ for (const keyboardUp of [false, true]) {
       for (let height = from; step > 0 ? height <= to : height >= to; height += step) out.push(height)
       return out
     }
-    // Where the form first differs from the first height's, going up from 500 and going down from 1000.
+    // Where the form first differs from the first height's, going up from the range's foot and going down from 1000.
+    // The session fills the window under its own bar, so the line of the low room lies lower than it did between
+    // the shell's bars.
+    const foot = 300
     let up: number | null = null
-    const bottom = await at(500)
-    for (const height of heights(520, 1000, 20)) {
+    const bottom = await at(foot)
+    for (const height of heights(foot + 20, 1000, 20)) {
       if (up === null && (await at(height)) !== bottom) up = height
     }
     let down: number | null = null
     const top = await at(1000)
-    for (const height of heights(980, 500, -20)) {
+    for (const height of heights(980, foot, -20)) {
       if (down === null && (await at(height)) !== top) down = height
     }
-    expect(up !== null && down !== null, `the range of 500 to 1000 px crosses the line of the low room (going up ${String(up)}, going down ${String(down)})`).toBe(true)
-    const low = Math.min(up ?? 500, down ?? 500) - 80
+    expect(up !== null && down !== null, `the range of ${String(foot)} to 1000 px crosses the line of the low room (going up ${String(up)}, going down ${String(down)})`).toBe(true)
+    const low = Math.min(up ?? foot, down ?? foot) - 80
     const high = Math.max(up ?? 1000, down ?? 1000) + 20
     // The two-pixel passes, up and then down: the forms met, in order, with the heights at which they began.
     const met: string[] = []

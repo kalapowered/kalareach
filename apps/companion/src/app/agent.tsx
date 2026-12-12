@@ -16,15 +16,18 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import type {
-  AgentCapabilitiesResult,
-  AgentCommandsResult,
-  AgentSnapshotResult
-} from '@kalareach/protocol'
+import type { AgentCapabilitiesResult, AgentSnapshotResult, AgentSubject } from '@kalareach/protocol'
 
 import { readOnCadence } from './cadence'
 import { useApp, useSession } from './state'
-import { failureMessage, watch, type SessionAgents, type Watch } from '../host/port'
+import {
+  failureCode,
+  failureMessage,
+  watch,
+  type HostPort,
+  type SessionAgents,
+  type Watch
+} from '../host/port'
 import { ask } from '../mobile/model/call'
 import {
   agentEntry,
@@ -34,6 +37,7 @@ import {
   subjectOf
 } from '../model/agent'
 import { applyNodes, type ConversationItem } from '../model/conversation'
+import { readTerminalCommands, type TerminalCommandsRead } from '../model/terminal-commands'
 
 /**
  * How long after one read of the agent the next one starts while a view of it is shown.
@@ -45,10 +49,35 @@ export const AGENT_READ_CADENCE_MS = 1_500
 /** The most parts of the history one read follows; the next read continues from where it stopped. */
 const MAX_PARTS_PER_READ = 16
 
+/**
+ * Reads what the instance's agent says of its own terminal commands. A host that does not serve the read
+ * (a worker of an earlier release) or does not allow this device it lists nothing; any other failure is
+ * the read's failure, as for the reads beside it.
+ */
+async function terminalCommandsOf(
+  port: HostPort,
+  subject: AgentSubject,
+  token: string | undefined,
+  instance: string,
+  revision: string
+): Promise<TerminalCommandsRead | null> {
+  try {
+    const document = await port.agentTerminalCommands({ subject }, token)
+    const reading = readTerminalCommands(document)
+    return reading?.revision === revision ? { instance, reading } : null
+  } catch (failure) {
+    const code = failureCode(failure)
+    if (code === 'UNKNOWN_METHOD' || code === 'PERMISSION_DENIED') return null
+    throw failure
+  }
+}
+
 /** What a view of the agent is told beyond what the session's store holds. */
 export interface SessionAgentView {
   /** Why the newest read was refused, for this session, or null. */
   readonly unread: string | null
+  /** Whether a read of this visit has answered, or failed. It is false while the opening is not open. */
+  readonly answered: boolean
   /** Reads again now, as after an action the view took. */
   readonly refresh: () => void
 }
@@ -58,7 +87,8 @@ interface Read {
   readonly agents: SessionAgents
   readonly instance: string | null
   readonly facts: AgentCapabilitiesResult | null
-  readonly commands: AgentCommandsResult | null
+  /** What this read found of the instance's terminal commands, or null if unavailable. */
+  readonly terminal: TerminalCommandsRead | null
   /** Where the first part started. */
   readonly start: string | null
   readonly parts: readonly AgentSnapshotResult[]
@@ -98,6 +128,8 @@ export function useSessionAgent(
   const [unread, setUnread] = useState<{ readonly visit: object; readonly words: string } | null>(
     null
   )
+  // The visit whose first read has ended, in an answer or in a failure.
+  const [answeredVisit, setAnsweredVisit] = useState<object | null>(null)
   const again = useRef<() => void>(() => undefined)
 
   useEffect(() => {
@@ -113,7 +145,7 @@ export function useSessionAgent(
           agents,
           instance: null,
           facts: null,
-          commands: null,
+          terminal: null,
           start: null,
           parts: [],
           from: null
@@ -123,8 +155,8 @@ export function useSessionAgent(
       const subject = subjectOf(sessionId, instance)
       const facts = await port.agentCapabilities({ subject }, token)
       const known = sessions.get(sessionId).agent
-      const commands =
-        known.commandsOf === instance ? null : await port.agentCommands({ subject }, token)
+      // A hold can change the list without changing the binding revision.
+      const terminal = await terminalCommandsOf(port, subject, token, instance, facts.binding.binding_revision)
       const start = known.nextNode.get(instance) ?? null
       let from = start
       const parts: AgentSnapshotResult[] = []
@@ -141,12 +173,12 @@ export function useSessionAgent(
         // counted as withheld beyond them is counted apart from what it withheld before them.
         from = String(BigInt(last.node) + 1n)
       }
-      return { agents, instance, facts, commands, start, parts, from }
+      return { agents, instance, facts, terminal, start, parts, from }
     }
 
     const fold = (found: Read) => {
       update((state) => {
-        const { agents, instance, facts, commands, start, parts, from } = found
+        const { agents, instance, facts, terminal, start, parts, from } = found
         // An instance this view was reading that is no longer the one it reads has taken what it
         // wrote since the last read with it.
         const previous = state.agent.instance
@@ -165,6 +197,7 @@ export function useSessionAgent(
               instance: null,
               binding: null,
               capabilities: null,
+              terminalCommands: null,
               unfinished
             }
           }
@@ -187,8 +220,7 @@ export function useSessionAgent(
             // The newest read's: the snapshot is read after the capabilities.
             binding: parts.at(-1)?.binding ?? facts.binding,
             capabilities: capabilityRecords(facts.capabilities.records),
-            commands: commands?.commands ?? state.agent.commands,
-            commandsOf: instance,
+            terminalCommands: terminal,
             nextNode,
             withheld,
             gap: state.agent.gap || parts.some((part) => part.history_gap),
@@ -207,10 +239,12 @@ export function useSessionAgent(
           if (!current()) return
           fold(found)
           setUnread(null)
+          setAnsweredVisit(visit)
         })
         .catch((failure: unknown) => {
           if (!current()) return
           setUnread({ visit, words: failureMessage(failure) })
+          setAnsweredVisit(visit)
         })
     }, cadenceMs)
 
@@ -239,5 +273,9 @@ export function useSessionAgent(
   }, [])
 
   // An opening that is not open reads nothing and says nothing of reading: what it read stays shown.
-  return { unread: !waiting && unread?.visit === visit ? unread.words : null, refresh }
+  return {
+    unread: !waiting && unread?.visit === visit ? unread.words : null,
+    answered: !waiting && answeredVisit === visit,
+    refresh
+  }
 }

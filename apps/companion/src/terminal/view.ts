@@ -24,6 +24,11 @@
  * last is answered: native code takes each call as a task of its own, so two sent together could
  * reach the view in either order. An input that did not reach the program says why, until the next
  * one that does.
+ *
+ * What the program gets is for its live screen. Every act that sends the program something (an
+ * input, a launch, a command of the session's composer) goes through one function, which waits for
+ * the window to be back at the live screen: while it stands above, the act is sent once native code
+ * has answered the move that brings it back, and where that move fails, nothing is sent.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -36,6 +41,7 @@ import {
   failureCode,
   failureMessage,
   type ConnectionState,
+  type HostError,
   type HostPort,
   type LaunchPress,
   type LaunchSurfaceReading,
@@ -53,7 +59,7 @@ import {
 } from '../host/port'
 import type { KeptPlace } from '../app/state'
 import { SLOW_MS } from './modes'
-import { replay, roomLeft, STILL, within, type Cells } from './pan'
+import { aboveAfter, replay, roomLeft, STILL, within, type Cells } from './pan'
 
 /** What the page draws of one view. */
 export interface TerminalViewing {
@@ -94,21 +100,48 @@ export interface TerminalViewing {
   readonly roomNow: () => TerminalRoom | null
   /** Moves the window by whole cells, as far as its room lets it, and says how far it asked for. */
   readonly pan: (cells: Cells) => Cells
-  /** Brings a window in the history back to the live screen, behind the moves already made. */
+  /**
+   * Brings a window in the history back to the live screen, behind the moves already made. It is a
+   * return like any act's: an act made while it waits is sent behind its answer, and a failed one no
+   * longer waits.
+   */
   readonly live: () => void
+  /**
+   * Whether the view can take a move now: it is attached and has not ended. It is false while a view
+   * that was open attaches again, though the frame it drew is kept, and once the view has ended. It
+   * decides only whether the way back to the live screen is offered: the tray's moves stay on while
+   * a frame is kept (`room`), and a drag or a wheel turn is sent once the open has answered.
+   */
+  readonly movable: boolean
+  /**
+   * Runs `act`, which sends the host something for the program's live screen, once the window is
+   * back at it: at once where it is, and otherwise after the return that brings it back has been
+   * answered, as `dispatch` below says. `act` makes the one send and awaits nothing before it: what
+   * the send needs from the host is asked before `atLive` is called. It rejects, without running
+   * `act`, where the window did not come back, with a failure of the page's own
+   * (`LIVE_RETURN_FAILED`), and otherwise with what `act` rejects with. For the commands of the
+   * session's composer, which are no input of the view and go whether or not the view is still open
+   * or holds control.
+   */
+  readonly atLive: <T>(act: () => Promise<T>) => Promise<T>
   /**
    * Whether the view controls the program, as the page shows it: native code's word once it has
    * answered the person's newest request, and that request's own state until then. Null before the
    * first state and once the view has ended.
    */
   readonly control: TerminalControl | null
-  /** Takes control: brings a window in the history back to the live screen, and asks for control. */
-  readonly takeControl: () => void
+  /**
+   * Takes control: brings a window in the history back to the live screen, and asks for control. With
+   * `onlyWhereFree` the take is made only where the view's own read shows no holder of the input.
+   */
+  readonly takeControl: (onlyWhereFree?: boolean) => void
   /** Gives control back, and sends the program nothing more from this moment. */
   readonly lookAround: () => void
   /**
    * Sends the program a wheel turn, a key, text or a paste, under the newest take, while the view
-   * controls the program; otherwise sends nothing. Rejects with native code's refusal.
+   * controls the program; otherwise sends nothing. It goes once the window is back at the live
+   * screen, as `atLive` says, and is not sent where the view is left or the take is lost meanwhile.
+   * Rejects with native code's refusal, or with the page's own failure where the return failed.
    */
   readonly toProgram: (input: ProgramInput) => Promise<void>
   /**
@@ -134,6 +167,11 @@ export interface TerminalViewing {
    */
   readonly launch: {
     readonly read: () => Promise<LaunchSurfaceReading>
+    /**
+     * Presses a launch once the window is back at the live screen, as `atLive` says. It rejects
+     * without a call where the view is left or the take is lost meanwhile (`LEASE_LOST`, as native
+     * code says it), and with the page's own failure where the return failed.
+     */
     readonly press: (press: LaunchPress) => Promise<ShellLaunchResult>
   } | null
   /**
@@ -145,6 +183,13 @@ export interface TerminalViewing {
   readonly inputs: { readonly now: () => InputCounts; readonly rendered: InputCounts }
   /** How many states this opening has published, which grows with each: a screen, a move, a control change. */
   readonly stamp: number
+  /**
+   * The promise of the newest close of a view of this hook, which settles when that close ends or fails, and a
+   * settled one where no view was closed. The view's link may hold the session's input until its close ends, so a
+   * read of the launch surface on another link waits for it, for one cadence at most: the computer can still name
+   * the closed view as the holder for a short time.
+   */
+  readonly closed: () => Promise<void>
 }
 
 /** Before the person has made an input. */
@@ -189,6 +234,49 @@ interface Opening {
   unanswered: number
   /** Settles once the last input sent to native code is answered, whatever the answer. */
   sending: Promise<void>
+  /**
+   * The answer to the newest return to the live screen, whoever made it (an act that sends the
+   * program something, the Live control, a take), until native code has given it: what is sent
+   * meanwhile goes behind it, in the order it was made.
+   */
+  returning: Promise<void> | null
+}
+
+/**
+ * The code of the failure that an act ends with when the window did not come back to the live
+ * screen. It belongs to the page: native code never sends it, and a record that carries it says that
+ * nothing was sent.
+ */
+export const LIVE_RETURN_FAILED = 'LIVE_RETURN_FAILED'
+
+/** What a person reads of that failure: twelve words. */
+export const LIVE_RETURN_FAILED_WORDS = 'Not sent: the terminal could not go back to the live screen.'
+
+/** The failure of an act whose window did not come back, whatever failure the return itself gave. */
+function liveReturnFailed(): HostError {
+  return { code: LIVE_RETURN_FAILED, message: LIVE_RETURN_FAILED_WORDS, retry: 'transient' }
+}
+
+/** The failure of an act made through a view that has gone, or whose take is lost, as native code says it. */
+function leaseLost(): HostError {
+  return { code: 'LEASE_LOST', message: 'This view does not hold the terminal any more.', retry: 'no_retry' }
+}
+
+/** An act that ends with `failure`, which is data as native code's failures are, and no Error. */
+function fail(failure: HostError): Promise<never> {
+  // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- a command's failure crosses as data
+  return Promise.reject(failure)
+}
+
+/** How many returns the dispatch makes or waits for, for one act, before it sends nothing. */
+const MOST_RETURNS = 3
+
+/** What an act made through this view needs to be still true when the window is back. */
+interface Needs<T> {
+  /** The take the act was made under, or null where it is made under none. */
+  readonly take: number | null
+  /** The answer where the view has gone or the take is lost: the act is not made. */
+  readonly lost: () => Promise<T>
 }
 
 /**
@@ -288,6 +376,9 @@ export function useTerminalView(
     [typedRendered]
   )
   const opening = useRef<Opening | null>(null)
+  // The newest close of a view of this hook, kept as a promise that settles whether the close ends or fails.
+  const lastClose = useRef<Promise<void>>(Promise.resolve())
+  const closed = useCallback(() => lastClose.current, [])
   const measuring = useRef(measure)
   useEffect(() => {
     measuring.current = measure
@@ -368,7 +459,8 @@ export function useTerminalView(
       ended: false,
       asked: NOTHING_ASKED,
       unanswered: 0,
-      sending: Promise.resolve()
+      sending: Promise.resolve(),
+      returning: null
     }
     opening.current = open
     port
@@ -404,7 +496,7 @@ export function useTerminalView(
       .then(
         (view) => {
           if (!current) {
-            void view.close()
+            lastClose.current = settledClose(view)
             return
           }
           open.view = view
@@ -429,7 +521,7 @@ export function useTerminalView(
       current = false
       if (opening.current === open) opening.current = null
       // A view still opening is closed when its open answers, above.
-      if (open.view !== null) void open.view.close()
+      if (open.view !== null) lastClose.current = settledClose(open.view)
       // What is kept for the next opening of this session: the place the window was last said to be
       // at, or, when the person asked for the live screen and native code has not settled it, the
       // live place. Through the opening this effect began, never through a render's: a pane
@@ -470,14 +562,19 @@ export function useTerminalView(
     setAttempt((count) => count + 1)
   }, [])
 
-  /** Sends one move as the opening's next, and keeps it until native code says it is settled. */
-  const send = useCallback((open: Opening, view: TerminalView, move: (number: number) => TerminalMove) => {
+  /**
+   * Sends one move as the opening's next, and keeps it until native code says it is settled. Gives
+   * the call's answer: a caller that waits on it sees a refusal, and one that does not sees none.
+   */
+  const send = useCallback((open: Opening, view: TerminalView, move: (number: number) => TerminalMove): Promise<void> => {
     open.number += 1
     const made = move(open.number)
     keepMoves(open, [...open.pending, made])
-    void view.move(made).catch(() => {
+    const answer = view.move(made)
+    void answer.catch(() => {
       // A failed call is a view that has gone; its end settles every move.
     })
+    return answer
   }, [keepMoves])
 
   const pan = useCallback(
@@ -487,7 +584,7 @@ export function useTerminalView(
       if (open?.view == null || open.ended || shown === null) return STILL
       const asked = within(cells, roomLeft(shown, open.pending))
       if (asked.across === 0 && asked.down === 0) return STILL
-      send(open, open.view, (number) => ({ number, across: asked.across, down: asked.down }))
+      void send(open, open.view, (number) => ({ number, across: asked.across, down: asked.down }))
       return asked
     },
     [send]
@@ -499,21 +596,74 @@ export function useTerminalView(
     return open === null || open.ended || shown === null ? null : roomLeft(shown, open.pending)
   }, [])
 
+  /**
+   * Sends one return to the live screen and records it as the return on its way, whoever asks for
+   * it: the Live control, a take, or an act that sends the program something. What is made while it
+   * waits goes behind its answer (`returning`). A return whose call fails is taken out of the
+   * waiting moves in every case: native code moved nothing, so it no longer stands for a window
+   * that is back, and the next act brings the window back again.
+   */
+  const returnTo = useCallback(
+    (open: Opening, view: TerminalView): Promise<void> => {
+      const answer = send(open, view, (number) => ({ number, live: true }))
+      const made = open.number
+      open.liveNumber = made
+      open.returning = answer
+      const answered = () => {
+        if (open.returning === answer) open.returning = null
+      }
+      void answer.then(answered, () => {
+        answered()
+        if (opening.current !== open) return
+        if (open.liveNumber === made) open.liveNumber = null
+        keepMoves(
+          open,
+          open.pending.filter((move) => move.number !== made)
+        )
+      })
+      return answer
+    },
+    [send, keepMoves]
+  )
+
   const live = useCallback(() => {
     const open = opening.current
     if (open?.view == null || open.ended) return
-    send(open, open.view, (number) => ({ number, live: true }))
-    open.liveNumber = open.number
-  }, [send])
+    void returnTo(open, open.view)
+  }, [returnTo])
+
+  /**
+   * Whether an act made now waits for a return: the window stands above the live screen once the
+   * moves made are applied, or a return is on its way. A view that is not attached has no window to
+   * move, and one that has ended has no live screen to return to, in any position of its window.
+   */
+  const returnNeeded = useCallback((open: Opening): boolean => {
+    if (open.view === null || open.ended) return false
+    const shown = frameNow.current
+    return open.returning !== null || (shown !== null && aboveAfter(shown, open.pending))
+  }, [])
+
+  /** The answer of the return an act made now waits for, which it makes where none is on its way. Null where none is needed. */
+  const returnOn = useCallback(
+    (open: Opening): Promise<void> | null => {
+      const view = open.view
+      if (view === null || !returnNeeded(open)) return null
+      return open.returning ?? returnTo(open, view)
+    },
+    [returnNeeded, returnTo]
+  )
 
   /** Makes the person's next control request, and sends it. */
-  const ask = useCallback((take: boolean) => {
+  const ask = useCallback((take: boolean, onlyWhereFree = false) => {
     const open = opening.current
     if (open?.view == null || open.ended) return
     const asked = { number: open.asked.number + 1, take }
     open.asked = asked
     setAskedControl({ sessionId: open.sessionId, attempt: open.attempt, asked })
-    void inTurn(open, open.view, { kind: take ? 'take' : 'release', number: asked.number }).catch(() => {
+    const input: TerminalInput = take
+      ? { kind: 'take', number: asked.number, ...(onlyWhereFree ? { only_if_free: true as const } : {}) }
+      : { kind: 'release', number: asked.number }
+    void inTurn(open, open.view, input).catch(() => {
       // A failed call is a view that has gone; its end says so.
     })
   }, [])
@@ -525,12 +675,15 @@ export function useTerminalView(
     mayNow.current = mayControl
   }, [mayControl])
 
-  const takeControl = useCallback(() => {
-    if (!mayNow.current) return
-    // Control mode shows the program's live screen: a window in the history comes back first.
-    live()
-    ask(true)
-  }, [live, ask])
+  const takeControl = useCallback(
+    (onlyWhereFree = false) => {
+      if (!mayNow.current) return
+      // Control mode shows the program's live screen: a window in the history comes back first.
+      live()
+      ask(true, onlyWhereFree === true)
+    },
+    [live, ask]
+  )
 
   const lookAround = useCallback(() => {
     ask(false)
@@ -554,12 +707,87 @@ export function useTerminalView(
     return shown.number === open.asked.number && open.asked.take ? open.asked.number : null
   }, [])
 
+  /**
+   * The one function every act that sends the program something goes through: the inputs of
+   * `toProgram`, a launch's press, and the commands of the session's composer (`atLive`). It holds
+   * an act until the window is back at the live screen, and sends nothing where it did not come
+   * back. It holds no move of the window (a drag, a wheel turn that moves it, the Live control),
+   * which keeps its response, and no request for control or release of it.
+   *
+   * The act takes its turn among the view's acts in the order they were made: each waits on the
+   * answer of the return on its way, and those answers are given in that order. At its turn it reads
+   * the window: where rows above show, or a return is on its way, it makes or awaits the return.
+   * After the answer it reads the window again, since a drag or a wheel turn made meanwhile can have
+   * put it above once more, and returns once more; after three returns for one act it is not sent.
+   * Where a return fails, whatever it failed with, nothing is sent and the act ends with a failure of
+   * the page's own. Before it sends, an act made through this view makes the same two checks: the
+   * opening is still this view's, and the take it was made under still holds; the composer's
+   * commands are the session's and are made under neither. A view that has ended has no live screen
+   * to return to, in any position of its window: the composer's commands go from it at once, as they
+   * go from a view at the live screen, and the inputs and launches, which need a view that holds the
+   * program, are not made.
+   *
+   * What it does not do, each named. A view that attaches again has no link until native code gives
+   * it one, and until then it is as an ended view for the composer: its commands go with no move, even
+   * where the screen kept from before shows rows above. Where an earlier input is unanswered, an input
+   * waits until the earlier inputs are answered, and that wait comes after the last reading of the
+   * window. A key's release is held like its press, so where its return fails the release is not sent
+   * and the program can keep the key down. The take's move is sent at the live screen too, and an act
+   * made until it answers waits for it. No time bound stands: a move that never answers holds every
+   * act that waits for it.
+   */
+  const dispatch = useCallback(
+    <T>(open: Opening | null, act: () => Promise<T>, needs: Needs<T> | null): Promise<T> => {
+      const stands = (): boolean =>
+        needs === null ||
+        (open !== null && opening.current === open && (needs.take === null || controlTake() === needs.take))
+      const made = (): Promise<T> => (needs !== null && !stands() ? needs.lost() : act())
+      if (open === null) return made()
+      const first = returnOn(open)
+      if (first === null) return made()
+      const here: Opening = open
+      return (async (): Promise<T> => {
+        let back: Promise<void> | null = first
+        for (let returns = 1; back !== null; returns += 1) {
+          try {
+            await back
+          } catch {
+            // A view that has gone, or a take that is lost, is what the act answers with: it said so
+            // before the return failed, and the person is told of it as of any other.
+            if (needs !== null && !stands()) return await needs.lost()
+            return await fail(liveReturnFailed())
+          }
+          if (!returnNeeded(here)) break
+          if (returns === MOST_RETURNS) return await fail(liveReturnFailed())
+          back = returnOn(here)
+        }
+        return await made()
+      })()
+    },
+    [controlTake, returnNeeded, returnOn]
+  )
+
+  const atLive = useCallback(<T>(act: () => Promise<T>): Promise<T> => dispatch(opening.current, act, null), [dispatch])
+
   const toProgram = useCallback(
     (input: ProgramInput): Promise<void> => {
       const open = opening.current
       const take = controlTake()
       if (open?.view == null || take === null) return Promise.resolve()
-      const answer = inTurn(open, open.view, { ...input, take })
+      // The program's input is for the live screen: it is sent once the window is back there, as the
+      // dispatch says. Where the window stands never changes who holds the input, so the return is
+      // a move and nothing else. The input is not sent where the view is left or the take is lost
+      // while the window comes back: it ends with no failure then, as it does where no take is held.
+      const view = open.view
+      let reached = false
+      const answer: Promise<void> = dispatch(
+        open,
+        () => {
+          reached = true
+          return inTurn(open, view, { ...input, take })
+        },
+        { take, lost: () => Promise.resolve() }
+      )
       counting((counts) => ({ ...counts, submitted: counts.submitted + 1 }))
       const answered = () => {
         counting((counts) => ({ ...counts, settled: counts.settled + 1 }))
@@ -573,7 +801,7 @@ export function useTerminalView(
       const writes = input.kind === 'text' || input.kind === 'paste' || (input.kind === 'key' && input.event !== 'release')
       answer.then(
         () => {
-          if (!writes) return
+          if (!writes || !reached) return
           setUnsentInput((current) =>
             current?.sessionId === open.sessionId && current.attempt === open.attempt ? null : current
           )
@@ -590,7 +818,7 @@ export function useTerminalView(
       )
       return answer
     },
-    [controlTake, counting]
+    [controlTake, counting, dispatch]
   )
 
   const refuse = useCallback(
@@ -685,9 +913,18 @@ export function useTerminalView(
         ? null
         : {
             read: () => openView.launchSurface(),
-            press: (press: LaunchPress) => openView.launch(press)
+            // What the launch types is for the live screen: it is pressed through the dispatch, which
+            // sends it once the window is back there, and not at all where the view is left or the
+            // take is lost meanwhile. The host says that as it says it for a view that does not hold
+            // the input, and the chips word it.
+            press: (press: LaunchPress) =>
+              dispatch(
+                opening.current,
+                () => openView.launch(press),
+                { take: controlTake(), lost: () => fail(leaseLost()) }
+              )
           },
-    [openView]
+    [openView, dispatch, controlTake]
   )
 
   return {
@@ -709,6 +946,8 @@ export function useTerminalView(
     roomNow,
     pan,
     live,
+    movable: openView !== null,
+    atLive,
     control,
     takeControl,
     lookAround,
@@ -718,6 +957,15 @@ export function useTerminalView(
     unsent,
     launch,
     inputs,
-    stamp
+    stamp,
+    closed
   }
+}
+
+/** The close of `view` as a promise that settles when the close ends or fails: nothing waits on a failure. */
+function settledClose(view: TerminalView): Promise<void> {
+  return view.close().then(
+    () => undefined,
+    () => undefined
+  )
 }

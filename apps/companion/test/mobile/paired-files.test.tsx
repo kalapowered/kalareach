@@ -210,7 +210,7 @@ describe('a file picked on a phone paired with a host', () => {
   it('adds the file with the bind the application reads, which names the session and no application', async () => {
     const { controls, person } = await open()
     // The session's agent has been read, so the draft is written for one conversation.
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
     await pick(person)
     const key = await started(controls)
     act(() => {
@@ -422,7 +422,7 @@ describe('a file picked on a phone paired with a host', () => {
       await pick(person, 'one.pdf', 3)
       const first = await started(controls)
       // Leaving the session ends its screen and opening it makes a new one; the first file goes on.
-      await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
+      await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
       await openRow(person)
       await attachControl()
       await pick(person, 'two.pdf', 4)

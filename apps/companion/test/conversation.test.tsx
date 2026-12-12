@@ -132,7 +132,7 @@ describe('the conversation reads the agent from its worker (KR-REQ-13.02, 11.03)
     await waitFor(() => {
       expect(shown()).toEqual(HISTORY)
     })
-    expect(said(entry(2))).toContain('Find why the reconnect test is flaky.')
+    expect(said(entry(2))).toContain('Looking into why the reconnect test is flaky.')
     expect(screen.queryByTestId('conversation-unread')).toBeNull()
   })
 

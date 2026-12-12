@@ -1,0 +1,225 @@
+/**
+ * Where the reader is in an empty conversation. A reader who scrolls away from the end of a log that holds no row is
+ * kept where they scrolled to, and no change of size or of rows takes them back to the end until a row arrives. The
+ * mark of that reader belongs to one log: another opening or session is another log.
+ */
+
+import type { ReactNode } from 'react'
+import { act, render, renderHook, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import type { OwnSend } from '../../src/mobile/model/stream'
+import { Stream } from '../../src/mobile/session/Stream'
+import { useStreamKeeper } from '../../src/mobile/session/stream-keeper'
+import { useReaderPlace } from '../../src/mobile/session/use-place'
+
+/** What the pane measures: jsdom has no layout, so the cases give it these. */
+const CLIENT = 400
+const SCROLL = 1000
+/** Where a reader who has left the end stands. */
+const AWAY = 100
+
+interface Props {
+  readonly keepTop?: boolean
+  readonly ids: readonly string[]
+  readonly rowsKey: string
+  readonly scope: string
+}
+
+afterEach(() => {
+  document.body.replaceChildren()
+})
+
+/** A pane that scrolls a stream, with the measures that a layout would give it, and the hook drawn in it. */
+function mounted(props: Props) {
+  const pane = document.createElement('div')
+  pane.className = 'm-pane'
+  const stream = document.createElement('div')
+  pane.append(stream)
+  document.body.append(pane)
+  let top = 0
+  Object.defineProperty(pane, 'scrollTop', {
+    configurable: true,
+    get: () => top,
+    set: (value: number) => {
+      top = value
+    }
+  })
+  Object.defineProperty(pane, 'clientHeight', { configurable: true, get: () => CLIENT })
+  Object.defineProperty(pane, 'scrollHeight', { configurable: true, get: () => SCROLL })
+  const root = { current: stream }
+  const hook = renderHook(
+    (now: Props) => {
+      const keeper = useStreamKeeper()
+      const place = useReaderPlace({
+        root,
+        keeper,
+        ids: now.ids,
+        messages: new Set<string>(),
+        sendCount: 0,
+        keepTop: now.keepTop ?? false,
+        rowsKey: now.rowsKey,
+        scope: now.scope
+      })
+      return { keeper, place }
+    },
+    { initialProps: props }
+  )
+  return {
+    hook,
+    stream,
+    /** Where the pane stands. */
+    top: () => top,
+    /** The pane moves, and no scroll event says so. */
+    moveTo: (value: number) => {
+      top = value
+    },
+    /** The reader scrolls away from the end: the pane moves and says so. */
+    scrollAway: () => {
+      top = AWAY
+      act(() => {
+        pane.dispatchEvent(new Event('scroll'))
+      })
+    }
+  }
+}
+
+describe('the place of a reader who has left the end of an empty log', () => {
+  const empty = { ids: [], rowsKey: 'none', scope: 'opening-a' }
+  const ready = { ...empty, keepTop: true }
+
+  it('opens on late choices once and follows the first message', () => {
+    const stage = mounted(empty)
+    expect(stage.top()).toBe(SCROLL)
+    stage.hook.rerender(ready)
+    expect(stage.top()).toBe(0)
+    stage.scrollAway()
+    stage.hook.rerender({ ...ready, rowsKey: 'update' })
+    expect(stage.top()).toBe(AWAY)
+    stage.hook.rerender({ ...empty, ids: ['first'], rowsKey: 'first' })
+    expect(stage.top()).toBe(SCROLL)
+  })
+
+  it('keeps a manual scroll before choices arrive', () => {
+    const stage = mounted(empty)
+    stage.scrollAway()
+    stage.hook.rerender(ready)
+    expect(stage.top()).toBe(AWAY)
+  })
+
+  it('keeps the focused control in place when choices arrive', () => {
+    const stage = mounted(empty)
+    const pictures = document.createElement('button')
+    stage.stream.append(pictures)
+    pictures.focus()
+    stage.hook.rerender(ready)
+    expect(document.activeElement).toBe(pictures)
+    expect(stage.top()).toBe(SCROLL)
+  })
+
+  it('takes_the_reader_to_the_end_at_the_next_settle_where_the_scope_changes_while_the_mark_stands', () => {
+    const stage = mounted({ ids: [], rowsKey: 'none', scope: 'opening-a' })
+    expect(stage.top(), 'the stream opens at its end').toBe(SCROLL)
+    stage.scrollAway()
+    expect(stage.top(), 'the reader is kept where they scrolled to').toBe(AWAY)
+    // Another opening of the log, and a row of the device's own that settles the place: the mark does not go with it.
+    stage.hook.rerender({ ids: [], rowsKey: 'sent', scope: 'opening-b' })
+    expect(stage.top()).toBe(SCROLL)
+  })
+
+  it('keeps_the_mark_where_the_view_changes_inside_one_scope', () => {
+    const stage = mounted({ ids: [], rowsKey: 'none', scope: 'opening-a' })
+    stage.scrollAway()
+    expect(stage.top()).toBe(AWAY)
+    // The view of the window changes and the rows that are drawn change: it is the same log, and the reader stays.
+    act(() => {
+      stage.hook.result.current.keeper.setView((view) => ({ ...view, pages: view.pages + 1 }))
+    })
+    stage.hook.rerender({ ids: [], rowsKey: 'sent', scope: 'opening-a' })
+    expect(stage.top()).toBe(AWAY)
+  })
+
+  it('clears_the_mark_where_the_first_row_arrives', () => {
+    const stage = mounted({ ids: [], rowsKey: 'none', scope: 'opening-a' })
+    stage.scrollAway()
+    expect(stage.top()).toBe(AWAY)
+    stage.hook.rerender({ ids: ['row-1'], rowsKey: '1|row-1|row-1', scope: 'opening-a' })
+    expect(stage.top(), 'the row takes the reader to the end').toBe(SCROLL)
+    // The pane moves with no scroll event of the reader's, and the log is empty again: the row cleared the mark, so
+    // the next settle takes the pane to the end.
+    stage.moveTo(AWAY)
+    stage.hook.rerender({ ids: [], rowsKey: 'none', scope: 'opening-a' })
+    expect(stage.top()).toBe(SCROLL)
+  })
+})
+
+/** The stream of a session that holds no row of the host's log, in a pane, drawn under `opening`. */
+function Drawn({ opening, sends }: { readonly opening: string; readonly sends: readonly OwnSend[] }): ReactNode {
+  const keeper = useStreamKeeper()
+  return (
+    <div className="m-pane" data-testid="pane">
+      <Stream
+        items={[]}
+        sends={sends}
+        aim={null}
+        earlierRun={false}
+        caption={null}
+        notes={[]}
+        panel={null}
+        foot={null}
+        emptyWords={null}
+        openLink={() => undefined}
+        session="session-a"
+        opening={opening}
+        over={false}
+        keeper={keeper}
+      />
+    </div>
+  )
+}
+
+/** A message that this device sent, which changes the rows of the stream and adds no row of the host's log. */
+const SENT: OwnSend = {
+  localId: 'sent',
+  text: 'one',
+  state: 'applied',
+  error: null,
+  createdAtMs: 1,
+  shown: { after: null, files: false, queued: false }
+}
+
+describe('the place of a reader in the stream, by the opening that it draws', () => {
+  it('takes_the_reader_to_the_end_at_the_next_settle_where_the_opening_changes_while_the_mark_stands', () => {
+    const { port } = fakeHost()
+    const tree = (opening: string, sends: readonly OwnSend[]): ReactNode => (
+      <AppProvider port={port}>
+        <Drawn opening={opening} sends={sends} />
+      </AppProvider>
+    )
+    const view = render(tree('opening-a', [SENT]))
+    // jsdom has no layout: the pane is given the measures that a layout would give it, and a scroll of the reader's.
+    const pane = screen.getByTestId('pane')
+    let top = 0
+    Object.defineProperty(pane, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = value
+      }
+    })
+    Object.defineProperty(pane, 'clientHeight', { configurable: true, get: () => CLIENT })
+    Object.defineProperty(pane, 'scrollHeight', { configurable: true, get: () => SCROLL })
+    top = AWAY
+    act(() => {
+      pane.dispatchEvent(new Event('scroll'))
+    })
+    expect(top, 'the reader is kept where they scrolled to').toBe(AWAY)
+    // Kills the mutant that gives the hook `scope: session` alone (Stream.tsx), which leaves the mark standing across openings.
+    // Another opening of the session and no new send (the count stays one, so no send takes the reader to the end); the
+    // device's own row changes, which settles the place: the mark does not go with the opening.
+    view.rerender(tree('opening-b', [{ ...SENT, localId: 'sent-2' }]))
+    expect(top, 'the next settle takes the reader to the end').toBe(SCROLL)
+  })
+})

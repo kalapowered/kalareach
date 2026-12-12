@@ -89,6 +89,8 @@ import type {
   RecoveryArchive,
   OpenRequest,
   OtherHost,
+  SetupList,
+  SetupFinish,
   OwnerView,
   PairingUnavailable,
   PairingSources,
@@ -164,7 +166,8 @@ import {
   ScriptedLaunchCommands,
   ScriptedLaunching,
   type InstalledLaunch,
-  type LaunchScenario
+  type LaunchScenario,
+  type LinkState
 } from './fake-launch'
 import { EVERY_RIGHT, ScriptedRecords } from './fake-state'
 import { ScriptedQuestions, type FakeQuestions } from './fake-questions'
@@ -677,6 +680,27 @@ export interface FakeHostControls {
    */
   launchScenario(scenario: LaunchScenario): void
   /**
+   * Has the computer's own window hold the session's input until a view of the phone takes it: a link that does not
+   * control the program reads the input as held elsewhere, with a verified prompt or, where `verified` is false, with
+   * one the reader has proved no fence for. The take ends the hold: after the phone gives control back nobody holds the
+   * input, until this is called again. False has nobody hold it, which is the default.
+   */
+  computerHoldsInput(on: boolean, verified?: boolean): void
+  /**
+   * Has the session's own link read the input as held elsewhere while a view of the phone holds it and has not closed,
+   * as the host does: the lease stands until the view's close ends, and a close that fails leaves it. False, the
+   * default, has that link read the view's lease as free.
+   */
+  namesViewAsHolder(on: boolean): void
+  /**
+   * Has a view that holds the input read no verified prompt (the recorded answer for no fence, with the input held
+   * here) until it is set false. Without it, the first reading after each take says so and the readings after it are
+   * verified, as the reader answers for a moment after a take.
+   */
+  holdFence(on: boolean): void
+  /** How many readings of the host said that a view holds the input and has no verified prompt. */
+  readonly launchUnprovedReads: number
+  /**
    * Has the host refuse every launch a view holding the input presses, as the reader does when it
    * could not hold the launch (`EDITOR_BUSY`) or could not say what became of it
    * (`OUTCOME_UNKNOWN`); null has it take them again.
@@ -848,6 +872,11 @@ export interface FakeHostControls {
    */
   addWorkingSession(): string
   /**
+   * Adds one session to the host's list that holds a shell and no agent: nothing in the listing says that an
+   * agent is in front of it or busy. Answers the session's identifier.
+   */
+  addShellSession(): string
+  /**
    * Reaches the host as a paired device does: every read answers as before, and the host refuses
    * the two writes of description setup, which only its own socket may make.
    */
@@ -891,6 +920,12 @@ export interface FakeHostControls {
    */
   holdMutation(): HeldMutations
   /**
+   * Has the host answer every composer send from now on with a receipt that says it received the
+   * action, as a host does that has the request and is still working on it, until the test settles
+   * them: a read of each action's record says received until then, and applied after.
+   */
+  holdSendsAsReceived(): ReceivedSends
+  /**
    * Has the host answer the next composer send, or interrupt, with only the action's identity, as
    * a host does that took the request and lost the receipt: nobody knows what became of the action.
    */
@@ -903,6 +938,8 @@ export interface FakeHostControls {
   leaveNextApprovalUnconfirmed(): void
   /** How many composer sends the host has received, answered or held. */
   readonly submissions: number
+  /** How many composer stops the host has received. */
+  readonly interrupts: number
   /** Hands the window a set of dropped files. */
   dropFiles(files: readonly DroppedFile[]): void
   /** What the interface asked the platform to save, in order. */
@@ -915,6 +952,8 @@ export interface FakeHostControls {
   readonly openedLinks: string[]
   /** What the interface explicitly imported, in order. */
   readonly importedImages: string[]
+  /** Holds every image import from now on until the returned function is called, as a slow link does. */
+  holdImageImports(): () => void
   /** The files the interface sent to the host, in order. */
   readonly uploaded: string[]
   /**
@@ -1176,6 +1215,8 @@ export interface FakeHostControls {
   setConfirmations(view: OwnerView): void
   /** What the next review answers. */
   setReviewOutcome(outcome: ReviewOutcome): void
+  setSetup(list: SetupList, review: OwnerView, result: SetupFinish): void
+  readonly setupCalls: string[]
   /** The references the page asked to review, in order. */
   readonly reviewed: string[]
   /**
@@ -1204,6 +1245,13 @@ export interface FakeHostControls {
    * all, or in one a view does not write.
    */
   terminalWheel(wheel: TerminalWheel): void
+  /**
+   * Sets whether the raw terminal views opened from now on may go above the live screen: they may
+   * unless a test says otherwise. A view that may not has no room up at the live top, as the host
+   * sends it for a device that is not given the rows above: the window moves down its live screen
+   * and back, and never into the history.
+   */
+  terminalRowsAbove(allowed: boolean): void
   /**
    * Holds the control requests of every raw terminal view opened from now on: a take waits, taking
    * control, until the test grants or refuses it on the view.
@@ -1235,6 +1283,8 @@ export interface FakeTerminalView {
   readonly grids: readonly TerminalGrid[]
   /** Whether the page has closed it. */
   readonly closed: boolean
+  /** Whether it has ended, as a view whose session or control ended does: it shows nothing more. */
+  readonly ended: boolean
   /** The summary it attached with. */
   readonly attachment: AttachmentSummary
   /** The place it was opened to restore, or null when it was opened with none. */
@@ -1254,6 +1304,12 @@ export interface FakeTerminalView {
   /** Refuses the take in force, for `reason`, as the session would. */
   refuseControl(reason: string): void
   /**
+   * Sets whether another connection holds the session's input. Each change moves the lease's epoch, so a
+   * take that is only where the lease is free and read it before the change is refused as the host
+   * refuses a stale epoch: grant it after the change and the host's refusal is what it answers.
+   */
+  anotherHolds(holds: boolean): void
+  /**
    * Ends control as a refused write would: another view took it, or the program changed how it reads
    * keys, unless `reason` says otherwise.
    */
@@ -1272,6 +1328,12 @@ export interface FakeTerminalView {
   show(screen?: Partial<TerminalScreen>, settled?: number, note?: TerminalNote): void
   /** Publishes that it waits for a screen, as after the host's reset. */
   wait(settled?: number): void
+  /**
+   * Changes how the program reads the wheel on this view while it is open, as a program does that
+   * starts or stops reporting the mouse: the screen it shows is published again with the change, and
+   * every screen after it carries it.
+   */
+  readWheel(wheel: TerminalWheel): void
   /** Publishes that it ended, for `reason`. */
   end(reason: string): void
   /** Publishes `state` as it is, a malformed one included. */
@@ -1296,9 +1358,10 @@ export type HeldRead =
   | 'launch'
   | 'openSession'
   | 'sessionAgents'
+  | 'sessionConversation'
   | 'agentCapabilities'
   | 'agentSnapshot'
-  | 'agentCommands'
+  | 'agentTerminalCommands'
   | 'approvalInspect'
   | 'historyPage'
   | 'sessionImages'
@@ -1336,6 +1399,14 @@ export interface HeldMutations {
   readonly count: number
   /** Answers every send still held, with what the host did with it, and holds no more. */
   release(): void
+}
+
+/** The sends a test holds as received: the host has each, and has not said it did it. */
+export interface ReceivedSends {
+  /** How many sends the host has answered as received so far. */
+  readonly count: number
+  /** Has the host say that it did each of them, and answer later sends as it does without a hold. */
+  settle(): void
 }
 
 /** The shells a fake stock session can run. */
@@ -1533,6 +1604,10 @@ export function fakeHost(
     for (const listener of ownerListeners) listener(owner)
   }
   let reviewOutcome: ReviewOutcome = 'confirmed'
+  const setupCalls: string[] = []
+  let setup: SetupList = { visit: 'empty', host_device_id: 'studio', environment_id: 'local', rows: [] }
+  let setupReview: OwnerView = { ceremony: 'none', requests: [] }
+  let setupResult: SetupFinish = 'refused'
   const reviewed: string[] = []
   let registering: Promise<void> = Promise.resolve()
   /** Adds `listener` to `set` once registration completes, and resolves then with its stop. */
@@ -1571,6 +1646,8 @@ export function fakeHost(
   const exportedCasts: Parameters<HostPort['exportAsciicast']>[0][] = []
   const openedLinks: string[] = []
   const importedImages: string[] = []
+  // Set while the host holds image imports: each import waits for it.
+  let heldImports: Promise<void> | null = null
   const uploaded: string[] = []
   // How many presentation nodes the host has published.
   let presentation = 0
@@ -1617,6 +1694,7 @@ export function fakeHost(
     readonly reason: PresentationReason | undefined
   } = { presentation: 'viewport', reason: 'unqualified_terminal_profile' }
   let terminalWheel: TerminalWheel = 'reaches'
+  let terminalRowsAbove = true
   let holdingTerminalControl = false
   const openedPanes: string[] = []
   let capabilityRevision = 4
@@ -2061,11 +2139,11 @@ export function fakeHost(
   const leaves: { sessionId: string; opening: string }[] = []
   const carried: { command: string; sessionId: string; opening: string | undefined }[] = []
   const standingListeners = new Set<(event: StandingEvent) => void>()
-  /** What the host says of a session opened as its owner opens it: every right the connection holds. */
-  const ownerStanding = (grantId: string | null): SessionStanding => ({
+  /** Local owners have no grant. A paired device uses its pairing unless it names a share. */
+  const defaultStanding = (grantId: string | null): SessionStanding => ({
     state: 'open',
-    via: 'owner',
-    grant_id: grantId ?? '',
+    via: pairedDevice ? (grantId === null ? 'pairing' : 'share') : 'owner',
+    grant_id: pairedDevice ? grantId ?? '5d0e2a40-77aa-4b2c-9d3e-000000000902' : '',
     actions: rights,
     includes_live_screen: true,
     history_from_ms: null,
@@ -2081,12 +2159,29 @@ export function fakeHost(
     carried.push({ command, sessionId, opening })
     if (opening === undefined) return
     const held = openings.get(sessionId)
+    // As the native side's `opened_link` does (`src-tauri/src/standing.rs`), which is the law: a token that is not the
+    // session's current opening is stale; an open or a closed session is served; a reconnecting one has no link to
+    // use now; an ended one is a share that has ended; a refused one answers with its own code and words; a
+    // superseded one is stale.
     if (held?.token !== opening) {
-      refuse('STALE_SESSION', 'This screen was replaced by another opening of the session.')
+      refuse(
+        'STALE_SESSION',
+        'This screen was replaced by another opening of the session. Go back and open it again.'
+      )
     }
-    const state = held.standing.state
-    if (state === 'ended' || state === 'closed' || state === 'refused' || state === 'superseded') {
-      refuse('PERMISSION_DENIED', 'This session is no longer open to this screen.')
+    const standing = held.standing
+    switch (standing.state) {
+      case 'open':
+      case 'closed':
+        return
+      case 'reconnecting':
+        return refuse('RESOURCE_UNAVAILABLE', 'Contact with this session was lost. It is being reached again.')
+      case 'ended':
+        return refuse('PERMISSION_DENIED', 'This share has ended.')
+      case 'refused':
+        return refuse(standing.code, standing.message)
+      case 'superseded':
+        return refuse('STALE_SESSION', 'This screen was replaced by another opening of the session.')
     }
   }
 
@@ -2094,9 +2189,13 @@ export function fakeHost(
   const holds = new Map<HeldRead, (() => void)[]>()
   /** The composer sends the host has received, and the ones whose answer a test is holding. */
   let submissions = 0
+  let interrupts = 0
   let heldSends: (() => void)[] | null = null
   let nextSendUnconfirmed = false
   let nextApprovalUnconfirmed = false
+  /** Whether the host answers a composer send as received, and what a read of each such action says. */
+  let holdingAsReceived = false
+  const receivedActions = new Map<string, Receipt['state']>()
   const readActions: string[] = []
   /** What the next reads of a receipt the worker holds say, in order, before it reads unknown. */
   const scriptedReceiptStates: Receipt['state'][] = []
@@ -2116,6 +2215,20 @@ export function fakeHost(
             resolve(answer)
           })
         })
+  }
+  /**
+   * The answer to a composer send: the host's own, or, while a test holds sends as received, a
+   * receipt that says the host has the action and has not done it.
+   */
+  const answeredOrReceived = <
+    T extends { readonly receipt: Receipt | null; readonly action_id: string | null; readonly value: unknown }
+  >(
+    answer: T
+  ) => {
+    if (!holdingAsReceived) return answer
+    const action = nextActionId()
+    receivedActions.set(action, 'received')
+    return { ...answer, receipt: receipt(action, 'received', 'agent.prompt'), action_id: action, value: null }
   }
   /**
    * Answers a read with what the host holds now: at once, or when the test answers it while it
@@ -2403,7 +2516,7 @@ export function fakeHost(
           })
           return standing
         }
-        const standing: SessionStanding = scripted ?? ownerStanding(request.grantId)
+        const standing: SessionStanding = scripted ?? defaultStanding(request.grantId)
         openings.set(request.sessionId, {
           token: request.opening,
           grantId: request.grantId,
@@ -2712,7 +2825,11 @@ export function fakeHost(
         if (!listed().some((session) => session.session_id === sessionId)) {
           refuse('UNKNOWN_SESSION', 'This session is not running on this computer.')
         }
-        return launching.read(sessionId, false, stockShellOf(sessionId))
+        // A view of the session that holds the input and has not closed still holds it for this link.
+        const viewHolds = terminalViews.some(
+          (view) => view.sessionId === sessionId && !view.closed && !view.ended && view.control.state === 'controlling'
+        )
+        return launching.read(sessionId, false, stockShellOf(sessionId), undefined, viewHolds)
       }),
 
     // The host's own list, read on the connection for the host alone.
@@ -2741,6 +2858,16 @@ export function fakeHost(
         checkOpening('sessionAgents', sessionId, opening)
         return records.sessionAgents(sessionId)
       }),
+    sessionConversation: (sessionId, opening) => {
+      // A host that does not answer leaves the read pending: the page's own bound ends the wait.
+      if (records.conversationSilent(sessionId)) return new Promise<never>(() => undefined)
+      return reading('sessionConversation', () => {
+        requireConnection()
+        if (!isSessionId(sessionId)) refuse('INVALID_ARGUMENT', 'that is not a session identifier')
+        checkOpening('sessionConversation', sessionId, opening)
+        return records.conversationAnswer(sessionId)
+      })
+    },
     agentCapabilities: (params, opening) =>
       reading('agentCapabilities', () => {
         requireConnection()
@@ -2753,11 +2880,11 @@ export function fakeHost(
         checkOpening('agentSnapshot', params.subject.session_id, opening)
         return records.snapshot(params)
       }),
-    agentCommands: (params, opening) =>
-      reading('agentCommands', () => {
+    agentTerminalCommands: (params, opening) =>
+      reading('agentTerminalCommands', () => {
         requireConnection()
-        checkOpening('agentCommands', params.subject.session_id, opening)
-        return records.commands(params)
+        checkOpening('agentTerminalCommands', params.subject.session_id, opening)
+        return records.terminalCommands(params)
       }),
     approvalInspect: (params, opening) =>
       reading('approvalInspect', () => {
@@ -2777,7 +2904,7 @@ export function fakeHost(
         nextSendUnconfirmed = false
         return answeredWhenReleased({ ...answer, receipt: null, value: null })
       }
-      return answeredWhenReleased(answer)
+      return answeredWhenReleased(answeredOrReceived(answer))
     },
     composerQueue: (params, opening) => {
       requireConnection()
@@ -2791,7 +2918,7 @@ export function fakeHost(
         nextSendUnconfirmed = false
         return answeredWhenReleased({ ...answer, receipt: null, value: null })
       }
-      return answeredWhenReleased(answer)
+      return answeredWhenReleased(answeredOrReceived(answer))
     },
     composerSteer: (params, opening) => {
       requireConnection()
@@ -2801,6 +2928,7 @@ export function fakeHost(
     composerInterrupt: (params, opening) => {
       requireConnection()
       checkOpening('composerInterrupt', params.target.subject.session_id, opening)
+      interrupts += 1
       const answer = records.cancel(params)
       if (nextSendUnconfirmed) {
         nextSendUnconfirmed = false
@@ -2950,6 +3078,11 @@ export function fakeHost(
         )
       }
       readActions.push(params.action_id)
+      // A send the host answered as received reads as it stands until the test settles it.
+      const received = receivedActions.get(params.action_id)
+      if (received !== undefined) {
+        return Promise.resolve({ receipt: receipt(params.action_id, received, 'agent.prompt'), result: null })
+      }
       // The answers the host could not confirm are the only receipts the scripted host keeps, and
       // each reads unknown unless a test scripts what the next reads say before it does.
       if (records.holdsUnknownReceipt(params.action_id)) {
@@ -3205,6 +3338,8 @@ export function fakeHost(
       const refusal = sizeRefusal(args.columns, args.rows)
       if (refusal !== null) return refused('INVALID_ARGUMENT', refusal)
       const size = { columns: args.columns, rows: args.rows }
+      // What this view's own link keeps for the host: whether the view took the input and no reading has answered the take.
+      const link: LinkState = { unproved: false }
       const view = fakeTerminalView(
         sessionId,
         size,
@@ -3213,15 +3348,20 @@ export function fakeHost(
         {
           holdingMoves: holdingTerminalMoves,
           holdingControl: holdingTerminalControl,
-          wheel: terminalWheel
+          wheel: terminalWheel,
+          rowsAbove: terminalRowsAbove
         },
         {
           // Read and pressed on the view's own link, which is the one that can hold the input.
           read: (controls) =>
             reading('launchSurface', () => {
               requireConnection()
-              return launching.read(sessionId, controls, stockShellOf(sessionId))
+              return launching.read(sessionId, controls, stockShellOf(sessionId), link)
             }),
+          // The view's lease was granted: the host takes the input from the computer and answers the take once.
+          took: () => {
+            launching.took(link)
+          },
           // The host acts on a launch when it arrives; a held one is answered later.
           press: (controls, press) =>
             new Promise<ShellLaunchResult>((resolve) => {
@@ -3242,9 +3382,12 @@ export function fakeHost(
           view.end(`This session could not be reached: ${lostBecause}`)
         }, 0)
       } else if (!holdingTerminalViews) {
+        // A view that ended before one of these turns shows nothing after it.
         setTimeout(() => {
+          if (view.ended) return
           view.attach()
           setTimeout(() => {
+            if (view.ended) return
             view.show()
           }, 0)
         }, 0)
@@ -3469,6 +3612,34 @@ export function fakeHost(
       if (revocationReplyLost !== null) return refused('OUTCOME_UNKNOWN', revocationReplyLost)
       return Promise.resolve(revocation)
     },
+    setupList: (sessionId, opening) => {
+      setupCalls.push(`list:${sessionId}:${opening}`)
+      return Promise.resolve(setup)
+    },
+    setupAsk: (reference) => {
+      setupCalls.push(`ask:${reference}`)
+      return Promise.resolve(setupReview)
+    },
+    setupFinish: (reference) => {
+      setupCalls.push(`finish:${reference}`)
+      setup = {
+        ...setup,
+        visit: `${setup.visit}-next`,
+        rows: setup.rows.map((row) =>
+          row.reference === reference && setupResult !== 'not_sent'
+            ? {
+                ...row, reference: null, status: setupResult,
+                previous: setupResult === 'completed' || setupResult === 'refused' ? setupResult : row.previous
+              }
+            : row
+        )
+      }
+      return Promise.resolve(setupResult)
+    },
+    setupCancel: (visit) => {
+      setupCalls.push(`cancel:${visit}`)
+      return Promise.resolve()
+    },
     ownerConfirmations: () => Promise.resolve(owner),
     ownerConfirmationReview: (reference) => {
       reviewed.push(reference)
@@ -3502,11 +3673,14 @@ export function fakeHost(
         refuse('PERMISSION_DENIED', 'An image is imported over https and nothing else.')
       }
       importedImages.push(url)
-      return Promise.resolve({
-        url,
-        media_type: 'image/png',
-        bytes: [137, 80, 78, 71]
-      } satisfies ImportedImage)
+      return (heldImports ?? Promise.resolve()).then(
+        () =>
+          ({
+            url,
+            media_type: 'image/png',
+            bytes: [137, 80, 78, 71]
+          }) satisfies ImportedImage
+      )
     },
     exportSemanticJson: (request) => {
       exportedArchives.push(request)
@@ -4439,6 +4613,19 @@ export function fakeHost(
     launchScenario(scenario) {
       launching.scenario = scenario
     },
+    computerHoldsInput(on, verified = true) {
+      launching.computerHolds = on
+      launching.computerUnverified = on && !verified
+    },
+    namesViewAsHolder(on) {
+      launching.namesViewAsHolder = on
+    },
+    holdFence(on) {
+      launching.fenceHeld = on
+    },
+    get launchUnprovedReads() {
+      return launching.unprovedReads
+    },
     refuseLaunches(code, message) {
       launching.refusal = code === null ? null : { code, message }
     },
@@ -4478,7 +4665,7 @@ export function fakeHost(
         for (const [sessionId, held] of openings) {
           if (!held.waiting) continue
           held.waiting = false
-          held.standing = ownerStanding(held.grantId)
+          held.standing = defaultStanding(held.grantId)
           tellStanding(sessionId, held.token, held.standing)
         }
       }
@@ -4638,9 +4825,15 @@ export function fakeHost(
         created.length,
         stockShell
       )
+      // The listing says that an agent is busy; the session's worker holds none.
       created.push({ ...summary, application: 'Claude Code', application_state: 'agent_busy' })
       records.startShell(summary.session_id)
       return summary.session_id
+    },
+    addShellSession() {
+      const before = created.length
+      controls.addSessions(1)
+      return created[before]?.session_id ?? ''
     },
     reachAsPairedDevice() {
       pairedDevice = true
@@ -4663,8 +4856,8 @@ export function fakeHost(
             in_use: true,
             name: options?.host ?? 'Studio',
             mark: '3fa9-1c07-b2e4-77ab',
-            owner: false,
-            authority: 'shared sessions only',
+            owner: rights.includes('host.manage'),
+            authority: rights.includes('host.manage') ? 'owner' : 'shared sessions only',
             grant_expires_at_ms: null,
             in_contact: true
           }
@@ -4757,8 +4950,23 @@ export function fakeHost(
         }
       }
     },
+    holdSendsAsReceived() {
+      holdingAsReceived = true
+      return {
+        get count() {
+          return receivedActions.size
+        },
+        settle() {
+          holdingAsReceived = false
+          for (const action of receivedActions.keys()) receivedActions.set(action, 'applied')
+        }
+      }
+    },
     get submissions() {
       return submissions
+    },
+    get interrupts() {
+      return interrupts
     },
     dropFiles(files) {
       for (const listener of dropListeners) listener(files)
@@ -4768,6 +4976,13 @@ export function fakeHost(
     exportedCasts,
     openedLinks,
     importedImages,
+    holdImageImports() {
+      let finish: () => void = () => undefined
+      heldImports = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      return finish
+    },
     uploaded,
     pairedUploads,
     promptParams,
@@ -4981,6 +5196,12 @@ export function fakeHost(
     setReviewOutcome(outcome) {
       reviewOutcome = outcome
     },
+    setupCalls,
+    setSetup(list, review, result) {
+      setup = list
+      setupReview = review
+      setupResult = result
+    },
     reviewed,
     holdInboxHosts() {
       let release = () => {}
@@ -5016,6 +5237,9 @@ export function fakeHost(
     },
     terminalWheel(wheel) {
       terminalWheel = wheel
+    },
+    terminalRowsAbove(allowed) {
+      terminalRowsAbove = allowed
     },
     holdTerminalControl() {
       holdingTerminalControl = true
@@ -5509,13 +5733,17 @@ function fakeTerminalView(
     readonly holdingMoves: boolean
     readonly holdingControl: boolean
     readonly wheel: TerminalWheel
-  } = { holdingMoves: false, holdingControl: false, wheel: 'reaches' },
+    readonly rowsAbove: boolean
+  } = { holdingMoves: false, holdingControl: false, wheel: 'reaches', rowsAbove: true },
   launch: {
     readonly read: (controls: boolean) => Promise<LaunchSurfaceReading>
     readonly press: (controls: boolean, press: LaunchPress) => Promise<ShellLaunchResult>
+    /** The view's lease on the session's input was granted. */
+    readonly took: () => void
   } = {
     read: () => Promise.resolve({ state: 'not_served' }),
-    press: () => refused('LEASE_LOST', 'This view does not control the program.')
+    press: () => refused('LEASE_LOST', 'This view does not control the program.'),
+    took: () => undefined
   },
   anchor: TerminalAnchor | null = null
 ): HeldTerminalView {
@@ -5535,7 +5763,7 @@ function fakeTerminalView(
   let wentLive = false
   let taken = 0
   let queued: TerminalMove[] = []
-  const session = fakeScreenOf(sessionId)
+  const session = fakeScreenOf(sessionId, held.rowsAbove)
   // The anchor and the return place of a window at `at`, as native code mints them from its screen:
   // none for the live screen's first line and column, where a view starts.
   const anchorOf = (at: TerminalPlace): TerminalAnchor | null => {
@@ -5561,7 +5789,8 @@ function fakeTerminalView(
       grids.at(-1) ?? grid,
       row === null
         ? { column: anchor.column, line: anchor.line, above: 0 }
-        : { column: anchor.column, line: 0, above: Math.max(0, session.history.length - row) }
+        : { column: anchor.column, line: 0, above: Math.max(0, session.history.length - row) },
+      held.rowsAbove
     )
   }
   const livePlace = (): TerminalPlace => {
@@ -5578,7 +5807,7 @@ function fakeTerminalView(
     if (!wentLive && note === 'unavailable') place = HOME
     if (!wentLive && note === 'gone') place = { column: 0, line: 0, above: session.history.length }
     if (note === undefined || wentLive) {
-      for (const move of queued) place = moved(sessionId, grids.at(-1) ?? grid, place, move)
+      for (const move of queued) place = moved(sessionId, grids.at(-1) ?? grid, place, move, held.rowsAbove)
     }
     queued = []
     applied = Math.max(applied, taken)
@@ -5591,6 +5820,13 @@ function fakeTerminalView(
   let leased = false
   let acquiring = false
   let endedWhy: string | null = null
+  // The session's input lease as the host shows it to this view: whether another connection holds it, and
+  // its epoch. A change of holder that a test makes and a granted take move the epoch; a release, a loss and a
+  // close do not, so this is a limited model of the conditional take. A take that is only where the lease is
+  // free reads both when it is made and quotes the epoch it read, as native code does on the view's own link.
+  let otherHolds = false
+  let leaseEpoch = 1
+  let quoted: number | null = null
   const controlNow = (): TerminalControl => ({
     number: asked,
     state: !wanted ? 'watching' : leased ? 'controlling' : 'taking',
@@ -5617,7 +5853,15 @@ function fakeTerminalView(
     last = state
     listener(state)
   }
-  const screenAt = () => ({ ...terminalScreen(sessionId, grids.at(-1) ?? grid, place), wheel: held.wheel })
+  // How the program reads the wheel now: as the view opened with, until a test changes it.
+  let wheelNow = held.wheel
+  const screenAt = () => ({
+    ...terminalScreen(sessionId, grids.at(-1) ?? grid, place, held.rowsAbove),
+    wheel: wheelNow
+  })
+  // What the last screen a test had shown set apart from the host's own drawing: a later frame at a
+  // new size keeps it.
+  let shownApart: Partial<TerminalScreen> = {}
   // A change of control is told with the state the page was last sent, once native code's task has
   // taken the request: after the call that made it has answered, as the view's own channel carries it.
   const controlChanged = () => {
@@ -5629,12 +5873,21 @@ function fakeTerminalView(
   const answerTake = (granted: boolean, reason = '') => {
     if (!acquiring) return
     acquiring = false
+    const quotedEpoch = quoted
+    quoted = null
     if (!wanted) return
-    if (granted) {
+    // The host refuses an acquire that quotes an epoch that has moved on, whatever the test grants.
+    const moved = quotedEpoch !== null && quotedEpoch !== leaseEpoch
+    if (granted && !moved) {
+      // A takeover moves the epoch, and whoever held the lease loses it.
+      leaseEpoch += 1
+      otherHolds = false
       leased = true
+      // A view that has ended or been closed took nothing from the computer, whenever its pending take is answered.
+      if (!closed && !ended) launch.took()
     } else {
       wanted = false
-      endedWhy = `This view cannot take control: ${reason}`
+      endedWhy = `This view cannot take control: ${granted ? LEASE_MOVED_ON : reason}`
     }
     controlChanged()
   }
@@ -5645,6 +5898,9 @@ function fakeTerminalView(
     },
     get closed() {
       return closed
+    },
+    get ended() {
+      return ended
     },
     attachment,
     anchor,
@@ -5669,6 +5925,11 @@ function fakeTerminalView(
     refuseControl(reason) {
       answerTake(false, reason)
     },
+    anotherHolds(holds) {
+      if (otherHolds === holds) return
+      otherHolds = holds
+      leaseEpoch += 1
+    },
     loseControl(reason = LOST_CONTROL) {
       if (!leased) return
       leased = false
@@ -5681,6 +5942,7 @@ function fakeTerminalView(
     },
     show(screen, settled, note) {
       resolve(note)
+      shownApart = screen ?? {}
       publish({
         state: 'showing',
         attachment,
@@ -5694,6 +5956,12 @@ function fakeTerminalView(
     },
     wait(settled) {
       publish({ state: 'waiting', attachment, settled: settled ?? applied, control: controlNow() })
+    },
+    readWheel(wheel) {
+      wheelNow = wheel
+      shownApart = { ...shownApart, wheel }
+      if (last === null || last.state !== 'showing' || closed || ended) return
+      publish({ ...last, screen: { ...last.screen, wheel } })
     },
     end(reason) {
       ended = true
@@ -5713,9 +5981,18 @@ function fakeTerminalView(
         const refusal = sizeRefusal(args.columns, args.rows)
         if (refusal !== null) return refused('INVALID_ARGUMENT', refusal)
         const size = { columns: args.columns, rows: args.rows }
+        const before = grids.at(-1) ?? grid
         grids.push(size)
         // The host holds the window inside what a window of the new size can reach.
-        place = heldInside(sessionId, size, place)
+        place = heldInside(sessionId, size, place, held.rowsAbove)
+        // A view that shows draws its screen again at a size it is told that differs from the last,
+        // after the call has answered, as the view's own channel carries it.
+        if (size.columns !== before.columns || size.rows !== before.rows) {
+          setTimeout(() => {
+            if (last === null || last.state !== 'showing' || closed || ended) return
+            publish({ ...last, screen: { ...screenAt(), ...shownApart } })
+          }, 0)
+        }
         return Promise.resolve()
       },
       // The move the page's port sends, read as native code reads it: one it refuses is neither
@@ -5753,7 +6030,7 @@ function fakeTerminalView(
             }
           }
         } else if (!held.holdingMoves && !closed && !ended && asked.number > applied) {
-          place = moved(sessionId, grids.at(-1) ?? grid, place, asked)
+          place = moved(sessionId, grids.at(-1) ?? grid, place, asked, held.rowsAbove)
           applied = asked.number
           setTimeout(() => {
             if (ended) return
@@ -5793,7 +6070,15 @@ function fakeTerminalView(
             inputs.push(input)
             controlChanged()
             if (wanted && !leased && !acquiring) {
+              // A take that is only where the lease is free reads it first: a holder in that read ends the take
+              // with no acquire, in the holder's words.
+              if (input.kind === 'take' && input.only_if_free === true && otherHolds) {
+                wanted = false
+                endedWhy = HELD_ELSEWHERE
+                return Promise.resolve()
+              }
               acquiring = true
+              quoted = input.kind === 'take' && input.only_if_free === true ? leaseEpoch : null
               if (!held.holdingControl) {
                 setTimeout(() => {
                   answerTake(true)
@@ -5847,6 +6132,12 @@ function fakeTerminalView(
 
 /** What native code says when control ends at a write the session refused because the lease moved. */
 export const LOST_CONTROL = 'Control ended: another view took it, or the program changed how it reads keys.'
+
+/** What the host says when a take quotes an epoch that has moved on. */
+const LEASE_MOVED_ON = 'the input lease has moved on'
+
+/** What native code says where a take's own read of the lease shows that another holds the input. */
+const HELD_ELSEWHERE = "Another connection holds this terminal's input."
 
 /** The most wheel turns one input carries, as native code reads it. */
 const MAX_TURNS = 1024
@@ -6045,6 +6336,8 @@ interface InputField {
   readonly problem: (value: unknown) => string | null
   /** A field native code takes as none when it is left out or null. */
   readonly optional?: true
+  /** A field native code fills with its default when it is left out, in a map or at the end of a sequence. */
+  readonly defaulted?: true
 }
 
 /** How native code's decoder names a value it did not expect, inside the parameters it reads. */
@@ -6131,7 +6424,10 @@ const turnsOfAWheel: InputField['problem'] = (value) => {
 
 /** The variants of an input, in the order native code declares them, each with its fields in order. */
 const INPUT_VARIANTS: Readonly<Record<string, readonly InputField[]>> = {
-  take: [{ name: 'number', problem: wholeNumber(U64) }],
+  take: [
+    { name: 'number', problem: wholeNumber(U64) },
+    { name: 'only_if_free', problem: aFlag, defaulted: true }
+  ],
   release: [{ name: 'number', problem: wholeNumber(U64) }],
   wheel: [
     { name: 'take', problem: wholeNumber(U64) },
@@ -6204,7 +6500,9 @@ export function readTerminalInput(value: unknown): TerminalInput | string {
     if (problem !== null) return problem
   }
   for (const field of declared) {
-    if (!(field.name in fields) && field.optional !== true) return `missing field \`${field.name}\``
+    if (!(field.name in fields) && field.optional !== true && field.defaulted !== true) {
+      return `missing field \`${field.name}\``
+    }
   }
   return inputOf(kind, (name) => fields[name])
 }
@@ -6218,6 +6516,7 @@ function readInputSequence(sequence: readonly unknown[]): TerminalInput | string
   if (declared === undefined) return `unknown variant \`${kind}\`, expected ${listed(INPUT_KINDS)}`
   for (const [index, field] of declared.entries()) {
     if (index >= rest.length) {
+      if (field.defaulted === true) continue
       return `invalid length ${rest.length}, expected struct variant Input::${kind[0]?.toUpperCase() ?? ''}${kind.slice(1)} with ${elements(declared.length)}`
     }
     const problem = field.problem(rest[index])
@@ -6235,6 +6534,10 @@ function inputOf(kind: string, field: (name: string) => unknown): TerminalInput 
   const whole = (name: string) => field(name) as number
   switch (kind) {
     case 'take':
+      // Left out when the page asks for no condition, as the page writes it.
+      return flag('only_if_free') === true
+        ? { kind, number: whole('number'), only_if_free: true }
+        : { kind, number: whole('number') }
     case 'release':
       return { kind, number: whole('number') }
     case 'wheel':
@@ -6289,12 +6592,13 @@ interface FakeScreen {
   readonly live: readonly string[]
 }
 
-function fakeScreenOf(sessionId: string): FakeScreen {
+function fakeScreenOf(sessionId: string, rowsAbove = true): FakeScreen {
   if (sessionId === SESSION_MAIN) {
     return {
       columns: 80,
       rows: 8,
-      history: Array.from({ length: 12 }, (_, index) => `$ echo earlier ${index + 1}`),
+      // A device that is not given the rows above has none: its oldest row is the live top.
+      history: rowsAbove ? Array.from({ length: 12 }, (_, index) => `$ echo earlier ${index + 1}`) : [],
       live: [
         '$ cargo test -p kr-client',
         '   Compiling kr-client v0.1.0',
@@ -6329,8 +6633,8 @@ function roomOf(session: FakeScreen, grid: TerminalGrid, place: TerminalPlace): 
 }
 
 /** `place`, held inside what a window of `grid` can reach on the session's screen. */
-function heldInside(sessionId: string, grid: TerminalGrid, place: TerminalPlace): TerminalPlace {
-  const session = fakeScreenOf(sessionId)
+function heldInside(sessionId: string, grid: TerminalGrid, place: TerminalPlace, rowsAbove = true): TerminalPlace {
+  const session = fakeScreenOf(sessionId, rowsAbove)
   const rows = Math.min(grid.rows, session.rows)
   const columns = Math.min(grid.columns, session.columns)
   const top = Math.min(place.above > 0 ? -place.above : place.line, session.rows - rows)
@@ -6342,10 +6646,16 @@ function heldInside(sessionId: string, grid: TerminalGrid, place: TerminalPlace)
 }
 
 /** Where `move` takes a window of `grid` at `place`, held to its room, as native code moves it. */
-function moved(sessionId: string, grid: TerminalGrid, place: TerminalPlace, move: TerminalMove): TerminalPlace {
+function moved(
+  sessionId: string,
+  grid: TerminalGrid,
+  place: TerminalPlace,
+  move: TerminalMove,
+  rowsAbove = true
+): TerminalPlace {
   const top = place.above > 0 ? -place.above : place.line
   if ('live' in move) return top < 0 ? { column: place.column, line: 0, above: 0 } : place
-  const room = roomOf(fakeScreenOf(sessionId), grid, place)
+  const room = roomOf(fakeScreenOf(sessionId, rowsAbove), grid, place)
   const down = Math.min(room.down, Math.max(-room.up, move.down))
   const across = Math.min(room.right, Math.max(-room.left, move.across))
   const next = top + down
@@ -6369,10 +6679,11 @@ function moved(sessionId: string, grid: TerminalGrid, place: TerminalPlace, move
 export function terminalScreen(
   sessionId: string,
   grid: TerminalGrid,
-  place: TerminalPlace = HOME
+  place: TerminalPlace = HOME,
+  rowsAbove = true
 ): TerminalScreen {
   const main = sessionId === SESSION_MAIN
-  const session = fakeScreenOf(sessionId)
+  const session = fakeScreenOf(sessionId, rowsAbove)
   const { columns, rows } = session
   const top = place.above > 0 ? -place.above : place.line
   const window = {

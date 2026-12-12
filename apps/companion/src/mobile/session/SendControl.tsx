@@ -8,10 +8,15 @@
  * draws a control for an action it was not given.
  *
  * Send and Stop stand in one place, and the host's answer to a send changes which of them is there.
- * A press is the control's own only if it began on the control that stands there at the release, and,
- * for Stop, only if it began a moment after Stop took the place: a second tap that was meant for Send
- * can land on Stop and end the turn, and one meant for Stop can land on Send and send a draft that
- * nobody meant to send. Such a press commits nothing, and the screen says so where it moves and covers no control.
+ * A press is the control's own only if it began on the control that stands there at the release, and
+ * only if it began a moment (the settle time, for Send as for Stop) after the control took the place: a
+ * second tap that was meant for Send can land on Stop and end the turn, and one meant for Stop can land
+ * on Send and send a draft that nobody meant to send. Such a press commits nothing, and the screen says
+ * so where it moves and covers no control. A click that a pointer made commits only with the press that
+ * it ends; an activation with no pointer (a key, an assistive tool) is the person's own. A press begins at
+ * its event's own stamp and is judged at its begin: one that began before the control was ready, or in
+ * another version of the control (it changed role, or went off and came back), commits nothing, and no
+ * later change frees it.
  */
 
 import {
@@ -27,8 +32,8 @@ import {
   type RefObject
 } from 'react'
 
-import { CommitButton, Sheet } from '../../components/ui'
-import { madeBy, useLongPress } from './long-press'
+import { CommitButton, Sheet, beganAt } from '../../components/ui'
+import { useLongPress } from './long-press'
 import { CLICK_WAIT_MS, SETTLE_MS } from './settle'
 
 /** One action of the composer, as the caller decides it. */
@@ -54,17 +59,23 @@ const TITLE = 'More ways to send'
 export type Role = 'send' | 'stop'
 
 /**
- * A press that has begun on the control in the place: in which mount of the control, what it was, when it
- * began, and by what. The screen holds ONE record and hands it down, so a press that began in an earlier
- * mount (another session was shown under the finger) is found by the present one, and commits nothing.
+ * A press that has begun on the control in the place: in which mount of the control, what it was, in which
+ * version of the mount, whether it began (by the event's own stamp) before the control was ready, and by
+ * what. The screen holds ONE record and hands it down, so a press that began in an
+ * earlier mount (another session was shown under the finger) is found by the present one, and commits nothing.
  * A pointer press belongs to its own pointer: only that pointer's release or cancel ends it. `ended` says
- * that the press has just ended on this control, so the click that follows is its click; a click that
- * finds no such record begins when it comes. An ended press that gets no click is dropped (see the record).
+ * that the press has just ended on this control, so the click that follows is its click, whatever pointer
+ * that click names; a pointer's click that finds no such record commits nothing, and a click with no pointer
+ * (a key, an assistive tool) that finds none begins at its own stamp. An ended press that gets no click is
+ * dropped (see the record).
  */
 export interface Press {
   readonly mount: string
   readonly role: Role
-  readonly began: number
+  /** The mount's number at the begin: it grows at each change of role and at each change from live to off. */
+  readonly version: number
+  /** Whether the begin lay before the time that the control was ready from: decided at the begin, kept to the click. */
+  readonly early: boolean
   readonly by: 'pointer' | 'key'
   readonly pointer: number
   readonly ended: boolean
@@ -163,6 +174,8 @@ export function SendControl({
   // of the sheet, so every action stays reachable whatever the field holds.
   const stopInSlot = stop !== null && fieldEmpty
   const role: Role = stopInSlot ? 'stop' : 'send'
+  // Whether the control in the place takes a press now.
+  const live = !(stopInSlot ? stop.disabled : sendDisabled)
   const items: readonly (readonly [keyof typeof WHAT, string, SendAction])[] = [
     ...(steer === null ? [] : [['steer', 'Steer', steer] as const]),
     ...(queue === null ? [] : [['queue', 'Queue', queue] as const]),
@@ -187,36 +200,54 @@ export function SendControl({
     onDropped(null)
   }, [onDropped])
 
-  // When the control in the place took it. A press that began less than the settle time after it
-  // commits nothing; the control is drawn ready all the same. A control that a new mount draws took the
-  // place at the mount (another session, a new opening, the way back from the terminal view): a second tap
-  // of a double tap that crosses the mount is dropped as it is at any other change. One kind of drawing has
-  // no settle: a letter that the person wrote in the field, which is their own act (a 'y' and a tap on
-  // Send send), whether it made Send take the place or Send stood since the mount (a Send that took the
-  // place at a later change keeps its settle through a letter). Send appearing because a draft
-  // or a file arrived from elsewhere settles as any other change does, so a press meant for Stop sends no
-  // text that the person did not write here.
+  // The earliest begin that may commit. A press that began before it commits nothing; the control is drawn
+  // ready all the same. A control that a new mount draws took the place at the mount (another session, a new
+  // opening, the way back from the terminal view), so it is ready from the mount's time plus the settle time,
+  // and so is the control that takes the place at a later change: a second tap of a double tap that crosses
+  // either is dropped. One kind of drawing has no settle: a letter that the person wrote in the field, which is
+  // their own act (a 'y' and a tap on Send send). It makes the Send that it brings ready from the change, and it
+  // brings a Send that has stood since the mount ready from the letter or from its own time, whichever is
+  // earlier (the smaller of the two), and never for a press that is already down. A Send that took the place at a
+  // later change keeps its settle through a letter, and Send appearing because a draft or a file arrived from
+  // elsewhere settles as any other change does, so a press meant for Stop sends no text that the person did not
+  // write here.
   const [mounted] = useState(() => performance.now())
-  const took = useRef<{ readonly role: Role; readonly at: number }>({ role, at: mounted })
+  const readyFrom = useRef(mounted + SETTLE_MS)
+  // One number for this mount. It grows at each change of role and at each change from live to off, so a
+  // press that began before such a change is known by it. A change from off to live needs no count, but the
+  // control that comes back is a new control for a press: the ready time becomes the larger of itself and the
+  // change's time (no settle time is added, the role is the same), so a press whose own stamp lies before it,
+  // handled after it, meets the time rule.
+  const version = useRef(0)
+  const wasLive = useRef(live)
+  useLayoutEffect(() => {
+    if (!live && wasLive.current) version.current += 1
+    if (live && !wasLive.current) readyFrom.current = Math.max(readyFrom.current, performance.now())
+    wasLive.current = live
+  }, [live])
+  // Whether the control has stood in the place that the mount drew it in.
+  const sinceMount = useRef(true)
   // The control the place shows now, read by what listens on the page when a pointer ends.
   const roleNow = useRef(role)
   // The mark of a typed letter is read and cleared at every drawing, by the step that sees the change of the
   // slot: no timer decides which change a letter made.
   useLayoutEffect(() => {
-    roleNow.current = role
     const typed = typedRef.current
     typedRef.current = false
-    if (took.current.role !== role) {
-      took.current = { role, at: role === 'send' && typed ? Number.NEGATIVE_INFINITY : performance.now() }
+    if (roleNow.current !== role) {
+      const now = performance.now()
+      readyFrom.current = role === 'send' && typed ? now : now + SETTLE_MS
+      version.current += 1
+      sinceMount.current = false
       // A key press ends with the change: its release lands elsewhere, and no old record may refuse a later
       // activation. A pointer press stays until its own release or cancel.
       const held = pressed.read()
       if (held !== null && held.by === 'key') pressed.write(null)
       onDropped(null)
-    } else if (typed && role === 'send' && took.current.at === mounted) {
-      // A letter on a Send that has stood since the mount ends the quiet time of the mount alone.
-      took.current = { role, at: Number.NEGATIVE_INFINITY }
+    } else if (typed && role === 'send' && sinceMount.current) {
+      readyFrom.current = Math.min(readyFrom.current, performance.now())
     }
+    roleNow.current = role
   })
   // The control that held the focus is gone with the change of the place: the focus goes to the line that
   // says what became of the send, never to the field, whose focus raises the keyboard, and never to the
@@ -320,21 +351,29 @@ export function SendControl({
     pressed.write(null)
     // The first click that a long press makes belongs to the press, which opened the sheet or was cancelled.
     if (press.swallowClick(event.nativeEvent)) return
-    // A click is the click of a recorded press only where the record says that its press has ended on this
-    // control (the record still stands: no pointer or key has begun since, and the click wait has not passed) and
-    // the click is that press's own: the same pointer where the engine names one. Every other click is a person's
-    // own activation and begins when it comes. How the click was made (its `detail`) decides nothing.
-    const counted =
-      held !== null && held.ended && (held.by === 'key' || madeBy(event.nativeEvent, held.pointer)) ? held : null
+    // A click that a pointer made (its `detail` is above zero) is the click of the press whose end the record holds,
+    // whatever pointer the click names: the order of events ties them, since the click follows the release at once and
+    // the record goes with it. Engines and libraries name a pointer's click in different ways, so the name decides
+    // nothing. A key with its own record is judged by that record. An activation with no pointer and no key record (an
+    // assistive tool: `detail` zero) is the person's own: it begins at its own stamp and reads no pointer's record.
+    const counted = held !== null && held.ended && (held.by === 'key' || event.detail > 0) ? held : null
+    // A pointer's click with no press behind it commits nothing, and says nothing: a press that began while the
+    // control was off recorded nothing, and where the control turns on before the release the click would send or
+    // stop under a finger that aimed at something else.
+    if (counted === null && event.detail > 0) return
     // The click of a press that began in an earlier mount (a session shown under the finger) commits nothing in
     // this one, and says nothing: a press that never ended refused nothing here.
     if (counted !== null && counted.mount !== mount) return
-    if (counted !== null && counted.role !== role) {
+    // A press that began in another version of this mount (the control changed role, or went off and came back)
+    // commits nothing, whatever the control is now, and says so here, at its click.
+    if (counted !== null && counted.version !== version.current) {
       onDropped(counted.role)
       return
     }
-    const began = counted === null ? performance.now() : counted.began
-    if (began < took.current.at + SETTLE_MS) {
+    // A press that began before the control was ready commits nothing. A press has its begin from its own
+    // record; a click with no record begins at its own stamp.
+    const early = counted === null ? beganAt(event.timeStamp) < readyFrom.current : counted.early
+    if (early) {
       onDropped(role)
       return
     }
@@ -389,11 +428,12 @@ export function SendControl({
           onPress()
           // A disabled control takes no press, though an engine passes the pointer to it: a record of it would
           // go on to drop, with words, a press that the control never took.
-          if (event.isPrimary && !slotProps.disabled) {
+          if (event.isPrimary && live) {
             pressed.write({
               mount,
               role,
-              began: performance.now(),
+              version: version.current,
+              early: beganAt(event.timeStamp) < readyFrom.current,
               by: 'pointer',
               pointer: event.pointerId,
               ended: false
@@ -410,7 +450,8 @@ export function SendControl({
             pressed.write({
               mount,
               role,
-              began: performance.now(),
+              version: version.current,
+              early: beganAt(event.timeStamp) < readyFrom.current,
               by: 'key',
               pointer: -1,
               ended: event.key === 'Enter'

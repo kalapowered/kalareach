@@ -9,13 +9,13 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { App } from '../src/App'
 import { AppProvider, type Place } from '../src/app/state'
 import { fakeHost, LOST_CONTROL, terminalScreen } from '../src/host/fake'
-import type { HostPort, TerminalInput, TerminalScreen } from '../src/host/port'
+import type { HostPort, TerminalInput, TerminalMove, TerminalScreen } from '../src/host/port'
 import { ATTACHING, SLOW_MS, WAITING } from '../src/terminal/modes'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -735,7 +735,7 @@ describe('the raw view draws the screen native code holds for it (KR-REQ-08.02)'
     }
   })
 
-  it('sends nothing to a program that does not use the wheel from this view, and says so', async () => {
+  it('sends nothing to a program that reads the wheel in a form this view cannot write, and says so', async () => {
     const person = userEvent.setup()
     const restore = laidOut()
     try {
@@ -744,20 +744,362 @@ describe('the raw view draws the screen native code holds for it (KR-REQ-08.02)'
       await screen.findByTestId('palette-provenance')
       await takeControl(person, controls)
       act(() => {
-        controls.terminalViews[0]?.show({ wheel: 'unreported' })
-      })
-      expect(sentence()).toBe('Your keys go to the program; Control-Tab moves on. The program is not using the wheel. Look around to scroll.')
-      const ignored = wheel({ deltaY: 48, clientX: 12 + 1, clientY: 12 + 1 })
-      expect(ignored.defaultPrevented).toBe(false)
-      act(() => {
         controls.terminalViews[0]?.show({ wheel: 'unwritable' })
       })
       expect(sentence()).toBe(
         'Your keys go to the program; Control-Tab moves on. The program asks for the wheel in a form this view cannot send. Look around to scroll.'
       )
-      wheel({ deltaY: 48, clientX: 12 + 1, clientY: 12 + 1 })
+      const ignored = wheel({ deltaY: 48, clientX: 12 + 1, clientY: 12 + 1 })
+      expect(ignored.defaultPrevented).toBe(false)
       expect(programInputs(controls)).toEqual([])
       expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, live: true }])
+    } finally {
+      restore()
+    }
+  })
+
+  it('moves the window with the wheel in control mode while the program does not read it, and touches no lease', async () => {
+    const person = userEvent.setup()
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalWheel('unreported')
+      controls.holdTerminalMoves()
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      await takeControl(person, controls)
+      // The tip that sent the person to Look around is gone: nothing of the wheel is said.
+      expect(sentence()).toBe('Your keys go to the program; Control-Tab moves on.')
+      // Three rows of wheel, away from the person: the window goes up into the history.
+      const up = wheel({ deltaY: -48, clientX: 12 + 1, clientY: 12 + 1 })
+      expect(up.defaultPrevented).toBe(true)
+      expect(controls.terminalViews[0]?.moves).toEqual([
+        { number: 1, live: true },
+        { number: 2, across: 0, down: -3 }
+      ])
+      expect(gridShift()).toEqual({ x: 0, y: 48 })
+      // The window's place is not who holds the input: one take, no release, control kept, nothing sent
+      // to the program.
+      expect(controls.terminalViews[0]?.inputs.map((input) => input.kind)).toEqual(['take'])
+      expect(controls.terminalViews[0]?.control.state).toBe('controlling')
+      expect(modeBadge()).toBe('Control')
+      expect(programInputs(controls)).toEqual([])
+      expect(screen.getByTestId('terminal-surface')).toHaveAttribute('data-wheel-to-application', '0')
+    } finally {
+      restore()
+    }
+  })
+
+  it('keeps the zoom gesture out of the window while the program does not read the wheel', async () => {
+    const person = userEvent.setup()
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalWheel('unreported')
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      await takeControl(person, controls)
+      const zoom = wheel({ deltaY: -48, ctrlKey: true, clientX: 12 + 1, clientY: 12 + 1 })
+      expect(zoom.defaultPrevented).toBe(false)
+      expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, live: true }])
+    } finally {
+      restore()
+    }
+  })
+
+  it('moves to the live screen before a key goes to the program from a window above it, and sends the key once', async () => {
+    const person = userEvent.setup()
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalWheel('unreported')
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      await takeControl(person, controls)
+      wheel({ deltaY: -48, clientX: 12 + 1, clientY: 12 + 1 })
+      await waitFor(() => {
+        expect(position()).toBe('Showing the history, 3 rows above the live screen.')
+      })
+      const taken = takenInOrder(controls)
+      screen.getByLabelText<HTMLTextAreaElement>('Type to the program').focus()
+      await person.keyboard('{ArrowUp}')
+      await waitFor(() => {
+        expect(taken).toEqual(['live', 'key', 'key'])
+      })
+      // The press and its release, each once; the release found the window already on its way back.
+      expect(programInputs(controls)).toHaveLength(2)
+      expect(controls.terminalViews[0]?.control.state).toBe('controlling')
+      expect(controls.terminalViews[0]?.inputs.map((input) => input.kind)).toEqual(['take', 'key', 'key'])
+      await waitFor(() => {
+        expect(position()).toBe('')
+      })
+    } finally {
+      restore()
+    }
+  })
+
+  it('shows Live beside the place words while the window is above the live screen, and Live alone takes it back', async () => {
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      const person = userEvent.setup()
+      expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+      wheel({ deltaY: -48, clientX: 12 + 1, clientY: 12 + 1 })
+      const live = await screen.findByRole('button', { name: 'Back to the live screen' })
+      expect(live).toHaveTextContent('Live')
+      expect(position()).toBe('Showing the history, 3 rows above the live screen.')
+      await person.click(live)
+      // One move to the live screen, and nothing of control: this view took none and releases none.
+      expect(controls.terminalViews[0]?.moves.at(-1)).toEqual({ number: 2, live: true })
+      expect(controls.terminalViews[0]?.moves).toHaveLength(2)
+      expect(controls.terminalViews[0]?.inputs).toEqual([])
+      expect(controls.terminalViews[0]?.control.state).toBe('watching')
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+      })
+    } finally {
+      restore()
+    }
+  })
+
+  it('shows Live in control mode too, and takes the window back without a take or a release', async () => {
+    const person = userEvent.setup()
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalWheel('unreported')
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      await takeControl(person, controls)
+      wheel({ deltaY: -48, clientX: 12 + 1, clientY: 12 + 1 })
+      await person.click(await screen.findByRole('button', { name: 'Back to the live screen' }))
+      expect(controls.terminalViews[0]?.moves.at(-1)).toEqual({ number: 3, live: true })
+      expect(controls.terminalViews[0]?.inputs.map((input) => input.kind)).toEqual(['take'])
+      expect(controls.terminalViews[0]?.control.state).toBe('controlling')
+    } finally {
+      restore()
+    }
+  })
+
+  it('offers no room up to a device that is not given the rows above: Up is off and a wheel moves nothing', async () => {
+    const restore = laidOut()
+    try {
+      // The same wheel turn is a move where the rows above are given: the gesture does begin.
+      const given = fakeHost()
+      open(given.port)
+      await screen.findByTestId('palette-provenance')
+      const began = wheel({ deltaY: -48, clientX: 12 + 1, clientY: 12 + 1 })
+      expect(began.defaultPrevented).toBe(true)
+      expect(given.controls.terminalViews[0]?.moves).toEqual([{ number: 1, across: 0, down: -3 }])
+      cleanup()
+      const { port, controls } = fakeHost()
+      controls.terminalRowsAbove(false)
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      expect(screen.getByRole('button', { name: 'Move the window up' })).toBeDisabled()
+      // The window owns the wheel, so the page does not scroll, and it has no room to move.
+      const held = wheel({ deltaY: -48, clientX: 12 + 1, clientY: 12 + 1 })
+      expect(held.defaultPrevented).toBe(true)
+      expect(controls.terminalViews[0]?.moves).toEqual([])
+      expect(gridShift()).toEqual({ x: 0, y: 0 })
+      expect(position()).toBe('')
+      expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+    } finally {
+      restore()
+    }
+  })
+
+  it('offers no Live once the view has ended, though the window was above the live screen', async () => {
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      wheel({ deltaY: -48, clientX: 12 + 1, clientY: 12 + 1 })
+      await screen.findByRole('button', { name: 'Back to the live screen' })
+      act(() => {
+        controls.terminalViews[0]?.end('The session ended.')
+      })
+      await screen.findByTestId('terminal-ended')
+      // The last screen stays and the four moves are off; a press of Live would move nothing, so it is not offered.
+      expect(screen.getByRole('button', { name: 'Move the window up' })).toBeDisabled()
+      expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+    } finally {
+      restore()
+    }
+  })
+
+  it('offers no Live across a reattach until the new view shows, though the screen kept from before stands above', async () => {
+    const person = userEvent.setup()
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      wheel({ deltaY: -48, clientX: 12 + 1, clientY: 12 + 1 })
+      await screen.findByRole('button', { name: 'Back to the live screen' })
+      controls.holdTerminalViews()
+      act(() => {
+        controls.terminalViews[0]?.end('The connection went.')
+      })
+      await screen.findByTestId('terminal-ended')
+      await person.click(screen.getByRole('button', { name: 'Attach again' }))
+      await waitFor(() => {
+        expect(controls.terminalViews).toHaveLength(2)
+      })
+      // The new view has published nothing: the screen drawn before is kept, and no move can be made on it.
+      expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+      act(() => {
+        controls.terminalViews[1]?.show(terminalScreen(SESSION_MAIN, { columns: 80, rows: 24 }, { column: 0, line: 0, above: 3 }))
+      })
+      await screen.findByRole('button', { name: 'Back to the live screen' })
+    } finally {
+      restore()
+    }
+  })
+
+  it('stands Live until the window is back, while the return waits for its screen, and hands the focus to the mode button', async () => {
+    const person = userEvent.setup()
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      // The hold keeps the host from drawing the moved window and from settling the move; the stand-in
+      // still answers the move's call at once, as native code does, so what waits here is the screen.
+      controls.holdTerminalMoves()
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      act(() => {
+        controls.terminalViews[0]?.show(terminalScreen(SESSION_MAIN, { columns: 80, rows: 24 }, { column: 0, line: 0, above: 3 }))
+      })
+      const live = await screen.findByRole('button', { name: 'Back to the live screen' })
+      await person.click(live)
+      // The move is made and the host has not drawn the window back: Live stands until the screen says so.
+      expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, live: true }])
+      expect(screen.getByRole('button', { name: 'Back to the live screen' })).toBeInTheDocument()
+      act(() => {
+        controls.terminalViews[0]?.show(terminalScreen(SESSION_MAIN, { columns: 80, rows: 24 }), 1)
+      })
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+      })
+      // This view watches: the focus is on the button that takes control.
+      expect(screen.getByRole('button', { name: 'Take control' })).toHaveFocus()
+    } finally {
+      restore()
+    }
+  })
+
+  it('hands the focus to the program’s keyboard after Live while the view controls the program', async () => {
+    const person = userEvent.setup()
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalWheel('unreported')
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      await takeControl(person, controls)
+      wheel({ deltaY: -48, clientX: 12 + 1, clientY: 12 + 1 })
+      await person.click(await screen.findByRole('button', { name: 'Back to the live screen' }))
+      await waitFor(() => {
+        expect(screen.getByLabelText('Type to the program')).toHaveFocus()
+      })
+    } finally {
+      restore()
+    }
+  })
+
+  it('keeps the part of a row that a view-mode wheel carried across a change of what the program reads', async () => {
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      // Half a row of 16 pixels: no whole row yet.
+      wheel({ deltaY: -8, clientX: 12 + 1, clientY: 12 + 1 })
+      expect(controls.terminalViews[0]?.moves).toEqual([])
+      // The program starts to report no mouse and then to write one the view cannot: the window owns
+      // the wheel in view mode before and after each change.
+      act(() => {
+        controls.terminalViews[0]?.readWheel('unreported')
+      })
+      act(() => {
+        controls.terminalViews[0]?.readWheel('unwritable')
+      })
+      wheel({ deltaY: -8, clientX: 12 + 1, clientY: 12 + 1 })
+      expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, across: 0, down: -1 }])
+    } finally {
+      restore()
+    }
+  })
+
+  it('drops the part of a row a control-mode wheel carried when the wheel changes hands, and moves no input from it', async () => {
+    const person = userEvent.setup()
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalWheel('unreported')
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      await takeControl(person, controls)
+      // Half a row carried toward the window, which owns the wheel while the program reports no mouse.
+      wheel({ deltaY: -8, clientX: 12 + 1, clientY: 12 + 1 })
+      expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, live: true }])
+      // The program starts to read the wheel and stops again: the wheel was the program's, and is the window's.
+      act(() => {
+        controls.terminalViews[0]?.readWheel('reaches')
+      })
+      act(() => {
+        controls.terminalViews[0]?.readWheel('unreported')
+      })
+      wheel({ deltaY: -8, clientX: 12 + 1, clientY: 12 + 1 })
+      // Nothing carried from before the changes made up a row.
+      expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, live: true }])
+      // Half a row carried toward the program is dropped as the program changes how it reads the wheel.
+      act(() => {
+        controls.terminalViews[0]?.readWheel('reaches')
+      })
+      wheel({ deltaY: 8, clientX: 12 + 1, clientY: 12 + 1 })
+      act(() => {
+        controls.terminalViews[0]?.readWheel('unwritable')
+      })
+      act(() => {
+        controls.terminalViews[0]?.readWheel('reaches')
+      })
+      wheel({ deltaY: 8, clientX: 12 + 1, clientY: 12 + 1 })
+      await settle()
+      expect(programInputs(controls)).toEqual([])
+    } finally {
+      restore()
+    }
+  })
+
+  it('goes on as turns for the program once a screen says that it reads the wheel, from a window the scroll had moved', async () => {
+    const person = userEvent.setup()
+    const restore = laidOut()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalWheel('unreported')
+      open(port)
+      await screen.findByTestId('palette-provenance')
+      await takeControl(person, controls)
+      // The scroll begins as a move of the window: the program reports no mouse.
+      wheel({ deltaY: -48, clientX: 12 + 1, clientY: 12 + 1 })
+      await waitFor(() => {
+        expect(position()).toBe('Showing the history, 3 rows above the live screen.')
+      })
+      // The program starts to read the wheel; the same scroll goes on as turns, after the return.
+      act(() => {
+        controls.terminalViews[0]?.readWheel('reaches')
+      })
+      const taken = takenInOrder(controls)
+      const turned = wheel({ deltaY: -16, clientX: 12 + 1, clientY: 12 + 5 * 16 + 1 })
+      expect(turned.defaultPrevented).toBe(true)
+      await waitFor(() => {
+        expect(taken).toEqual(['live', 'wheel'])
+      })
+      expect(programInputs(controls)).toHaveLength(1)
     } finally {
       restore()
     }
@@ -1685,6 +2027,31 @@ async function takeControl(
   await waitFor(() => {
     expect(modeBadge()).toBe('Control')
   })
+}
+
+/**
+ * What the first view takes from now on, moves and inputs in one list in the order it took them:
+ * `live` for a return to the live screen, `pan` for any other move, and an input by its kind. A call
+ * is written as it reaches the stand-in, which answers it at once, so the order is that of the calls
+ * and of their answers.
+ */
+function takenInOrder(controls: ReturnType<typeof fakeHost>['controls']): string[] {
+  const view = controls.terminalViews[0]
+  const taken: string[] = []
+  if (view === undefined) return taken
+  const moves = view.moves as TerminalMove[]
+  const inputs = view.inputs as TerminalInput[]
+  const takeMoves = moves.push.bind(moves)
+  const takeInputs = inputs.push.bind(inputs)
+  moves.push = (...made) => {
+    taken.push(...made.map((move) => ('live' in move ? 'live' : 'pan')))
+    return takeMoves(...made)
+  }
+  inputs.push = (...made) => {
+    taken.push(...made.map((input) => input.kind))
+    return takeInputs(...made)
+  }
+  return taken
 }
 
 /** Every wheel turn, key, text and paste the first view took for the program, in order. */

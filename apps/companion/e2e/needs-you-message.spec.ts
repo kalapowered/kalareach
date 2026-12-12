@@ -9,7 +9,6 @@
  * is first brought into view by scrolling the box that holds it, as a finger or the focus does.
  */
 
-import { Buffer } from 'node:buffer'
 import { platform } from 'node:os'
 
 import { expect, test, type Locator, type Page } from './page-errors'
@@ -18,6 +17,7 @@ import { pressAnswer } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { keyboard } from './keyboard'
+import { askForConfirmation, expectNoticeRoom, installNoticeCheck } from './notice-room'
 import { raiseRequests } from './phone-sizes'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
@@ -296,18 +296,47 @@ function atRest(page: Page): Promise<void> {
  * tab bar, or the composer), and the rectangle of each element of `same`, for as long as the page is
  * read. `watchedWay` stops the reading and returns the worst reach and every element of `same` whose
  * rectangle took more than one value, so that the message's whole way, from the first frame of its
- * coming to the last frame of its going, is held to one bound and not only the moment it rests.
- *
- * A box that holds rows of its own which change by their own cause (the composer holds the draft's upload
- * row, whose line the host's finish changes) is read with the height of the elements that match `rows`
- * inside it taken out: what the message pushes still shows, and what the row does with its own words does not.
+ * coming to the last frame of its going, is held to one bound and not only the moment it rests. It
+ * also reads, on every frame, where the page stands (how far the place, the conversation's pane and the
+ * page have scrolled, the visual viewport and the element that holds the focus), and returns each
+ * frame at which that changed, so that a shift that comes and goes inside the window shows.
  */
-function watchWay(page: Page, under: string, same: readonly string[] = [], rows: string | null = null): Promise<void> {
+function watchWay(page: Page, under: string, same: readonly string[] = []): Promise<void> {
   return page.evaluate(
-    ({ selector, fixed, own }) => {
-      const seen = { worst: Number.NEGATIVE_INFINITY, frames: 0, stop: false, boxes: {} as Record<string, string[]> }
+    ({ selector, fixed }) => {
+      const standing = (): string => {
+        const viewport = window.visualViewport
+        const held = document.activeElement
+        const named =
+          held === null
+            ? 'none'
+            : `${held.tagName.toLowerCase()}${held.id === '' ? '' : `#${held.id}`} ${held.getAttribute('data-testid') ?? held.getAttribute('class') ?? ''}`.trim()
+        return [
+          `place ${String(document.querySelector('.m-main')?.scrollTop)}`,
+          `pane ${String(document.querySelector('.m-pane')?.scrollTop)}`,
+          `page ${String(window.scrollX)},${String(window.scrollY)}`,
+          `viewport ${viewport === null ? 'none' : `${String(viewport.offsetTop)},${String(viewport.pageTop)},${String(viewport.height)}`}`,
+          `focus ${named}`
+        ].join(', ')
+      }
+      const seen = {
+        worst: Number.NEGATIVE_INFINITY,
+        frames: 0,
+        ticks: 0,
+        stop: false,
+        boxes: {} as Record<string, string[]>,
+        offsets: [] as string[],
+        last: '',
+        standing
+      }
       ;(window as unknown as { krWay?: typeof seen }).krWay = seen
       const frame = () => {
+        const now = standing()
+        if (now !== seen.last) {
+          seen.last = now
+          if (seen.offsets.length < 40) seen.offsets.push(`frame ${String(seen.ticks)}: ${now}`)
+        }
+        seen.ticks += 1
         const toast = document.querySelector('.m-shell > .toast')
         const below = document.querySelector(selector)
         if (toast !== null && below !== null) {
@@ -330,9 +359,6 @@ function watchWay(page: Page, under: string, same: readonly string[] = [], rows:
             height = drawn.height / (matrix.d === 0 ? 1 : matrix.d)
             left = drawn.x + drawn.width / 2 - matrix.e - width / 2
             top = drawn.y + drawn.height / 2 - matrix.f - height / 2
-            if (own !== null) {
-              for (const row of Array.from(element.querySelectorAll(own))) height -= row.getBoundingClientRect().height
-            }
           }
           // The layout works in sixty-fourths of a pixel: the values are put on that grid, so that the division
           // that takes a scale off cannot tip a value over a rounding edge.
@@ -347,22 +373,40 @@ function watchWay(page: Page, under: string, same: readonly string[] = [], rows:
       }
       requestAnimationFrame(frame)
     },
-    { selector: under, fixed: same, own: rows }
+    { selector: under, fixed: same }
   )
 }
 
-/** The reading that `watchWay` started, stopped: the worst reach of the message's foot, the frames read, and what moved. */
-function watchedWay(page: Page): Promise<{ readonly worst: number; readonly frames: number; readonly moved: string[] }> {
+/**
+ * The reading that `watchWay` started, stopped: the worst reach of the message's foot, the frames read, what moved, and
+ * where the page stood at each frame at which that changed (and at the stop).
+ */
+function watchedWay(
+  page: Page
+): Promise<{ readonly worst: number; readonly frames: number; readonly moved: string[]; readonly offsets: string[] }> {
   return page.evaluate(() => {
     const seen = (
-      window as unknown as { krWay?: { worst: number; frames: number; stop: boolean; boxes: Record<string, string[]> } }
+      window as unknown as {
+        krWay?: {
+          worst: number
+          frames: number
+          ticks: number
+          stop: boolean
+          boxes: Record<string, string[]>
+          offsets: string[]
+          last: string
+          standing: () => string
+        }
+      }
     ).krWay
     if (seen === undefined) throw new Error('no reading of the message was started')
     seen.stop = true
     const moved = Object.entries(seen.boxes)
       .filter(([, values]) => values.length !== 1)
       .map(([each, values]) => `${each}: ${values.join(' | ')}`)
-    return { worst: seen.worst, frames: seen.frames, moved }
+    const end = seen.standing()
+    const offsets = end === seen.last ? seen.offsets : [...seen.offsets, `stop: ${end}`]
+    return { worst: seen.worst, frames: seen.frames, moved, offsets }
   })
 }
 
@@ -601,7 +645,7 @@ async function openSessionConversation(
   await withSystemTextScale(page, scale)
   await page.setViewportSize(screen)
   await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-  await page.getByRole('tab', { name: 'Conversation' }).click()
+  await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.getByLabel('Message this session')).toBeVisible()
   await settle(page)
 }
@@ -637,6 +681,68 @@ function gridsTold(page: Page): Promise<string[]> {
   )
 }
 
+// The session's foot is the same node in both views, so a message that is held while the view changes
+// still rests above it and covers none of its controls.
+test('a message held across a change of view covers no control of the foot, on ios at the first screen', async ({
+  page
+}) => {
+  await openSessionConversation(page, 'ios', SESSION_SCREENS[0].screen, 1)
+  await fillTooLong(page)
+  await raiseOnSession(page)
+  const reading = (): Promise<{ gap: number; covered: string[] }> =>
+    page.evaluate(() => {
+      const toast = document.querySelector('.m-shell > .toast')
+      const foot = document.querySelector('.m-session > .m-composer')
+      if (toast === null || foot === null) throw new Error('the message or the foot is not drawn')
+      const covered: string[] = []
+      const inside = foot.getBoundingClientRect()
+      for (const control of Array.from(foot.querySelectorAll<HTMLElement>('button, textarea, input'))) {
+        const box = control.getBoundingClientRect()
+        if (box.width === 0 && box.height === 0) continue
+        const x = box.left + box.width / 2
+        const y = box.top + box.height / 2
+        if (y < inside.top || y > inside.bottom) continue
+        const at = document.elementFromPoint(x, y)
+        if (at !== null && toast.contains(at)) covered.push(control.getAttribute('aria-label') ?? control.textContent ?? control.tagName)
+      }
+      return { gap: foot.getBoundingClientRect().top - toast.getBoundingClientRect().bottom, covered }
+    })
+  const before = await reading()
+  expect(before.gap, 'the message rests above the foot of the chat, in pixels').toBeGreaterThanOrEqual(-0.5)
+  expect(before.covered, 'controls of the chat’s foot with the message at their centre').toEqual([])
+
+  // The view changes by the keyboard, so the pointer stays on the message and the message stays held.
+  await page.getByRole('tab', { name: 'Chat' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  await expect(page.locator('.m-shell > .toast'), 'the message is held across the change').toContainText(TOO_LONG)
+  await settle(page)
+  const after = await reading()
+  expect(after.gap, 'the message rests above the foot of the terminal, in pixels').toBeGreaterThanOrEqual(-0.5)
+  expect(after.covered, 'controls of the terminal’s foot with the message at their centre').toEqual([])
+})
+
+test('the conversation keeps the scroll to Send when the keyboard stays closed', async ({ page }) => {
+  await openSessionConversation(page, 'ios', SCREENS[1], LARGEST)
+  await fillTooLong(page)
+  const send = page.getByRole('button', { name: 'Send', exact: true })
+  await send.scrollIntoViewIfNeeded()
+  await send.focus()
+  await settle(page)
+  // Give both engines the outer scroll range that WebKit allows at this size.
+  await page.addStyleTag({ content: '.m-main::after { content: ""; display: block; height: 24px; }' })
+  const main = page.locator('.m-main')
+  const before = await main.evaluate((area) => {
+    area.scrollTop = 12
+    return area.scrollTop
+  })
+  expect(before, 'the outer view can scroll to Send').toBe(12)
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')))
+  await settle(page)
+  await expect(send).toBeFocused()
+  expect(await main.evaluate((area) => area.scrollTop), 'the keyboard measurement preserves the scroll to Send').toBe(before)
+})
+
 for (const place of SESSION_SCREENS) {
   test(`the conversation keeps its layout while a message comes, stands and goes, and the message rests above the composer, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
     page
@@ -646,13 +752,16 @@ for (const place of SESSION_SCREENS) {
     // The composer scrolls under the conversation where it holds more than its room (a long prompt, a large
     // text), and a press on a control that it clips scrolls it to the control. Send is brought into view
     // before the reading starts, so that what is read is the message's way and not the press's scroll.
-    await page.getByRole('button', { name: 'Send', exact: true }).scrollIntoViewIfNeeded()
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    await send.scrollIntoViewIfNeeded()
+    // The press of the case gives Send the focus, and the engine then brings it into view with the room of its focus ring (2 px of outline, 4 px of offset): both come before the watch.
+    await send.focus()
     await settle(page)
     // The motion is made slow, so that the page is read on many frames of the way in and of the way out.
     await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
     // A selector that matches nothing is read as one value, 'none', all through the watch: each element is
     // found before the watch starts.
-    const watched = ['.m-session > .m-composer', '[data-watch="send"]', '.m-session > .m-pane']
+    const watched = ['.m-session > .m-composer', '[data-watch="send"]', '.m-session .ms-body > .m-pane']
     for (const selector of watched) {
       await expect(page.locator(selector), `the watched element ${selector} is drawn once`).toHaveCount(1)
     }
@@ -686,86 +795,54 @@ for (const place of SESSION_SCREENS) {
     await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
     const way = await watchedWay(page)
     expect(way.frames, 'frames read over the way in, the rest and the way out').toBeGreaterThan(60)
-    expect(way.moved, 'the composer, Send and the conversation keep their rectangles').toEqual([])
+    expect(
+      way.moved,
+      `the composer, Send and the conversation keep their rectangles (the place, the pane, the page, the viewport and the focus, at each frame at which one changed: ${way.offsets.join(' | ')})`
+    ).toEqual([])
     expect(way.worst, "the message's foot against the top of the composer, at its worst, in pixels").toBeLessThanOrEqual(0.5)
   })
 }
 
-/** What a phone paired with a host may do: see the session, send files and prompts, and type into the terminal. */
-const PAIRED_RIGHTS = ['session.view', 'files.upload', 'agent.prompt', 'terminal.input'] as const
-
-// The terminal view has no field and no Send, so a prompt too long to send raises no message there. A
-// message arises on it from the host: a file that the phone sent while the conversation showed ends its
-// way to the draft once the person has turned to the terminal. The terminal tells the host its size, and
-// a new size would reflow the program's screen: the message that stands over the terminal tells it none.
+// The terminal view draws the composer's short form above its keys wherever the host offers a send, so a
+// prompt too long to send raises the message there as it does on the conversation. The terminal tells the
+// host its size, and a new size would reflow the program's screen: the message that stands over the terminal
+// tells it none. The draft holds only the long prompt, so that nothing but the message changes. (A message
+// that comes with the end of a file's way to the draft also takes that draft's reason line out of the foot,
+// which moves the foot and the terminal by its own cause, and the host is told the new size.)
 for (const place of SESSION_SCREENS) {
-  test(`the terminal view keeps its layout while a message from the host comes, stands and goes, and the message rests above the dock, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
+  test(`the terminal view keeps its layout while a message comes, stands and goes, and the message rests above the foot, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
     page
   }) => {
-    await withSystemTextScale(page, place.scale)
-    await page.setViewportSize(place.screen)
-    await page.goto(`/harness.html?surface=${place.surface}`)
-    await expect(page.locator('.m-shell')).toBeVisible()
-    await page.evaluate((rights) => {
-      window.krTestHost?.reachAsPhone({ rights: [...rights] })
-    }, PAIRED_RIGHTS)
-    await page.getByRole('button', { name: /^Sessions/ }).click()
-    await page.getByRole('button', { name: /Session 1/ }).click()
-    await page.getByRole('tab', { name: 'Conversation' }).click()
-    // A file is picked on the conversation and waits on the host.
-    await page.getByRole('button', { name: 'Attach a photo or file' }).click()
-    await expect(page.getByRole('group', { name: 'Add an attachment' })).toBeVisible()
-    await page.locator('input[type="file"][accept="*/*"]').setInputFiles({
-      name: 'notes.png',
-      mimeType: 'image/png',
-      buffer: Buffer.from('a picked file')
-    })
-    await expect(page.getByTestId('upload-line')).toBeVisible()
-    const key = await page.evaluate(async () => {
-      for (let waited = 0; waited < 5000; waited += 20) {
-        const started = window.krTestHost?.pairedUploads.started[0]?.key
-        if (started !== undefined) return started
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
-      throw new Error('the upload was not started')
-    })
-    await expect(page.getByRole('dialog'), 'the sheet that the pick came from has left').toHaveCount(0)
+    await openSessionConversation(page, place.surface, place.screen, place.scale)
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+    await fillTooLong(page)
+    // The foot scrolls the page where it holds more than its room (a large text), and a press on Send scrolls
+    // Send into view: Send is brought into view before the reading starts, so that what is read is the
+    // message's way and not the press's scroll.
+    await page.getByRole('button', { name: 'Send', exact: true }).scrollIntoViewIfNeeded()
     await settle(page)
     const before = await gridsTold(page)
     expect(before.length, 'the terminal told the host its size once it was shown').toBeGreaterThan(0)
     // The motion is made slow, so that the page is read on many frames of the way in and of the way out.
     await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
-    // The terminal's own place, the composer's place under it and the dock in that place: each is found
-    // before the watch starts, since a selector that matches nothing reads as one value all through it.
-    // The composer also holds the draft's upload row under the dock, and the host's finish changes that
-    // row's own line: the composer is read with the row's height taken out (the last argument).
-    const watched = ['.m-session > .m-composer', '.m-session > .m-pane', '.m-session > .m-composer .ms-dock']
+    // The terminal's own place, the foot under it and the dock in the foot: each is found before the watch
+    // starts, since a selector that matches nothing reads as one value all through it.
+    const watched = ['.m-session > .m-composer', '.m-session .ms-body > .m-pane', '.m-session > .m-composer .ms-dock']
     for (const selector of watched) {
       await expect(page.locator(selector), `the watched element ${selector} is drawn once`).toHaveCount(1)
     }
-    await watchWay(page, '.m-session > .m-composer', watched, '[data-testid="m-upload"]')
-    // The host ends the file's way to the draft: the message comes over the terminal view.
-    await page.evaluate((id) => {
-      window.krTestHost?.pairedUploads.finish(id)
-    }, key)
-    const over = page.locator('.m-shell > .toast')
-    await expect(over, 'the message stands over the session').toContainText('notes.png')
-    await atRest(page)
-    // The pointer is on its words, so that it stands until the case sends it away.
-    const words = await over.locator('.toast-text').boundingBox()
-    if (words === null) throw new Error('the message has no words drawn')
-    await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2)
+    await watchWay(page, '.m-session > .m-composer', watched)
+    const over = await raiseOnSession(page)
 
-    // At rest it lies above the dock, and no control of the dock has the message at its centre.
+    // At rest it lies above the foot, and no control of the foot has the message at its centre.
     const rest = await page.evaluate(() => {
       const toast = document.querySelector('.m-shell > .toast')
-      const dock = document.querySelector('.m-session > .m-composer')
-      if (toast === null || dock === null) throw new Error('the message or the dock is not drawn')
+      const foot = document.querySelector('.m-session > .m-composer')
+      if (toast === null || foot === null) throw new Error('the message or the foot is not drawn')
       const covered: string[] = []
-      const inside = dock.getBoundingClientRect()
-      for (const control of Array.from(dock.querySelectorAll<HTMLElement>('button, textarea, input'))) {
+      const inside = foot.getBoundingClientRect()
+      for (const control of Array.from(foot.querySelectorAll<HTMLElement>('button, textarea, input'))) {
         const box = control.getBoundingClientRect()
         if (box.width === 0 && box.height === 0) continue
         const x = box.left + box.width / 2
@@ -774,17 +851,17 @@ for (const place of SESSION_SCREENS) {
         const at = document.elementFromPoint(x, y)
         if (at !== null && toast.contains(at)) covered.push(control.getAttribute('aria-label') ?? control.textContent ?? control.tagName)
       }
-      return { gap: dock.getBoundingClientRect().top - toast.getBoundingClientRect().bottom, covered }
+      return { gap: foot.getBoundingClientRect().top - toast.getBoundingClientRect().bottom, covered }
     })
-    expect(rest.gap, 'the message rests above the dock, in pixels').toBeGreaterThanOrEqual(-0.5)
-    expect(rest.covered, 'controls of the dock with the message at their centre').toEqual([])
+    expect(rest.gap, 'the message rests above the foot, in pixels').toBeGreaterThanOrEqual(-0.5)
+    expect(rest.covered, 'controls of the foot with the message at their centre').toEqual([])
 
     await over.getByRole('button', { name: 'Dismiss' }).click()
     await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
     const way = await watchedWay(page)
     expect(way.frames, 'frames read over the way in, the rest and the way out').toBeGreaterThan(60)
-    expect(way.moved, 'the terminal and the dock keep their rectangles').toEqual([])
-    expect(way.worst, "the message's foot against the top of the dock, at its worst, in pixels").toBeLessThanOrEqual(0.5)
+    expect(way.moved, 'the terminal, the foot and the dock keep their rectangles').toEqual([])
+    expect(way.worst, "the message's foot against the top of the foot, at its worst, in pixels").toBeLessThanOrEqual(0.5)
     expect(await gridsTold(page), 'the terminal tells the host no new size for the message').toEqual(before)
   })
 }
@@ -817,17 +894,66 @@ test('on the session a press on the message opens and sends nothing, and a press
     .toBe(1)
 })
 
-/** What a software keyboard covers on a screen 320 by 568: the session is then taller than the room above it. */
-const TALL_KEYBOARD = 368
+/**
+ * A keyboard that the session is first read under. It only has to be up: how much more it must cover for the page's
+ * rest to scroll the place is worked out from what the page measures under it, so no height of a bar or of the foot is
+ * counted here.
+ */
+const PROBE_KEYBOARD = 200
 
-/** The least that the place must scroll for the case to say anything about a scroll. */
+/** The least that the page's rest must scroll the place for the case to say anything about a scroll. */
 const LEAST_SCROLL = 24
+
+/** What the place is made to scroll beyond the least, so that a fraction of a pixel of layout leaves the case its scroll. */
+const SCROLL_MARGIN = 16
+
+interface Box {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+/** A box for a failure message, to a tenth of a pixel. */
+function boxWords(box: Box): string {
+  return `left ${box.left.toFixed(1)}, right ${box.right.toFixed(1)}, top ${box.top.toFixed(1)}, bottom ${box.bottom.toFixed(1)}`
+}
+
+/** How far two boxes lie over one another, in each direction: none where they lie apart or only touch. */
+function overlapOf(first: Box, second: Box): { readonly width: number; readonly height: number } {
+  return {
+    width: Math.max(0, Math.min(first.right, second.right) - Math.max(first.left, second.left)),
+    height: Math.max(0, Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top))
+  }
+}
 
 /** Puts the pointer on the message's words, which holds the message while the case reads. */
 async function holdMessage(page: Page): Promise<void> {
   const words = await page.locator('.m-shell > .toast .toast-text').boundingBox()
   if (words === null) throw new Error('the message has no words drawn')
   await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2)
+}
+
+/**
+ * How far the session passes the place (the room the place has to scroll) and how much height the body keeps over its
+ * least while it does not. The foot grows by what a keyboard covers, one for one, so the two together say how much more
+ * a keyboard must cover for the place to scroll by a given distance: the spare of the body, then that distance, less
+ * the room the place already has. Neither reading depends on how far the place has scrolled or on the message.
+ */
+function readFit(page: Page): Promise<{ readonly room: number; readonly spare: number }> {
+  return page.evaluate(() => {
+    const place = document.querySelector<HTMLElement>('.m-main')
+    const body = document.querySelector<HTMLElement>('.m-session > .ms-body')
+    if (place === null || body === null) throw new Error('the place or the body is not drawn')
+    const least = parseFloat(getComputedStyle(body).minHeight)
+    if (Number.isNaN(least)) throw new Error('the body has no least height')
+    return { room: place.scrollHeight - place.clientHeight, spare: Math.max(0, body.getBoundingClientRect().height - least) }
+  })
+}
+
+/** The keyboard's measure on the document, as the page keeps it. */
+function measuredKeyboard(page: Page): Promise<string> {
+  return page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--keyboard').trim())
 }
 
 /** Where the message, the composer, Send and the top bar lie, and how far the place has scrolled and can scroll. */
@@ -860,96 +986,159 @@ function readScrolled(page: Page) {
 }
 
 /**
- * With a keyboard up the session is taller than the room above it, and the place scrolls with the
- * composer in it: the composer's top moves and nothing changes its size. A message that stands while the
- * place scrolls is carried with it, so it never lies over the composer or Send, and Send still sends.
+ * Where the message, the top bar, Send and the field's line that holds the caret lie, whether the page holds the message
+ * under the bar, and how far the place has scrolled. The caret stands at the end of the text and the field is scrolled to
+ * its end, so its line is the last that the field shows: from one line's height above the foot of the field's text. `sendHit`
+ * and `caretHit` say whether what lies at the centre of Send and of the editable part of that line is Send and the field.
  */
-test('the message stays clear of the composer and of Send when the place scrolls under a keyboard, and Send sends', async ({
+function readHeld(page: Page) {
+  return page.evaluate(() => {
+    const find = <T extends HTMLElement>(selector: string): T => {
+      const found = document.querySelector<T>(selector)
+      if (found === null) throw new Error(`nothing matches ${selector}`)
+      return found
+    }
+    const boxOf = (box: DOMRect) => ({ left: box.left, top: box.top, right: box.right, bottom: box.bottom })
+    const toast = find('.m-shell > .toast')
+    const send = find('[data-watch="send"]')
+    const field = find<HTMLTextAreaElement>('.m-session > .m-composer textarea:not([data-program-keyboard])')
+    const place = find('.m-main')
+    const style = getComputedStyle(field)
+    const lineHeight = parseFloat(style.lineHeight)
+    if (Number.isNaN(lineHeight)) throw new Error('the field has no line height')
+    const fieldBox = field.getBoundingClientRect()
+    const foot = fieldBox.top + field.clientTop + field.clientHeight - (parseFloat(style.paddingBottom) || 0)
+    const caret = { left: fieldBox.left, top: foot - lineHeight, right: fieldBox.right, bottom: foot }
+    const hits = (box: { left: number; top: number; right: number; bottom: number }, owner: HTMLElement): boolean => {
+      const found = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)
+      return found !== null && owner.contains(found)
+    }
+    const sendBox = boxOf(send.getBoundingClientRect())
+    return {
+      held: toast.hasAttribute('data-held'),
+      title: toast.getAttribute('data-compact') === 'title',
+      toast: boxOf(toast.getBoundingClientRect()),
+      send: sendBox,
+      caret,
+      bar: find('.m-topbar').getBoundingClientRect().bottom,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      covered: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--keyboard')) || 0,
+      scrolled: place.scrollTop,
+      room: place.scrollHeight - place.clientHeight,
+      atEnd: field.selectionStart === field.selectionEnd && field.selectionEnd === field.value.length,
+      toEnd: Math.max(0, field.scrollHeight - field.clientHeight - field.scrollTop),
+      sendHit: hits(sendBox, send),
+      // The line-count button occupies the trailing padding. Keep the full line for the overlap check.
+      caretHit: hits({
+        ...caret,
+        left: caret.left + parseFloat(style.paddingLeft),
+        right: caret.right - parseFloat(style.paddingRight)
+      }, field)
+    }
+  })
+}
+
+/**
+ * With a keyboard that the session passes the place under, the page's own rest scrolls the place to put the field's
+ * line on the keyboard's edge. Under the top bar there lies then little of the session above the composer, so the message,
+ * which is taller than its own Dismiss, has no room above the composer: the page holds it under the top bar, over the upper
+ * part of what lies under it. Held, it stands whole inside the screen and clear of the top bar, and it covers no part
+ * of Send and no part of the field's line that holds the caret, so that Send is pressed and the caret is read as they are
+ * where there is no message. The keyboard is worked out at run time from the page's measures.
+ */
+test("a message held under the top bar covers no part of Send or of the caret's line when the page rests the field on a keyboard by scrolling the place, and Send sends", async ({
   page
 }) => {
   await openSessionConversation(page, 'ios', SCREENS[1], 1)
   await fillTooLong(page)
   await raiseOnSession(page)
-  // The keyboard's measure is written on the document with no text field in focus. The stand-in keyboard of the
-  // phone cases stands only while a field has the focus, and a field in focus under a keyboard is put on its
-  // edge by the page, which scrolls the place to its end: no scroll would be left for the case to make.
-  await page.evaluate((covered) => {
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-    document.documentElement.style.setProperty('--keyboard', `${String(covered)}px`)
-  }, TALL_KEYBOARD)
-  await expect(page.locator('.m-session'), 'the session knows the keyboard is up').toHaveAttribute('data-keyboard', '')
+  const field = page.getByLabel('Message this session')
+  // The caret stands at the end of the text, as it does after the text is typed, and the field is scrolled to its end.
+  await field.evaluate((node) => {
+    const area = node as HTMLTextAreaElement
+    area.setSelectionRange(area.value.length, area.value.length)
+    area.scrollTop = area.scrollHeight
+  })
+  await field.focus()
+  // The keyboard moves the message, and the pointer that held it lies where it was: the message goes its time after the
+  // pointer has left it. The pointer is put back on its words after each change that moves them.
+  await keyboard(page, PROBE_KEYBOARD)
   await expect
-    .poll(async () => (await readScrolled(page)).room, {
-      message: 'with the keyboard up the session is taller than the place, which scrolls',
+    .poll(() => measuredKeyboard(page), { message: 'the page measures the first keyboard', timeout: PRESENTATION_DEADLINE })
+    .toBe(`${String(PROBE_KEYBOARD)}px`)
+  await holdMessage(page)
+  await settle(page)
+  const probed = await readFit(page)
+  // What the session passes the place by, or what its body keeps over its least, is made up to the scroll that the case
+  // asks for by more keyboard: the foot grows by what the keyboard covers, one for one.
+  const covered = Math.ceil(PROBE_KEYBOARD + LEAST_SCROLL + SCROLL_MARGIN + probed.spare - probed.room)
+  await keyboard(page, covered)
+  await expect
+    .poll(() => measuredKeyboard(page), { message: 'the page measures the keyboard', timeout: PRESENTATION_DEADLINE })
+    .toBe(`${String(covered)}px`)
+  await holdMessage(page)
+  await expect
+    .poll(() => page.evaluate(() => document.querySelector<HTMLElement>('.m-main')?.scrollTop ?? -1), {
+      message: `the page rests the field on the keyboard's edge by scrolling the place (a keyboard of ${String(covered)} points, worked out from the room ${String(probed.room)} and the spare ${String(probed.spare)} under ${String(PROBE_KEYBOARD)})`,
       timeout: PRESENTATION_DEADLINE
     })
     .toBeGreaterThanOrEqual(LEAST_SCROLL)
-  await page.evaluate(() => {
-    const place = document.querySelector<HTMLElement>('.m-main')
-    if (place === null) throw new Error('the place is not drawn')
-    place.scrollTop = 0
-  })
   await settle(page)
   await holdMessage(page)
-  // The reach that the message rests above is the composer's: the difference of the two is read until it is none.
-  await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          const toast = document.querySelector<HTMLElement>('.m-shell > .toast')
-          const composer = document.querySelector('.m-session > .m-composer')
-          if (toast === null || composer === null) throw new Error('the message or the composer is not drawn')
-          const frame = toast.offsetParent
-          if (frame === null) throw new Error('the message has no frame')
-          const reach = Math.max(0, Math.ceil(frame.getBoundingClientRect().bottom - composer.getBoundingClientRect().top))
-          return Number.parseFloat(document.documentElement.style.getPropertyValue('--toast-composer-room')) - reach
-        }),
-      { message: "the composer's reach is published for the message", timeout: PRESENTATION_DEADLINE }
+  const reading = await readHeld(page)
+  const keyboardTop = reading.height - reading.covered
+  const boxes = [
+    `the message ${boxWords(reading.toast)}`,
+    `Send ${boxWords(reading.send)}`,
+    `the caret's line ${boxWords(reading.caret)}`,
+    `the top bar's foot ${reading.bar.toFixed(1)}`,
+    `the keyboard's top ${keyboardTop.toFixed(1)}`,
+    `the window ${String(reading.width)} by ${String(reading.height)}`,
+    `the place scrolled ${String(reading.scrolled)} of ${String(reading.room)}`
+  ].join('; ')
+
+  expect(reading.held, `the page holds the message under the top bar: ${boxes}`).toBe(true)
+  expect(
+    reading.atEnd && reading.toEnd <= 1,
+    `the caret stands at the end of the text, on the last line that the field shows: ${boxes}`
+  ).toBe(true)
+  // A visible strip of the switch can rule out even a single row below the bar.
+  if (!reading.title) {
+    expect(reading.toast.top, `the message's top against the top bar's foot, in pixels: ${boxes}`).toBeGreaterThanOrEqual(
+      reading.bar - 0.5
     )
-    .toBe(0)
-  await holdMessage(page)
-  const before = await readScrolled(page)
-  expect(before.held, 'the message is not held under the top bar before the scroll').toBe(false)
-  // The place is scrolled as far as keeps the message, with the gaps it keeps, under the top bar.
-  const want = before.composer.top - (before.bar.bottom + before.toast.height + 3 * before.gap + 4)
-  const by = Math.floor(Math.min(want, before.room - before.scrolled))
-  expect(
-    by,
-    `the place scrolls by enough to move the composer with the message clear of the top bar: the composer's top ${before.composer.top}, the bar's foot ${before.bar.bottom}, the message ${before.toast.height} high, a gap ${before.gap}, the room ${before.room}, scrolled ${before.scrolled}`
-  ).toBeGreaterThanOrEqual(LEAST_SCROLL)
-  await page.evaluate((distance) => {
-    const place = document.querySelector<HTMLElement>('.m-main')
-    if (place === null) throw new Error('the place is not drawn')
-    place.scrollTop += distance
-  }, by)
-  await settle(page)
-  await holdMessage(page)
-  const after = await readScrolled(page)
-
-  expect(after.scrolled - before.scrolled, 'the place scrolled, in pixels').toBeGreaterThanOrEqual(LEAST_SCROLL - 1)
-  expect(before.composer.top - after.composer.top, 'the composer moved up with the place, in pixels').toBeGreaterThanOrEqual(
-    LEAST_SCROLL - 1
+  }
+  expect(reading.toast.left, `the message's left edge against the screen's, in pixels: ${boxes}`).toBeGreaterThanOrEqual(-0.5)
+  expect(reading.toast.right, `the message's right edge against the screen's, in pixels: ${boxes}`).toBeLessThanOrEqual(
+    reading.width + 0.5
   )
-  expect(
-    before.toast.bottom,
-    "the scroll took the composer's top above where the message's foot was, so a message that stayed would lie over it"
-  ).toBeGreaterThan(after.composer.top + 0.5)
-  expect(after.held, 'the message is not held under the top bar after the scroll').toBe(false)
-  expect(after.toast.bottom, "the message's foot against the top of the composer, in pixels").toBeLessThanOrEqual(
-    after.composer.top + 0.5
+  expect(reading.toast.bottom, `the message's foot against the keyboard's top, in pixels: ${boxes}`).toBeLessThanOrEqual(
+    keyboardTop + 0.5
   )
-  expect(after.toast.bottom, "the message's foot against the top of Send, in pixels").toBeLessThanOrEqual(after.send.top + 0.5)
+  // No part of Send, and no part of the field's line that holds the caret, lies under the message.
+  const overSend = overlapOf(reading.toast, reading.send)
+  expect(
+    Math.min(overSend.width, overSend.height),
+    `the message covers no part of Send (it lies over Send by ${overSend.width.toFixed(1)} wide and ${overSend.height.toFixed(1)} high): ${boxes}`
+  ).toBeLessThanOrEqual(0.5)
+  const overCaret = overlapOf(reading.toast, reading.caret)
+  expect(
+    Math.min(overCaret.width, overCaret.height),
+    `the message covers no part of the caret's line (it lies over it by ${overCaret.width.toFixed(1)} wide and ${overCaret.height.toFixed(1)} high): ${boxes}`
+  ).toBeLessThanOrEqual(0.5)
+  expect(reading.sendHit, `the centre of Send is Send's: ${boxes}`).toBe(true)
+  expect(reading.caretHit, `the editable centre of the caret's line is the field's: ${boxes}`).toBe(true)
 
-  // A prompt that can be sent, typed and pressed as a person does, with the keyboard still up: the field takes the
-  // focus and the stand-in keyboard stands while it has it, at the height that is written on the document.
+  await expectNoticeRoom(page)
+
+  // A prompt that can be sent, typed and pressed as a person does, with the keyboard still up and the message held.
   expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the host has received no send yet').toBe(0)
-  await page.getByLabel('Message this session').focus()
-  await keyboard(page, TALL_KEYBOARD)
-  await page.getByLabel('Message this session').fill('Run the tests again.')
+  await field.fill('Run the tests again.')
   await page.getByRole('button', { name: 'Send', exact: true }).click()
   await expect
     .poll(() => page.evaluate(() => window.krTestHost?.submissions ?? -1), {
-      message: 'a press on Send after the place has scrolled sends the prompt',
+      message: 'a press on Send under the held message sends the prompt',
       timeout: PRESENTATION_DEADLINE
     })
     .toBe(1)
@@ -983,26 +1172,38 @@ test('the message stays clear of the composer when the place has no scroll room 
   )
 })
 
-test('with no composer drawn the message on the session rests above the tab bar', async ({ page }) => {
+test('with no composer drawn the message on the session rests above the platform inset', async ({ page }) => {
   await openSessionConversation(page, 'ios', SCREENS[0], 1)
   await fillTooLong(page)
   await raiseOnSession(page)
+  // A session has no tab bar: with a home indicator under the screen, what stands at its foot is the inset.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--safe-bottom', '34px')
+  })
   const readings = () =>
     page.evaluate(() => {
       const toast = document.querySelector('.m-shell > .toast')
-      const bar = document.querySelector('.m-tabbar')
       const composer = document.querySelector('.m-session > .m-composer')
-      if (toast === null || bar === null || composer === null) throw new Error('the message, the tab bar or the composer is not drawn')
+      if (toast === null || composer === null) throw new Error('the message or the composer is not drawn')
+      const inset = Number.parseFloat(document.documentElement.style.getPropertyValue('--safe-bottom')) || 0
       return {
-        aboveBar: bar.getBoundingClientRect().top - toast.getBoundingClientRect().bottom,
+        aboveBar: window.innerHeight - inset - toast.getBoundingClientRect().bottom,
         aboveComposer: composer.getBoundingClientRect().top - toast.getBoundingClientRect().bottom,
         published: document.documentElement.style.getPropertyValue('--toast-composer-room'),
         rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
       }
     })
-  const drawn = await readings()
-  expect(drawn.published, 'the room above the composer is published while a composer is drawn').not.toBe('')
-  expect(drawn.aboveComposer, 'the message rests above the composer').toBeGreaterThanOrEqual(-0.5)
+  expect(
+    (await readings()).published,
+    'the room above the composer is published while a composer is drawn'
+  ).not.toBe('')
+  // The composer's foot grows by the inset when the page next lays out, and the message then measures its new reach.
+  await expect
+    .poll(async () => (await readings()).aboveComposer, {
+      message: 'the message rests above the composer',
+      timeout: 500
+    })
+    .toBeGreaterThanOrEqual(-0.5)
 
   // The composer stops being drawn: the message goes on resting above what stands at the screen's foot.
   await page.addStyleTag({ content: '.m-session > .m-composer { display: none !important; }' })
@@ -1010,8 +1211,8 @@ test('with no composer drawn the message on the session rests above the tab bar'
     .poll(async () => (await readings()).published, { message: 'the room above the composer is no longer published' })
     .toBe('')
   const none = await readings()
-  expect(none.aboveBar, 'the message lies above the tab bar').toBeGreaterThanOrEqual(-0.5)
-  expect(none.aboveBar, 'the message rests directly above the tab bar').toBeLessThanOrEqual(1.5 * none.rem)
+  expect(none.aboveBar, 'the message lies above the inset').toBeGreaterThanOrEqual(-0.5)
+  expect(none.aboveBar, 'the message rests directly above the inset').toBeLessThanOrEqual(1.5 * none.rem)
 })
 
 for (const scheme of ['light', 'dark'] as const) {
@@ -1267,5 +1468,392 @@ for (const scheme of ['light', 'dark'] as const) {
       })
       await page.screenshot({ path: screenshotPath(`needs-you-place-largest-light-with-message-at-end-${info.project.name}`) })
     }
+  })
+}
+
+// KR-REQ-13.19: sample the visible card on each frame, including the first and last of the fade.
+type NoticeWatch = Window & {
+  noticeFocus?: { phases: string[]; presses: string[]; mark: (phase: string) => void; finish: () => void }
+  noticeWatch?: { frames: number; failures: string[]; announcements: number; finish: () => void }
+}
+
+// Listen in the page so there is no extra browser round trip between dismissal and the next press.
+async function traceNoticeFocus(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const phases: string[] = []
+    const presses: string[] = []
+    const describe = (node: EventTarget | null) => {
+      if (!(node instanceof Element)) return 'none'
+      const button = node.closest('button')
+      return button?.getAttribute('aria-label') ?? node.tagName
+    }
+    const mark = (phase: string) => {
+      if (phases.length >= 32) return
+      const keyboard = getComputedStyle(document.documentElement).getPropertyValue('--keyboard')
+      phases.push(`${phase}: ${describe(document.activeElement)} ${keyboard}`)
+    }
+    const events = ['focusout', 'focusin', 'pointerdown', 'pointerup', 'mousedown', 'click', 'compositionstart', 'compositionend']
+    const read = (event: Event) => {
+      const node = event.target
+      if (event.type === 'pointerdown' && presses.length < 3) {
+        const card = node instanceof Element ? node.closest('.toast') : null
+        presses.push(card === null ? 'outside' : card.hasAttribute('data-leaving') ? 'leaving' : describe(node))
+      }
+      mark(`${event.type} on ${describe(node)}`)
+    }
+    for (const type of events) document.addEventListener(type, read, true)
+    const watched = window as NoticeWatch
+    watched.noticeFocus = {
+      phases, presses, mark,
+      finish: () => {
+        for (const type of events) document.removeEventListener(type, read, true)
+      }
+    }
+    mark('initial draft')
+  })
+}
+
+async function checkDraftFocus(page: Page, phase: string): Promise<void> {
+  const reading = await page.evaluate((name) => {
+    const trace = (window as NoticeWatch).noticeFocus
+    if (trace === undefined) throw new Error('missing focus trace')
+    trace.mark(name)
+    return {
+      focused: document.activeElement === document.querySelector('.ms-field textarea'),
+      phases: trace.phases
+    }
+  }, phase)
+  expect(reading.focused, reading.phases.join('; ')).toBe(true)
+}
+
+async function watchNotice(page: Page, target: number): Promise<void> {
+  await installNoticeCheck(page)
+  await page.evaluate((minimum) => {
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.textContent?.includes('studio needs your confirmation') === true) result.announcements++
+        }
+      }
+    })
+    for (const region of document.querySelectorAll('[data-announcements]')) observer.observe(region, { childList: true })
+    let next = 0
+    const result = {
+      frames: 0,
+      failures: [] as string[],
+      announcements: 0,
+      finish: () => {
+        cancelAnimationFrame(next)
+        observer.disconnect()
+        if (performance.now() >= deadline) result.failures.push('sampling ended before the final action')
+      }
+    }
+    const watched = window as NoticeWatch
+    watched.noticeWatch = result
+    const sample = () => {
+      const toast = document.querySelector('.m-shell > .toast')
+      if (performance.now() >= deadline) {
+        result.failures.push('frame limit reached')
+        return
+      }
+      next = requestAnimationFrame(sample)
+      if (toast === null || result.failures.length > 0) return
+      result.frames++
+      const card = toast.getBoundingClientRect()
+      const fail = (what: string, box: DOMRect) => {
+        result.failures.push(JSON.stringify({ what, box, card }))
+      }
+      if (document.querySelector('.m-sessionbar') === null && toast.hasAttribute('data-leaving')) {
+        if (toast.getAttribute('data-compact') !== 'title') fail('moved after Review', card)
+        return
+      }
+      result.failures.push(...window.checkNoticeRoom())
+      for (const button of toast.querySelectorAll('button')) {
+        const box = button.getBoundingClientRect()
+        if (box.width < minimum || box.height < minimum || box.left < card.left || box.right > card.right) fail('target', box)
+        for (const x of [box.left + 3, box.right - 3]) {
+          const hit = document.elementFromPoint(x, box.top + box.height / 2)
+          if (!toast.contains(hit)) fail('hit outside notice', box)
+          if (!toast.hasAttribute('data-leaving') && !button.contains(hit)) fail('missed control', box)
+        }
+      }
+    }
+    const deadline = performance.now() + 25_000
+    next = requestAnimationFrame(sample)
+  }, target)
+}
+
+for (const surface of ['ios', 'android'] as const) {
+  for (const scale of [1, LARGEST]) {
+    for (const screen of SCREENS) {
+      test(`the session notice keeps the keyboard controls clear on ${surface} at scale ${String(scale)} and width ${String(screen.width)}`, async ({ page }) => {
+        const target = surface === 'ios' ? 44 : 48
+        const narrow = screen.width === 320
+        const reducedMotion = (scale === LARGEST) !== narrow ? 'reduce' : 'no-preference'
+        await page.emulateMedia({ reducedMotion })
+        await openSessionConversation(page, surface, screen, scale)
+        const capture = async (place: 'title' | 'row') => {
+          for (const colorScheme of ['dark', 'light'] as const) {
+            await page.emulateMedia({ colorScheme, reducedMotion })
+            await atRest(page)
+            const size = `${String(screen.width)}x${String(screen.height)}-${String(Math.round(100 * scale))}`
+            const name = `notice-${place}-${surface}-${size}-${colorScheme}-${test.info().project.name}`
+            await page.screenshot({ path: screenshotPath(name) })
+          }
+        }
+        const bar = page.locator('.m-sessionbar')
+        await expect(bar.getByRole('button', { name: 'Session actions' })).toBeVisible()
+        const heading = await bar.getByRole('heading').innerText()
+        const state = await bar.locator('.m-sessionbar-state').innerText()
+        const field = page.getByLabel('Message this session')
+        await field.fill('Keep this draft')
+        await traceNoticeFocus(page)
+        await checkDraftFocus(page, 'before keyboard')
+        await page.evaluate(() => {
+          document.documentElement.style.setProperty('--safe-top', '12px')
+          document.documentElement.style.setProperty('--safe-left', '10px')
+          document.documentElement.style.setProperty('--safe-right', '10px')
+          document.documentElement.style.setProperty('--safe-bottom', '16px')
+        })
+        await keyboard(page, PROBE_KEYBOARD)
+        await settle(page)
+        await checkDraftFocus(page, 'first keyboard')
+        // Set the keyboard edge from the actual height of the row, including any wrapped controls.
+        const below = await page.evaluate(() => {
+          const line = document.querySelector('.ms-composer-line')?.getBoundingClientRect()
+          const bar = document.querySelector('.m-sessionbar')?.getBoundingClientRect()
+          if (line === undefined || bar === undefined) throw new Error('missing composer or bar')
+          return Math.floor(window.innerHeight - bar.bottom - line.height)
+        })
+        const covered = below - target + 8
+        await keyboard(page, covered)
+        await settle(page)
+        await checkDraftFocus(page, 'tall keyboard')
+        await field.evaluate((node) => {
+          const area = node as HTMLTextAreaElement
+          area.setSelectionRange(2, 5)
+          area.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: 'あ' }))
+        })
+        await watchNotice(page, target)
+        await askForConfirmation(page, 'request-1')
+        const toast = page.locator('.m-shell > .toast')
+        await expect(toast).toHaveAttribute('data-compact', 'title')
+        await expect(toast).toContainText('studio needs your confirmation')
+        await expect(page.locator('.m-sessionbar').getByRole('heading')).toHaveCount(1)
+        expect(heading).toBe('Session')
+        await expect(bar.getByRole('heading')).toHaveAccessibleName(heading)
+        expect(await bar.locator('.m-sessionbar-title').ariaSnapshot()).toContain(heading)
+        await expect(bar.locator('.m-sessionbar-state')).toHaveText(state)
+        if (state !== '') expect(await bar.locator('.m-sessionbar-title').ariaSnapshot()).toContain(state)
+        await capture('title')
+        const review = toast.getByRole('button', { name: 'Review request', exact: true })
+        await expect(review.locator('.toast-reason')).toBeVisible()
+        expect(await review.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true)
+        await review.click({ trial: true, timeout: PRESENTATION_DEADLINE })
+        await atRest(page)
+        const dismiss = toast.getByRole('button', { name: 'Dismiss' })
+        await dismiss.hover()
+        await checkDraftFocus(page, 'notice entry')
+        // The last tool control can occupy part of the space below the switch.
+        // Lower the keyboard by the measured deficit until a full target fits.
+        let rowKeyboard = covered
+        const readings = []
+        for (let step = 0; step < 10; step++) {
+          const space = await page.evaluate(() => {
+            window.checkNoticeRoom()
+            return window.noticeSpace
+          })
+          readings.push({ keyboard: rowKeyboard, ...space })
+          if (space.height >= target || step === 9) break
+          rowKeyboard -= Math.ceil(target - space.height) + 4
+          expect(rowKeyboard, JSON.stringify(readings)).toBeGreaterThan(0)
+          await keyboard(page, rowKeyboard)
+          await settle(page)
+        }
+        expect(readings.at(-1)?.height, JSON.stringify(readings)).toBeGreaterThanOrEqual(target)
+        await expect(toast, JSON.stringify(readings)).toHaveAttribute('data-compact', 'row')
+        await capture('row')
+        await checkDraftFocus(page, 'compact row')
+        await keyboard(page, PROBE_KEYBOARD)
+        await settle(page)
+        await keyboard(page, 80)
+        await page.setViewportSize({ width: screen.height, height: screen.width })
+        await settle(page)
+        await dismiss.hover()
+        await checkDraftFocus(page, 'landscape')
+        await expectNoticeRoom(page)
+        await page.setViewportSize(screen)
+        await settle(page)
+        await keyboard(page, covered)
+        await settle(page)
+        await expect(toast).toHaveAttribute('data-compact', 'title')
+        if (narrow) {
+          await keyboard(page, rowKeyboard)
+          await settle(page)
+          await expect(toast).toHaveAttribute('data-compact', 'row')
+        }
+        await checkDraftFocus(page, 'portrait before dismissal')
+        const point = await dismiss.boundingBox()
+        if (point === null) throw new Error('missing Dismiss')
+        const x = point.x + point.width / 2
+        const y = point.y + point.height / 2
+        await page.mouse.click(x, y)
+        await page.mouse.down()
+        await checkDraftFocus(page, 'second press held')
+        await expect(toast).toHaveCount(0)
+        await page.mouse.up()
+        await settle(page)
+        const report = await page.evaluate(() => {
+          const watch = (window as NoticeWatch).noticeWatch
+          if (watch === undefined) throw new Error('missing watch')
+          const trace = (window as NoticeWatch).noticeFocus
+          if (trace === undefined) throw new Error('missing focus trace')
+          trace.mark('released after fade')
+          trace.finish()
+          return {
+            frames: watch.frames, failures: watch.failures, announcements: watch.announcements,
+            phases: trace.phases, presses: trace.presses
+          }
+        })
+        console.log(report.phases.join('; '))
+        expect(report.presses, report.phases.join('; ')).toEqual(['Dismiss', 'leaving'])
+        expect(report.phases.some((phase) => phase.startsWith('focusout') || phase.startsWith('compositionend'))).toBe(false)
+        expect(report.failures).toEqual([])
+        expect(report.frames).toBeGreaterThan(1)
+        expect(report.announcements).toBe(1)
+        await expect(field).toBeFocused()
+        await expect(field).toHaveValue('Keep this draft')
+        expect(await field.evaluate((node) => {
+          const area = node as HTMLTextAreaElement
+          return [area.selectionStart, area.selectionEnd]
+        })).toEqual([2, 5])
+        expect(await measuredKeyboard(page)).toBe(`${String(narrow ? rowKeyboard : covered)}px`)
+        expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1)).toBe(0)
+        await field.dispatchEvent('compositionend', { data: 'あ' })
+        await keyboard(page, covered)
+        await settle(page)
+        await expect(field).toBeFocused()
+        await expect(field).toHaveValue('Keep this draft')
+        await expect.poll(() => measuredKeyboard(page)).toBe(`${String(covered)}px`)
+        await askForConfirmation(page, 'request-2')
+        await expect(toast).toHaveAttribute('data-compact', 'title')
+        await review.click()
+        await expect(toast).toHaveCount(0)
+        await expect(page.locator('.m-sessionbar')).toHaveCount(0)
+        await expect(page.getByRole('heading', { name: 'Needs you', exact: true })).toBeVisible()
+        const row = page.getByTestId('confirmation-row')
+        await expect(row).toHaveAttribute('aria-labelledby', 'confirmation-request-2')
+        await expect(row).toHaveAccessibleName('Pair a new device · studio')
+        await expect(row).toBeFocused()
+        await expect(row.getByTestId('confirm-request')).toBeEnabled()
+        expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual([])
+        expect(await page.evaluate(() =>
+          window.krTestHost?.terminalViews.flatMap((view) =>
+            view.inputs.filter((input) => input.kind !== 'take' && input.kind !== 'release')
+          )
+        )).toEqual([])
+        expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1)).toBe(0)
+        expect(await page.evaluate(() => {
+          const watch = (window as NoticeWatch).noticeWatch
+          if (watch === undefined) throw new Error('missing frame watch')
+          watch.finish()
+          return watch.failures
+        })).toEqual([])
+      })
+    }
+  }
+}
+
+test('the session notice keeps the terminal tray and switch reachable after a view change', async ({ page }) => {
+  await openSessionConversation(page, 'ios', SCREENS[0], 1)
+  await watchNotice(page, 44)
+  await askForConfirmation(page, 'tray')
+  const toast = page.locator('.m-shell > .toast')
+  await expect(toast).toBeVisible()
+  await toast.hover()
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+  await page.getByRole('button', { name: 'More keys and options' }).click()
+  await expect(page.locator('.ms-tray')).toBeVisible()
+  await settle(page)
+  await expectNoticeRoom(page)
+  await page.locator('.ms-tray-grab').click({ trial: true })
+  await toast.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(toast).toHaveCount(0)
+  await expect(page.locator('.ms-tray')).toBeVisible()
+  expect(await page.evaluate(() => {
+    const watch = (window as NoticeWatch).noticeWatch
+    if (watch === undefined || watch.frames < 2) throw new Error('no tray samples')
+    watch.finish()
+    return watch.failures
+  })).toEqual([])
+})
+
+test('the session notice ignores a Review press across two different requests', async ({ page }) => {
+  await openSessionConversation(page, 'android', SCREENS[1], 1)
+  await askForConfirmation(page, 'one')
+  const review = page.locator('.m-shell > .toast').getByRole('button', { name: 'Review' })
+  await review.hover()
+  await page.mouse.down()
+  await askForConfirmation(page, 'two')
+  await settle(page)
+  await page.mouse.up()
+  await settle(page)
+  await expect(page.locator('.m-sessionbar')).toBeVisible()
+  await expect(review).toBeVisible()
+  expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual([])
+})
+
+test.describe('the session notice under a finger', () => {
+  test.use({ hasTouch: true })
+  test('keeps the draft after Dismiss and a second tap where the title returns', async ({ page }) => {
+    await openSessionConversation(page, 'ios', SCREENS[1], 1)
+    const field = page.getByLabel('Message this session')
+    await field.fill('Keep this draft')
+    const covered = await page.evaluate(() => {
+      const bar = document.querySelector('.m-sessionbar')?.getBoundingClientRect()
+      const line = document.querySelector('.ms-composer-line')?.getBoundingClientRect()
+      if (!bar || !line) throw new Error('missing session controls')
+      return Math.ceil(innerHeight - bar.bottom - line.height - 36)
+    })
+    await keyboard(page, covered)
+    await settle(page)
+    await askForConfirmation(page, 'touch')
+    const toast = page.locator('.m-shell > .toast')
+    await expect(toast).toHaveAttribute('data-compact', 'title')
+    const dismiss = toast.getByRole('button', { name: 'Dismiss' })
+    const box = await dismiss.boundingBox()
+    if (box === null) throw new Error('no Dismiss target')
+    await dismiss.tap()
+    await expect(toast).toHaveCount(0)
+    await expect(field).toBeFocused()
+    expect(await measuredKeyboard(page)).toBe(`${String(covered)}px`)
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+    await settle(page)
+    await expect(field).toHaveValue('Keep this draft')
+    expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1)).toBe(0)
+    expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual([])
+  })
+})
+
+for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+  test(`the session notice preserves ordinary entry motion with ${reducedMotion}`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion })
+    await openSessionConversation(page, 'ios', SCREENS[0], 1)
+    await page.evaluate(() => {
+      document.addEventListener('transitionrun', (event) => {
+        if (event.target instanceof HTMLElement && event.target.matches('.m-shell > .toast')) {
+          event.target.setAttribute('data-ran-' + event.propertyName, '')
+        }
+      })
+    })
+    await askForConfirmation(page, 'motion')
+    const toast = page.locator('.m-shell > .toast')
+    await expect(toast).toHaveAttribute('data-ran-opacity', '')
+    await atRest(page)
+    await expect(toast).not.toHaveAttribute('data-held', '')
+    if (reducedMotion === 'reduce') await expect(toast).not.toHaveAttribute('data-ran-transform', '')
+    else await expect(toast).toHaveAttribute('data-ran-transform', '')
+    await expectNoticeRoom(page)
   })
 }

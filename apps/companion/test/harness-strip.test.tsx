@@ -57,6 +57,16 @@ function fakeStorage(): Storage {
 
 afterEach(cleanup)
 
+/**
+ * A finger lifts as a touch sends it: the pointer's `pointerup`, then the mouse's `mousedown`, and the
+ * `click` last, where the keyboard goes.
+ */
+function lift(target: Element, at: { clientX: number; clientY: number } = { clientX: 0, clientY: 0 }): void {
+  fireEvent.pointerUp(target, at)
+  fireEvent.mouseDown(target)
+  fireEvent.click(target)
+}
+
 function open(storage: Storage = window.localStorage, reload: () => void = () => undefined) {
   const host = fakeHost()
   render(<HarnessStrip controls={host.controls} storage={storage} reload={reload} />)
@@ -192,12 +202,36 @@ describe('the harness control strip', () => {
     const field = screen.getByLabelText('Field')
     field.focus()
     expect(field).toHaveFocus()
-    fireEvent.pointerUp(screen.getByRole('button', { name: 'Control' }))
+    lift(screen.getByRole('button', { name: 'Control' }))
     expect(field).toHaveFocus()
-    fireEvent.pointerUp(field)
+    lift(field)
     expect(field).toHaveFocus()
-    fireEvent.pointerUp(screen.getByText('Some text'))
+    lift(screen.getByText('Some text'))
     expect(field).not.toHaveFocus()
+  })
+
+  it('puts the keyboard away before the page’s click handlers run, so that a focus they give stays', () => {
+    // The page's handler stands on the document in the capture phase and was added before the strip mounted, as a pane's is.
+    const give = () => {
+      screen.getByRole('button', { name: 'Link' }).focus()
+    }
+    document.addEventListener('click', give, true)
+    try {
+      render(
+        <div>
+          <TapAwayPutsTheKeyboardAway />
+          <textarea aria-label="Field" />
+          <button type="button">Link</button>
+          <p>Some text</p>
+        </div>
+      )
+      screen.getByLabelText('Field').focus()
+      lift(screen.getByText('Some text'))
+      expect(screen.getByRole('button', { name: 'Link' })).toHaveFocus()
+      expect(screen.getByLabelText('Field')).not.toHaveFocus()
+    } finally {
+      document.removeEventListener('click', give, true)
+    }
   })
 
   it('leaves the keyboard alone after a drag and while text is selected', () => {
@@ -212,7 +246,7 @@ describe('the harness control strip', () => {
     const text = screen.getByText('Some text')
     field.focus()
     fireEvent.pointerDown(text, { clientX: 10, clientY: 10 })
-    fireEvent.pointerUp(text, { clientX: 60, clientY: 10 })
+    lift(text, { clientX: 60, clientY: 10 })
     expect(field).toHaveFocus()
 
     const range = document.createRange()
@@ -220,7 +254,7 @@ describe('the harness control strip', () => {
     window.getSelection()?.removeAllRanges()
     window.getSelection()?.addRange(range)
     fireEvent.pointerDown(text, { clientX: 10, clientY: 10 })
-    fireEvent.pointerUp(text, { clientX: 10, clientY: 10 })
+    lift(text, { clientX: 10, clientY: 10 })
     expect(field).toHaveFocus()
     window.getSelection()?.removeAllRanges()
   })

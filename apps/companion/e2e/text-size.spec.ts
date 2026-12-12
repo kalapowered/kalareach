@@ -18,6 +18,7 @@ import { PHONE_SHOWS } from '../src/mobile/hidden-features'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { keyboard } from './keyboard'
+import { expectNoticeRoom, installNoticeCheck } from './notice-room'
 import { overrunning, stopWrapping } from './layout'
 
 /**
@@ -143,16 +144,16 @@ test.describe('the page follows the system text size', () => {
 
   test('grows a line of the conversation with it, from the first frame', async ({ page }) => {
     const line = (): ReturnType<Page['getByText']> =>
-      page.getByText('Find why the reconnect test is flaky.')
+      page.getByText('Looking into why the reconnect test is flaky.')
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     const normal = (await line().boundingBox())?.height ?? 0
     expect(normal).toBeGreaterThan(0)
 
     await withSystemTextScale(page, LARGEST)
     await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     const large = (await line().boundingBox())?.height ?? 0
     expect(large, 'a line of the conversation at the largest size').toBeGreaterThan(normal * 1.3)
     expect(await rootSize(page)).toBeCloseTo(16 * LARGEST, 1)
@@ -353,14 +354,14 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       'a session’s conversation',
       `&session=${SESSION}`,
       async (page) => {
-        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
       }
     ],
     [
       'a session after an action nobody knows the end of',
       `&session=${SESSION}`,
       async (page) => {
-        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
         await page.evaluate(() => {
           window.krTestHost?.leaveNextSendUnconfirmed()
         })
@@ -439,6 +440,20 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
             .replace(/\s+/g, ' ')
             .trim()
             .slice(0, 40)
+          // A link in the words that a cut hides lies below the box that cuts: a person does not see it, and reaches it through
+          // the row's 'Show more', which is on this list. The link is passed over only where the row has that control.
+          const hidden = await control.evaluate((node) => {
+            const clip = node.closest('.m-clip')
+            if (clip === null) return null
+            const own = node.getBoundingClientRect()
+            if ((own.top + own.bottom) / 2 < clip.getBoundingClientRect().bottom) return null
+            return (node.closest('.m-node')?.querySelector('.m-clip-controls .m-more') ?? null) !== null
+          })
+          if (hidden === true) continue
+          if (hidden === false) {
+            unreachable.push(`${label || 'a control with no name'}: hidden by a cut that the row offers no way to open`)
+            continue
+          }
           try {
             await control.click({ trial: true, timeout: PRESENTATION_DEADLINE })
           } catch (failure) {
@@ -496,7 +511,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await page.evaluate(() => {
         window.krTestHost?.leaveNextSendUnconfirmed()
       })
@@ -789,7 +804,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await page.evaluate(() => {
         window.krTestHost?.leaveNextSendUnconfirmed()
       })
@@ -869,7 +884,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const field = page.getByLabel('Message this session')
       await field.fill('hello there')
       const send = page.getByRole('button', { name: 'Send', exact: true })
@@ -1137,10 +1152,24 @@ test.describe('a passing message', () => {
     await expect(rows, 'the file is taken off the draft').toHaveCount(0)
     await expect(page.getByTestId('attachment-paths'), 'and its path with it').toHaveCount(0)
     await composerAtRest(page)
+    await installNoticeCheck(page)
+    const layout = await page.evaluate(() => {
+      window.checkNoticeRoom()
+      const card = document.querySelector('.toast')?.getBoundingClientRect()
+      const composer = document.querySelector('.m-composer')?.getBoundingClientRect()
+      const main = document.querySelector('.m-main')
+      return { card, composer, room: window.noticeSpace, scroll: main?.scrollTop, extent: main?.scrollHeight }
+    })
     await expect(
       page.locator('.toast'),
-      'the message is still held under the top bar with the composer at rest and no file on the draft'
+      `the message is still held with the composer at rest and no file on the draft: ${JSON.stringify(layout)}`
     ).not.toHaveAttribute('data-held', { timeout: 10_000 })
+    const foot = await page.locator('.m-session > .m-composer').boundingBox()
+    const card = await page.locator('.toast').boundingBox()
+    if (!foot || !card) throw new Error('The composer and the file notice must both be visible')
+    expect(foot.y + foot.height, 'the composer fits after removal').toBeLessThanOrEqual(720.5)
+    expect(card.y + card.height, 'the file notice clears the composer').toBeLessThanOrEqual(foot.y + 0.5)
+    await expectNoticeRoom(page)
     if (holding) await holdToast()
   }
 
@@ -1167,7 +1196,7 @@ test.describe('a passing message', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles(FILE)
@@ -1185,6 +1214,7 @@ test.describe('a passing message', () => {
       const layout = await settledToast(page)
       expect(layout?.height ?? 720, 'the toast takes under half of the screen').toBeLessThan(720 / 2)
       expect(layout?.scrolls, 'words too many for the box scroll inside it').toBe(true)
+      await page.screenshot({ path: screenshotPath(`notice-long-${surface}-${test.info().project.name}`) })
       await expect(toast.locator('.toast-text'), 'the words box takes the keyboard').toHaveAttribute('tabindex', '0')
       expect(await overrunning(page, '.toast'), 'lines of the message that run past the screen or its box').toEqual([])
       expect(
@@ -1220,7 +1250,7 @@ test.describe('a passing message', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await expect(page.locator('.m-shell')).toBeVisible()
       await page.clock.install()
       const opened = page.waitForEvent('filechooser')
@@ -1252,7 +1282,7 @@ test.describe('a passing message', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1267,6 +1297,7 @@ test.describe('a passing message', () => {
       const layout = await settledToast(page)
       const reading = `words ${layout?.wordsWidth} wide, ${layout?.wordsHeight} high of ${layout?.wordsLimit}, text ${layout?.wordsScroll} high in lines of ${layout?.wordsLine}, toast ${layout?.height} high`
       expect(layout?.scrolls, `the shortened notice needs no scrolling (${reading})`).toBe(false)
+      await page.screenshot({ path: screenshotPath(`notice-short-${surface}-${test.info().project.name}`) })
       await expect(toast.locator('.toast-text')).not.toHaveAttribute('tabindex')
       expect(layout?.height ?? 720, 'the notice takes under half of the screen').toBeLessThan(720 / 2)
       expect(await overrunning(page, '.toast')).toEqual([])
@@ -1391,24 +1422,7 @@ async function composerReaches(page: Page, covered: number): Promise<void> {
     .toBeGreaterThanOrEqual(covered)
 }
 
-/** One gap of the phone's chrome (`--gap-2`) in pixels, as the style resolves it at this text size. */
-function gapTwo(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const probe = document.createElement('span')
-    probe.style.cssText = 'position:absolute;visibility:hidden;inline-size:0;block-size:var(--gap-2)'
-    document.querySelector('.m-shell')?.append(probe)
-    const gap = probe.getBoundingClientRect().height
-    probe.remove()
-    return gap
-  })
-}
-
-// KR-REQ-13.19: on the phone a message in passing rests above the tab bar and above a software
-// keyboard, whichever reaches higher: at the foot of the window it lay over the bar's controls, and
-// under a keyboard. On the session it rests above the composer, which lies above both, and where the
-// composer leaves it no height under the top bar it is held one gap under that bar, over the
-// composer's upper part: it is never drawn above the screen or over the top bar. It is held where it
-// is, as a pointer resting on it holds it, while this measures.
+// KR-REQ-13.19: a notice fits above the keyboard without obscuring session controls.
 test.describe('a passing message on the phone, above the bar and the keyboard', () => {
   for (const surface of ['ios', 'android'] as const) {
     for (const [width, height] of [
@@ -1419,15 +1433,20 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
         ['default', 1],
         ['largest', LARGEST]
       ] as const) {
-        test(`clears the tab bar and the keyboard on ${surface}, ${width} px wide at the ${size} text size`, async ({
+        test(`clears the foot of the screen and the keyboard on ${surface}, ${width} px wide at the ${size} text size`, async ({
           page
         }) => {
           await withSystemTextScale(page, ratio)
           await withWideFace(page)
           await page.setViewportSize({ width, height })
           await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-          await page.getByRole('tab', { name: 'Conversation' }).click()
-          await expect(page.locator('.m-tabbar')).toBeVisible()
+          await page.getByRole('tab', { name: 'Chat' }).click()
+          // A session has no tab bar: its foot carries the platform's inset, which a phone holds from the first
+          // frame (a home indicator, as a device in landscape has it), so the first reading is made against it.
+          await expect(page.locator('.m-tabbar')).toHaveCount(0)
+          await page.evaluate(() => {
+            document.documentElement.style.setProperty('--safe-bottom', '21px')
+          })
           const opened = page.waitForEvent('filechooser')
           await chooseFiles(page)
           await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1439,31 +1458,51 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
             page.evaluate(() => {
               const toast = document.querySelector('.toast')
               const message = toast?.getBoundingClientRect()
-              const bar = document.querySelector('.m-tabbar')?.getBoundingClientRect()
-              return message === undefined || bar === undefined
+              // The lowest the message may reach: the window's foot less the platform's inset.
+              const inset = Number.parseFloat(document.documentElement.style.getPropertyValue('--safe-bottom')) || 0
+              return message === undefined
                 ? null
                 : {
                     bottom: message.bottom,
                     top: message.top,
-                    bar: bar.top,
+                    bar: window.innerHeight - inset,
                     window: window.innerHeight,
                     topBar: document.querySelector('.m-topbar')?.getBoundingClientRect().bottom ?? 0,
                     composer: document.querySelector('.m-session > .m-composer')?.getBoundingClientRect().top ?? null,
                     held: toast?.hasAttribute('data-held') ?? false
                   }
             })
-          const gap = await gapTwo(page)
           // It comes up from below the screen, so it is read once it has come to rest.
           await expect
             .poll(async () => {
               const now = await where()
               return now !== null && now.bottom <= now.bar + 0.5
-            }, 'the message ends above the tab bar')
+            }, 'the message ends above the foot of the screen')
             .toBe(true)
           await toast.getByRole('button', { name: 'Dismiss' }).click({ trial: true, timeout: PRESENTATION_DEADLINE })
 
-          // The platform's inset under the bar grows (a device turned, a home indicator): the bar is
-          // taller by it, and the message stays above the bar.
+          if (width === 390 && ratio === 1) {
+            // A control occupies the space where the receipt would rest. A full card higher up
+            // would detach it from the file. Only the compact notice can move there.
+            await page.locator('.m-session').evaluate((session) => {
+              const composer = session.querySelector('.m-composer')
+              if (!composer) throw new Error('Missing composer')
+              const control = document.createElement('button')
+              control.id = 'receipt-obstacle'
+              control.textContent = 'More'
+              const top = composer.getBoundingClientRect().top - 58
+              control.style.cssText = `position:absolute;left:40px;top:0;width:90px;height:48px`
+              session.append(control)
+              control.style.top = `${String(top - control.getBoundingClientRect().top)}px`
+            })
+            await expect(toast, 'the file receipt stays compact above an intervening control')
+              .toHaveAttribute('data-compact', /row|title/)
+            await expectNoticeRoom(page)
+            await page.locator('#receipt-obstacle').evaluate((node) => { node.remove() })
+          }
+
+          // The platform's inset under the foot grows (a device turned upright, a home indicator): the foot is
+          // taller by the difference, and the message stays above it.
           await page.evaluate(() => {
             document.documentElement.style.setProperty('--safe-bottom', '34px')
           })
@@ -1471,7 +1510,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
             .poll(async () => {
               const now = await where()
               return now !== null && now.bottom <= now.bar + 0.5
-            }, 'the message stays above the bar when the inset under it grows')
+            }, 'the message stays above the foot when the inset under it grows')
             .toBe(true)
           await page.evaluate(() => {
             document.documentElement.style.removeProperty('--safe-bottom')
@@ -1487,29 +1526,21 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
             }, 'the message ends above the keyboard')
             .toBe(true)
           await composerReaches(page, covered)
-          // And it never reaches up over the top bar, at any size: its top lies one gap under the bar's
-          // foot at the least, and never above the screen.
-          const bars = await page.evaluate(() => ({
-            top: document.querySelector('.toast')?.getBoundingClientRect().top ?? -1,
-            bar: document.querySelector('.m-topbar')?.getBoundingClientRect().bottom ?? 0
-          }))
-          expect(bars.top, 'the message starts one gap under the top bar').toBeGreaterThanOrEqual(bars.bar + gap - 0.5)
-          expect(bars.top, 'the message is not above the screen').toBeGreaterThanOrEqual(0)
+          await expectNoticeRoom(page)
           await toast.getByRole('button', { name: 'Dismiss' }).click({ trial: true, timeout: PRESENTATION_DEADLINE })
           await page.screenshot({ path: screenshotPath(`kr-text-size-toast-keyboard-${surface}-${size}-${String(width)}-${test.info().project.name}`) })
 
-          // The keyboard goes, and the message comes back down: on the session it rests on the composer,
-          // which lies above the tab bar (within 60 px of the composer's top, as it was of the bar's);
-          // where the composer fills the place it is held one gap under the top bar, and ends above the bar.
+          // Lower the keyboard and check the space again.
           await keyboard(page, 0)
           await expect
             .poll(async () => {
               const now = await where()
               if (now === null || now.bottom > now.bar + 0.5) return false
-              if (now.held) return now.top >= now.topBar + gap - 0.5
+              if (now.held) return now.top >= 0
               return now.composer !== null && now.bottom <= now.composer + 0.5 && now.bottom > now.composer - 60
-            }, 'the message rests on the composer again, or is held under the top bar')
+            }, 'the message rests on the composer again, or is held clear of its controls')
             .toBe(true)
+          await expectNoticeRoom(page)
         })
       }
     }
@@ -1537,21 +1568,18 @@ const REQUEST = {
   ]
 }
 
-// KR-REQ-13.19: on a short screen with a tall keyboard at the largest size there is no room for the
-// message between the top bar and the keyboard. Its words give way first, down to one line, and then
-// the message is held one gap under the top bar, over the upper part of the composer: a message of no
-// words says nothing, and it is never drawn over the top bar or above the screen.
+// KR-REQ-13.19: a short screen still shows a line of the file notice and a full Dismiss target.
 test.describe('a passing message on a short phone with a keyboard up', () => {
   for (const surface of ['ios', 'android'] as const) {
-    test(`keeps a line of words and is held under the top bar when there is no room, on ${surface}`, async ({
+    test(`keeps a line of words and leaves the session controls clear when there is no room, on ${surface}`, async ({
       page
     }) => {
       await withSystemTextScale(page, LARGEST)
       await withWideFace(page)
       await page.setViewportSize({ width: 320, height: 568 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
-      await expect(page.locator('.m-tabbar')).toBeVisible()
+      await page.getByRole('tab', { name: 'Chat' }).click()
+      await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1579,7 +1607,6 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
             ellipsis: style.textOverflow
           }
         })
-      const gap = await gapTwo(page)
       await expect
         .poll(async () => {
           const now = await read()
@@ -1589,9 +1616,8 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
       await composerReaches(page, 336)
       const now = await read()
       expect(now?.words ?? 0, 'at least a line of the words shows').toBeGreaterThanOrEqual((now?.line ?? 0) - 1)
-      // Where there is no room it is held one gap under the top bar, never over it and never off the screen.
       expect(now?.held, 'with no room for it above the keyboard the message is held').toBe(true)
-      expect(now?.top ?? -1, 'the message starts one gap under the top bar').toBeGreaterThanOrEqual((now?.bar ?? 0) + gap - 0.5)
+      await expectNoticeRoom(page)
       expect(now?.top ?? -1, 'the message is not above the screen').toBeGreaterThanOrEqual(0)
       expect(now?.words ?? 0, 'held, its words are at one line').toBeLessThanOrEqual((now?.line ?? 0) + 1)
       expect(now?.ellipsis, 'held, its words end in an ellipsis').toBe('ellipsis')
@@ -1600,10 +1626,8 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
   }
 })
 
-// KR-REQ-13.19: a message that is held under the top bar lies over the upper part of the composer for
-// its short time, and takes every press on it: a press on it reaches nothing under it (not the field,
-// not Send, not the files that wait to be sent) and commits nothing.
-test.describe('a held message over the composer, with a keyboard up', () => {
+// KR-REQ-13.19: pressing the file notice leaves the draft and its focus alone.
+test.describe('a held file notice with a keyboard up', () => {
   for (const [width, height, ratio, size] of [
     [320, 568, LARGEST, 'largest'],
     [390, 844, 1, 'default']
@@ -1615,8 +1639,8 @@ test.describe('a held message over the composer, with a keyboard up', () => {
       await withWideFace(page)
       await page.setViewportSize({ width, height })
       await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
-      await expect(page.locator('.m-tabbar')).toBeVisible()
+      await page.getByRole('tab', { name: 'Chat' }).click()
+      await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1625,7 +1649,6 @@ test.describe('a held message over the composer, with a keyboard up', () => {
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
       await raiseKeyboard(page, 336)
       await expect(toast, 'the message is held under the top bar').toHaveAttribute('data-held', '')
-      const gap = await gapTwo(page)
       const held = await page.evaluate(() => {
         const message = document.querySelector('.toast')?.getBoundingClientRect()
         const words = document.querySelector<HTMLElement>('.toast-text')
@@ -1642,7 +1665,7 @@ test.describe('a held message over the composer, with a keyboard up', () => {
         }
       })
       expect(held, 'the message is drawn').not.toBeNull()
-      expect(held?.top ?? -1, 'held one gap under the top bar, never above the screen').toBeGreaterThanOrEqual((held?.bar ?? 0) + gap - 0.5)
+      await expectNoticeRoom(page)
       expect(held?.words ?? 0, 'its words are one line').toBeLessThanOrEqual((held?.line ?? 0) + 1)
       expect(held?.ellipsis, 'cut with an ellipsis').toBe('ellipsis')
       expect(held?.sentence, 'the whole sentence is in the page for a reader').toContain('notes.png')
@@ -1650,8 +1673,6 @@ test.describe('a held message over the composer, with a keyboard up', () => {
         path: screenshotPath(`kr-held-message-${String(width)}-${String(height)}-${size}-${test.info().project.name}`)
       })
 
-      // A press where the message lies over the composer: over a control of it where one lies under the
-      // message, else over the composer's box.
       const state = () =>
         page.evaluate(() => {
           const composer = document.querySelector('.m-session > .m-composer')
@@ -1664,32 +1685,10 @@ test.describe('a held message over the composer, with a keyboard up', () => {
             submissions: (window as unknown as { krTestHost?: { submissions: number } }).krTestHost?.submissions ?? -1
           }
         })
-      const point = await page.evaluate(() => {
-        const message = document.querySelector('.toast')
-        const composer = document.querySelector('.m-session > .m-composer')
-        if (message === null || composer === null) return null
-        const card = message.getBoundingClientRect()
-        const inside = composer.getBoundingClientRect()
-        const boxes = [
-          ...Array.from(composer.querySelectorAll<HTMLElement>('textarea, button, input')).map((each) => each.getBoundingClientRect()),
-          inside
-        ]
-        for (const box of boxes) {
-          const left = Math.max(box.left, card.left)
-          const right = Math.min(box.right, card.right)
-          const top = Math.max(box.top, card.top, inside.top)
-          const bottom = Math.min(box.bottom, card.bottom, inside.bottom)
-          if (right - left < 4 || bottom - top < 4) continue
-          const x = (left + right) / 2
-          const y = (top + bottom) / 2
-          const hit = document.elementFromPoint(x, y)
-          if (hit !== null && message.contains(hit)) return { x, y }
-        }
-        return null
-      })
-      expect(point, 'the message lies over the composer').not.toBeNull()
       const before = await state()
-      if (point !== null) await page.mouse.click(point.x, point.y)
+      const field = page.getByLabel('Message this session')
+      await expect(field).toBeFocused()
+      await toast.locator('.toast-text').click()
       await page.evaluate(
         () =>
           new Promise<void>((done) => {
@@ -1701,9 +1700,9 @@ test.describe('a held message over the composer, with a keyboard up', () => {
           })
       )
       const after = await state()
-      expect({ ...after, active: '' }, 'a press on the held message changes nothing under it').toEqual({ ...before, active: '' })
-      // A press that reached the field or Send would leave the focus on it.
-      expect(/^TEXTAREA|^BUTTON:Send/.test(after.active), 'a press on the held message focuses neither the field nor Send').toBe(false)
+      expect(after, 'a press on the held message changes nothing under it').toEqual(before)
+      await expect(field).toBeFocused()
+      await expectNoticeRoom(page)
       await expect(toast, 'the message goes on standing after the press').toContainText('notes.png')
     })
   }
@@ -1912,8 +1911,8 @@ test.describe('a passing message and reduced motion', () => {
       })
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
-      await expect(page.locator('.m-tabbar')).toBeVisible()
+      await page.getByRole('tab', { name: 'Chat' }).click()
+      await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })

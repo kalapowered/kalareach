@@ -1,0 +1,13 @@
+{
+  "binding": {
+    "binding_revision": "1",
+    "mode": "native_bridge",
+    "profile_id": null,
+    "rich_mutations_suspended": false,
+    "suspension_reason": null,
+    "thread_id": null,
+    "turn_id": null
+  },
+  "commands": [],
+  "state": "none_declared"
+}

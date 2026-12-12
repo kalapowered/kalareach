@@ -41,14 +41,24 @@ async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
   }, ratio)
 }
 
-/** Opens the session screen on the narrowest phone, with the host saying `answer` to its open. */
+const NARROW = { width: 320, height: 720 } as const
+
+/**
+ * Opens the session screen on the narrowest phone (or on the `viewport` that a case names), with the host
+ * saying `answer` to its open, and presses Chat where `onChat` is true. Every session opens on its
+ * conversation with both views offered, and a session whose open the host refuses shows the refusal there.
+ */
 async function openSession(
   page: Page,
   ratio: number,
-  answer?: object
+  answer?: object,
+  {
+    onChat = true,
+    viewport = NARROW
+  }: { onChat?: boolean; viewport?: { readonly width: number; readonly height: number } } = {}
 ): Promise<void> {
   await withSystemTextScale(page, ratio)
-  await page.setViewportSize({ width: 320, height: 720 })
+  await page.setViewportSize({ width: viewport.width, height: viewport.height })
   if (answer !== undefined) {
     await page.addInitScript(
       ([session, scripted]) => {
@@ -70,8 +80,8 @@ async function openSession(
     )
   }
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-  // A session opened with no pane named shows its terminal first.
-  await page.getByRole('tab', { name: 'Conversation' }).click()
+  // A session opened with no pane named opens on Chat; the press is the person's own choice of it.
+  if (onChat) await page.getByRole('tab', { name: 'Chat' }).click()
 }
 
 function say(page: Page, standing: object): Promise<void> {
@@ -100,14 +110,14 @@ for (const size of SIZES) {
       page
     }, info) => {
       await openSession(page, size.ratio, shareOf())
-      await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+      await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
       await page.getByLabel('Message this session').fill('one more thing')
 
       await say(page, { state: 'ended', reason: 'revoked' })
       const banner = page.getByTestId('standing-banner')
       await expect(banner).toBeVisible()
       await expect(banner).toContainText('This share ended')
-      await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+      await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
       await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled()
       await expect(page.getByTestId('standing-status')).toContainText('This share ended')
 
@@ -141,10 +151,12 @@ for (const size of SIZES) {
     test('says a refusal in the host’s sentence, and Try again opens the session as a new opening', async ({
       page
     }, info) => {
-      await openSession(page, size.ratio, {
-        code: 'PERMISSION_DENIED',
-        message: 'This device holds no share of that session.'
-      })
+      await openSession(
+        page,
+        size.ratio,
+        { code: 'PERMISSION_DENIED', message: 'This device holds no share of that session.' },
+        { onChat: false }
+      )
       const banner = page.getByTestId('standing-banner')
       await expect(banner).toContainText('This device holds no share of that session.')
       await expect(banner.getByRole('button', { name: 'Back' })).toBeVisible()
@@ -165,7 +177,9 @@ for (const size of SIZES) {
         })
       }, SESSION)
       await banner.getByRole('button', { name: 'Try again' }).click()
-      await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+      // The view stays where it opened, on Chat; once the host serves the conversation, its history shows.
+      await page.getByRole('tab', { name: 'Chat' }).click()
+      await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
       await expect(page.getByTestId('standing-banner')).toHaveCount(0)
       const opens = await page.evaluate(() => window.krTestHost?.standings.opens.length ?? 0)
       expect(opens).toBe(2)
@@ -175,11 +189,10 @@ for (const size of SIZES) {
       page
     }, info) => {
       await openSession(page, size.ratio, shareOf({ includes_live_screen: false }))
-      await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+      await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
       await page.getByRole('tab', { name: 'Terminal' }).click()
-      await expect(page.getByTestId('no-live-screen')).toContainText(
-        'This share does not include the live screen. Use the Output tab.'
-      )
+      await expect(page.getByTestId('no-live-screen')).toContainText('This share does not include the live screen.')
+      await expect(page.getByRole('button', { name: 'Open the output' })).toBeVisible()
       await expect(page.getByTestId('mobile-terminal')).toHaveCount(0)
       await page.screenshot({
         path: screenshotPath(`kr-standing-no-screen-${info.project.name}-${size.name}`)
@@ -211,7 +224,7 @@ test.describe('how the banner arrives', () => {
 
   test('fades in over 160 ms after a pointer press', async ({ page }) => {
     await openSession(page, 1, shareOf())
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await page.mouse.click(10, 10)
     await watchTransitions(page)
     await say(page, { state: 'closed' })
@@ -225,7 +238,7 @@ test.describe('how the banner arrives', () => {
   test('arrives at once under a request for less motion', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await openSession(page, 1, shareOf())
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await watchTransitions(page)
     await say(page, { state: 'closed' })
     await expect(page.getByTestId('standing-banner')).toBeVisible()
@@ -235,7 +248,7 @@ test.describe('how the banner arrives', () => {
 
   test('arrives at once after a key', async ({ page }) => {
     await openSession(page, 1, shareOf())
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await page.getByLabel('Message this session').press('a')
     await watchTransitions(page)
     await say(page, { state: 'closed' })
@@ -267,10 +280,12 @@ test.describe('where the focus goes', () => {
   })
 
   test('moves from Try again to the screen it opens, and not to nothing', async ({ page }) => {
-    await openSession(page, 1, {
-      code: 'PERMISSION_DENIED',
-      message: 'This device holds no share of that session.'
-    })
+    await openSession(
+      page,
+      1,
+      { code: 'PERMISSION_DENIED', message: 'This device holds no share of that session.' },
+      { onChat: false }
+    )
     const banner = page.getByTestId('standing-banner')
     await expect(banner).toBeVisible()
     await page.evaluate((session) => {
@@ -287,15 +302,17 @@ test.describe('where the focus goes', () => {
     const retry = banner.getByRole('button', { name: 'Try again' })
     await retry.focus()
     await page.keyboard.press('Enter')
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
     await expect(page.locator('.m-pane')).toBeFocused()
+    // The view stays where it was decided, the terminal; Chat is offered once the host serves a conversation.
+    await page.getByRole('tab', { name: 'Chat' }).click()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
   })
 
   test('moves to the banner when the share ends under a key of the terminal the person is typing with', async ({
     page
   }) => {
     await openSession(page, 1, shareOf())
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.getByRole('switch', { name: 'Take control' })).toBeEnabled()
     await page.getByRole('switch', { name: 'Take control' }).click()
@@ -311,7 +328,7 @@ test.describe('where the focus goes', () => {
   /** Takes control of the program from the terminal pane and puts the focus on a terminal key. */
   async function typingWithAKey(page: Page): Promise<void> {
     await openSession(page, 1, shareOf())
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.getByRole('switch', { name: 'Take control' })).toBeEnabled()
     await page.getByRole('switch', { name: 'Take control' }).click()
@@ -339,8 +356,13 @@ test.describe('where the focus goes', () => {
 })
 
 test.describe('an earlier action sent under an earlier opening, at the largest text size', () => {
-  test('is listed inside the screen with the words that say where it was sent', async ({ page }) => {
-    await openSession(page, LARGEST)
+  /**
+   * Opens the session at the largest text on `viewport`, sends one long word that the host leaves unconfirmed (the
+   * send is held back), and has the host refuse the opening: two notices stand, the refusal and the notice of the
+   * action nobody confirmed. Returns the control that releases the held send.
+   */
+  async function refusedWithAHeldSend(page: Page, viewport: { readonly width: number; readonly height: number }) {
+    await openSession(page, LARGEST, undefined, { viewport })
     await page.evaluate(() => {
       window.krTestHost?.leaveNextSendUnconfirmed()
     })
@@ -349,9 +371,49 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
     await page.getByRole('button', { name: 'Send', exact: true }).click()
     const release = page.getByRole('button', { name: 'I checked; send anyway' })
     await expect(release).toBeVisible()
-
-    // The host refuses the opening and the person opens the session again: a new opening.
+    // The host refuses the opening.
     await say(page, { state: 'refused', code: 'PERMISSION_DENIED', message: 'This share may not do that.' })
+    return release
+  }
+
+  function bannerStackStands(page: Page) {
+    return page.evaluate(() => {
+      const box = (selector: string) => {
+        const node = document.querySelector<HTMLElement>(selector)
+        if (node === null) return null
+        const at = node.getBoundingClientRect()
+        return { top: Math.round(at.top * 10) / 10, bottom: Math.round(at.bottom * 10) / 10, height: Math.round(at.height * 10) / 10 }
+      }
+      const toggle = document.querySelector<HTMLElement>('.ms-banners-toggle')
+      const at = toggle?.getBoundingClientRect()
+      const hit = toggle === null || at === undefined ? null : document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
+      return {
+        stack: box('.ms-banners'),
+        control: box('.ms-banners-toggle'),
+        switchRow: box('.ms-body > .ms-switch'),
+        bar: box('.m-topbar'),
+        main: box('.m-main'),
+        session: box('.m-session'),
+        foot: box('.m-session > .m-composer'),
+        mainScrolled: document.querySelector<HTMLElement>('.m-main')?.scrollTop ?? 0,
+        inert: document.querySelector('.ms-banners-notices')?.hasAttribute('inert') ?? false,
+        hit:
+          toggle !== null && hit !== null && toggle.contains(hit)
+            ? 'the control'
+            : hit === null
+              ? 'nothing'
+              : `${hit.tagName.toLowerCase()}.${String(hit.className)}`
+      }
+    })
+  }
+
+  test('is listed inside the screen with the words that say where it was sent', async ({ page }) => {
+    // A screen tall enough for the stack in every engine; the case below holds what a phone's screen leaves. No case
+    // reads the list of earlier actions on a phone's screen at the largest text since this scene moved to a tall screen.
+    const release = await refusedWithAHeldSend(page, { width: 390, height: 1200 })
+    // Two notices stand, so the stack is closed to its row until the person opens it: the control that opens it comes
+    // first, then the refusal's own control, and the person opens the session again: a new opening.
+    await page.getByRole('button', { name: '1 more, notices' }).click()
     await page.getByRole('button', { name: 'Try again' }).click()
     await expect(page.getByTestId('standing-banner')).toBeHidden()
     await page.getByLabel('Message this session').fill('the next thing')
@@ -371,5 +433,49 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
       await overrunning(page, '[data-testid="earlier-actions"]'),
       'the measure sees the list text that cannot wrap'
     ).not.toEqual([])
+  })
+
+  // A STATED LIMIT, held by a case (no room, no stack): at 320 by 720 at the largest text the foot takes the screen
+  // while sending is held back and the opening is refused, so the sum of the floors cannot fit and the stack gives way
+  // to nothing before the body's floor does. The stack has no height and is inert, nothing of it can be met by a
+  // finger (a hit at the centre of the closed row's control finds another part of the screen), and the control that
+  // releases the held send lies inside the window, where a hit at its centre finds it.
+  test('gives the notices no room at 320 by 720 with the largest text, sending held back and a refused opening, and the control that releases the held send is inside the window and found by a hit at its centre', async ({
+    page
+  }) => {
+    const release = await refusedWithAHeldSend(page, NARROW)
+    // The notices have no room, so they are inert and not drawn: the control that opens the stack stands in the page and is
+    // hidden, and a role query finds it only where it includes hidden content.
+    const opens = page.getByRole('button', { name: '1 more, notices', includeHidden: true })
+    await expect(opens).toHaveCount(1)
+    await expect(opens).toBeHidden()
+    const stands = await bannerStackStands(page)
+    console.log(`BANNER-STACK-LIMIT 320 by 720 at the largest text, the closed row's control, sending held back and a refused opening: ${JSON.stringify(stands)}`)
+    const said = `the boxes in px: ${JSON.stringify(stands)}`
+    expect(stands.stack, `the stack is in the page; ${said}`).not.toBeNull()
+    expect(stands.stack?.height ?? 99, `the stack's height; ${said}`).toBeLessThan(1)
+    expect(stands.inert, `what the stack holds is inert; ${said}`).toBe(true)
+    expect(stands.hit, `a hit test at the centre of the closed row's control does not find it; ${said}`).not.toBe('the control')
+    // The control that releases the held send is drawn, with its words, in the foot (the composer and the group above
+    // its field), inside the window, and a hit test at its centre finds it.
+    await expect(release).toBeVisible()
+    await expect(release).toContainText('I checked; send anyway')
+    const reached = await release.evaluate((node) => {
+      const at = node.getBoundingClientRect()
+      const hit = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
+      return {
+        top: at.top,
+        bottom: at.bottom,
+        window: window.innerHeight,
+        found: hit !== null && node.contains(hit),
+        inFoot: node.closest('.m-composer, .m-session > .ms-above') !== null
+      }
+    })
+    expect(reached.inFoot, `the control that releases the held send stands in the composer; ${said}`).toBe(true)
+    expect(
+      reached.top >= 0 && reached.bottom <= reached.window,
+      `the control that releases the held send lies from ${String(reached.top)} to ${String(reached.bottom)} px in a window of ${String(reached.window)} px; ${said}`
+    ).toBe(true)
+    expect(reached.found, `a hit test at the centre of the control that releases the held send finds it; ${said}`).toBe(true)
   })
 })

@@ -155,7 +155,7 @@ describe('the semantic view', () => {
   it('renders the document union and shows an unknown node as unsupported', async () => {
     const { controls } = start({ view: 'session', sessionId: SESSION_MAIN, pane: 'semantic' })
     await screen.findByTestId('conversation')
-    expect(await screen.findByText('Find why the reconnect test is flaky.')).toBeInTheDocument()
+    expect(await screen.findByText('Looking into why the reconnect test is flaky.')).toBeInTheDocument()
 
     controls.appendNode({
       id: 'n-strange',
@@ -180,21 +180,14 @@ describe('the semantic view', () => {
     })
   })
 
-  // KR-REQ-13.12: the composer's slash commands are the ones the agent advertises.
-  it('offers the commands the agent advertises when the draft starts with a slash', async () => {
+  // KR-REQ-13.12: a slash in the message field is ordinary text; the composer draws no list for it.
+  it('draws no list of commands when the draft starts with a slash', async () => {
     start({ view: 'session', sessionId: SESSION_MAIN, pane: 'semantic' })
     const input = await screen.findByTestId('composer-input')
-    await waitFor(() => {
-      expect(input).toHaveAttribute('placeholder', 'Ask for something, or press / for a command')
-    })
+    expect(input).toHaveAttribute('placeholder', 'Ask for something')
     await userEvent.type(input, '/com')
-    const commands = await screen.findByTestId('slash-commands')
-    expect(commands.textContent).toContain('/compact')
-    expect(commands.textContent).toContain('Shorten the conversation so far')
-    expect(commands.textContent).not.toContain('/model')
-
-    await userEvent.click(within(commands).getByRole('button', { name: /compact/ }))
-    expect(screen.getByTestId('composer-input')).toHaveValue('/compact ')
+    expect(input).toHaveValue('/com')
+    expect(screen.queryByTestId('slash-commands')).toBeNull()
   })
 
   // KR-REQ-13.12: queue, steer and interrupt appear only where the binding's capabilities allow.
@@ -238,12 +231,6 @@ describe('the semantic view', () => {
   it('offers neither a queue nor steering where the upstream offers neither', async () => {
     start({ view: 'session', sessionId: '8a7b6c50-22bb-4c3d-8e4f-000000000102', pane: 'semantic' })
     const send = await screen.findByTestId('composer-send')
-    await waitFor(() => {
-      expect(screen.getByTestId('composer-input')).toHaveAttribute(
-        'placeholder',
-        'Ask for something, or press / for a command'
-      )
-    })
     expect(send).toBeInTheDocument()
     expect(screen.queryByTestId('composer-queue')).toBeNull()
     expect(screen.queryByTestId('composer-steer')).toBeNull()

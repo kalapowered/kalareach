@@ -120,7 +120,7 @@ const adb = process.env.ADB
 const serial = process.env.SERIAL
 const shots = process.env.SHOTS
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
-const LINE = 'Find why the reconnect test is flaky.'
+const LINE = 'Looking into why the reconnect test is flaky.'
 const BASE_ROOT = 16
 
 const run = (...args) =>

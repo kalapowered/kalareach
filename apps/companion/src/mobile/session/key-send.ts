@@ -4,17 +4,22 @@
  *
  * A key reaches the program only while this device holds the control, and the row's keys are off
  * otherwise. This is the second place that says so: a tap that reaches here without the control sends
- * nothing and leaves the held modifiers as they were.
+ * nothing and leaves the held modifiers as they were. A press that began under another control (one
+ * that was lost and taken again before the finger lifted) is no tap of this one and does the same.
  */
 
 import type { ProgramInput } from '../../host/port'
-import { pressModifier, rowKey, type AccessoryKey, type Latch } from '../model/accessory'
+import { pressModifier, rowKey, sameOrigin, type AccessoryKey, type Latch, type PressOrigin } from '../model/accessory'
 
 export interface KeyTap {
   readonly key: AccessoryKey
   readonly locks: { readonly capsLock: boolean; readonly numLock: boolean }
   /** Whether this device holds the control of the terminal now. */
   readonly held: boolean
+  /** What the press began under, or null for a tap that no pointer began (a key of the keyboard, a screen reader). */
+  readonly began: PressOrigin | null
+  /** What the terminal and its control are now. */
+  readonly now: PressOrigin
   readonly latch: Latch
   /** Sets the modifiers held for the next key. */
   readonly setLatch: (next: Latch) => void
@@ -24,8 +29,9 @@ export interface KeyTap {
   readonly toProgram: (input: ProgramInput) => Promise<void>
 }
 
-export function tapKey({ key, locks, held, latch, setLatch, takeLatch, toProgram }: KeyTap): void {
+export function tapKey({ key, locks, held, began, now, latch, setLatch, takeLatch, toProgram }: KeyTap): void {
   if (!held) return
+  if (began !== null && !sameOrigin(began, now)) return
   const modifier = key.modifier
   if (modifier !== undefined) {
     setLatch(pressModifier(latch, modifier))

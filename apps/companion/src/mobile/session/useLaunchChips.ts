@@ -20,9 +20,9 @@ import {
   type LaunchPress,
   type LaunchSurfaceReading
 } from '../../host/port'
-import { pressRefusal, type LaunchOffer } from '../../model/launch'
+import { pressRefusal, type LaunchOffer, type LaunchOffers } from '../../model/launch'
 import { leavesOutcomeUnknown } from '../../model/receipts'
-import { chipsDrawing, type ChipsDrawing } from './launch-chips'
+import { chipsDrawing, chipsPlace, type ChipsDrawing } from './launch-chips'
 
 /** The terminal view's own link: where the surface is read and a launch is pressed. */
 export interface LaunchLink {
@@ -40,10 +40,14 @@ export interface LaunchChipsInput {
   readonly stamp: number
   /** Who holds the program's input: taking or giving it back is read at once. */
   readonly controlState: string | null
+  /** The number of the newest control request that the view shows, the one the program's input names: null while there is none. */
+  readonly controlNumber: number | null
   /** Whether this device holds the right that a launch needs. */
   readonly holdsRight: boolean
   /** Whether this screen lets the person type to the program now. */
   readonly typing: boolean
+  /** Whether the terminal view stands: only there the row, and its place before control, are in the foot. */
+  readonly terminal: boolean
   /** Whether the host is in contact. */
   readonly connected: boolean
 }
@@ -51,8 +55,14 @@ export interface LaunchChipsInput {
 /** What the row draws and does. */
 export interface LaunchChipsState {
   readonly drawing: ChipsDrawing
+  /** The agents of the row's place while the row is not drawn and control alone keeps it away, or null. */
+  readonly place: LaunchOffers | null
   /** Whether a control can be pressed: a reading made before an input or a launch is not trusted. */
   readonly lit: boolean
+  /** The reading the row was decided from, or null where none stands that a launch has not outdated. */
+  readonly reading: LaunchSurfaceReading | null
+  /** Whether a launch of this screen is pending: the one flight that the row and the palette share. */
+  readonly flying: boolean
   /** Presses a launch of `offer` at the prompt the row was drawn from, once. Whether a launch began. */
   readonly start: (offer: LaunchOffer) => boolean
 }
@@ -62,7 +72,7 @@ export interface LaunchChipsState {
  * said in a message in passing, since the row it would be said under is not drawn then.
  */
 export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
-  const { launch, inputs, stamp, controlState, holdsRight, typing, connected } = input
+  const { launch, inputs, stamp, controlState, holdsRight, typing, terminal, connected } = input
   const { port, say } = useApp()
   const reads = useLaunchSurface(port, launch?.read ?? null, 0, { wake: stamp, inputs })
   const { reading, number, newest, again, dark, unread } = reads
@@ -99,6 +109,7 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
     typing,
     inFlight
   })
+  const place = drawn.kind === 'row' ? null : chipsPlace({ reading: readSince ? reading : null, holdsRight, inFlight, terminal })
 
   const start = useCallback(
     (offer: LaunchOffer): boolean => {
@@ -133,5 +144,5 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
     [launch, drawn, newest, again, say]
   )
 
-  return { drawing: drawn, lit: connected && !dark, start }
+  return { drawing: drawn, place, lit: connected && !dark, reading: readSince ? reading : null, flying: inFlight, start }
 }

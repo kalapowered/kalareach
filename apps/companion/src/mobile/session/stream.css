@@ -1,0 +1,442 @@
+/*
+ * The conversation's rows. Tokens only: the surfaces, the lines and the gaps are the application's own,
+ * and nothing here has a size, a colour or a duration of its own. Type is in rem, so a row follows the
+ * person's text size; a control keeps the least size whatever the text does.
+ *
+ * Nothing under `.m-stream` moves or fades (the rule in the shell's sheet stops every transition and
+ * animation there), so a press shows by a tint and an opened row opens at once.
+ */
+
+/*
+ * The approval's notice and the refusal of the read stand in the body, under the switch row and above the list, outside
+ * the list's own scroller. The notices stack stands above the body, so the block carries its own space under it.
+ */
+.ms-chat-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  margin-block-end: var(--gap-3);
+  /*
+   * At the largest text on a narrow screen the notices alone would fill the screen and push the list
+   * and the composer out of reach. They take a quarter of it and scroll in their own box.
+   */
+  max-block-size: 25dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ms-chat-notices > * {
+  flex: none;
+}
+
+.m-stream {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-inline-size: 0;
+}
+
+/* Where the session is, said once at the head of what was said in it. */
+.m-caption {
+  margin: 0;
+  text-align: center;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+
+/* ---- The agent's words: a bubble on the leading side, with its tail at the bottom corner ------------- */
+
+.m-node[data-row='message'] {
+  margin-inline-end: var(--gap-5);
+  padding: var(--gap-3) var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: 20px 20px 20px var(--radius-control);
+  background: var(--raised);
+  overflow-wrap: anywhere;
+}
+
+.m-text > :first-child {
+  margin-block-start: 0;
+}
+
+.m-text > :last-child {
+  margin-block-end: 0;
+}
+
+/*
+ * An image that is not loaded is a faint line with its address and a control. The two share a row while
+ * the address keeps a column of 8rem beside the control, and the address breaks within that column. Where
+ * they do not fit so, the control goes onto a line of its own, and the whole stays within the bubble (or
+ * the sheet). The control breaks its label at spaces alone, so a larger text size moves the layout and
+ * never breaks the control's word; the address keeps the breaks of the text around it.
+ */
+:is(.m-node[data-row='message'], .m-sheet-text) .md-image-placeholder {
+  flex-wrap: wrap;
+  max-inline-size: 100%;
+}
+
+:is(.m-node[data-row='message'], .m-sheet-text) .md-image-placeholder > .faint {
+  flex: 1 1 8rem;
+}
+
+:is(.m-node[data-row='message'], .m-sheet-text) .md-image-placeholder .text-link {
+  overflow-wrap: normal;
+}
+
+/* A refused import says so on one line of its own under the control, in the words the refusal gave. */
+:is(.m-node[data-row='message'], .m-sheet-text) .md-image-placeholder .md-image-failure {
+  flex: 1 0 100%;
+  color: var(--danger);
+}
+
+/*
+ * An image that the person asked for stays inside the width of its row and takes no more than half of the
+ * screen's height, whole: a tall picture is shown smaller and never cut or stretched.
+ */
+:is(.m-node[data-row='message'], .m-sheet-text) .md-image {
+  max-inline-size: 100%;
+  block-size: auto;
+  max-block-size: 50vh;
+  object-fit: contain;
+}
+
+/* ---- What the person sent from here: a bubble on the trailing side, and what became of it ------------- */
+
+.m-own {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--gap-1);
+  margin-inline-start: var(--gap-5);
+  font-family: var(--font-system);
+  font-size: var(--stream-size);
+  line-height: var(--stream-leading);
+}
+
+.m-own-bubble {
+  max-inline-size: 100%;
+  padding: var(--gap-3) var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: 20px 20px var(--radius-control) 20px;
+  background: var(--accent-soft);
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The one fade of the stream: the person's own message, as it first stands among the rows (160 ms). It
+ * runs for a message sent by a press or a touch and never for one sent from the keyboard, and never where
+ * the person asked for less motion. Nothing the host wrote fades.
+ */
+@keyframes m-own-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.m-own-bubble[data-fresh] {
+  animation: m-own-in var(--state) var(--ease-out);
+}
+
+/* The control that says rows have arrived fades in the same way, under the same two conditions. */
+@keyframes m-new-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.m-new[data-fade] {
+  animation: m-new-in var(--state) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-own-bubble[data-fresh],
+  .m-new[data-fade] {
+    animation: none;
+  }
+}
+
+.m-own-files {
+  margin: var(--gap-1) 0 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.m-own-state {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--muted);
+  text-align: end;
+}
+
+/* A send that was refused, or whose outcome nobody knows, is told in the colour of a problem as well as in words. */
+.m-own[data-phase='refused'] .m-own-state,
+.m-own[data-phase='unknown'] .m-own-state {
+  color: var(--danger);
+}
+
+/* ---- Text that shows twelve lines and offers the rest ------------------------------------------------- */
+
+.m-clip {
+  overflow: hidden;
+  max-block-size: calc(12 * 1lh);
+}
+
+.m-clip[data-more] {
+  max-block-size: calc(40 * 1lh);
+}
+
+/*
+ * The box that cuts a message is also the box that limits where a tap on a link's room is weighed: the page
+ * takes the view of a link from the boxes that clip it. A box that hugs the text would take the room that a
+ * finger needs round the words of a link on the first or the last line, or at the start of a line. So the
+ * box is drawn with the bubble's own padding at the sides and half the least size above and below, and its
+ * margin takes the room back: nothing in the row moves. Where the text is cut the box has no room below: the
+ * words under the cut stay hidden, and the view of a link ends where the cut does.
+ */
+.m-node[data-row='message'] .m-clip {
+  --clip-above: max(var(--gap-3), calc(var(--target) / 2));
+  --clip-below: var(--clip-above);
+  margin: calc(-1 * var(--clip-above)) calc(-1 * var(--gap-4)) calc(-1 * var(--clip-below));
+  padding: var(--clip-above) var(--gap-4) var(--clip-below);
+  max-block-size: calc(12 * 1lh + var(--clip-above) + var(--clip-below));
+}
+
+.m-node[data-row='message'] .m-clip[data-cut] {
+  --clip-below: 0px;
+}
+
+.m-node[data-row='message'] .m-clip[data-more] {
+  max-block-size: calc(40 * 1lh + var(--clip-above) + var(--clip-below));
+}
+
+.m-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.m-clip-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--gap-2);
+  margin-block-start: var(--gap-1);
+}
+
+.m-more,
+.m-head {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.m-more {
+  min-block-size: var(--target);
+  min-inline-size: var(--target);
+  padding: 0 var(--gap-3);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--accent);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.m-more:active,
+.m-head:active {
+  background: var(--subtle);
+}
+
+.m-more:focus-visible,
+.m-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.m-omitted {
+  margin: var(--gap-1) 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--faint);
+}
+
+/* ---- A tool's outcome: a row that opens in place ------------------------------------------------------ */
+
+.m-node[data-row='tool'] {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--raised);
+  overflow: hidden;
+}
+
+.m-node[data-row='tool'][data-failed] {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.m-head {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  inline-size: 100%;
+  min-block-size: var(--target);
+  padding: var(--gap-1) var(--gap-3);
+  border: 0;
+  background: none;
+  text-align: start;
+  font-size: 0.875rem;
+}
+
+.m-label {
+  /* It gives way before the preview does and breaks inside a word that is wider than the row, so that at the largest text on a narrow screen it is never cut. */
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.m-preview {
+  /* It takes what the label leaves, and none of the label's room: the label breaks only where its own words do not fit. */
+  flex: 1 1 0;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.m-node[data-failed] .m-tool-mark {
+  color: var(--danger);
+}
+
+.m-chevron {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--faint);
+}
+
+/* The chevron turns by its transform alone, and at once. */
+.m-head[aria-expanded='true'] .m-chevron {
+  transform: rotate(90deg);
+}
+
+.m-body {
+  padding: 0 var(--gap-3) var(--gap-3);
+}
+
+/* ---- The end of a turn, and the entries that are neither words nor a tool ----------------------------- */
+
+.m-node[data-row='done'] {
+  text-align: center;
+}
+
+.m-done {
+  display: inline-block;
+  padding: var(--gap-1) var(--gap-3);
+  border-radius: 999px;
+  background: var(--subtle);
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.m-node[data-row='quiet'] {
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.m-quiet-label {
+  margin: 0;
+  color: var(--faint);
+  font-size: 0.75rem;
+  font-weight: 700;
+  /* At the largest text on a narrow screen one word can be wider than the line: it breaks there and is never cut. */
+  overflow-wrap: anywhere;
+}
+
+/* ---- Earlier rows, and rows that arrived while the person read above ---------------------------------- */
+
+.m-earlier-button {
+  align-self: center;
+  min-block-size: var(--target);
+  padding: 0 var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.m-earlier-button:active {
+  background: var(--subtle);
+}
+
+.m-earlier-button:focus-visible,
+.m-new:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/*
+ * 'New messages' stands at the foot of the pane, over the rows, for as long as the person is away from
+ * the end. Its box has no height in the flow, so it takes no room from the rows and never moves them.
+ * The control stands on the foot of that box and grows upward where its words wrap at the largest text:
+ * a box that is as high as the foot of the pane's room would cut them.
+ */
+.m-new-wrap {
+  position: sticky;
+  inset-block-end: var(--gap-3);
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  block-size: 0;
+  pointer-events: none;
+}
+
+.m-new {
+  min-block-size: var(--target);
+  max-inline-size: 100%;
+  padding: var(--gap-1) var(--gap-4);
+  text-align: center;
+  overflow-wrap: anywhere;
+  border: 0;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-text);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* ---- The sheet that holds a whole entry --------------------------------------------------------------- */
+
+.m-sheet-text {
+  font-family: var(--font-system);
+  font-size: var(--stream-size);
+  line-height: var(--stream-leading);
+  overflow-wrap: anywhere;
+}
+
+/* What the host wrote does not fade in the sheet either. */
+.m-sheet-text,
+.m-sheet-text * {
+  transition: none !important;
+  animation: none !important;
+}
