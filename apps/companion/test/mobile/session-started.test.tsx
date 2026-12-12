@@ -205,6 +205,84 @@ describe('the conversation of a session with no agent', () => {
     expect(controls.launches).toHaveLength(1)
   })
 
+  it.each(['free', 'taken before grant', 'lost after grant'])(
+    'palette return to live with control %s',
+    async (lease) => {
+      const { port, controls } = fakeHost()
+      controls.holdTerminalControl()
+      const order: string[] = []
+      let answer: () => void = () => {
+        throw new Error('No return to the live screen.')
+      }
+      const held: HostPort = {
+        ...port,
+        openTerminalView: async (...args) => {
+          const view = await port.openTerminalView(...args)
+          return {
+            ...view,
+            move: async (move) => {
+              if (!('live' in move)) return await view.move(move)
+              order.push('return')
+              await new Promise<void>((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error('Return timed out.')), WAIT.timeout)
+                answer = () => {
+                  clearTimeout(timer)
+                  resolve()
+                }
+              })
+              await view.move(move)
+              order.push('live')
+            },
+            launch: (press) => {
+              order.push('launch')
+              return view.launch(press)
+            }
+          }
+        }
+      }
+      openShellSession(held, controls)
+      await pressFirstStart(userEvent.setup())
+      await waitFor(() => {
+        expect(takes(controls)).toBe(1)
+      }, WAIT)
+      const view = controls.terminalViews[0]
+      if (view === undefined) throw new Error('No terminal view opened.')
+      expect(order).toEqual(['return'])
+      expect(view.inputs).toEqual([expect.objectContaining({ kind: 'take', only_if_free: true })])
+      act(() => {
+        if (lease === 'taken before grant') view.anotherHolds(true)
+        view.grantControl()
+      })
+      if (lease === 'taken before grant') {
+        await waitFor(() => {
+          expect(screen.getByTestId('terminal-status')).toHaveTextContent(MOVED_ON)
+        }, WAIT)
+      } else {
+        // The start has reached the launch call and given the keyboard focus while the move waits.
+        await waitFor(() => {
+          expect(document.activeElement?.hasAttribute('data-program-keyboard')).toBe(true)
+        }, WAIT)
+        if (lease === 'lost after grant') {
+          act(() => {
+            view.loseControl()
+          })
+          await screen.findByRole('switch', { ...SWITCH, checked: false }, WAIT)
+        }
+      }
+      expect(order).toEqual(['return'])
+      await act(async () => {
+        answer()
+      })
+      await waitFor(() => {
+        expect(order).toContain('live')
+      }, WAIT)
+      await quiet()
+      expect(order).toEqual(lease === 'free' ? ['return', 'live', 'launch'] : ['return', 'live'])
+      expect(controls.launches).toHaveLength(lease === 'free' ? 1 : 0)
+      expect(takes(controls)).toBe(1)
+    }
+  )
+
   it('stays_on_the_terminal_after_the_launch_and_does_not_change_the_view_by_itself', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
