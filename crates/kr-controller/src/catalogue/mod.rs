@@ -1220,14 +1220,19 @@ impl CatalogueModule {
     pub async fn standings_within(
         &self,
         deadline: tokio::time::Instant,
-    ) -> Answer<Vec<agent_programs::Standing>> {
+        revision: Option<u64>,
+    ) -> Answer<(
+        Vec<agent_programs::Standing>,
+        Vec<kr_plugin_catalogue::setup::Candidate>,
+    )> {
         let environment_id = self.environment_id;
         self.read_within(deadline, move |catalogue| {
-            Ok(catalogue
-                .installations()
-                .map_err(ProtocolError::from)?
+            let discovery = catalogue
+                .discovery(environment_id, revision)
+                .map_err(ProtocolError::from)?;
+            let standings = discovery
+                .installations
                 .into_iter()
-                .filter(|installation| installation.environment_id == environment_id)
                 .map(|installation| {
                     // The copy of the package this installation holds, by the hash it was installed
                     // under; a copy that is gone, altered or unreadable is none.
@@ -1250,7 +1255,8 @@ impl CatalogueModule {
                         manifest,
                     }
                 })
-                .collect())
+                .collect();
+            Ok((standings, discovery.candidates))
         })
         .await
     }

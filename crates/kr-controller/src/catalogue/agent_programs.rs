@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use kr_plugin_catalogue::setup::Candidate;
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::plugin::PluginManifest;
 use kr_protocol::agent_programs::{
@@ -108,25 +109,35 @@ pub enum Look {
 /// walk a hit has to pass, or none where the platform has none. It never runs a program.
 #[must_use]
 pub fn look(manifest: &PluginManifest, search_path: &[PathBuf], walk: Option<&Walk>) -> Look {
-    let hits: Vec<PathBuf> = manifest
+    lookup(manifest, search_path, walk).0
+}
+
+fn lookup(manifest: &PluginManifest, search_path: &[PathBuf], walk: Option<&Walk>) -> (Look, bool) {
+    let launch = offered_command(manifest);
+    let hits: Vec<_> = manifest
         .match_rules
         .iter()
         .filter_map(|rule| {
             let command = rule.executable.file_stem.as_str();
             super::integrations::resolve(command, search_path)
                 .filter(|hit| recognised(manifest, command, hit))
+                .map(|hit| (command, hit))
         })
         .collect();
-    if hits.is_empty() {
+    let mut result = if hits.is_empty() {
         Look::NoHit
-    } else if hits
-        .iter()
-        .any(|path| walk.is_some_and(|walk| walk.passes(path)))
-    {
-        Look::Found
     } else {
         Look::Unvouched
+    };
+    for (command, hit) in hits {
+        if walk.is_some_and(|walk| walk.passes(&hit)) {
+            if launch.as_deref() == Some(command) {
+                return (Look::Found, true);
+            }
+            result = Look::Found;
+        }
     }
+    (result, false)
 }
 
 /// Whether a match rule of `manifest` recognises `hit`, the file the search found for `command`.
@@ -243,15 +254,21 @@ pub fn offered_command(manifest: &PluginManifest) -> Option<String> {
 /// The answer of `host.agent_programs.list`, in the order of the package identifiers. A package
 /// whose manifest names no program is not an agent package and is left out.
 #[must_use]
-pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
+pub fn assemble(inputs: &Inputs<'_>, candidates: Vec<Candidate>) -> HostAgentProgramsListResult {
     // The directories and the record's facts of ONE record: a report that arrives meanwhile cannot
     // give a look on one record the facts of another.
     let (directories, record) = inputs.search_path.view_at(inputs.now);
-    let looked = |manifest: Option<&PluginManifest>| match manifest
-        .map(|manifest| look(manifest, &directories, inputs.walk))
+    let mut launches = std::collections::BTreeSet::new();
+    let mut looked = |id: &PluginId, manifest: Option<&PluginManifest>| match manifest
+        .map(|manifest| lookup(manifest, &directories, inputs.walk))
     {
-        Some(Look::Found) => ProgramLookup::Found,
-        Some(Look::NoHit) if record.is_some() => ProgramLookup::NotFound,
+        Some((Look::Found, launch)) => {
+            if launch {
+                launches.insert(id.clone());
+            }
+            ProgramLookup::Found
+        }
+        Some((Look::NoHit, _)) if record.is_some() => ProgramLookup::NotFound,
         _ => ProgramLookup::Unknown,
     };
     let is_agent = |manifest: Option<&PluginManifest>| {
@@ -275,7 +292,7 @@ pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
                 plugin_id: compiled.plugin_id.clone(),
                 label: compiled.manifest.display_name.as_str().to_owned(),
                 command: Nullable(offered_command(&compiled.manifest)),
-                program: looked(Some(&compiled.manifest)),
+                program: looked(&compiled.plugin_id, Some(&compiled.manifest)),
                 installed: false,
                 enabled: false,
                 admission: Nullable::null(),
@@ -314,7 +331,7 @@ pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
                     |manifest| manifest.display_name.as_str().to_owned(),
                 ),
                 command: Nullable(manifest.and_then(offered_command)),
-                program: looked(manifest),
+                program: looked(&installed.plugin_id, manifest),
                 installed: true,
                 enabled: installed.enabled,
                 admission: Nullable(installed.admission),
@@ -327,12 +344,80 @@ pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
             },
         );
     }
+    let setup = select(inputs, &packages, &launches, candidates);
     HostAgentProgramsListResult {
         search_path: Nullable(record),
         trusts_a_signing_root: inputs.trusts_a_signing_root,
         packages: packages.into_values().collect(),
-        setup: Vec::new(),
+        setup,
     }
+}
+
+fn select(
+    inputs: &Inputs<'_>,
+    packages: &BTreeMap<String, AgentProgram>,
+    launches: &std::collections::BTreeSet<PluginId>,
+    candidates: Vec<Candidate>,
+) -> Vec<kr_protocol::agent_programs::AgentSetupOffer> {
+    use kr_protocol::agent_programs::SetupPrior;
+    use kr_worker::broker::connectors::lookup_name;
+
+    if !inputs.trusts_a_signing_root || candidates.is_empty() {
+        return Vec::new();
+    }
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for row in packages.values() {
+        let Some(command) = row.command.0.as_deref().filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        let declared = if row.installed {
+            inputs
+                .installed
+                .iter()
+                .find(|item| item.plugin_id == row.plugin_id)
+                .and_then(|item| item.manifest.as_ref())
+        } else {
+            inputs
+                .generation
+                .iter()
+                .find(|item| item.plugin_id == row.plugin_id)
+                .map(|item| &item.manifest)
+        }
+        .is_some_and(|manifest| manifest.command_integration.is_some());
+        let admitted = row.admission.0 == Some(AgentAdmission::Admitted);
+        let effective = admitted && declared && row.integration_grant_held;
+        groups.entry(lookup_name(command)).or_default().push((
+            (!effective, !declared, row.plugin_id.as_str()),
+            admitted,
+            row,
+        ));
+    }
+    groups
+        .into_values()
+        .filter_map(|group| {
+            let (_, admitted, row) = group.iter().min_by_key(|item| item.0)?;
+            if !admitted && group.iter().any(|item| item.1) {
+                return None;
+            }
+            let candidate = candidates
+                .iter()
+                .find(|item| item.offer.plugin_id == row.plugin_id)?;
+            let prior_matches = match candidate.offer.prior {
+                SetupPrior::NeverInstalled => !row.installed,
+                SetupPrior::UntouchedSeed => {
+                    row.installed && row.enabled && *admitted && !candidate.offer.grant.is_empty()
+                }
+            };
+            (prior_matches
+                && row.in_this_build
+                && row.program == ProgramLookup::Found
+                && launches.contains(&row.plugin_id)
+                && row.build_catalogue_id.0.as_deref() == Some(kr_plugin_catalogue::seed::OFFICIAL)
+                && row.build_version.0.as_ref() == Some(&candidate.version)
+                && row.build_package_digest.0.as_ref() == Some(&candidate.digest))
+            .then(|| candidate.offer.clone())
+        })
+        .collect()
 }
 
 /// The packages of the generation compiled into this build, read once. A package whose manifest
@@ -492,14 +577,17 @@ mod installed_rules {
         generation: &[Compiled],
         installed: Vec<Installed>,
     ) -> HostAgentProgramsListResult {
-        assemble(&Inputs {
-            installed,
-            generation,
-            trusts_a_signing_root: true,
-            search_path: &SearchPath::of(Vec::new()),
-            walk: None,
-            now: Instant::now(),
-        })
+        assemble(
+            &Inputs {
+                installed,
+                generation,
+                trusts_a_signing_root: true,
+                search_path: &SearchPath::of(Vec::new()),
+                walk: None,
+                now: Instant::now(),
+            },
+            Vec::new(),
+        )
     }
 
     /// An installed package that names no program is no agent package, and the compiled release's
@@ -631,14 +719,188 @@ mod tests {
         walk: Option<&Walk>,
     ) -> HostAgentProgramsListResult {
         let search_path = directories.map_or_else(SearchPath::new, SearchPath::of);
-        assemble(&Inputs {
-            installed: Vec::new(),
-            generation,
+        assemble(
+            &Inputs {
+                installed: Vec::new(),
+                generation,
+                trusts_a_signing_root: true,
+                search_path: &search_path,
+                walk,
+                now: Instant::now() + Duration::from_secs(1),
+            },
+            Vec::new(),
+        )
+    }
+
+    fn eligible(plugin: &str, command: &str, declared: bool) -> Compiled {
+        let mut release = manifest_of(plugin, &[(command, &[])]);
+        release.catalogue_id = kr_plugin_catalogue::seed::OFFICIAL.to_owned();
+        if declared {
+            let mut integration = compiled_generation()
+                .iter()
+                .find_map(|item| item.manifest.command_integration.clone())
+                .expect("integration");
+            integration.command = command.to_owned();
+            release.manifest.command_integration = Some(integration);
+        }
+        release
+    }
+
+    fn candidate(release: &Compiled, seeded: bool) -> Candidate {
+        use kr_protocol::agent_programs::{AgentSetupOffer, SetupPrior};
+        Candidate {
+            version: release.version.clone(),
+            digest: release.package_digest.clone(),
+            offer: AgentSetupOffer {
+                plugin_id: release.plugin_id.clone(),
+                prior: if seeded {
+                    SetupPrior::UntouchedSeed
+                } else {
+                    SetupPrior::NeverInstalled
+                },
+                grant: vec!["terminal.input".to_owned()],
+            },
+        }
+    }
+
+    fn admitted(release: &Compiled) -> Installed {
+        Installed {
+            plugin_id: release.plugin_id.clone(),
+            manifest: Some(release.manifest.clone()),
+            enabled: true,
+            admission: Some(AgentAdmission::Admitted),
+            grant_held: false,
+            integration: CommandIntegrationState::NotGranted,
+        }
+    }
+
+    #[test]
+    fn setup_keeps_the_existing_start_and_requires_the_exact_release() {
+        let top = Top::new();
+        let directory = top.folder("bin");
+        let marker = top.0.join("ran");
+        program(&directory, "offer", 0o755, &marker);
+        let path = SearchPath::of(vec![directory]);
+        let walk = top.walk();
+        let generation = [eligible("k/one", "offer", true)];
+        let release = &generation[0];
+        let mut inputs = Inputs {
+            installed: vec![admitted(release)],
+            generation: &generation,
             trusts_a_signing_root: true,
-            search_path: &search_path,
-            walk,
-            now: Instant::now() + Duration::from_secs(1),
-        })
+            search_path: &path,
+            walk: Some(&walk),
+            now: Instant::now(),
+        };
+        let answer = |inputs: &Inputs<'_>| assemble(inputs, vec![candidate(release, true)]);
+        let result = answer(&inputs);
+        assert_eq!(result.setup, [candidate(release, true).offer]);
+        assert_eq!(result.packages[0].command.0.as_deref(), Some("offer"));
+        let encoded = serde_json::to_string(&result).expect("result");
+        assert!(!encoded.contains(top.0.to_str().expect("path")));
+        assert!(!marker.exists());
+        assert!(
+            assemble(&inputs, vec![candidate(release, false)])
+                .setup
+                .is_empty()
+        );
+        for field in ["digest", "version", "grant", "id"] {
+            let mut changed = candidate(release, true);
+            match field {
+                "digest" => changed.digest.clear(),
+                "version" => changed.version.clear(),
+                "grant" => changed.offer.grant.clear(),
+                _ => changed.offer.plugin_id = PluginId::new("k/other").expect("identifier"),
+            }
+            assert!(assemble(&inputs, vec![changed]).setup.is_empty(), "{field}");
+        }
+        let mut other = generation.clone();
+        other[0].catalogue_id.clear();
+        inputs.generation = &other;
+        assert!(answer(&inputs).setup.is_empty());
+        inputs.generation = &generation;
+        inputs.trusts_a_signing_root = false;
+        assert!(answer(&inputs).setup.is_empty());
+        inputs.trusts_a_signing_root = true;
+        inputs.installed[0].enabled = false;
+        assert!(answer(&inputs).setup.is_empty());
+        inputs.installed[0].enabled = true;
+        inputs.installed[0].admission = None;
+        assert!(answer(&inputs).setup.is_empty());
+        inputs.installed.clear();
+        assert!(
+            assemble(&inputs, vec![candidate(release, false)])
+                .setup
+                .len()
+                == 1
+        );
+        inputs.walk = None;
+        assert!(
+            assemble(&inputs, vec![candidate(release, false)])
+                .setup
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn setup_ranks_shared_commands_before_filtering() {
+        let top = Top::new();
+        let directory = top.folder("bin");
+        for name in ["shared", "before", "after"] {
+            program(&directory, name, 0o755, &top.0.join("ran"));
+        }
+        let path = SearchPath::of(vec![directory]);
+        let walk = top.walk();
+        let generation = [
+            eligible("k/a", "shared", false),
+            eligible("k/b", "shared", true),
+            eligible("k/c", "shared", true),
+            eligible("k/y", "before", false),
+            eligible("k/z", "after", false),
+        ];
+        let mut inputs = Inputs {
+            installed: generation.iter().map(admitted).collect(),
+            generation: &generation,
+            trusts_a_signing_root: true,
+            search_path: &path,
+            walk: Some(&walk),
+            now: Instant::now(),
+        };
+        let all = || {
+            generation
+                .iter()
+                .map(|item| candidate(item, true))
+                .collect()
+        };
+        let ids = |inputs: &Inputs<'_>| {
+            assemble(inputs, all())
+                .setup
+                .into_iter()
+                .map(|item| item.plugin_id.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&inputs), ["k/z", "k/y", "k/b"]);
+        assert!(
+            assemble(&inputs, vec![candidate(&generation[0], true)])
+                .setup
+                .is_empty()
+        );
+        inputs.installed[2].grant_held = true;
+        assert_eq!(ids(&inputs), ["k/z", "k/y", "k/c"]);
+        inputs.installed[2].grant_held = false;
+        inputs.installed.remove(1);
+        assert!(
+            assemble(&inputs, vec![candidate(&generation[1], false)])
+                .setup
+                .is_empty()
+        );
+        let mut other = eligible("k/new", "missing", true);
+        other.manifest.match_rules = eligible("k/new", "shared", false).manifest.match_rules;
+        inputs.generation = std::slice::from_ref(&other);
+        inputs.installed.clear();
+        let result = assemble(&inputs, vec![candidate(&other, false)]);
+        assert_eq!(result.packages[0].program, ProgramLookup::Found);
+        assert!(result.setup.is_empty());
     }
 
     fn program_of(answer: &HostAgentProgramsListResult, plugin: &str) -> ProgramLookup {
@@ -844,21 +1106,24 @@ mod tests {
             ),
         ];
         for (grant_held, integration, admission) in states {
-            let answer = assemble(&Inputs {
-                installed: vec![Installed {
-                    plugin_id: plugin_id.clone(),
-                    manifest: Some(manifest.clone()),
-                    enabled: true,
-                    admission: admission.or(Some(AgentAdmission::Admitted)),
-                    grant_held,
-                    integration,
-                }],
-                generation: &generation,
-                trusts_a_signing_root: false,
-                search_path: &search_path,
-                walk: None,
-                now: Instant::now(),
-            });
+            let answer = assemble(
+                &Inputs {
+                    installed: vec![Installed {
+                        plugin_id: plugin_id.clone(),
+                        manifest: Some(manifest.clone()),
+                        enabled: true,
+                        admission: admission.or(Some(AgentAdmission::Admitted)),
+                        grant_held,
+                        integration,
+                    }],
+                    generation: &generation,
+                    trusts_a_signing_root: false,
+                    search_path: &search_path,
+                    walk: None,
+                    now: Instant::now(),
+                },
+                Vec::new(),
+            );
             let package = &answer.packages[0];
             assert!(package.installed && package.enabled && package.in_this_build);
             assert_eq!(package.integration_grant_held, grant_held);
@@ -872,14 +1137,17 @@ mod tests {
     }
 
     fn the_compiled_generation_answered() -> HostAgentProgramsListResult {
-        assemble(&Inputs {
-            installed: Vec::new(),
-            generation: compiled_generation(),
-            trusts_a_signing_root: true,
-            search_path: &SearchPath::new(),
-            walk: None,
-            now: Instant::now(),
-        })
+        assemble(
+            &Inputs {
+                installed: Vec::new(),
+                generation: compiled_generation(),
+                trusts_a_signing_root: true,
+                search_path: &SearchPath::new(),
+                walk: None,
+                now: Instant::now(),
+            },
+            Vec::new(),
+        )
     }
 
     #[test]
@@ -923,14 +1191,17 @@ mod tests {
             grant_held: true,
             integration: CommandIntegrationState::Off,
         };
-        let answer = assemble(&Inputs {
-            installed: vec![installed(&generation[1]), installed(&outside)],
-            generation: &generation,
-            trusts_a_signing_root: true,
-            search_path: &SearchPath::new(),
-            walk: None,
-            now: Instant::now(),
-        });
+        let answer = assemble(
+            &Inputs {
+                installed: vec![installed(&generation[1]), installed(&outside)],
+                generation: &generation,
+                trusts_a_signing_root: true,
+                search_path: &SearchPath::new(),
+                walk: None,
+                now: Instant::now(),
+            },
+            Vec::new(),
+        );
         let package = |plugin: &str| {
             answer
                 .packages
@@ -971,21 +1242,24 @@ mod tests {
         let search_path = SearchPath::of(vec![bin.clone()]);
         let walk = top.walk();
         let looked_for_by_its_own_rules = || {
-            let answer = assemble(&Inputs {
-                installed: vec![Installed {
-                    plugin_id: own.plugin_id.clone(),
-                    manifest: Some(own.manifest.clone()),
-                    enabled: false,
-                    admission: None,
-                    grant_held: false,
-                    integration: CommandIntegrationState::Off,
-                }],
-                generation: &generation,
-                trusts_a_signing_root: true,
-                search_path: &search_path,
-                walk: Some(&walk),
-                now: Instant::now(),
-            });
+            let answer = assemble(
+                &Inputs {
+                    installed: vec![Installed {
+                        plugin_id: own.plugin_id.clone(),
+                        manifest: Some(own.manifest.clone()),
+                        enabled: false,
+                        admission: None,
+                        grant_held: false,
+                        integration: CommandIntegrationState::Off,
+                    }],
+                    generation: &generation,
+                    trusts_a_signing_root: true,
+                    search_path: &search_path,
+                    walk: Some(&walk),
+                    now: Instant::now(),
+                },
+                Vec::new(),
+            );
             assert_eq!(answer.packages.len(), 1, "{answer:?}");
             program_of(&answer, "k/one")
         };

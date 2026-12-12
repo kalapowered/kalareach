@@ -52,6 +52,12 @@ fn counted(count: usize) -> U64 {
     U64::new(u64::try_from(count).unwrap_or(u64::MAX))
 }
 
+fn setup_revision(snapshot: Option<&Snapshot>, device_manages_host: bool) -> Option<u64> {
+    snapshot
+        .filter(|_| device_manages_host)
+        .map(|state| state.revision)
+}
+
 impl Controller {
     /// Answers `host.search_path.report`: keeps the directories of the request in place of the
     /// record the daemon held, under the registration the request was admitted under. Nothing is
@@ -92,6 +98,7 @@ impl Controller {
     pub(super) async fn host_agent_programs_list(
         self: &Arc<Self>,
         params: &ParamsValue,
+        device_manages_host: bool,
     ) -> Result<ParamsValue> {
         // The parameters are checked before anything is read: a member the list does not take is
         // refused, and no look starts for it.
@@ -107,9 +114,12 @@ impl Controller {
             })?;
         let start = tokio::time::Instant::now();
         let snapshot = self.current_snapshot(start).await;
-        let standings = self
+        let (standings, candidates) = self
             .catalogue
-            .standings_within(start + WORKER_EXCHANGE)
+            .standings_within(
+                start + WORKER_EXCHANGE,
+                setup_revision(snapshot.as_ref(), device_manages_host),
+            )
             .await
             .map_err(|error| {
                 // A busy catalogue gives the code that a busy look gives.
@@ -160,14 +170,18 @@ impl Controller {
                 })
                 .collect();
             let walk = agent_programs::Walk::of_this_host();
-            agent_programs::assemble(&Inputs {
-                installed,
-                generation: agent_programs::compiled_generation(),
-                trusts_a_signing_root: kr_plugin_catalogue::SeedTrust::compiled().names_a_root(),
-                search_path: &search_path,
-                walk: walk.as_ref(),
-                now: Instant::now(),
-            })
+            agent_programs::assemble(
+                &Inputs {
+                    installed,
+                    generation: agent_programs::compiled_generation(),
+                    trusts_a_signing_root: kr_plugin_catalogue::SeedTrust::compiled()
+                        .names_a_root(),
+                    search_path: &search_path,
+                    walk: walk.as_ref(),
+                    now: Instant::now(),
+                },
+                candidates,
+            )
         });
         let answer: HostAgentProgramsListResult = match tokio::time::timeout(READS, answered).await
         {
@@ -190,6 +204,14 @@ mod tests {
     use kr_worker::broker::connectors::fixture;
 
     use super::*;
+
+    #[test]
+    fn only_a_paired_manager_gets_the_current_setup_revision() {
+        let snapshot = Snapshot::nothing(7);
+        assert_eq!(setup_revision(Some(&snapshot), true), Some(7));
+        assert_eq!(setup_revision(Some(&snapshot), false), None);
+        assert_eq!(setup_revision(None, true), None);
+    }
 
     /// An admission of one release is joined to the installation of that release and to no other:
     /// after an upgrade between the two reads, the admission of the old hash names nothing of the

@@ -422,7 +422,10 @@ impl Controller {
                         .to_owned(),
                 })
             }
-            Method::HostAgentProgramsList => self.host_agent_programs_list(&request.params).await,
+            Method::HostAgentProgramsList => {
+                self.host_agent_programs_list(&request.params, device_manages_host)
+                    .await
+            }
             _ => Err(ControllerError::InvalidArgument(format!(
                 "{} is not a read this daemon serves",
                 method.as_str()
