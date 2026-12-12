@@ -28,7 +28,7 @@ use kr_protocol::attachment::{
     AttachMode, AttachmentCapability, AttachmentViewportParams, SessionAttachParams,
     SessionAttachResult, ViewportPosition,
 };
-use kr_protocol::envelope::{ActionTarget, ControlEvent, ControlFrame};
+use kr_protocol::envelope::{ActionTarget, ControlFrame};
 use kr_protocol::error::ErrorCode;
 use kr_protocol::grant::SessionSelector;
 use kr_protocol::ids::{ActionId, SessionId};
@@ -37,7 +37,7 @@ use kr_protocol::pairing::ProposedGrant;
 use kr_protocol::privacy::{
     PrivacyCompletion, PrivacyReport, PrivacySetParams, PrivacyStatusParams,
 };
-use kr_protocol::recovery::{HistoryPageParams, HistoryPageResult};
+use kr_protocol::recovery::{HistoryPageParams, HistoryPageResult, OutputEvent};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{Nullable, TimestampMs, U64};
 use kr_protocol::session::Dimensions;
@@ -827,64 +827,65 @@ async fn attached_and_subscribed(rig: &Rig, device: &RawDevice) {
     .expect("the device attached and subscribed within the bound");
 }
 
+/// The label of the lines that the application prints once privacy mode has changed: the rows from
+/// the time of the change.
+const AFTER_THE_CHANGE: &str = "during";
+
 /// What came to a device first once privacy mode had changed.
 #[derive(Debug, PartialEq, Eq)]
 enum First {
-    /// The link of the device was ended.
+    /// The link of the device was ended, and no row from the time of the change came to it.
     Closed,
-    /// A frame of the session was written to it and its link stood.
+    /// A row from the time of the change was written to it, whether or not its link has been ended
+    /// since.
     Frame,
     /// Neither, within [`PATIENCE`].
     Neither,
 }
 
-/// Takes off `device` the frames that are already on their way to it, so that a frame it reads
-/// after this was written after this. A device is sent a bounded run of frames at its attach.
-async fn drained(device: &RawDevice) {
-    for _ in 0..1_000 {
-        if device
-            .next_frame(Duration::from_millis(200))
-            .await
-            .is_none()
-        {
-            return;
-        }
+/// The text of the output that `frame` carries, or none for a frame that carries none.
+fn output_in(frame: &ControlFrame) -> Option<String> {
+    let ControlFrame::Notification(notification) = frame else {
+        return None;
+    };
+    if notification.event_type.as_str() != "session.output" {
+        return None;
     }
-    panic!("frames kept coming to the device");
+    let event: OutputEvent = notification.payload.to_typed().ok()?;
+    Some(String::from_utf8_lossy(event.bytes.as_slice()).into_owned())
 }
 
-/// Whether `frame` is the link's own upkeep: the keepalive and the renewed action window that the
-/// host writes to every link on a timer of its own, outside what the daemon relays. One that came
-/// before the link was ended says nothing of what the daemon relayed to it.
-fn is_upkeep(frame: &ControlFrame) -> bool {
-    matches!(
-        frame,
-        ControlFrame::Event(ControlEvent::Keepalive | ControlEvent::ActionWindowRenewed(_))
-    )
-}
-
-/// Waits, within [`PATIENCE`], for the first of two things to come to `device`: the end of its
-/// link, or a frame of the session written to it, which the link's upkeep is not. The caller
-/// asserts which came.
+/// Waits, within [`PATIENCE`], for the first of two things to come to `device`: a frame that
+/// carries a row from the time of the change, or the end of its link. Only such a frame was
+/// written after the change, so the link's upkeep and a frame that was on its way before the change
+/// are passed over, however late they are read. Once the end of the link is seen, what the device
+/// still holds is read to the last, in short windows, because a row written before the link ended
+/// is still a row that came to it. The caller asserts which came.
 async fn closed_or_a_frame(device: &RawDevice) -> First {
     let deadline = tokio::time::Instant::now() + PATIENCE;
+    let mut heard = String::new();
     loop {
-        if device.close_reason().is_some() {
-            return First::Closed;
-        }
+        // Asked before the read, so that a window that holds nothing after the end of the link was
+        // seen is the end of what the device held.
+        let closed = device.close_reason().is_some();
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return First::Neither;
         }
-        let heard = device
+        match device
             .next_frame(remaining.min(Duration::from_millis(50)))
-            .await;
-        if heard.is_some_and(|frame| !is_upkeep(&frame)) {
-            return if device.close_reason().is_some() {
-                First::Closed
-            } else {
-                First::Frame
-            };
+            .await
+        {
+            Some(frame) => {
+                if let Some(text) = output_in(&frame) {
+                    heard.push_str(&text);
+                }
+                if heard.contains(AFTER_THE_CHANGE) {
+                    return First::Frame;
+                }
+            }
+            None if closed => return First::Closed,
+            None => {}
         }
     }
 }
@@ -958,25 +959,22 @@ async fn a_link_that_relays_the_rows_above_is_ended_when_privacy_mode_changes_an
         "every link stands before privacy mode changes"
     );
 
-    // What was on its way to each device before the change is taken off it, so that a frame read
-    // after the change was written after it.
-    for device in [&every_moment, &from_later, &shared] {
-        drained(device).await;
-    }
     // Nothing is retained while the mode is on, so the file is added to without waiting for the
-    // owner to read it back.
+    // owner to read it back. What was on its way to a device before the change is not waited out:
+    // only a frame that carries one of these rows was written after the change.
     rig.privacy(true).await;
     std::fs::OpenOptions::new()
         .append(true)
         .open(&rig.output)
-        .and_then(|mut file| file.write_all(&lines("during", 5)))
+        .and_then(|mut file| file.write_all(&lines(AFTER_THE_CHANGE, 5)))
         .expect("the output is added to");
     assert_eq!(
         closed_or_a_frame(&every_moment).await,
         First::Closed,
-        "the link of the device drawn the rows above is ended, and no frame is written to it first"
+        "the link of the device drawn the rows above is ended, and no row from the time of the \
+         change is written to it first"
     );
-    // The other two links are each written a frame after the change, and stand.
+    // The other two links are each written a row from the time of the change, and stand.
     assert_eq!(
         closed_or_a_frame(&from_later).await,
         First::Frame,
