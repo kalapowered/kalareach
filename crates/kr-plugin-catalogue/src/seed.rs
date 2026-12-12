@@ -54,7 +54,7 @@ pub const REMOVED: &str = "removed:";
 /// The prefix of the record that says the seed found the owner's own enrolment of this root.
 pub const DECLINED: &str = "declined:";
 
-/// The prefix of the record that says what the seed did with one bundled package.
+/// The prefix of the seed's package decisions and the owner's removals.
 pub const SEED_INSTALLED: &str = "seed_installed:";
 
 // The owner removes one installation. Replacing a root clears the seed's own per-plugin
@@ -915,6 +915,14 @@ impl Catalogue {
         budgets: RepositoryBudgets,
         outcome: &mut SeedOutcome,
     ) -> CatalogueResult<()> {
+        if self
+            .environment
+            .is_some_and(|owner| owner != environment_id)
+        {
+            return Err(CatalogueError::InvalidArgument {
+                detail: "the catalogue belongs to another environment".to_owned(),
+            });
+        }
         // A bundle this build does not trust is not seeded, and nothing is written for it: a
         // later build, or the release made after the production root exists, can still seed.
         let permitted = match bundle.trust.permit(bundle.highest_root()) {
@@ -1296,6 +1304,9 @@ impl Catalogue {
             &mut Change::new(&SeedAuthority),
             |changes| {
                 changes.enrol(&key, &enrolment)?;
+                if let Some(environment) = self.environment {
+                    changes.recover_removal_receipts(environment)?;
+                }
                 if tester {
                     // The first mark raises the catalogue's format in this same commit, so a
                     // release from before the mark does not open the state it is written to.
@@ -1394,6 +1405,10 @@ impl Catalogue {
         let key = enrolled.key.clone();
         let id = enrolled.enrolment.id.clone();
         let ceiling = enrolled.enrolment.ceiling.clone();
+        #[cfg(test)]
+        if let Some(before) = self.before_seed_commit.take() {
+            before(&root, environment_id, plugin_id);
+        }
         committing(
             &mut self.db,
             &*self.broker,
@@ -1484,7 +1499,7 @@ impl Catalogue {
     }
 
     /// What the seed has recorded, by record name: which enrolment it made, where the generation
-    /// came from, and what it did with each package.
+    /// came from, what it did with each package and the owner's removals.
     ///
     /// # Errors
     ///

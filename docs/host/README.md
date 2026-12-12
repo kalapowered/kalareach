@@ -1279,8 +1279,9 @@ trusts the development lineage and seeds only when it is started with `--seed`. 
 trusted, the seed enrols the official repository against it, activates the bundled generation
 without the network, and installs each bundled package once, enabled and with an empty grant. A
 later start finishes what an earlier one did not reach and takes a newer bundled generation after an
-update. It never replaces an installation that is already there, and an uninstall or a disable by
-the owner is never undone.
+update. It leaves installed and disabled plugins alone and honours recorded removals.
+If neither a retired release nor an applied receipt survives an earlier unrecorded removal,
+the seed can reinstall that plugin with an empty grant.
 
 What the bundle is not: a catalogue or a grant. It carries one generation, frozen at the commit it
 was copied from, and a package's capability requests, grants and repository ceiling are applied to

@@ -1135,8 +1135,9 @@ What the seed leaves alone is as much of its work. A store that holds the bundle
 with another index keeps the index it holds, pinned or not, and the seed's outcome says so with the
 number and both digests. It never replaces an installation that is already
 there, whatever repository it came from and in whatever state, and it records that it left it.
-An uninstall records the owner's decision for that plugin and environment in the same commit,
-even before the first seed. An upgrade cannot recover an earlier removal if no record survives.
+An uninstall records the decision atomically, even before seeding. Upgrades can recover a
+removal from a retired release or the controller's applied removal receipt. Without evidence,
+the seed can reinstall the plugin with an empty grant.
 Removing the repository the seed made keeps the record that it made it, so the seed
 never enrols again. A pin on the repository stops the sync and not the installs. A store a network
 sync has moved past the bundle gets any package it lacks from the active index and the bundle's
@@ -1165,7 +1166,9 @@ decide that it belongs to the tester catalogue.
 **The mark.** Where the build trusts the bundle's root as the tester root, the seed gives the
 record that names the enrolment it made the value `tester`, in the commit that enrols it, and raises
 the catalogue's stored format from 2 to 3 in the same transaction. Every other enrolment keeps today's
-value, and a store with no mark stays at format 2. The code that reads the mark is in every build. A release from before the
+value. The controller records removals at format 2 until the first mark. A catalogue shared
+across environments also requires format 3 when it records a removal for one environment.
+Every build reads the mark. A release from before the
 mark refuses a catalogue at format 3 with the catalogue's own refusal and changes nothing in it; the
 person's sessions and pairings stay. A catalogue at format 3 has no way back to a release that cannot
 read format 3, only an update to a later one; a release that has the mark's code reads it. The record stays when its enrolment is removed, so what came

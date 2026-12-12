@@ -526,8 +526,10 @@ impl CatalogueModule {
             detail: error.to_string(),
         };
         let transport = Arc::new(repository_transport(outbound));
-        let mut catalogue = Catalogue::with_broker(&root, broker, transport.clone() as Arc<_>)
-            .map_err(unavailable)?;
+        let environment_id = paths.environment_id();
+        let mut catalogue =
+            Catalogue::open_environment(&root, broker, transport.clone() as Arc<_>, environment_id)
+                .map_err(unavailable)?;
         catalogue
             .recover_interrupted(kr_ipc::now_ms().get())
             .map_err(unavailable)?;
@@ -553,7 +555,6 @@ impl CatalogueModule {
         limits.put(limits_of(&budgets));
         catalogue.read_limits_from(limits.clone());
         let bridges = Arc::new(native_bridge::NativeBridges::new(bridges));
-        let environment_id = paths.environment_id();
         for plugin_id in bridge_subjects(&catalogue, &bridges, environment_id) {
             follow_bridge(&catalogue, &bridges, environment_id, &plugin_id);
         }

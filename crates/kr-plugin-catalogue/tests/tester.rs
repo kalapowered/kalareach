@@ -1739,6 +1739,12 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
         .installation(environment(), &plugin())
         .expect("records")
         .expect("installed");
+    assert!(
+        !catalogue
+            .effective_capabilities(environment(), &plugin())
+            .expect("capabilities")
+            .is_empty()
+    );
     catalogue.trust_as(no_tester_set());
     let intact = states(&catalogue, &[]);
     assert!(
@@ -1762,6 +1768,10 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
         .collect::<Result<Vec<String>, _>>()
         .expect("every kind is read");
     assert_eq!(kinds.len(), 1, "the seed made enrolments of one kind");
+    let kind: String = connection
+        .query_row("SELECT kind FROM enrolments", [], |row| row.get(0))
+        .expect("the original kind");
+    assert_eq!(kind, kinds[0]);
     connection
         .execute("UPDATE enrolments SET kind = 'not a kind'", [])
         .expect("a record this build cannot read");
@@ -1786,23 +1796,28 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
             .is_none(),
         "the package is removed"
     );
-
-    // The record put back, read by a build with no tester set: it honours a seeded enrolment, so
-    // the release is read for the cap its retirement recorded.
-    drop(catalogue);
-    let connection =
-        rusqlite::Connection::open(home.path().join("catalogue").join("catalogue.sqlite3"))
-            .expect("the records open");
+    let connection = rusqlite::Connection::open(
+        catalogue
+            .root()
+            .join(kr_plugin_catalogue::db::DATABASE_FILE),
+    )
+    .expect("opens");
     connection
         .busy_timeout(std::time::Duration::from_secs(30))
         .expect("a bound on the wait for the records");
     connection
-        .execute(
-            "UPDATE enrolments SET kind = ?1",
-            rusqlite::params![kinds[0]],
-        )
-        .expect("the record put back");
-    drop(connection);
+        .execute("UPDATE enrolments SET kind = ?1", [kind])
+        .expect("the enrolment reads again");
+    catalogue.trust_as(no_tester_set());
+    let retired = states(&catalogue, std::slice::from_ref(&release));
+    assert_eq!(retired.len(), 1);
+    assert!(
+        retired[0].grant_cap.is_empty(),
+        "the unreadable enrolment leaves no retired cap"
+    );
+    drop(catalogue);
+
+    // Reopen the catalogue to check the persisted retirement.
     let mut catalogue = holding(home.path(), vec![release.clone()]);
     catalogue.trust_as(no_tester_set());
     let retired = states(&catalogue, std::slice::from_ref(&release));
