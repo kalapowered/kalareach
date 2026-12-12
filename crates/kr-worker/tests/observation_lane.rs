@@ -972,6 +972,37 @@ fn kr_req_24_24_a_session_that_cannot_replay_records_nothing_and_holds_no_window
     assert_eq!(lane.window_bytes(), (0, 0));
 }
 
+#[test]
+fn queued_observations_leave_holes_after_a_privacy_cycle() {
+    let lane = Arc::new(replaying_lane());
+    let binding = binding_of(42);
+    lane.push_terminal(&span(10), 1);
+    lane.push_native(news(20), 2);
+    let mut privacy = ObservationPrivacy::over(Arc::clone(&lane));
+    let generation = PrivacyGeneration::new(1);
+    privacy.fence(generation).expect("privacy starts");
+    privacy
+        .remove_retained(generation)
+        .expect("windows cleared");
+    lane.set_private(false);
+    let output = record(&lane, &[binding]);
+    let frame = record(&lane, &[binding]);
+    assert!(
+        kept_seqs(&lane, binding).is_empty(),
+        "queued observations entered replay"
+    );
+    assert_eq!(
+        holes_of(&lane, binding),
+        [
+            hole_of_one(Stream::Terminal, output.seq(), 10),
+            hole_of_one(Stream::Native, frame.seq(), 20),
+        ]
+    );
+    let fresh = offer_span(&lane, &[binding], 30);
+    assert_eq!(kept_seqs(&lane, binding), [fresh.seq()]);
+    assert_eq!(lane.in_flight(), 0);
+}
+
 /// KR-REQ-24.27: privacy mode empties every window and the subsystem says what it removed, the
 /// entries and the bytes they were charged; an entry made in privacy mode is never kept, however
 /// privacy mode stands when the pump takes it, and is a hole.

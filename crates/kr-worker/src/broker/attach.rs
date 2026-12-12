@@ -3,7 +3,7 @@
 //! [`NativeGateway`] binds the endpoint in the launch's private directory and holds what its
 //! connections are admitted against: the launch's own facts and the native bridge the application
 //! was installed with. It does not join the steps of a connection. Each route that uses it does,
-//! in the order section 11 and section 12 require, so that nothing is read past a first frame
+//! in the order section 11 and section 12 require, so that nothing is decoded past a first frame
 //! before the connection is authenticated.
 //!
 //! A hook, a channel or a launch connects to the backend that owns the endpoint, which takes these
@@ -14,7 +14,7 @@
 //! 2. **Hello.** [`NativeGateway::open`] reads one frame, in the connection's own framing, under
 //!    [`HELLO_DEADLINE`], so a process that connects and says nothing holds the endpoint for a
 //!    bounded time rather than for ever. The frame is a bridge's hello or a launch presenting
-//!    itself, and nothing past it is read until the connection is authenticated.
+//!    itself. Bytes after it remain buffered until the connection is authenticated.
 //! 3. **Authenticate.** A launch presenting itself goes to the backend's own launch admission. A
 //!    bridge waits, within the same deadline, for the launch it belongs to to commit; then
 //!    [`NativeGateway::authenticate_bridge`] refuses anything a browser would have added and checks
@@ -615,7 +615,7 @@ impl NativeGateway {
     /// The steps, in order:
     ///
     /// 1. **Accept.** The kernel names the peer, or the platform has no private socket and says so.
-    /// 2. **Hello.** One frame under [`HELLO_DEADLINE`], and nothing past it is read until the
+    /// 2. **Hello.** One frame under [`HELLO_DEADLINE`], and nothing past it is decoded until the
     ///    connection is admitted. It must declare which bridge it is.
     /// 3. **Refuse a browser.** Anything a browser would have added disqualifies the connection.
     /// 4. **Authenticate and validate.** The owner, the process the hello presents against the one
@@ -670,7 +670,7 @@ impl NativeGateway {
 
     /// Reads one accepted connection's first frame, under [`HELLO_DEADLINE`], and says what it is.
     ///
-    /// Nothing past that frame is read. A bridge's hello goes on to
+    /// Anything read past the frame stays buffered. A bridge's hello goes on to
     /// [`NativeGateway::authenticate_bridge`];
     /// an invocation presenting itself goes to the command backend that owns this endpoint. A
     /// launcher's frame is read before the connection is split, and the connection stays whole.
@@ -681,6 +681,9 @@ impl NativeGateway {
     /// first, or opens with anything else, and for a launcher whose frame has any byte after it.
     pub async fn open(&self, accepted: Accepted) -> Result<Opening> {
         let Accepted { peer, stream } = accepted;
+        // A hook writes its observation immediately after its hello. The first read can
+        // buffer both frames, including the bytes a named pipe reads to prove its caller.
+        let privacy = self.broker.observation.privacy_mark();
         // A launcher's connection stays whole, since the descriptors it sends next arrive on the
         // connection itself: the frame is read before the connection is split, and only a hello or
         // an invocation splits it.
@@ -695,6 +698,7 @@ impl NativeGateway {
                     hello,
                     credential,
                     held,
+                    privacy,
                 )),
                 FirstFrame::Launch(launch, credential) => Ok(self.opened_launch(
                     peer,
@@ -731,6 +735,7 @@ impl NativeGateway {
                     hello,
                     credential,
                     held,
+                    privacy,
                 )),
                 FirstFrame::Launch(launch, credential) => {
                     Ok(self.opened_launch(peer, (reader, writer), launch, credential, held))
@@ -785,6 +790,7 @@ impl NativeGateway {
             hello,
             credential,
             held,
+            privacy,
         } = pending;
         let credential = kr_crypto::secret::SecretVec::new(credential);
         reject_browser_origin(
@@ -823,9 +829,7 @@ impl NativeGateway {
             ))
         })?;
         Ok(AuthenticatedBridge {
-            // Marked here, the first moment this host knows of the connection as a bridge's: what
-            // the hook sends over it is read after this, and was made before it.
-            privacy: self.broker.observation().privacy_mark(),
+            privacy,
             surface: declared.surface,
             process: crate::broker::bridge::BridgeProcess {
                 identity,
@@ -843,12 +847,9 @@ impl NativeGateway {
 
     /// Reads the one observation an admitted hook sends, applies it, and closes the connection.
     ///
-    /// What the hook reports is kept as history only if privacy mode was off when its connection
-    /// was admitted and has not changed since, whatever it was when the frame was read: the read
-    /// can wait for the hook for [`BRIDGE_FRAME_DEADLINE`](crate::broker::bridge::BRIDGE_FRAME_DEADLINE),
-    /// and what the hook sends was made before that. A hook that started in privacy mode and
-    /// connected after it ended is not told from one that started after: the platform's record of
-    /// when a hook started is on a clock of its own, which has no reading of now to compare it with.
+    /// The worker keeps history and description facts only if privacy mode was off before
+    /// the first read and has not changed since. The worker cannot tell whether a hook that
+    /// first speaks after privacy mode ends already held its report before then.
     ///
     /// The hook sends its observation straight behind its hello, and it waits for this host to
     /// close the connection before it answers its application, so an observation that selects a
@@ -1015,7 +1016,7 @@ impl NativeGateway {
         })
     }
 
-    /// Reads the one frame a connection writes before it is authenticated.
+    /// Decodes the first frame and returns any following bytes for use after authentication.
     async fn first_frame<R>(&self, reader: &mut R) -> Result<(FirstFrame, Vec<u8>)>
     where
         R: tokio::io::AsyncRead + Unpin + Send,
@@ -1248,6 +1249,7 @@ pub struct PendingBridge {
     hello: Hello,
     credential: Vec<u8>,
     held: Vec<u8>,
+    privacy: crate::broker::observation::PrivacyMark,
 }
 
 /// A bridge that passed every check against the launch it belongs to and has not been answered.
@@ -1352,6 +1354,7 @@ fn opened_bridge(
     hello: Hello,
     credential: Vec<u8>,
     held: Vec<u8>,
+    privacy: crate::broker::observation::PrivacyMark,
 ) -> Opening {
     Opening::Bridge(PendingBridge {
         peer,
@@ -1360,6 +1363,7 @@ fn opened_bridge(
         hello,
         credential,
         held,
+        privacy,
     })
 }
 
@@ -1436,6 +1440,212 @@ mod tests {
         let bridge = kr_hello.bridge.expect("it declares its bridge");
         assert_eq!(bridge.application, "claude-code");
         assert_eq!(bridge.surface, crate::broker::bridge::BridgeSurface::Hook);
+    }
+
+    #[cfg(unix)]
+    mod hook_privacy {
+        use super::*;
+        use crate::broker::bridge::{BridgeSurface, InstalledBridge};
+        use crate::broker::process::{
+            BrokerTransport, CREDENTIAL_BYTES, Credential, ManagedProcess, TransportHandle,
+        };
+        use kr_protocol::gateway::NativeFraming;
+        use kr_protocol::ids::{EnvironmentId, LaunchProfileId, SessionId, StreamCursor};
+        use kr_protocol::scalars::{Digest256, TimestampMs, Uuid};
+        use tokio::io::AsyncWriteExt as _;
+
+        // The parent process stands for the application. The gateway checks the real socket
+        // peer, process ancestry, executable and launch credential before admitting this hook.
+        fn gateway(directory: &std::path::Path) -> NativeGateway {
+            let broker = Arc::new(
+                Broker::open(
+                    None,
+                    SessionId::new(Uuid::from_bytes([1; 16])),
+                    crate::persistence::JournalHealth::shared(),
+                )
+                .expect("broker"),
+            );
+            let parent =
+                kr_ipc::identity::process_start_identity(std::os::unix::process::parent_id())
+                    .expect("the application");
+            let id = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+            let process = ManagedProcess::new(
+                id,
+                parent.clone(),
+                TransportHandle {
+                    transport: BrokerTransport::PrivateSocket,
+                    application_instance_id: id,
+                    executable_digest: Digest256::from_bytes([3; 32]),
+                    process: parent.clone(),
+                },
+                Credential::from_bytes([9; CREDENTIAL_BYTES]),
+                TimestampMs::new(1),
+            );
+            broker
+                .register_instance(
+                    id,
+                    kr_protocol::broker::IntegrationMode::NativeBridge,
+                    None,
+                    Some(process),
+                )
+                .expect("registered launch");
+            let installed = InstalledBridge {
+                plugin_id: PluginId::new("kalareach/claude-code").expect("plugin"),
+                application: "claude-code".to_owned(),
+                surfaces: [BridgeSurface::Hook].into_iter().collect(),
+                forwarder: std::env::current_exe().expect("this hook"),
+            };
+            let launch = NativeLaunch {
+                profile_id: LaunchProfileId::new("lp-1").expect("profile"),
+                expected_process: Some(parent),
+                application_instance_id: id,
+                plugin_id: installed.plugin_id.clone(),
+                installed_protocol_version: "1".to_owned(),
+                framing: Framing::new(NativeFraming::JsonLines),
+                site: EnvironmentId::new(Uuid::from_bytes([4; 16])),
+                os_user: "agent-user".to_owned(),
+            };
+            NativeGateway::bind(broker, directory, launch)
+                .expect("gateway")
+                .with_bridge(installed)
+                .expect("installed bridge")
+        }
+
+        #[derive(Clone, Copy)]
+        enum Release {
+            AcrossCycle,
+            DuringRead,
+            BeforeAuthentication,
+            BeforeAdmission,
+            BeforeObservation,
+            BeforeRead,
+        }
+
+        async fn replay_after(release: Release) -> Vec<String> {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let directory = tempfile::tempdir().expect("launch directory");
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("private directory");
+            let gateway = gateway(directory.path());
+            let lane = gateway.broker.observation();
+            let me = kr_ipc::identity::current_process_start_identity().expect("hook identity");
+            let hello = serde_json::json!({"kr_hello":{
+                "credential": "09".repeat(CREDENTIAL_BYTES),
+                "pid": me.pid.get(), "start": me.start_value.get(),
+                "bridge": {"application":"claude-code", "surface":"hook"}
+            }});
+            let report =
+                r#"{"kr_observation":{"event":"notification","thread":"a","text":"notice"}}"#;
+            let frames = format!("{hello}\n{report}\n");
+            let mut hook = tokio::net::UnixStream::connect(gateway.address().for_diagnostics())
+                .await
+                .expect("connected hook");
+            let accepted = gateway.accept_next().await.expect("accepted hook");
+            lane.set_private(!matches!(release, Release::AcrossCycle));
+            let opening = gateway.open(accepted);
+            tokio::pin!(opening);
+            if matches!(release, Release::DuringRead) {
+                assert!(futures_util::poll!(&mut opening).is_pending());
+            }
+            if matches!(release, Release::BeforeRead | Release::DuringRead) {
+                lane.set_private(false);
+            }
+            hook.write_all(frames.as_bytes())
+                .await
+                .expect("both frames");
+            let Opening::Bridge(pending) = opening.await.expect("hello") else {
+                panic!("expected a bridge");
+            };
+            assert_eq!(
+                pending.held,
+                format!("{report}\n").as_bytes(),
+                "buffered observation"
+            );
+            if matches!(release, Release::AcrossCycle) {
+                lane.set_private(true);
+            }
+            if matches!(
+                release,
+                Release::BeforeAuthentication | Release::AcrossCycle
+            ) {
+                lane.set_private(false);
+            }
+            let authenticated = gateway
+                .authenticate_bridge(
+                    pending,
+                    gateway.registration.get().expect("launch registration"),
+                )
+                .expect("authenticated hook");
+            if matches!(release, Release::BeforeAdmission) {
+                lane.set_private(false);
+            }
+            let admitted = authenticated.admit().await.expect("admitted hook");
+            if matches!(release, Release::BeforeObservation) {
+                lane.set_private(false);
+            }
+            let live = gateway.observe_hook(admitted).await.expect("applied hook");
+            assert_eq!(live.observation.text.as_deref(), Some("notice"));
+            assert_eq!(live.cursor, StreamCursor::new(1));
+            gateway
+                .broker
+                .replay(
+                    gateway.launch.application_instance_id,
+                    None,
+                    &crate::broker::semantic::GrantLowerBound {
+                        from: StreamCursor::new(1),
+                    },
+                    kr_protocol::semantic::MAX_SEMANTIC_SNAPSHOT_BYTES,
+                )
+                .expect("history")
+                .entries
+                .into_iter()
+                .map(|entry| entry.text)
+                .collect()
+        }
+
+        async fn history(release: Release) -> Vec<String> {
+            tokio::time::timeout(std::time::Duration::from_secs(10), replay_after(release))
+                .await
+                .expect("hook exchange completed")
+        }
+
+        #[tokio::test]
+        async fn a_buffered_notification_keeps_the_mark_from_before_authentication() {
+            assert!(
+                history(Release::BeforeAuthentication).await.is_empty(),
+                "buffered private notification entered history"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_buffered_notification_cannot_cross_a_privacy_cycle() {
+            assert!(
+                history(Release::AcrossCycle).await.is_empty(),
+                "stale notification entered history"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_hook_keeps_the_mark_from_before_the_first_read() {
+            assert!(
+                history(Release::DuringRead).await.is_empty(),
+                "notification marked after the first read"
+            );
+        }
+
+        #[tokio::test]
+        async fn admission_and_observation_preserve_the_mark_and_new_hooks_can_record() {
+            assert!(
+                history(Release::BeforeAdmission).await.is_empty(),
+                "admission replaced the mark"
+            );
+            assert!(
+                history(Release::BeforeObservation).await.is_empty(),
+                "observation replaced the mark"
+            );
+            assert_eq!(history(Release::BeforeRead).await, ["notice"]);
+        }
     }
 
     fn page(reset: bool, lost_through: Option<u64>) -> crate::broker::TransitionReplay {

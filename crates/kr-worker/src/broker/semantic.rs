@@ -507,15 +507,14 @@ impl SemanticLog {
         Ok(cursor)
     }
 
-    /// Appends one entry a hook reported over a connection admitted at `admitted`, made under
-    /// `under`, and returns its cursor.
-    ///
-    /// It is read some time after the connection was admitted, and what it holds was made before
-    /// that. It is kept only when privacy mode was off at `admitted` and has not been turned on or
-    /// off since; otherwise it takes its number and is not kept, as under privacy mode in
-    /// [`SemanticLog::append`], and the entries kept before it stay. Nothing is known of when the
-    /// hook's own process started to produce what it reports, so a hook that started in privacy
-    /// mode and connected after it ended is kept.
+    /// Reads the mark for a local binding change at the time it takes effect.
+    pub(super) fn privacy_mark(&self) -> PrivacyMark {
+        self.lane.privacy_mark()
+    }
+
+    /// Records an entry under the mark from its source, before any wait for authentication
+    /// or processing. A private or stale entry still takes a number. It cannot remove entries
+    /// retained after privacy mode ended.
     ///
     /// # Errors
     ///
@@ -526,9 +525,9 @@ impl SemanticLog {
         text: impl Into<String>,
         at: TimestampMs,
         under: ObservedUnder,
-        admitted: PrivacyMark,
+        privacy: PrivacyMark,
     ) -> Result<StreamCursor, Exhausted> {
-        self.push(kind.as_str(), text, at, under, admitted)
+        self.push(kind.as_str(), text, at, under, privacy)
             .map(|(cursor, _)| cursor)
     }
 
@@ -557,7 +556,7 @@ impl SemanticLog {
         text: impl Into<String>,
         at: TimestampMs,
         under: ObservedUnder,
-        admitted: PrivacyMark,
+        privacy: PrivacyMark,
     ) -> Result<(StreamCursor, Retention), Exhausted> {
         // Once private, this entry still leaves a gap if retention resumes during the write.
         let private = self.lane.is_private();
@@ -575,7 +574,7 @@ impl SemanticLog {
         // Check the original mark after preparing the text. Read the epoch on both sides of
         // the check so a complete on/off cycle during its flag read also invalidates the mark.
         let epoch = self.lane.privacy_epoch();
-        if !self.lane.unchanged_since(admitted) || self.lane.privacy_epoch() != epoch {
+        if !self.lane.unchanged_since(privacy) || self.lane.privacy_epoch() != epoch {
             if self.lane.is_private() {
                 self.discard();
                 return Ok((cursor, Retention::Private));
