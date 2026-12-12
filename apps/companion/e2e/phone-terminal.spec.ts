@@ -1175,24 +1175,22 @@ test.describe('the foot under a thumb', () => {
   test('keeps a start 10 px short of the row whole inside the row, at rest and after a scroll to its edge, in a tall window at 2.6 times the text', async ({
     page
   }) => {
-    // A window of 480 holds the first start whole beside its row's room, which gives what its words need and what the
-    // window's sides take of the row; the window is then made the width at which the row is 10 px wider than that start,
-    // and set again by what is measured (at most twice) where the row did not follow the window one for one.
+    // Where the first start stays off its width the scene waits for the foot twice and for the place of each start to
+    // stand still (each bound 10 s): together more than the runner's default of 30 s. The scene's own limit lets a failing
+    // state end at its sentence and not be cut by the runner.
+    test.setTimeout(120_000)
+    // A window of 480 holds the first start whole beside its row's room. The start's width there is what its words need:
+    // the window is wide, so the start ends far short of the row's edge and the row gives it no peek. The row's width
+    // there less the window's is what the window's sides take. The window is then set once, to the width at which the row
+    // is 10 px wider than that start, and the scene asserts that precondition before the foot's assertions.
     const probe = 480
     await openWithStarts(page, probe)
     const natural = (await measureStarts(page))[0]
     if (natural === undefined) throw new Error('the foot draws no first start')
     expect(natural.row - natural.start, 'the window of 480 holds the first start with room to spare: the row less the start').toBeGreaterThan(10)
-    let width = Math.round(natural.start + 10 + (probe - natural.row))
-    let widths: Awaited<ReturnType<typeof measureStarts>> = []
-    for (let pass = 0; pass < 3; pass += 1) {
-      await page.setViewportSize({ width, height: TALL_WINDOW })
-      await waitForTheFoot(page)
-      widths = await measureStarts(page)
-      const room = (widths[0]?.row ?? Number.NaN) - (widths[0]?.start ?? Number.NaN)
-      if (!(Math.abs(room - 10) > 3)) break
-      width -= Math.round(room - 10)
-    }
+    await page.setViewportSize({ width: Math.round(natural.start + 10 + (probe - natural.row)), height: TALL_WINDOW })
+    await waitForTheFoot(page)
+    const widths = await measureStarts(page)
     console.log(
       `FOOT-STARTS ${test.info().project.name}, ${String(page.viewportSize()?.width ?? 0)}x${String(TALL_WINDOW)}, text at ${String(WIDE_TEXT)}: ${JSON.stringify(widths)}`
     )
