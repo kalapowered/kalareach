@@ -9816,6 +9816,31 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
             std::fs::rename(&connector, directory.join("removed")).expect("remove connector");
             let second: HostAgentProgramsListResult = answered(connection.read(&request).await);
             assert!(second.setup.is_empty(), "{second:?}");
+            let offer = &first.setup[0];
+            let row = first
+                .packages
+                .iter()
+                .find(|row| row.plugin_id == plugin)
+                .expect("offer");
+            let params = kr_protocol::catalogue::PluginSetupParams {
+                action_id: kr_protocol::ids::ActionId::new(kr_ipc::new_uuid()),
+                device_id: id,
+                grant_id: connection.device.grant.grant_id,
+                environment_id: environment,
+                catalogue_id: row.build_catalogue_id.0.clone().expect("id"),
+                plugin_id: plugin.clone(),
+                version: row.build_version.0.clone().expect("version"),
+                package_digest: row.build_package_digest.0.clone().expect("digest"),
+                grant: offer.grant.clone(),
+                prior: offer.prior,
+            };
+            let Err(refusal) = controller.setup_winner(&params).await else {
+                panic!("missing connector was accepted")
+            };
+            assert_eq!(
+                refusal.to_protocol_error().code,
+                kr_protocol::error::ErrorCode::StorageUnavailable
+            );
             assert!(directory.join("plugin.json").exists());
             continue;
         }

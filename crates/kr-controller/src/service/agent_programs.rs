@@ -12,9 +12,10 @@ use kr_protocol::agent_programs::{
     AgentAdmission, HostAgentProgramsListParams, HostAgentProgramsListResult,
     HostSearchPathReportParams, HostSearchPathReportResult,
 };
-use kr_protocol::catalogue::PluginAdmission;
+use kr_protocol::catalogue::{PluginAdmission, PluginLeftOutReason};
 use kr_protocol::envelope::{MutationRequest, ParamsValue};
 use kr_protocol::error::ErrorCode;
+use kr_protocol::hostinfo::CommandIntegrationState;
 use kr_protocol::ids::PluginId;
 use kr_protocol::scalars::U64;
 
@@ -125,6 +126,30 @@ impl Controller {
         let revision = revision.ok_or_else(|| {
             ControllerError::supervision("the setup catalogue is busy; try again".to_owned())
         })?;
+        if let Some(row) = answer
+            .packages
+            .iter()
+            .find(|row| row.plugin_id == params.plugin_id && row.installed)
+        {
+            let code = match row.admission.0 {
+                Some(AgentAdmission::LeftOut {
+                    reason: PluginLeftOutReason::Incomplete | PluginLeftOutReason::Unrecordable,
+                }) => Some(ErrorCode::StorageUnavailable),
+                Some(AgentAdmission::LeftOut {
+                    reason: PluginLeftOutReason::PastALimit,
+                }) => Some(ErrorCode::QuotaExceeded),
+                _ if row.integration == CommandIntegrationState::Unreadable => {
+                    Some(ErrorCode::StorageUnavailable)
+                }
+                _ => None,
+            };
+            if let Some(code) = code {
+                return Err(ControllerError::Refused {
+                    code,
+                    detail: "the host cannot verify the installed package".to_owned(),
+                });
+            }
+        }
         selections
             .remove(&params.plugin_id)
             .map(|selection| (revision, selection))
