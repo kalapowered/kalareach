@@ -471,17 +471,19 @@ test.describe("a session's retained output of returns and erases with nothing pr
 
     // The host lets go of everything before the window, so that the answer holds no page and says why.
     // The host answers a read with what it holds when the read is asked, not when the answer is let out,
-    // so this comes before the scroll that asks. Reads are held from here, so that none is answered
-    // before the case lets it.
-    await holdReads(page)
+    // so this comes before the scroll that asks.
     await page.evaluate(
       ({ session, cursor }) => {
         window.krTestHost?.records.forgetOutput(session, BigInt(cursor))
       },
       { session: MAIN, cursor: first ?? '0' }
     )
-    // MARKER goes to the top of the view, and the read of the page above it is held.
+    // MARKER goes to the top of the view, and the read of the page above it is held. The window follows
+    // and reads the live end every so often: that read could be held between the case's calls and take
+    // the place of the one the scroll asks for, so the reads are held in the same call as the scroll,
+    // after the forget and the measure, and none is answered before the case lets it.
     await scroll.evaluate((element, by) => {
+      ;(window as unknown as { heldReads?: Held }).heldReads = window.krTestHost?.hold('historyPage')
       element.scrollTop += by
     }, (await markerPlace(scroll)) ?? 0)
     const placed = await markerPlace(scroll)
