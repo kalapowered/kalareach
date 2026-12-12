@@ -31,6 +31,12 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
         )
     };
     let record = pair(&first, 41);
+    // Reading the stored grant anchors its history at the pairing time.
+    let record = controller
+        .devices()
+        .record_for_device(record.device_id)
+        .expect("directory")
+        .expect("paired");
     let sibling = Caller::device(pair(&other, 42))
         .with_setup(true)
         .landed_for_ever();
@@ -51,6 +57,7 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
     };
     assert!(owner.setup_pairing(&params, &sibling.actor_id).is_err());
     let plan = PluginSetupPlan {
+        selection_digest: Digest256::from_bytes([8; 32]),
         pairing_digest: owner
             .setup_pairing(&params, &caller.actor_id)
             .expect("owner"),
@@ -122,6 +129,9 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
             .expect("standing"),
         7
     );
+    let mut wrong = confirmed;
+    wrong.signer = other.authorisation.key_id();
+    assert!(owner.under_setup_owner(&plan, &wrong, || ()).is_err());
     let mut changed = plan.clone();
     changed.pairing_digest = Digest256::from_bytes([0; 32]);
     assert!(
@@ -129,6 +139,9 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
             .under_setup_owner(&changed, &confirmed, || ())
             .is_err()
     );
+    assert!(owner.covers(&confirmed, digest, "setup").is_ok());
+    owner.pass_the_wall(std::time::Duration::from_secs(600));
+    assert!(owner.covers(&confirmed, digest, "setup").is_err());
     controller
         .devices()
         .revoke(record.device_id, kr_ipc::now_ms())

@@ -46,6 +46,7 @@ pub struct ConfirmedAction {
     /// tied to a boot, because a clock wound back would otherwise lengthen a confirmation.
     boot: BootIdentity,
     expires_at_monotonic_ms: u64,
+    expires_at_utc_ms: u64,
     /// How the confirmation reached this host: an owner device, or the interactive terminal.
     channel: ConfirmationChannel,
 }
@@ -99,6 +100,7 @@ impl ConfirmedAction {
             host_device_id: expectation.host_device_id,
             boot,
             expires_at_monotonic_ms,
+            expires_at_utc_ms: request.expires_at_ms.get(),
             channel: proof.channel,
             signer: proof.signer_key_id,
         })
@@ -150,7 +152,9 @@ impl ConfirmedAction {
                 detail: "the owner's confirmation was accepted in an earlier boot".to_owned(),
             });
         }
-        if clock.monotonic_ms() >= self.expires_at_monotonic_ms {
+        if clock.monotonic_ms() >= self.expires_at_monotonic_ms
+            || clock.wall_clock_ms() >= self.expires_at_utc_ms
+        {
             return Err(ControllerError::PermissionDenied {
                 detail: format!("the owner's confirmation for this {subject} has expired"),
             });
