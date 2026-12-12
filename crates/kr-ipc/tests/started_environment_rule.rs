@@ -280,6 +280,13 @@ const KEPT: &[Row] = &[
         removal: "none while `kr()` appears in that text only and no other program is started",
     },
     Row {
+        file: "tests/conformance/tests/plan_cut.rs",
+        reason: "it names the packages `kr-controller` and `kr-worker` in sets that it takes away from \
+                 the landing workflow's lists or compares with the packages of the plan's steps; it \
+                 reads the plan and the workflows as text and starts no program",
+        removal: "none while the file starts no program; the row goes when it does",
+    },
+    Row {
         file: "tests/conformance/tests/report.rs",
         reason: NAMES_ONLY,
         removal: NAMES_ONLY_REMOVAL,
