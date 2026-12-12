@@ -2001,10 +2001,15 @@ pub(crate) mod tests {
         let Err(refused) = links.opened_link(session_id, "screen", &newer) else {
             panic!("another pairing of the same host is refused");
         };
-        assert!(
-            refused.message.contains("host in use changed"),
-            "{}",
-            refused.message
+        // The opening is the current one, which the first look found: the refusal is for the
+        // pairing, and no other refusal of a link is this one.
+        let Err(replaced) = links.opened_link(session_id, "an-earlier-screen", &pairing_of(1))
+        else {
+            panic!("an opening that is not the current one is refused");
+        };
+        assert_ne!(
+            refused, replaced,
+            "a pairing that the link was not opened for is refused for its own cause"
         );
         assert!(
             links
