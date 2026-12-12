@@ -4648,6 +4648,25 @@ impl Journal {
         Ok(())
     }
 
+    /// Removes a closed session's application name without rewriting its privacy record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkerError::JournalUnavailable`] when the deletion fails.
+    pub fn remove_session_application(
+        &mut self,
+        session_id: kr_protocol::ids::SessionId,
+    ) -> Result<()> {
+        crate::input_domain::assert_not_held("a journal commit");
+        self.connection
+            .execute(
+                "DELETE FROM session_application WHERE session_id = ?1",
+                [session_id.get().as_bytes().as_slice()],
+            )
+            .map_err(|error| faulted(&self.health, error))?;
+        Ok(())
+    }
+
     /// Reads the privacy generation back, and whether privacy mode was on.
     ///
     /// # Errors

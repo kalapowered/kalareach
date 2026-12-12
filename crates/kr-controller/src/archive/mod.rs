@@ -1079,9 +1079,9 @@ impl ArchiveService {
         // First, as a worker records it: a state this host could not write down is not one it may
         // report as taken. The receipts are taken either way, since a failure here says nothing
         // of them.
-        if let Err(error) = record_privacy_state(&mut journal, privacy) {
+        if let Err(error) = record_privacy_state(&mut journal, session_id, privacy) {
             into.left_behind.push(format!(
-                "this session's journal could not take the privacy state: {error}"
+                "this session's journal could not record privacy or clear the application name: {error}"
             ));
         }
         match recover_open(&mut journal).and_then(|_| journal.redact_settled_content()) {
@@ -1637,8 +1637,8 @@ impl ArchiveService {
     }
 }
 
-/// Writes the privacy state in force into a closed session's journal, as the session's worker
-/// would have, and leaves a journal that already holds it as it is.
+/// Records the privacy state and clears the application name. An earlier worker could leave
+/// the name behind even when the record is current. In that case, keep the original cutoffs.
 ///
 /// The record is what keeps a question or a notice the session recorded before it from being
 /// served as attention text: it takes the head of each source at this moment, and a closed
@@ -1647,13 +1647,14 @@ impl ArchiveService {
 /// live session's, a closed journal's record is not held to move forward only.
 fn record_privacy_state(
     journal: &mut Journal,
+    session_id: SessionId,
     privacy: Published,
 ) -> std::result::Result<(), kr_worker::WorkerError> {
     let held = journal.read_privacy()?;
     if held.is_some_and(|held| {
         held.generation == privacy.generation.get() && held.enabled == privacy.private
     }) {
-        return Ok(());
+        return journal.remove_session_application(session_id);
     }
     journal.record_privacy(privacy.generation.get(), privacy.private, kr_ipc::now_ms())
 }
