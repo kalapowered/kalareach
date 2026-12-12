@@ -413,7 +413,9 @@ impl Outcome {
         )
     }
 
-    /// Whether the outcome of the boot step reports the service definition's word.
+    /// Whether the outcome of the boot step reports the service definition's word. A left-off line
+    /// that says what is wrong with the file is not counted here: [`Self::carries_the_definition`]
+    /// counts it.
     #[must_use]
     pub const fn tells_the_definition(&self) -> bool {
         match self {
