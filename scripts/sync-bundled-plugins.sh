@@ -714,7 +714,15 @@ if highest and "metadata/root.json" in contents and roots.get(highest) in conten
     except (ValueError, KeyError) as error:
         problems.append(f"{roots[highest]} is not a root document: {error}")
 if root_document is not None:
-    root_role = sorted(root_document["roles"]["root"]["keyids"])
+    # A root role whose key identifiers are absent or null lists none here: the check of each root
+    # below gives the finding of that member, and a traceback gives none.
+    listed = (root_document.get("roles") or {}).get("root") or {}
+    listed = listed.get("keyids") if isinstance(listed, dict) else None
+    root_role = (
+        sorted(listed)
+        if isinstance(listed, list) and all(isinstance(key, str) for key in listed)
+        else []
+    )
     if root_role != sorted(lock["trust_root"]["key_ids"]):
         problems.append("the lock's root key identifiers are not the root's own")
     if root_document.get("consistent_snapshot"):
@@ -730,7 +738,10 @@ if root_document is not None:
             continue
         try:
             role = json.loads(contents[path])["signed"]["roles"]["root"]
-            keys = sorted(role["keyids"])
+            # An absent or a null member lists no key: the checks below refuse it by their own
+            # finding, as they refuse an empty list.
+            absent = isinstance(role, dict) and role.get("keyids") is None
+            keys = [] if absent else sorted(role["keyids"])
         except (ValueError, KeyError, TypeError) as error:
             problems.append(f"{path} is not a root document: {error}")
             continue
