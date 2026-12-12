@@ -424,11 +424,13 @@ export interface OutputRepaint {
 export function compactRuns(pages: readonly OutputPage[], begins: boolean): readonly OutputRepaint[] | null {
   const reader = new OutputReader()
   const runs: OutputRepaint[] = []
+  let overflow = false
   let length = 0
   let cut = begins ? 0 : -1
   let start = 0
   let last = 0
-  let key = ''
+  let keyPage = ''
+  let keyByte = 0
   let count = 1
   let printable = false
   let erased = false
@@ -438,9 +440,13 @@ export function compactRuns(pages: readonly OutputPage[], begins: boolean): read
   const incomplete = !begins || (pages[0] !== undefined && cutAtStart(pages[0].bytes) > 0)
 
   function finish(end: number) {
-    if (!invalid && printable && count >= 3 && runs.length <= 2048) {
-      runs.push({ key, start: start - cut, last: last - cut, end: end - cut, count })
+    if (invalid || !printable || count < 3) return
+    if (runs.length === 2048) {
+      overflow = true
+      return
     }
+    const key = String(BigInt(keyPage) + BigInt(keyByte))
+    runs.push({ key, start: start - cut, last: last - cut, end: end - cut, count })
   }
 
   function reset(offset: number) {
@@ -481,7 +487,10 @@ export function compactRuns(pages: readonly OutputPage[], begins: boolean): read
       if (code === 0x1b) return
       if (character === '\r') {
         if (returned) invalid = true
-        if (count === 1 && !returned) key = String(BigInt(page.from) + BigInt(cr))
+        if (count === 1 && !returned) {
+          keyPage = page.from
+          keyByte = cr
+        }
         return
       }
       const at = length + offset
@@ -506,12 +515,12 @@ export function compactRuns(pages: readonly OutputPage[], begins: boolean): read
           printable = erased = false
         }
       }
-      if (!printable && character.trim() !== '') printable = true
+      if (!printable && /[\p{L}\p{N}\p{P}\p{S}]/u.test(character)) printable = true
     })
     length += text.length
-    if (runs.length > 2048) return null
+    if (overflow) return null
   }
   const state = reader.state
   if (state.escape === 'none' && state.tail.length === 0 && !state.returned) finish(length)
-  return runs.length > 2048 ? null : runs
+  return overflow ? null : runs
 }
