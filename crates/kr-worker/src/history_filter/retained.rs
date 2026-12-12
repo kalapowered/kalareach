@@ -798,6 +798,37 @@ mod tests {
         assert!(map.get("state").is_some());
     }
 
+    #[test]
+    fn a_saved_close_omits_the_old_program_without_widening_the_description() {
+        use kr_cbor::{CanonicalMap, CanonicalValue};
+
+        let map = |items| CanonicalValue::Map(CanonicalMap::from_entries(items).expect("map"));
+        let field =
+            |name: &str, text: &str| (name.to_owned(), CanonicalValue::Text(text.to_owned()));
+        let close = |fields| {
+            ParamsValue::new(map(vec![
+                field("state", "closing"),
+                ("session".to_owned(), map(fields)),
+                field("unknown", "kept"),
+            ]))
+        };
+        let old = close(vec![
+            field("application", "sample-script.py"),
+            field("extra", "value"),
+        ]);
+        let expected = close(vec![field("extra", "value")]);
+        let replay = |scope: &Disclosure| {
+            shown_result(scope, Method::SessionClose, old.clone(), Occasion::Replay)
+                .expect("a saved answer")
+        };
+        assert_eq!(replay(&Disclosure::StateOnly), without_description(&old));
+        assert!(
+            replay(&Disclosure::Whole) == expected,
+            "the owner saw the saved program"
+        );
+        assert_eq!(replay(&scoped(Some(0), &[], true)), expected);
+    }
+
     /// KR-REQ-10.49: a result that is shown to the owner alone is withheld whole from everybody
     /// else, and so is one this table does not name.
     #[test]

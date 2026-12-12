@@ -9866,3 +9866,159 @@ async fn a_held_session_open_keeps_the_decided_rights_when_it_loses_the_program(
     );
     world.serving.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_event_snapshot_does_not_forward_an_older_workers_program() {
+    use super::a_share_that_names_a_current_decision::Holding;
+    use crate::service::a_close_a_worker_never_answers as fake;
+    use kr_protocol::envelope::ControlFrame;
+    use kr_protocol::recovery::{EventsSnapshotParams, EventsSnapshotResult};
+    use std::sync::Arc;
+
+    let world = answering_worker(
+        Arc::new(|request| {
+            let params = request.params.to_typed::<EventsSnapshotParams>().ok()?;
+            let page = Holding::default()
+                .snapshot_page(params.session_id, request)
+                .ok()?;
+            let mut snapshot: EventsSnapshotResult = page.to_typed().ok()?;
+            snapshot.session.application = Some("sample-script.py".to_owned());
+            ParamsValue::from_typed(&snapshot).ok()
+        }),
+        Arc::default(),
+        reads_scopes(),
+    )
+    .await;
+    let controller = &world.controller;
+    fake::acknowledged(controller, world.session_id);
+    let (connection, kept) = viewing_connection(controller, 101);
+    let request = device_request(
+        1,
+        Method::EventsSnapshot,
+        &EventsSnapshotParams {
+            session_id: world.session_id,
+            agent_resources_from: Nullable::null(),
+        },
+    );
+    let held = connection
+        .answer_now(ControlFrame::Request(request))
+        .await
+        .expect("a snapshot");
+    privacy_mode_is_turned_on(controller).await;
+    assert!(connection.write_answer(connection.output(), held).await);
+    let shown: EventsSnapshotResult = answered(kept.frames()[0].clone());
+    assert_eq!(shown.session.session_id, world.session_id);
+    assert_eq!(shown.agent_resources.cursor.get(), 1);
+    assert!(
+        shown.session.application.is_none(),
+        "the paired snapshot disclosed a program"
+    );
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_close_held_over_a_privacy_change_keeps_the_stop_without_the_program() {
+    use crate::service::a_read_that_meets_a_worker_on_its_way_out::{Scripted, scripted};
+    use kr_protocol::envelope::ControlFrame;
+    use kr_protocol::rights::ActionRight;
+    use kr_protocol::session::{SessionCloseParams, SessionCloseResult, SessionState};
+    use std::sync::Arc;
+
+    let script = Scripted::new();
+    script.show_application("sample-script.py");
+    let world = scripted(&script).await;
+    let controller = &world.controller;
+    let device = paired(controller, 102, |grant| {
+        grant.actions = [ActionRight::SessionView, ActionRight::SessionClose]
+            .into_iter()
+            .collect();
+        grant.history.lower_bound_ms = Nullable::some(kr_protocol::scalars::TimestampMs::new(0));
+    });
+    let kept = Kept::watching(controller.privacy.state());
+    let connection = super::RemoteConnection::for_test_writing_to(
+        controller,
+        device,
+        Box::new(Arc::clone(&kept)),
+    );
+    let close = device_mutation(
+        &world,
+        &connection,
+        Method::SessionClose,
+        1,
+        ParamsValue::from_typed(&SessionCloseParams {
+            session_id: world.session_id,
+        })
+        .expect("encodes"),
+    );
+    let held = connection
+        .answer_now(ControlFrame::Mutation(Box::new(close)))
+        .await
+        .expect("a close");
+    privacy_mode_is_turned_on(controller).await;
+    assert!(connection.write_answer(connection.output(), held).await);
+    let shown: SessionCloseResult = answered(kept.frames()[0].clone());
+    assert_eq!(script.closes_taken(), 1);
+    assert_eq!(shown.state, SessionState::Closing);
+    assert!(
+        shown
+            .session
+            .expect("the viewer keeps the summary")
+            .application
+            .is_none(),
+        "the paired close disclosed a program"
+    );
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_receipt_of_an_earlier_close_keeps_the_result_without_the_program() {
+    use crate::service::a_read_that_meets_a_worker_on_its_way_out::{Scripted, scripted};
+    use kr_protocol::envelope::ControlFrame;
+    use kr_protocol::receipt::{ActionReadParams, ActionReadResult};
+    use kr_protocol::session::SessionCloseResult;
+
+    let script = Scripted::new();
+    script.show_application("sample-script.py");
+    let world = scripted(&script).await;
+    let original = script.acceptance(world.session_id);
+    let action_id = ActionId::new(kr_ipc::new_uuid());
+    script.kept(
+        action_id,
+        ParamsValue::from_typed(&original).expect("encodes"),
+    );
+    let (connection, kept) = viewing_connection(&world.controller, 103);
+    let request = device_request(
+        1,
+        Method::ActionRead,
+        &ActionReadParams {
+            action_id,
+            session_id: Some(world.session_id),
+        },
+    );
+    let held = connection
+        .answer_now(ControlFrame::Request(request))
+        .await
+        .expect("a receipt");
+    assert!(connection.write_answer(connection.output(), held).await);
+    let shown: ActionReadResult = answered(kept.frames()[0].clone());
+    assert_eq!(shown.receipt.action_id, action_id);
+    let result: SessionCloseResult = shown
+        .result
+        .0
+        .expect("the result")
+        .to_typed()
+        .expect("a close");
+    assert!(
+        result
+            .session
+            .as_ref()
+            .expect("a summary")
+            .application
+            .is_none(),
+        "the paired receipt disclosed a program"
+    );
+    let mut expected = original;
+    expected.session.as_mut().expect("a summary").application = None;
+    assert_eq!(result, expected);
+    world.serving.abort();
+}

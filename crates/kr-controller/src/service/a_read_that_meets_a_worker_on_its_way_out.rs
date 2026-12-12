@@ -2837,3 +2837,25 @@ async fn a_reservation_no_worker_has_reported_for_is_listed_as_creating() {
 
 #[path = "session_read_privacy.rs"]
 mod session_read_privacy;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_from_an_earlier_worker_keeps_the_summary_without_the_program() {
+    let script = Scripted::new();
+    script.show_application("sample-script.py");
+    let world = scripted(&script).await;
+    let answer = close(&world).await;
+    let mut expected = script.acceptance(world.session_id);
+    assert_eq!(
+        expected
+            .session
+            .as_mut()
+            .expect("a summary")
+            .application
+            .take()
+            .as_deref(),
+        Some("sample-script.py")
+    );
+    assert!(answer == expected, "the local close disclosed a program");
+    assert_eq!(script.closes_taken(), 1);
+    world.serving.abort();
+}
