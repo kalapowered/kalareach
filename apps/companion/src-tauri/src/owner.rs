@@ -60,8 +60,8 @@ pub struct OwnerView {
     pub ceremony: CeremonyKind,
     /// The requests, oldest first.
     pub requests: Vec<RequestView>,
-    /// False until the last cycle read the list of paired hosts, and where it could not: `requests`
-    /// then says nothing of what the hosts wait for.
+    /// False until a cycle has read the list of paired hosts and ended its visits, and again where a
+    /// cycle could not read it: `requests` then says nothing of what the hosts wait for.
     pub hosts_known: bool,
 }
 
@@ -148,7 +148,8 @@ pub struct Owner {
     /// The ceremony the page was last told of, so a ceremony the phone starts to offer (or stops
     /// offering) reaches the page at the next visit, not only when a request comes or goes.
     told: Mutex<CeremonyKind>,
-    /// Whether the last cycle read the list of paired hosts. No cycle has run at the start.
+    /// Whether the last cycle read the list of paired hosts and ended its visits and its prune. A
+    /// cycle that could not read the list clears it at once. No cycle has run at the start.
     hosts_read: AtomicBool,
     /// Whether a review is under way. The person answers one request at a time: what they do at
     /// the platform's prompt belongs to the request that prompt names, and a second review that
@@ -305,9 +306,10 @@ impl Owner {
         // leave that schedule alone. A mark taken after the list, or after the visits, would not.
         let mark = self.acquirer.mark();
         let read = self.device.read_owner_hosts();
-        // The page is told where this read differs from the last cycle's before the visits begin,
-        // which can take as long as each host's bound.
-        if self.hosts_read.swap(read.is_ok(), Ordering::AcqRel) != read.is_ok() {
+        // A read that failed visits nothing, so the page is told at once that no list was read. A
+        // read that worked is told only after the visits and the prune below: until then the
+        // requests are not all in, and a page told that the list was read could show that none waits.
+        if read.is_err() && self.hosts_read.swap(false, Ordering::AcqRel) {
             (self.changed)();
         }
         // A list that cannot be read gives no host to visit. It says nothing about the pairings, so
@@ -332,7 +334,8 @@ impl Owner {
         }
         let kind = self.ceremony.kind();
         let ceremony_changed = std::mem::replace(&mut *lock(&self.told), kind) != kind;
-        if lock(&self.entries).len() != before || ceremony_changed {
+        let list_read_again = read.is_ok() && !self.hosts_read.swap(true, Ordering::AcqRel);
+        if lock(&self.entries).len() != before || ceremony_changed || list_read_again {
             (self.changed)();
         }
     }
