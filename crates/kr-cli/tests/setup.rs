@@ -152,19 +152,9 @@ const READS_WITHOUT_END: usize = 1000;
 /// The address that the stand-in's sign-in command gives.
 const SIGN_IN_ADDRESS: &str = "https://account.example/sign-in?code=1";
 
-/// What the real command of `call` prints for the person: its own summary lines and, for the skill
-/// install, its change lines and the step that is the person's. A run at a terminal holds these
-/// back, so a case that sees one on the screen has found a summary that shows.
+/// The summary a command prints when it runs without JSON.
 fn summary_of(call: &Call) -> String {
-    match call {
-        Call::SkillInstall(agent) => {
-            let name = agent.id();
-            format!(
-                "Installed the contact skill for {name}.\nThe tool server is set up for {name}.\nOne step is yours: open {name} once and trust its hooks.\n"
-            )
-        }
-        other => format!("{} finished; nothing more to do.\n", other.retry()),
-    }
+    format!("{} finished; nothing more to do.\n", call.retry())
 }
 
 impl Stand {
@@ -644,12 +634,28 @@ impl Surface for Stand {
                 } else {
                     ""
                 };
+                let files = if installed {
+                    format!(r#"{{"intact":{}}}"#, !damaged)
+                } else {
+                    String::new()
+                };
                 self.answer(format!(
-                    r#"{{"ok":{},"status":{{"installed":{installed},"drift":[{drift}]}}}}"#,
-                    installed && !gap && !damaged
+                    r#"{{"ok":{},"status":{{"agent":"{}","scope":"user","installed":{installed},"drift":[{drift}],"files":[{files}]}}}}"#,
+                    installed && !gap && !damaged, agent.id()
                 ))
             }
-            Call::SkillInstall(agent) => make(agent.id().to_owned()),
+            Call::SkillInstall(agent) => {
+                let made = make(agent.id().to_owned());
+                let next = if *agent == Agent::Codex {
+                    r#""trust the hooks""#
+                } else {
+                    ""
+                };
+                Ran {
+                    output: format!(r#"{{"ok":true,"install":{{"agent":"{}","scope":"user","finished":true,"unresolved":[],"next_steps":[{next}]}}}}"#, agent.id()).into_bytes(),
+                    ..made
+                }
+            }
             Call::Pair => make("pair".to_owned()),
             // The paired devices: one that is not revoked where the world holds `paired`.
             Call::DeviceList => self.answer(
@@ -764,9 +770,7 @@ impl Surface for Stand {
                 ..ran
             };
         }
-        // The sign-in command and the command that turns lingering on print their documents. Any
-        // other command prints what the real one prints. A run at a terminal holds it back: it is
-        // given as the command's output, and shown only if the product shows it.
+        // A command that writes a document gives it back even under --yes.
         let output = if *call == Call::AccountSignIn && ran.ok {
             match self.sign_in_prints {
                 Some(text) => text.as_bytes().to_vec(),
@@ -776,9 +780,7 @@ impl Surface for Stand {
                 )
                 .into_bytes(),
             }
-        } else if *call == Call::LingerEnable
-            || matches!(call, Call::SkillInstall(_)) && self.installer.is_some()
-        {
+        } else if matches!(call, Call::LingerEnable | Call::SkillInstall(_)) {
             ran.output.clone()
         } else {
             summary_of(call).into_bytes()
@@ -1365,11 +1367,11 @@ fn call_argument_lists_are_fixed() {
         ),
         (
             Call::SkillInstall(Agent::ClaudeCode),
-            "skill install --agent claude-code --scope user",
+            "skill install --agent claude-code --scope user --json",
         ),
         (
             Call::SkillInstall(Agent::Codex),
-            "skill install --agent codex --scope user",
+            "skill install --agent codex --scope user --json",
         ),
         (Call::Pair, "pair"),
         (Call::DeviceList, "device list --json"),
@@ -1418,9 +1420,9 @@ fn each_step_runs_the_fixed_list_of_its_step() {
             "host power --json",
             "host power --set mains_only",
             "skill status --agent claude-code --scope user --json",
-            "skill install --agent claude-code --scope user",
+            "skill install --agent claude-code --scope user --json",
             "skill status --agent codex --scope user --json",
-            "skill install --agent codex --scope user",
+            "skill install --agent codex --scope user --json",
             // The sign-in reads where it stands, starts the sign-in, and reads until it stands.
             "account show --json",
             "account sign-in --json",
@@ -5640,7 +5642,7 @@ fn what_a_command_printed_is_shown_only_where_it_did_not_finish() {
         "{lines:?}"
     );
     assert!(
-        lines.iter().all(|line| !line.contains("One step is yours")),
+        lines.iter().all(|line| !line.contains("\"next_steps\"")),
         "{lines:?}"
     );
 }
@@ -6709,6 +6711,11 @@ fn a_status_answer_that_lacks_a_needed_field_could_not_be_read_and_nothing_is_ch
                 r#"{"ok":true}"#,
                 r#"{"status":{"installed":false}}"#,
                 r#"{"ok":true,"status":{}}"#,
+                r#"{"ok":false,"status":{"agent":"codex","scope":"user","installed":false,"drift":[],"files":[]}}"#,
+                r#"{"ok":false,"status":{"agent":"claude-code","scope":"project","installed":false,"drift":[],"files":[]}}"#,
+                r#"{"ok":true,"status":{"agent":"claude-code","scope":"user","installed":false,"drift":[],"files":[]}}"#,
+                r#"{"ok":true,"status":{"agent":"claude-code","scope":"user","installed":true,"drift":[],"files":[{"intact":false}]}}"#,
+                r#"{"ok":false,"status":["claude-code","user",false,[],[]]}"#,
             ],
         ),
     ];
@@ -9466,7 +9473,7 @@ fn the_results_of_setup_with_a_foreign_codex_hook() {
         assert!(status.installed && !status.drift.is_empty());
         assert_eq!(fs::read_to_string(&hooks).expect("the hook"), foreign);
         assert!(
-            matches!(end, Completion::Reported(_)),
+            matches!(end, Completion::Reported(error) if error.exit_code() != 0),
             "unfinished Codex install succeeded"
         );
         let lines = stand.said().join("\n");
@@ -9495,6 +9502,18 @@ fn the_results_of_setup_with_a_foreign_codex_hook() {
         );
         assert!(skill::is_intact(&writer.status(&params).expect("repaired")));
         assert!(found(&world).holds(Step::Agents));
+
+        // A stop before the final journal write leaves an unfinished installation.
+        let journal = world.state().join("agent-tools/codex-user.json");
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&journal).expect("journal")).expect("JSON");
+        record["state"] = serde_json::json!("installing");
+        fs::write(&journal, record.to_string()).expect("a stopped install");
+        assert!(!writer.status(&params).expect("stopped").installed);
+        let (end, stand) = run(true);
+        assert!(matches!(end, Completion::Done));
+        assert_eq!(stand.actions(), [Call::SkillInstall(Agent::Codex)]);
+        assert!(skill::is_intact(&writer.status(&params).expect("finished")));
     }
     println!("== end");
 }
