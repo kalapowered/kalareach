@@ -332,9 +332,9 @@ root, and a tester tree whose controller lacks one. For a production tree, both 
 the tree and its `release.json` as they stand. A tester tree is held at its controller only. `sign`
 also reads the text that it is about to save as `release.json`, before it writes, because that text
 carries the signers' key identifiers. For a production tree, where that text holds an identifier,
-`sign` refuses and writes nothing. `check` alone reads the bytes of a manifest as they stand, so it
-does not see a path written with a JSON escape; `sign` writes that path in its plain form and
-refuses it.
+`sign` refuses and writes nothing. For a production tree, `check` alone reads the bytes of a
+manifest as they stand, so it does not see a path written with a JSON escape; `sign` writes that
+path in its plain form and refuses it.
 
 The match is of exact bytes: an identifier is 64 lower-case hexadecimal digits of text, and a root
 file that holds one in another form refuses both kinds. A program that held a key as raw bytes or in
