@@ -9,6 +9,7 @@
  */
 
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -176,6 +177,8 @@ export function Stream({
   const sheetGone = useCallback(() => {
     if (!sheetWanted.current) setSnapshot(null)
   }, [])
+  // The first message moves the launcher below the history. Keep its visit and open review.
+  const launcherFoot = <Fragment key="launcher">{foot}</Fragment>
   const startsFirst = launcher !== null && stream.rows.length === 0
   const first = stream.rows[0]?.id ?? ''
   const last = stream.rows.at(-1)?.id ?? ''
@@ -270,7 +273,7 @@ export function Stream({
   return (
     <>
       <div className="m-stream" data-launcher={startsFirst || undefined} data-testid="mobile-conversation" ref={root}>
-        {startsFirst ? foot : null}
+        {startsFirst ? launcherFoot : null}
         {caption === null ? null : <p className="m-caption">{caption}</p>}
         {earlierRun ? (
           <p className="m-caption" data-testid="restart-line">
@@ -320,7 +323,7 @@ export function Stream({
                 faded={faded}
               />
             ))}
-        {startsFirst ? null : foot}
+        {startsFirst ? null : launcherFoot}
       </div>
       {fresh > 0 ? (
         <div className="m-new-wrap">

@@ -1,9 +1,12 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
-import { Button, CommitButton } from '../../components/ui'
-import type { ConfirmationRequest, HostPort, LaunchSurfaceReading, SetupList, SetupRow, SetupStatus } from '../../host/port'
+import { createPortal } from 'react-dom'
+
+import { Button, CommitButton, Sheet } from '../../components/ui'
+import type { ConfirmationRequest, HostPort, LaunchSurfaceReading, ReviewOutcome, SetupList, SetupRow, SetupStatus } from '../../host/port'
 import type { Openings } from '../../model/openings'
 import { ConfirmationDetails, confirmLabel } from '../../pairing/Confirmations'
+import { secondsLeft } from '../../pairing/words'
 import { deviceStore } from '../model/store'
 import { useEntryPress } from './useEntryPress'
 
@@ -17,6 +20,14 @@ const words: Record<Outcome, string> = {
   excluded: 'Setup unavailable'
 }
 
+const reviewFailure: Record<Exclude<ReviewOutcome, 'confirmed'>, string> = {
+  not_confirmed: 'Setup not confirmed',
+  expired: 'Setup request expired',
+  cannot_check: 'Could not check this request',
+  no_ceremony: 'Identity check unavailable',
+  unknown: 'Confirmation result unknown. Setup did not start.'
+}
+
 interface Visit {
   readonly port: Port
   readonly session: string
@@ -25,6 +36,7 @@ interface Visit {
 }
 
 interface Review {
+  readonly expiry: number
   readonly request: ConfirmationRequest
   readonly label: string
   confirm(): void
@@ -36,6 +48,7 @@ interface Display {
   readonly ask?: (row: SetupRow) => void
   readonly status?: string
   readonly review?: Review
+  readonly refresh?: () => void
 }
 
 export function setupPrompt(reading: LaunchSurfaceReading | null): string | null {
@@ -51,7 +64,12 @@ function dismissal(list: SetupList, row: SetupRow): string {
 }
 
 // A reference belongs to exactly one visit. Invalidate it synchronously before awaiting any cancellation.
-function enter({ port, session, opening, openings }: Visit, show: (view: Display) => void): () => void {
+function enter(
+  { port, session, opening, openings }: Visit,
+  show: (view: Display) => void,
+  accepts: (list: SetupList) => boolean,
+  restart: () => void
+): () => void {
   let current = true
   let visit: string | null = null
   let busy = false
@@ -61,21 +79,23 @@ function enter({ port, session, opening, openings }: Visit, show: (view: Display
   const cancel = (id: string) => {
     void port.setupCancel(id).catch(() => undefined)
   }
+  const cancelVisit = () => {
+    if (visit !== null) cancel(visit)
+    visit = null
+  }
   const leave = () => {
     current = false
     clearTimeout(timer)
-    if (visit !== null) cancel(visit)
-    visit = null
+    cancelVisit()
   }
   const stop = (status: string) => {
     if (!visible()) return
     leave()
-    show({ status })
+    show({ status, refresh: restart })
   }
 
-  async function refresh(status?: string, finished?: string): Promise<void> {
+  async function refresh(finished?: SetupRow): Promise<void> {
     if (!visible()) return
-    // Native references last two minutes at most, including the list round trip.
     deadline = Date.now() + 120_000
     const list = await port.setupList(session, opening)
     if (!visible()) {
@@ -83,25 +103,33 @@ function enter({ port, session, opening, openings }: Visit, show: (view: Display
       return
     }
     visit = list.visit
-    const rows = list.rows.filter((row) => row.plugin_id !== finished)
+    if (!accepts(list)) {
+      return stop('Computer or environment changed')
+    }
     const remaining = deadline - Date.now()
-    if (remaining <= 0) return stop(status ?? words.excluded)
+    if (remaining <= 0) return stop('Setup offer expired')
+    // The new reading supersedes the receipt. A new offer needs a separate, explicit visit.
+    const rows = list.rows.filter((row) => row.status !== 'available' || row.plugin_id !== finished?.plugin_id)
+    const missing = finished && !rows.some((row) => row.plugin_id === finished.plugin_id)
     if (rows.some((row) => row.status === 'available' && row.reference)) {
-      timer = setTimeout(() => stop(status ?? words.excluded), remaining)
+      timer = setTimeout(() => stop('Setup offer expired'), remaining)
     }
     busy = false
     show({
       list: { ...list, rows },
       ask: (row) => { void ask(row) },
-      ...(status ? { status } : {})
+      status: missing ? `${finished.label}: ${finished.status === 'refused' ? words.refused : words.unknown}` : undefined,
+      refresh: missing || rows.some((row) => row.status !== 'available') ? restart : undefined
     })
   }
 
   async function ask(row: SetupRow): Promise<void> {
     const reference = row.reference
     if (!visible() || busy || row.status !== 'available' || !reference) return
-    if (Date.now() >= deadline) return stop(words.excluded)
+    if (Date.now() >= deadline) return stop('Setup offer expired')
     busy = true
+    clearTimeout(timer)
+    timer = setTimeout(() => stop(reviewFailure.expired), deadline - Date.now())
     const result = (outcome: Outcome) => `${row.label}: ${words[outcome]}`
     const pending = { status: result('pending') }
     show(pending)
@@ -110,35 +138,45 @@ function enter({ port, session, opening, openings }: Visit, show: (view: Display
       if (!visible()) return
       const request = view.requests[0]
       const label = confirmLabel(view.ceremony)
-      const refuse = () => stop(result('refused'))
-      if (view.requests.length !== 1 || !request?.checkable || !request.reference || !label) return refuse()
+      const fail = (reason: Exclude<ReviewOutcome, 'confirmed'>) => stop(`${row.label}: ${reviewFailure[reason]}`)
+      if (view.requests.length !== 1 || !request?.checkable || !request.reference) return fail('cannot_check')
+      if (!label) return fail('no_ceremony')
       const expiry = Math.min(request.expires_at_ms, deadline)
       const valid = () => expiry > Date.now()
-      if (!valid()) return refuse()
+      if (!valid()) return fail('expired')
       let decided = false
       clearTimeout(timer)
-      timer = setTimeout(refuse, expiry - Date.now())
+      timer = setTimeout(() => fail('expired'), expiry - Date.now())
       async function confirm(): Promise<void> {
         if (!visible() || decided || !request || !reference) return
         decided = true
-        if (!valid()) return refuse()
+        if (!valid()) return fail('expired')
         show(pending)
+        let answer: ReviewOutcome
         try {
-          const answer = await port.ownerConfirmationReview(request.reference)
-          if (!visible()) return
-          if (answer !== 'confirmed' || !valid()) return stop(result(answer === 'unknown' ? 'unknown' : 'refused'))
-          clearTimeout(timer)
-          const outcome = await port.setupFinish(reference)
-          if (!visible()) return
-          const status = result(outcome === 'available' ? 'unknown' : outcome)
-          show({ status })
-          await refresh(status, row.plugin_id).catch(() => stop(status))
+          answer = await port.ownerConfirmationReview(request.reference)
         } catch {
-          stop(result('unknown'))
+          return fail('unknown')
         }
+        if (!visible()) return
+        if (answer !== 'confirmed') return fail(answer)
+        if (!valid()) return fail('expired')
+        clearTimeout(timer)
+        let outcome: SetupStatus
+        try {
+          outcome = await port.setupFinish(reference)
+        } catch {
+          if (!visible()) return
+          cancelVisit()
+          outcome = 'unknown'
+        }
+        if (!visible()) return
+        const status = result(outcome === 'available' ? 'unknown' : outcome)
+        await refresh({ ...row, status: outcome, reference: null }).catch(() => stop(`${status}. Could not refresh setup`))
       }
       show({
         review: {
+          expiry,
           request,
           label,
           confirm: () => { void confirm() },
@@ -146,31 +184,55 @@ function enter({ port, session, opening, openings }: Visit, show: (view: Display
         }
       })
     } catch {
-      stop(result('unknown'))
+      stop(`${row.label}: Could not get the request. Setup did not start.`)
     }
   }
 
-  void refresh().catch(() => leave())
+  void refresh().catch(() => stop('Could not check agent setup'))
   return leave
+}
+
+function TimeLeft({ expiry }: { readonly expiry: number }): ReactNode {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(tick)
+  }, [])
+  return (
+    <p className="tabular">
+      <time dateTime={new Date(expiry).toISOString()}>{secondsLeft(expiry, now)}</time>
+    </p>
+  )
 }
 
 export function AgentSetup({ port, session, opening, openings }: Visit): ReactNode {
   const [view, show] = useState<Display>({})
   const [store] = useState(() => deviceStore(typeof localStorage === 'undefined' ? null : localStorage))
   const [reveal, setReveal] = useState(false)
+  const title = useId()
+  const heading = useRef<HTMLHeadingElement>(null)
   const focus = useRef<HTMLDivElement>(null)
   const move = useRef(false)
   useLayoutEffect(() => {
     let leave: (() => void) | undefined
+    let scope: Pick<SetupList, 'host_device_id' | 'environment_id'> | undefined
+    const accepts = (list: SetupList) => {
+      scope ??= { host_device_id: list.host_device_id, environment_id: list.environment_id }
+      return scope.host_device_id === list.host_device_id && scope.environment_id === list.environment_id
+    }
     const hide = () => {
       leave?.()
       leave = undefined
       show({})
       setReveal(false)
     }
+    const restart = () => {
+      hide()
+      resume()
+    }
     const resume = () => {
       if (document.visibilityState === 'hidden') hide()
-      else leave ??= enter({ port, session, opening, openings }, show)
+      else leave ??= enter({ port, session, opening, openings }, show, accepts, restart)
     }
     resume()
     document.addEventListener('visibilitychange', resume)
@@ -183,47 +245,63 @@ export function AgentSetup({ port, session, opening, openings }: Visit): ReactNo
       window.removeEventListener('pageshow', resume)
     }
   }, [port, session, opening, openings])
-  useLayoutEffect(() => {
-    if (move.current && focus.current) {
+  useEffect(() => {
+    if (view.review && heading.current) {
+      heading.current.focus()
+      move.current = false
+    } else if (move.current && focus.current) {
       focus.current.focus()
       move.current = false
     }
-  })
-  const { list, review, status, ask } = view
-  const rows = list?.rows.filter((row) => row.status !== 'excluded' && (row.status !== 'available' || row.reference)) ?? []
+  }, [view, reveal])
+  const { list, review, status, ask, refresh } = view
+  const rows = list?.rows.filter((row) => row.status !== 'available' || row.reference) ?? []
   const hidden = (row: SetupRow) => list && row.status === 'available' && store.read(dismissal(list, row)) === '1'
   const shown = rows.filter((row) => reveal || !hidden(row))
   const guard = useEntryPress({ names: shown.map((row) => row.plugin_id), live: Boolean(ask) })
   const ownerGuard = useEntryPress({ names: review ? [review.request.reference] : [], live: Boolean(review) })
   if (!status && !review && !rows.length) return null
   return (
-    <div className="m-setup" tabIndex={-1} ref={focus}>
+    <div className="m-setup" role="group" aria-label="Agent setup" tabIndex={-1} ref={focus}>
       {status ? <p role="status">{status}</p> : null}
-      {review ? (
-        <>
-          <ConfirmationDetails request={review.request} />
-          <CommitButton
-            tone="primary"
-            guard={ownerGuard}
-            data-command={review.request.reference}
-            onCommit={() => {
-              move.current = true
-              review.confirm()
-            }}
-          >
-            {review.label}
-          </CommitButton>
-          <Button
-            onClick={() => {
-              move.current = true
-              review.cancel()
-            }}
-          >
-            Cancel
-          </Button>
-        </>
-      ) : null}
-      {shown.some((row) => row.status === 'available') ? <p>Found on this computer</p> : null}
+      {createPortal(
+        <Sheet
+          open={Boolean(review)}
+          title="Agent setup"
+          closeLabel="Close setup review"
+          returnTo={focus}
+          onClose={() => review?.cancel()}
+        >
+          {review ? (
+            <section className="m-setup-review" aria-labelledby={title}>
+              <h3 id={title} ref={heading} tabIndex={-1}>Review setup on {review.request.host_name}</h3>
+              <TimeLeft expiry={review.expiry} />
+              <ConfirmationDetails request={review.request} />
+              <CommitButton
+                tone="primary"
+                guard={ownerGuard}
+                data-command={review.request.reference}
+                onCommit={() => {
+                  move.current = true
+                  review.confirm()
+                }}
+              >
+                {review.label}
+              </CommitButton>
+              <Button
+                onClick={() => {
+                  move.current = true
+                  review.cancel()
+                }}
+              >
+                Cancel
+              </Button>
+            </section>
+          ) : null}
+        </Sheet>,
+        document.body
+      )}
+      {shown.some((row) => row.status === 'available') ? <p>Found on this host</p> : null}
       {list && ask
         ? shown.map((row) =>
             row.status !== 'available' ? (
@@ -256,6 +334,14 @@ export function AgentSetup({ port, session, opening, openings }: Visit): ReactNo
             )
           )
         : null}
+      {refresh ? (
+        <Button tone="quiet" onClick={() => {
+          move.current = true
+          refresh()
+        }}>
+          Refresh setup
+        </Button>
+      ) : null}
       {list && !reveal && rows.some(hidden) ? (
         <Button
           tone="quiet"

@@ -510,8 +510,17 @@ for (const phone of PHONES) {
             ceremony: 'passcode',
             requests: [{
               reference: 'review', host_name: 'Studio', title: 'Set up OpenCode', detail: null, value: null,
-              facts: [{ label: 'Release', value: '1.2', code: true }], notice: null, statement: null,
-              placement: null, reading: null, checkable: true, expires_at_ms: Date.now() + 60000
+              facts: [
+                { label: 'Release', value: '1.2', code: true },
+                { label: 'Package digest', value: 'ab'.repeat(32), code: true },
+                ...Array.from({ length: 14 }, (_, i) => ({
+                  label: `Command ${i + 1}`, value: `opencode --profile workspace-${i + 1}`, code: true
+                }))
+              ],
+              notice: 'This package can start commands on Studio.',
+              statement: 'This command starts OpenCode in the current workspace. '.repeat(5),
+              placement: null, reading: 'opencode --profile workspace-14',
+              checkable: true, expires_at_ms: Date.now() + 60000
             }]
           }, 'completed')
           const id = host.addShellSession()
@@ -524,7 +533,20 @@ for (const phone of PHONES) {
         const confirm = page.getByRole('button', { name: 'Confirm with your passcode' })
         for (const [button, state] of [[setup, 'setup'], [confirm, 'review']] as const) {
           await expect(button).toBeEnabled()
-          await button.focus()
+          if (state === 'setup') {
+            await setup.focus()
+          } else {
+            const review = page.getByRole('region', { name: 'Review setup on Studio' })
+            const heading = review.getByRole('heading')
+            await expect(heading).toBeFocused()
+            await expect(heading).toBeInViewport()
+            await expect(review.locator('time')).toHaveAttribute('datetime', /Z$/)
+            await expect(review.getByText('Command 14', { exact: true })).toBeVisible()
+            expect(await review.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+            await picture(page, `terms-${colorScheme}`, phone, text)
+            await page.keyboard.press('Tab')
+            await expect(confirm).toBeFocused()
+          }
           await bringToCentre(button)
           expect(await standsStill(button)).toBe(true)
           await page.waitForTimeout(SETTLE_MS + 100)
@@ -532,6 +554,24 @@ for (const phone of PHONES) {
           expect(hit.met).toBe(NOTHING_ELSE)
           expect(hit.cutBy).toBe('')
           await picture(page, `${state}-${colorScheme}`, phone, text)
+          await page.mouse.move(hit.x, hit.y)
+          await page.mouse.down()
+          await expect(button).toHaveAttribute('data-pressed', 'true')
+          await button.dispatchEvent('pointercancel')
+          await page.mouse.up()
+          await expect(button).toBeEnabled()
+          expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual([])
+          expect(await page.evaluate(() => window.krTestHost?.setupCalls.filter((call) => call.startsWith('ask'))))
+            .toEqual(state === 'setup' ? [] : ['ask:offer'])
+          if (!(await button.evaluate((node) => node === document.activeElement))) {
+            // A mouse press in WebKit can move focus away from the control.
+            if (state === 'setup') await setup.focus()
+            else {
+              await page.getByRole('heading', { name: 'Review setup on Studio' }).focus()
+              await page.keyboard.press('Tab')
+            }
+          }
+          await expect(button).toBeFocused()
           await page.keyboard.press('Enter')
         }
         await expect(page.getByText('OpenCode: Setup complete')).toBeVisible()

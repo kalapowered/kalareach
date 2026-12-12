@@ -118,6 +118,28 @@
   text-align: start;
 }
 
-.m-setup .btn {
+.m-setup .btn,
+.m-setup-review .btn {
   min-block-size: max(44px, var(--target));
+}
+
+.m-setup-review {
+  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+}
+
+.m-setup-review p,
+.m-setup-review h3 {
+  margin: 0;
+}
+
+.m-setup-review h3 {
+  font-size: 1em;
+  line-height: 1.25;
+}
+
+.m-setup-review .confirmation-fact dd[data-code='true'] {
+  font-size: 0.8125rem;
 }

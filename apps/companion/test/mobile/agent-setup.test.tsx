@@ -1,6 +1,10 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { AppProvider } from '../../src/app/state'
+import { agentEntry } from '../../src/model/agent'
+import { Stream } from '../../src/mobile/session/Stream'
+import { useStreamKeeper } from '../../src/mobile/session/stream-keeper'
 import { fakeHost } from '../../src/host/fake'
 import type { ConfirmationRequest, OwnerView, SetupList } from '../../src/host/port'
 import { AgentSetup } from '../../src/mobile/session/AgentSetup'
@@ -26,6 +30,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   localStorage.clear()
 })
@@ -53,6 +58,8 @@ it('asks once, shows the exact review and finishes the original offer only after
   const { controls, open } = setup()
   open()
   await press('Set up OpenCode', true)
+  expect(screen.getByRole('heading', { name: /Review setup on Studio/ })).toHaveFocus()
+  expect(screen.getByRole('region', { name: /Review setup on Studio/ })).toHaveTextContent(/\d+:\d+ left/)
   expect(screen.getByText('Access requested')).toBeVisible()
   expect(screen.getByText('1.2')).toBeVisible()
   expect(controls.setupCalls).toEqual(['list:shell:opening', 'ask:offer'])
@@ -61,7 +68,7 @@ it('asks once, shows the exact review and finishes the original offer only after
   expect(controls.reviewed).toEqual(['review'])
   expect(controls.setupCalls).toEqual(['list:shell:opening', 'ask:offer', 'finish:offer', 'list:shell:opening'])
   expect(screen.getByRole('status')).toHaveTextContent('OpenCode: Setup complete')
-  expect(screen.queryByRole('button')).toBeNull()
+  expect(screen.queryByRole('button', { name: /Set up|Confirm/ })).toBeNull()
   expect(controls.launches).toEqual([])
 })
 
@@ -73,7 +80,10 @@ it.each(['not_confirmed', 'unknown', 'expired', 'cannot_check', 'no_ceremony'] a
     await press('Set up OpenCode')
     await press('Confirm with Face ID')
     expect(controls.setupCalls).toEqual(['list:shell:opening', 'ask:offer', 'cancel:visit'])
-    expect(screen.getByRole('status')).toHaveTextContent(answer === 'unknown' ? 'result unknown' : 'refused')
+    expect(screen.getByRole('status')).toHaveTextContent({
+      expired: 'expired', unknown: 'Confirmation result unknown', cannot_check: 'Could not check',
+      no_ceremony: 'Identity check unavailable', not_confirmed: 'not confirmed'
+    }[answer])
   }
 )
 
@@ -87,7 +97,8 @@ it.each(['expired', 'unchecked', 'multiple', 'unavailable'])('rejects a review m
   await press('Set up OpenCode')
   expect(controls.reviewed).toEqual([])
   expect(controls.setupCalls.at(-1)).toBe('cancel:visit')
-  expect(screen.queryByRole('button')).toBeNull()
+  expect(screen.getByRole('status')).toHaveTextContent(reason === 'expired' ? 'expired' : reason === 'unavailable' ? 'unavailable' : 'Could not check')
+  expect(screen.queryByRole('button', { name: /Set up|Confirm/ })).toBeNull()
 })
 
 it('ignores an owner answer after the opening changes', async () => {
@@ -146,8 +157,8 @@ it.each(['pending', 'unknown', 'refused', 'completed', 'excluded'] as const)(
   'offers no action for %s even with a reference', async (status) => {
     const { open } = setup(owner(), { ...list, rows: [{ ...offer, status }] })
     await act(async () => { open() })
-    expect(screen.queryByRole('button')).toBeNull()
-    expect(screen.queryByRole('status') !== null).toBe(status !== 'excluded')
+    expect(screen.queryByRole('button', { name: /Set up|Confirm/ })).toBeNull()
+    expect(screen.getByRole('status')).toBeVisible()
   }
 )
 
@@ -158,9 +169,9 @@ it('keeps the setup result unknown after a lost finish without asking again', as
   await press('Set up OpenCode')
   await press('Confirm with Face ID')
   expect(finish).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('button', { name: /Set up|Confirm/ })).toBeNull()
   expect(screen.getByRole('status')).toHaveTextContent('result unknown')
-  expect(controls.setupCalls.at(-1)).toBe('cancel:visit')
-  expect(screen.queryByRole('button')).toBeNull()
+  expect(controls.setupCalls.slice(-2)).toEqual(['cancel:visit', 'list:shell:opening'])
 })
 
 it('cancels a late list after exit', async () => {
@@ -173,4 +184,151 @@ it('cancels a late list after exit', async () => {
   page.unmount()
   await act(async () => { release() })
   expect(controls.setupCalls).toEqual(['cancel:visit'])
+})
+
+it.each([
+  ['unknown', 'completed', 'complete'],
+  ['completed', 'excluded', 'unavailable'],
+  ['completed', 'refused', 'refused'],
+  ['unknown', 'pending', 'pending']
+] as const)('reconciles %s with %s on a fresh reading', async (answer, status, word) => {
+  const { controls, open } = setup()
+  open()
+  await press('Set up OpenCode')
+  controls.setSetup({ ...list, visit: 'next', rows: [
+    { ...offer, status, reference: null },
+    { ...offer, plugin_id: 'other', label: 'Codex', reference: 'other' }
+  ] }, owner(), answer)
+  await press('Confirm with Face ID')
+  expect(screen.getByRole('status')).toHaveTextContent(`OpenCode: Setup ${word}`)
+  expect(screen.getByRole('button', { name: 'Set up Codex' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Set up OpenCode' })).toBeNull()
+  expect(controls.setupCalls.filter((call) => call.startsWith('finish'))).toEqual(['finish:offer'])
+})
+
+it.each(['host_device_id', 'environment_id'])('rejects a new %s after confirmation', async (field) => {
+  const { controls, open } = setup()
+  open()
+  await press('Set up OpenCode')
+  controls.setSetup({ ...list, [field]: 'other', visit: 'different' }, owner(), 'completed')
+  await press('Confirm with Face ID')
+  expect(screen.getByRole('status')).toHaveTextContent('changed')
+  expect(controls.setupCalls.at(-1)).toBe('cancel:different-next')
+})
+
+it('refreshes after a failed read without repeating a request or a spend', async () => {
+  const { port, controls, open } = setup()
+  vi.spyOn(port, 'setupList').mockRejectedValueOnce(new Error('private'))
+  open()
+  expect(await screen.findByRole('status')).toHaveTextContent('Could not check')
+  expect(document.body).not.toHaveTextContent('private')
+  await press('Refresh setup')
+  await press('Set up OpenCode')
+  await press('Cancel')
+  expect(screen.getByRole('status')).toHaveTextContent('cancelled')
+  await press('Refresh setup')
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'ask:offer', 'cancel:visit', 'list:shell:opening'])
+  expect(controls.reviewed).toEqual([])
+})
+
+it('reads a recovered receipt without repeating setup', async () => {
+  const { controls, open } = setup()
+  controls.setSetup(list, owner(), 'unknown')
+  open()
+  await press('Set up OpenCode')
+  await press('Confirm with Face ID')
+  expect(screen.getByRole('status')).toHaveTextContent('unknown')
+  controls.setSetup({
+    ...list, visit: 'read', rows: [{ ...offer, reference: null, status: 'completed' }]
+  }, owner(), 'completed')
+  await press('Refresh setup')
+  expect(screen.getByRole('status')).toHaveTextContent('complete')
+  expect(controls.setupCalls.filter((call) => !call.startsWith('list') && !call.startsWith('cancel')))
+    .toEqual(['ask:offer', 'finish:offer'])
+  expect(controls.reviewed).toEqual(['review'])
+})
+
+it('expires a decision while the phone checks identity', async () => {
+  const expires = Date.now() + 30000
+  const { port, controls, open } = setup(owner({ expires_at_ms: expires }))
+  vi.spyOn(port, 'ownerConfirmationReview').mockImplementation(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(expires)
+    return Promise.resolve('confirmed')
+  })
+  open()
+  await press('Set up OpenCode')
+  await press('Confirm with Face ID')
+  expect(screen.getByRole('status')).toHaveTextContent('expired')
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'ask:offer', 'cancel:visit'])
+})
+
+it('expires idle offers and reads again only on request', async () => {
+  const { controls, open } = setup()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  await act(async () => { open() })
+  expect(screen.getByRole('button', { name: 'Set up OpenCode' })).toBeVisible()
+  act(() => { vi.advanceTimersByTime(120_000) })
+  expect(screen.getByRole('status')).toHaveTextContent('offer expired')
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:visit'])
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Refresh setup' })) })
+  expect(screen.getByRole('button', { name: 'Set up OpenCode' })).toBeVisible()
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:visit', 'list:shell:opening'])
+})
+
+it('keeps the active decision when the first stream row arrives', async () => {
+  const { port, controls } = setup()
+  const entry = agentEntry('instance', {
+    binding_revision: '1', kind: 'message', node: '0', observed_at: '0',
+    omitted_text_bytes: '0', text: 'New message', turn_id: null
+  })
+  function Conversation({ message }: { readonly message: boolean }) {
+    const keeper = useStreamKeeper()
+    return (
+      <Stream
+        items={message ? [{ source: 'entry', ...entry }] : []}
+        sends={[]} aim={null} earlierRun={false} caption={null} notes={[]} panel={null}
+        launcher="ready"
+        foot={<AgentSetup port={port} session="shell" opening="opening" openings={openings} />}
+        emptyWords={null} openLink={() => undefined} session="shell" opening="opening" over={false}
+        keeper={keeper}
+      />
+    )
+  }
+  const page = (message: boolean) => <AppProvider port={port}><Conversation message={message} /></AppProvider>
+  const view = render(page(false))
+  await press('Set up OpenCode')
+  const button = screen.getByRole('button', { name: 'Confirm with Face ID' })
+  button.focus()
+  view.rerender(page(true))
+  expect(screen.getByText('New message')).toBeInTheDocument()
+  expect(button).toHaveFocus()
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'ask:offer'])
+  await press('Confirm with Face ID')
+  expect(controls.reviewed).toEqual(['review'])
+  expect(controls.setupCalls.filter((call) => call.startsWith('finish'))).toEqual(['finish:offer'])
+})
+
+it('reports an unanswered request before any decision', async () => {
+  const { port, controls, open } = setup()
+  vi.spyOn(port, 'setupAsk').mockRejectedValue(new Error('private'))
+  open()
+  await press('Set up OpenCode')
+  expect(screen.getByRole('status')).toHaveTextContent('Setup did not start')
+  expect(document.body).not.toHaveTextContent('private')
+  expect(controls.reviewed).toEqual([])
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:visit'])
+})
+
+it('keeps a definite refusal when the host offers a fresh decision', async () => {
+  const { controls, open } = setup()
+  open()
+  await press('Set up OpenCode')
+  controls.setSetup({ ...list, rows: [{ ...offer, reference: 'new' }] }, owner(), 'refused')
+  await press('Confirm with Face ID')
+  expect(screen.getByRole('status')).toHaveTextContent('refused')
+  expect(screen.queryByRole('button', { name: 'Set up OpenCode' })).toBeNull()
+  await press('Refresh setup')
+  expect(screen.getByRole('button', { name: 'Set up OpenCode' })).toBeVisible()
+  expect(controls.reviewed).toEqual(['review'])
+  expect(controls.setupCalls.filter((call) => call.startsWith('ask'))).toEqual(['ask:offer'])
 })
