@@ -543,6 +543,13 @@ pub enum SetupHistory {
     UntouchedSeed,
 }
 
+/// The extra definitions that a catalogue writes only on its first seed.
+#[cfg(feature = "testing")]
+#[must_use]
+pub const fn history_schema() -> &'static str {
+    HISTORY
+}
+
 // Persistent triggers also run on connections that predate the first seed.
 const HISTORY: &str = "
 CREATE TABLE setup_history (

@@ -11917,7 +11917,15 @@ fn observed_stores(host: &Host) -> Vec<stored_formats::Observed> {
                         store.entry.store,
                         file.display()
                     );
-                    stored_formats::ddl_of(&file).expect("the database's definitions")
+                    let mut definitions =
+                        stored_formats::ddl_of(&file).expect("the database's definitions");
+                    // The daemon here starts without a bundle. Cover the schema it adds when it seeds.
+                    if store.entry.store == "catalogue" {
+                        definitions.push(stored_formats::normalise_sql(
+                            kr_plugin_catalogue::db::history_schema(),
+                        ));
+                    }
+                    definitions
                 }
                 _ => Vec::new(),
             };
