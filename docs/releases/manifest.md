@@ -328,19 +328,28 @@ own check of a release: the signatures against the root, then every file against
 bundle.
 
 `check` and `sign` refuse a production tree that holds a key identifier of the tester catalogue
-root, its manifest included, and a tester tree whose controller lacks one. The match is of exact
-bytes: an identifier is 64 lower-case hexadecimal digits of text, and a root file that holds one in
-another form refuses both kinds. A program that held a key as raw bytes or in another case would
-escape the production side. The tester side fails as soon as the product's form changes, since its
-controller must hold every identifier as this text.
+root, and a tester tree whose controller lacks one. Both read the files of the tree and its
+`release.json` as they stand. `sign` also reads the text that it is about to save as `release.json`,
+before it writes, because that text carries the signers' key identifiers. Where that text holds an
+identifier, `sign` refuses and writes nothing. `check` alone reads the bytes of a manifest as they
+stand, so it does not see a path written with a JSON escape; `sign` writes that path in its plain
+form and refuses it.
 
-While the tester bundle's root file is absent, `check` and `sign` refuse every tree. Until a
-production root stands, the production side refuses: the bundled catalogue's release check finds the
-production set empty.
+The match is of exact bytes: an identifier is 64 lower-case hexadecimal digits of text, and a root
+file that holds one in another form refuses both kinds. A program that held a key as raw bytes or in
+another case would escape the production side. The tester side fails as soon as the product's form
+changes, since its controller must hold every identifier as this text.
+
+A checkout without the tester bundle's root file is refused by `check` and `sign` for every tree.
+`check` and `sign` read no production set. While no production root stands, two other things refuse:
+the seed of a release build at run time, and `scripts/sync-bundled-plugins.sh --verify --release`,
+which finds the production set empty. No workflow runs that form. The two steps of `core-ci.yml`
+that call the script run `--verify` and `--verify --flavour tester`.
 
 `channel` refuses a tree whose update root is a root that the checkout commits for a channel other
-than the cut's own. A checkout carries one channel folder, so only a Windows tree can meet this. A
-root that the checkout does not commit is not judged.
+than the cut's own. The cut that a target other than a Windows one makes has exactly one channel
+folder in its checkout, so only a Windows tree can meet this there. A root that the checkout does
+not commit is not judged.
 
 `kr-release dev-keys --out DIR` makes a root and the keys for it (`--signers N` sets how many keys
 must sign and how many are made, two by default): `root-key.pk8`, `snapshot-key.pk8`,
