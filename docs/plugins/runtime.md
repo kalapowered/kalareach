@@ -1162,14 +1162,15 @@ from. A production build never trusts the tester root automatically. An owner's 
 repository stays the owner's act: the host does not read an enrolment's name, kind or address to
 decide that it belongs to the tester catalogue.
 
-**The mark.** Where the build trusts the bundle's root as the tester root, the seed gives the
-record that names the enrolment it made the value `tester`, in the commit that enrols it, and raises
-the catalogue's stored format from 2 to 3 in the same transaction if it still uses format 2.
-A new catalogue that records package history at enrolment uses format 4 with or without a tester
-mark. A change to an installation cancels its proof of origin. The code that reads the mark is in every build. A release from before the
-mark refuses a catalogue at format 3 with the catalogue's own refusal and changes nothing in it; the
-person's sessions and pairings stay. A catalogue at format 3 has no way back to a release that cannot
-read format 3, only an update to a later one; a release that has the mark's code reads it. The record stays when its enrolment is removed, so what came
+**The mark.** A seed will record a `tester` mark on the enrolment record in the transaction that
+enrols a bundle with a trusted tester root. This will increase the format from 2 to 3 unless the
+same transaction records package history. If a new catalogue is made, with or without the tester
+mark, and it records package history when enrolling then the format will be increased to 4. The
+seed records an untouched installation in the transaction that installs it. A later change or
+removal cancels this proof. If a grant is withdrawn this proof is cancelled. All current builds
+will read this mark but older releases will refuse formats they cannot read, leaving the
+catalogue, sessions and pairings intact.
+The record stays when its enrolment is removed, so what came
 through that enrolment stays left out; only a change of root deletes it.
 
 **What a build leaves out.** A build does not honour the mark where it knows no tester set, where
