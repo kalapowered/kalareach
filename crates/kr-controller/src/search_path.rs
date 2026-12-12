@@ -89,8 +89,27 @@ impl Snapshot {
             .map_or(kr_protocol::scalars::Uuid::NIL, |record| record.generation)
     }
 
-    pub(crate) fn while_current<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
-        let held = self.source.record.try_lock().ok()?;
+    // Apply the report bounds to the daemon's own PATH too, before setup
+    // repeats the search under registration.
+    pub(crate) fn fits_setup(&self) -> bool {
+        self.directories.len() <= MAX_SEARCH_PATH_ENTRIES
+            && self
+                .directories
+                .iter()
+                .map(|path| path.as_os_str().len())
+                .sum::<usize>()
+                <= MAX_SEARCH_PATH_BYTES
+    }
+
+    pub(crate) fn while_current<T>(
+        &self,
+        commit: impl FnOnce() -> T,
+    ) -> Result<Option<T>, Refused> {
+        let held = match self.source.record.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::WouldBlock) => return Err(Refused::Busy),
+            Err(std::sync::TryLockError::Poisoned(_)) => return Ok(None),
+        };
         let current = match (&*held, &self.record) {
             (Some(actual), Some(expected)) => actual.generation == expected.generation,
             (None, None) => {
@@ -98,7 +117,7 @@ impl Snapshot {
             }
             _ => false,
         };
-        current.then(commit)
+        Ok(current.then(commit))
     }
 }
 
@@ -199,6 +218,12 @@ impl SearchPath {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    /// Holds the report lock while a test submits a competing request.
+    #[cfg(feature = "testing")]
+    pub fn hold_report(&self) -> Option<impl Drop + '_> {
+        self.record.try_lock().ok()
     }
 
     /// A search path whose record holds `directories`, for this crate's own tests and those of the
@@ -391,20 +416,20 @@ mod tests {
         let (snapshot, _) = path.snapshot_at(now);
         assert_eq!(
             snapshot.while_current(|| path.report_at(&[], now)),
-            Some(Err(Refused::Busy))
+            Ok(Some(Err(Refused::Busy)))
         );
         assert!(path.report_at(&[], now).is_ok());
-        assert_eq!(snapshot.while_current(|| true), None);
+        assert_eq!(snapshot.while_current(|| true), Ok(None));
         let (empty, _) = path.snapshot_at(now);
         let later = now + Duration::from_secs(12);
         path.report_at(&[], later).expect("refresh");
-        assert_eq!(empty.while_current(|| true), Some(true));
+        assert_eq!(empty.while_current(|| true), Ok(Some(true)));
         let (refreshed, report) = path.snapshot_at(later);
         assert_eq!(refreshed.generation(), empty.generation());
         assert_eq!(report.expect("refreshed").age_seconds, U64::new(0));
         path.report_at(&text(&[dir("one")]), later)
             .expect("changed");
         path.report_at(&[], later).expect("back");
-        assert_eq!(empty.while_current(|| true), None);
+        assert_eq!(empty.while_current(|| true), Ok(None));
     }
 }

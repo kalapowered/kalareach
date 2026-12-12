@@ -508,6 +508,9 @@ impl Controller {
                         .await
                         .map_err(|error| ControllerError::refused(&error))?;
                     claim_setup()?;
+                    #[cfg(feature = "testing")]
+                    self.catalogue
+                        .reached(crate::catalogue::TestingPoint::AfterSetupClaim);
                     return blocking(move || {
                         let _catalogue = catalogue;
                         selection

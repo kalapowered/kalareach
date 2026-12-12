@@ -372,3 +372,51 @@ async fn setup_admission_ends_with_the_original_authority_bounds() {
     admission.setup_bounds = vec![HeldBound::load(&live)];
     assert!(admission.check().is_ok());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_copies_the_bound_before_both_deadline_checks() {
+    use super::the_fence_at_every_effect::{admitted, carried, daemon};
+    use crate::catalogue::DaemonAdmission;
+    use crate::grants::policy::{BoundCell, BoundIdentity, HeldBound, publishing};
+    use kr_plugin_catalogue::Authority;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let (_home, controller, clock) = tokio::time::timeout(Duration::from_secs(30), daemon())
+        .await
+        .expect("daemon");
+    let (connection, _) = tokio::time::timeout(Duration::from_secs(30), admitted(&controller))
+        .await
+        .expect("registration");
+    // The accepted request lasts 60 seconds. Only one deadline expires in each refusal.
+    for (lease, elapsed, allowed) in [(10, 1, true), (10, 11, false), (120, 61, false)] {
+        let mut admission =
+            DaemonAdmission::new(Arc::clone(&controller), carried(&controller, connection));
+        let end = controller
+            .continuous_now()
+            .checked_add(Duration::from_secs(lease))
+            .expect("lease deadline");
+        let cell = BoundCell::new(
+            BoundIdentity::Lease(Digest256::from_bytes([8; 32])),
+            Some(end),
+            None,
+            false,
+        );
+        admission.setup_bounds = vec![HeldBound::load(&cell)];
+        assert!(admission.check().is_ok());
+        let moved = clock.clone();
+        let copied = Arc::new(AtomicBool::new(false));
+        let reached = Arc::clone(&copied);
+        publishing::stop_after_a_copy(move || {
+            moved.advance(Duration::from_secs(elapsed));
+            reached.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let result = admission.check();
+        assert!(copied.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            result.err().map(|error| error.code()),
+            (!allowed).then_some(kr_protocol::error::ErrorCode::PermissionDenied),
+            "lease {lease}, elapsed {elapsed}"
+        );
+    }
+}

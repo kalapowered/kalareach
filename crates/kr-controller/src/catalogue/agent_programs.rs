@@ -272,14 +272,36 @@ impl Selection {
     }
 
     pub(crate) fn check_after_claim(&self) -> super::Answer<()> {
-        if !self.same_program() || self.path.while_current(|| ()).is_none() {
-            return Err(super::setup_refused());
-        }
-        Ok(())
+        self.with_program(|| ())
     }
 
+    // Do not take the path lock again inside the final device read. The
+    // caller still holds the exact report that selected this command.
     pub(super) fn same_program(&self) -> bool {
-        Executable::of(self.program.path.clone()).as_ref() == Some(&self.program)
+        if !self.path.fits_setup() {
+            return false;
+        }
+        let Some(path) = super::integrations::resolve(&self.command, &self.path.directories) else {
+            return false;
+        };
+        path == self.program.path
+            && self.walk.as_ref().is_some_and(|walk| walk.passes(&path))
+            && Executable::of(path).as_ref() == Some(&self.program)
+    }
+
+    fn with_program<T>(&self, effect: impl FnOnce() -> T) -> super::Answer<T> {
+        if !self.same_program() {
+            return Err(super::setup_refused());
+        }
+        self.path
+            .while_current(effect)
+            .map_err(|_| {
+                super::ProtocolError::new(
+                    super::ErrorCode::ResourceUnavailable,
+                    "the search path is busy; try again",
+                )
+            })?
+            .ok_or_else(super::setup_refused)
     }
 
     fn commands(&self) -> Option<Commands> {
@@ -304,29 +326,24 @@ impl Selection {
         if commands.current.get(&*name) != self.installed.then_some(&self.plugin_id) {
             return Err(super::setup_refused());
         }
-        let path = super::integrations::resolve(&self.command, &self.path.directories)
-            .ok_or_else(super::setup_refused)?;
-        if !self.walk.as_ref().is_some_and(|walk| walk.passes(&path))
-            || Executable::of(path).as_ref() != Some(&self.program)
-        {
-            return Err(super::setup_refused());
-        }
-        self.path
-            .while_current(effect)
-            .ok_or_else(super::setup_refused)
+        self.with_program(effect)
     }
 
     pub(crate) fn retain_current(
         selections: &mut BTreeMap<PluginId, Self>,
-    ) -> std::collections::BTreeSet<PluginId> {
+    ) -> BTreeMap<PluginId, super::ProtocolError> {
         let commands = selections.values().next().and_then(Self::commands);
-        let mut unavailable = std::collections::BTreeSet::new();
+        let mut unavailable = BTreeMap::new();
         selections.retain(|id, selection| {
             match selection.with_commands(commands.as_ref(), || ()) {
                 Ok(()) => true,
                 Err(error) => {
-                    if error.code == super::ErrorCode::StorageUnavailable {
-                        unavailable.insert(id.clone());
+                    if matches!(
+                        error.code,
+                        super::ErrorCode::StorageUnavailable
+                            | super::ErrorCode::ResourceUnavailable
+                    ) {
+                        unavailable.insert(id.clone(), error);
                     }
                     false
                 }
@@ -1279,6 +1296,20 @@ mod tests {
         let before = selection.identity();
         assert_eq!(selection.while_current(|| 7).ok(), Some(7));
         assert_eq!(pick().identity(), before);
+        // A daemon PATH has no report parser to enforce the search limits.
+        for extra in [
+            vec![PathBuf::from("/"); kr_protocol::agent_programs::MAX_SEARCH_PATH_ENTRIES],
+            vec![
+                PathBuf::from("/")
+                    .join("x".repeat(kr_protocol::agent_programs::MAX_SEARCH_PATH_BYTES)),
+            ],
+        ] {
+            let mut paths = vec![directory.clone()];
+            paths.extend(extra);
+            let mut excessive = pick();
+            excessive.path = Arc::new(SearchPath::of(paths).snapshot_at(Instant::now()).0);
+            assert!(excessive.while_current(|| 7).is_err());
+        }
         selection.installed = true;
         assert!(selection.while_current(|| 7).is_err());
         selection.installed = false;
