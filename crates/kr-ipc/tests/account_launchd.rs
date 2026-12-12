@@ -233,12 +233,80 @@ fn tester_identifiers(text: &str) -> Result<Vec<String>, String> {
     Ok(identifiers)
 }
 
-/// The root of the tester catalogue is in the programs built with the tester set and in no program
-/// a release ships: each program of `held_tester` holds every identifier, which is what makes the
-/// search a search that can find, and no program of `shipped` holds one. The identifiers and both
-/// lists are named, since an empty one searches nothing; no message says an identifier's value.
+/// The four roles that the tester root file names, each with the key identifiers it lists.
+const TESTER_ROLES: [&str; 4] = ["root", "targets", "snapshot", "timestamp"];
+
+/// The key identifiers of every role of the tester root file, each with the name of its role: the
+/// `keyids` of each of the four roles under `signed.roles`, each a string of exactly 64 lowercase
+/// hexadecimal digits. A file that is not a document, one that names more or fewer than the four
+/// roles or leaves one of them out, a role with no identifier and an element that is not an
+/// identifier are errors. No message says an identifier or an element, only a role and where it
+/// stands.
+fn role_identifiers(text: &str) -> Result<Vec<(String, String)>, String> {
+    let document: serde_json::Value = serde_json::from_str(text)
+        .map_err(|_| "the tester root file is not a JSON document".to_owned())?;
+    let Some(roles) = document["signed"]["roles"].as_object() else {
+        return Err("the tester root file names no roles".to_owned());
+    };
+    if roles.len() != TESTER_ROLES.len() {
+        return Err(format!(
+            "the tester root file names {} roles, and the four are {}",
+            roles.len(),
+            TESTER_ROLES.join(", ")
+        ));
+    }
+    let mut found = Vec::new();
+    for role in TESTER_ROLES {
+        let Some(keyids) = roles
+            .get(role)
+            .and_then(|entry| entry["keyids"].as_array())
+            .filter(|keyids| !keyids.is_empty())
+        else {
+            return Err(format!(
+                "the tester root file lists no key identifier for the role {role}"
+            ));
+        };
+        for (index, element) in keyids.iter().enumerate() {
+            match element.as_str() {
+                Some(digits)
+                    if digits.len() == 64
+                        && digits
+                            .bytes()
+                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) =>
+                {
+                    found.push((role.to_owned(), digits.to_owned()));
+                }
+                _ => {
+                    return Err(format!(
+                        "element {} of the key identifiers of the role {role} is not 64 lowercase hexadecimal digits",
+                        index + 1
+                    ));
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The roles of the identifiers in `found`, each once and in the order of the first, with their
+/// count: a message that names a role and a count and no identifier.
+fn count_and_roles(found: &[&(String, String)]) -> String {
+    let mut roles: Vec<&str> = Vec::new();
+    for (role, _) in found {
+        if !roles.contains(&role.as_str()) {
+            roles.push(role);
+        }
+    }
+    format!("{} (roles: {})", found.len(), roles.join(", "))
+}
+
+/// The key identifiers of the tester root are in the programs built with the tester set and in no
+/// program a release ships: each program of `held_tester` holds every identifier of every role,
+/// which is what makes the search a search that can find, and no program of `shipped` holds one.
+/// The identifiers and both lists are named, since an empty one searches nothing; no message says an
+/// identifier's value, only how many and the roles they belong to.
 fn the_tester_root_is_in_the_tester_build_only(
-    identifiers: &[String],
+    identifiers: &[(String, String)],
     held_tester: &[String],
     shipped: &[String],
 ) {
@@ -250,21 +318,28 @@ fn the_tester_root_is_in_the_tester_build_only(
         !held_tester.is_empty() && !shipped.is_empty(),
         "programs of both kinds are named"
     );
+    let total = identifiers.len();
     for program in held_tester {
-        for identifier in identifiers {
-            assert!(
-                holds(program, identifier),
-                "{program} is built with the tester set and lacks an identifier of the tester root, so the search cannot find one"
-            );
-        }
+        let lacking: Vec<&(String, String)> = identifiers
+            .iter()
+            .filter(|(_, identifier)| !holds(program, identifier))
+            .collect();
+        assert!(
+            lacking.is_empty(),
+            "{program} is built with the tester set and lacks {} of the {total} key identifiers of the tester root, so the search cannot find them",
+            count_and_roles(&lacking)
+        );
     }
     for program in shipped {
-        for identifier in identifiers {
-            assert!(
-                !holds(program, identifier),
-                "{program} is a shipped program and holds an identifier of the tester root"
-            );
-        }
+        let held: Vec<&(String, String)> = identifiers
+            .iter()
+            .filter(|(_, identifier)| holds(program, identifier))
+            .collect();
+        assert!(
+            held.is_empty(),
+            "{program} is a shipped program and holds {} of the {total} key identifiers of the tester root",
+            count_and_roles(&held)
+        );
     }
 }
 
@@ -278,7 +353,11 @@ fn place_program(folder: &Path, name: &str, bytes: &[u8]) -> String {
 /// What the check of the tester root says where it fails, or nothing where it passes. A case
 /// compares that message: a panic of another kind, such as a program that cannot be read, is no
 /// failure of the check, and the assertion that a case makes stands in the case's own body.
-fn failure_of(identifiers: &[String], held: &[String], shipped: &[String]) -> Option<String> {
+fn failure_of(
+    identifiers: &[(String, String)],
+    held: &[String],
+    shipped: &[String],
+) -> Option<String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         the_tester_root_is_in_the_tester_build_only(identifiers, held, shipped);
     }))
@@ -398,38 +477,244 @@ fn an_element_that_is_not_an_identifier_is_an_error() {
     }
 }
 
-/// The check passes where the program built with the tester set holds each identifier and the
-/// shipped program holds none.
+/// A root file with the roles given, each with its key identifiers.
+fn root_file_of(roles: &[(&str, Vec<String>)]) -> String {
+    let mut object = serde_json::Map::new();
+    for (role, keyids) in roles {
+        object.insert(
+            (*role).to_owned(),
+            serde_json::json!({ "keyids": keyids, "threshold": 1 }),
+        );
+    }
+    serde_json::json!({ "signed": { "roles": object } }).to_string()
+}
+
+/// The reader of the tester root file takes the key identifiers of the four roles, in the order of
+/// the roles and of each role's list, and fails with a message that says a role or a count and
+/// never an identifier: a file that is no document, one with three or five roles or with another
+/// name for one of the four, a role with no identifier, and an element that is not an identifier.
+#[test]
+fn the_role_identifiers_are_the_key_identifiers_of_the_four_roles_of_the_root_file() {
+    let identifiers = four_made_up_identifiers();
+    let mut roles: Vec<(&str, Vec<String>)> = identifiers
+        .iter()
+        .map(|(role, identifier)| (role.as_str(), vec![identifier.clone()]))
+        .collect();
+    assert_eq!(
+        role_identifiers(&root_file_of(&roles)),
+        Ok(identifiers.clone()),
+        "the control: one identifier for each of the four roles"
+    );
+
+    let second = "23".repeat(32);
+    roles[1].1.push(second.clone());
+    let mut with_two = identifiers.clone();
+    with_two.insert(2, ("targets".to_owned(), second));
+    assert_eq!(
+        role_identifiers(&root_file_of(&roles)),
+        Ok(with_two),
+        "a role with two identifiers gives both, after the role's first"
+    );
+    roles[1].1.pop();
+
+    assert_eq!(
+        role_identifiers("this is not a document"),
+        Err("the tester root file is not a JSON document".to_owned())
+    );
+    assert_eq!(
+        role_identifiers("{}"),
+        Err("the tester root file names no roles".to_owned())
+    );
+    let mut fewer = roles.clone();
+    fewer.pop();
+    assert_eq!(
+        role_identifiers(&root_file_of(&fewer)),
+        Err(
+            "the tester root file names 3 roles, and the four are root, targets, snapshot, timestamp"
+                .to_owned()
+        ),
+        "a root file with three roles fails"
+    );
+    let mut more = roles.clone();
+    more.push(("mirrors", vec!["45".repeat(32)]));
+    assert_eq!(
+        role_identifiers(&root_file_of(&more)),
+        Err(
+            "the tester root file names 5 roles, and the four are root, targets, snapshot, timestamp"
+                .to_owned()
+        ),
+        "a root file with five roles fails"
+    );
+    let mut renamed = roles.clone();
+    renamed[3].0 = "clock";
+    assert_eq!(
+        role_identifiers(&root_file_of(&renamed)),
+        Err("the tester root file lists no key identifier for the role timestamp".to_owned()),
+        "a root file with another name for one of the four roles fails"
+    );
+    let mut empty = roles.clone();
+    empty[2].1.clear();
+    assert_eq!(
+        role_identifiers(&root_file_of(&empty)),
+        Err("the tester root file lists no key identifier for the role snapshot".to_owned()),
+        "a role with no identifier fails"
+    );
+    for bad in [
+        "a".repeat(63),
+        "AB".repeat(32),
+        "xy".repeat(32),
+        String::new(),
+    ] {
+        let mut bad_second = roles.clone();
+        bad_second[1].1.push(bad);
+        assert_eq!(
+            role_identifiers(&root_file_of(&bad_second)),
+            Err(
+                "element 2 of the key identifiers of the role targets is not 64 lowercase hexadecimal digits"
+                    .to_owned()
+            ),
+            "an element that is not an identifier fails the file and does not drop out of it"
+        );
+    }
+    let number = r#"{"signed":{"roles":{"root":{"keyids":[7]},"targets":{"keyids":[]},"snapshot":{"keyids":[]},"timestamp":{"keyids":[]}}}}"#;
+    assert_eq!(
+        role_identifiers(number),
+        Err("element 1 of the key identifiers of the role root is not 64 lowercase hexadecimal digits".to_owned()),
+        "an element that is no string fails"
+    );
+}
+
+/// The root file that the tester bundle carries lists a key identifier for each of its four roles,
+/// which is what the check of the tester root searches for. A failure says a role and a count.
+#[test]
+fn the_committed_tester_root_file_lists_a_key_identifier_for_each_of_its_four_roles() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../bundled-plugins-tester/metadata/root.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("the tester root file cannot be read: {error}"));
+    let found = role_identifiers(&text).unwrap_or_else(|error| panic!("{error}"));
+    for role in TESTER_ROLES {
+        let count = found.iter().filter(|(named, _)| named == role).count();
+        assert!(
+            count >= 1,
+            "the tester root file lists {count} key identifiers for the role {role}"
+        );
+    }
+}
+
+/// One made-up identifier for each of the four roles of the tester root file, in the order of
+/// [`TESTER_ROLES`]. No case holds an identifier of the product.
+fn four_made_up_identifiers() -> Vec<(String, String)> {
+    TESTER_ROLES
+        .iter()
+        .zip(["ab", "01", "cd", "ef"])
+        .map(|(role, digits)| ((*role).to_owned(), digits.repeat(32)))
+        .collect()
+}
+
+/// The bytes of a program that holds each of the `identifiers`.
+fn holding(identifiers: &[(String, String)]) -> String {
+    identifiers
+        .iter()
+        .map(|(_, identifier)| format!("code {identifier} "))
+        .collect()
+}
+
+/// The check passes where the program built with the tester set holds every identifier of the four
+/// roles and the shipped program holds none.
 #[test]
 fn the_tester_root_check_passes_where_the_tester_build_alone_holds_it() {
     let folder = kr_ipc::testing::PrivateTempDir::create();
-    let identifiers = vec!["ab".repeat(32), "01".repeat(32)];
-    let tester = place_program(
-        folder.path(),
-        "tester",
-        format!("code {} between {} code", identifiers[0], identifiers[1]).as_bytes(),
-    );
+    let identifiers = four_made_up_identifiers();
+    let tester = place_program(folder.path(), "tester", holding(&identifiers).as_bytes());
     let shipped = place_program(folder.path(), "shipped", b"code that names no identifier");
     assert_eq!(
         failure_of(&identifiers, &[tester], &[shipped]),
         None,
-        "the tester build holds both identifiers and the shipped program none"
+        "the tester build holds the four identifiers and the shipped program none"
     );
 }
 
+/// A shipped program that holds the key identifier of any role fails the check, the root's and each
+/// of the others': a shipped program that held only the targets', the snapshot's or the timestamp's
+/// would carry a key of the tester catalogue.
+#[test]
+fn a_shipped_program_that_holds_an_identifier_that_is_not_the_roots_fails_the_check() {
+    let folder = kr_ipc::testing::PrivateTempDir::create();
+    let identifiers = four_made_up_identifiers();
+    let tester = [place_program(
+        folder.path(),
+        "tester",
+        holding(&identifiers).as_bytes(),
+    )];
+    for (role, identifier) in &identifiers {
+        let shipped = [place_program(
+            folder.path(),
+            &format!("shipped-with-{role}"),
+            format!("code {identifier} code").as_bytes(),
+        )];
+        assert_eq!(
+            failure_of(&identifiers, &tester, &shipped),
+            Some(format!(
+                "{} is a shipped program and holds 1 (roles: {role}) of the 4 key identifiers of the tester root",
+                shipped[0]
+            )),
+            "a shipped program that holds the identifier of the {role} role fails the check"
+        );
+    }
+}
+
+/// A program built with the tester set that lacks the key identifier of any role fails the check,
+/// the root's and each of the others': the search that cannot find one cannot show that no shipped
+/// program holds it.
+#[test]
+fn a_tester_build_that_lacks_an_identifier_that_is_not_the_roots_fails_the_check() {
+    let folder = kr_ipc::testing::PrivateTempDir::create();
+    let identifiers = four_made_up_identifiers();
+    let shipped = [place_program(
+        folder.path(),
+        "shipped",
+        b"code that names no identifier",
+    )];
+    for (role, _) in &identifiers {
+        let kept: Vec<(String, String)> = identifiers
+            .iter()
+            .filter(|(other, _)| other != role)
+            .cloned()
+            .collect();
+        let tester = [place_program(
+            folder.path(),
+            &format!("tester-without-{role}"),
+            holding(&kept).as_bytes(),
+        )];
+        assert_eq!(
+            failure_of(&identifiers, &tester, &shipped),
+            Some(format!(
+                "{} is built with the tester set and lacks 1 (roles: {role}) of the 4 key identifiers of the tester root, so the search cannot find them",
+                tester[0]
+            )),
+            "a tester build that lacks the identifier of the {role} role fails the search"
+        );
+    }
+}
+
 /// The check fails where it cannot find what it looks for or where it finds it in the wrong
-/// place: a program built with the tester set that lacks one identifier, a shipped program that
-/// holds one, no identifier to look for, and no program of one kind.
+/// place: a program built with the tester set that lacks identifiers, a shipped program that holds
+/// one, no identifier to look for, and no program of one kind. A message says a count and the roles,
+/// never an identifier.
 #[test]
 fn the_tester_root_check_fails_where_the_search_cannot_find_it_or_finds_it_in_a_shipped_program() {
     let folder = kr_ipc::testing::PrivateTempDir::create();
-    let identifiers = vec!["ab".repeat(32), "01".repeat(32)];
-    let both = format!("code {} between {} code", identifiers[0], identifiers[1]);
-    let holds_both = [place_program(folder.path(), "holds-both", both.as_bytes())];
+    let identifiers = four_made_up_identifiers();
+    let holds_all = [place_program(
+        folder.path(),
+        "holds-all",
+        holding(&identifiers).as_bytes(),
+    )];
     let holds_one = [place_program(
         folder.path(),
         "holds-one",
-        identifiers[0].as_bytes(),
+        identifiers[0].1.as_bytes(),
     )];
     let holds_none = [place_program(
         folder.path(),
@@ -439,28 +724,28 @@ fn the_tester_root_check_fails_where_the_search_cannot_find_it_or_finds_it_in_a_
     let said = failure_of;
 
     assert_eq!(
-        said(&identifiers, &holds_both, &holds_none),
+        said(&identifiers, &holds_all, &holds_none),
         None,
-        "the control: the tester build holds both and the shipped program none"
+        "the control: the tester build holds all four and the shipped program none"
     );
     assert_eq!(
         said(&identifiers, &holds_one, &holds_none),
         Some(format!(
-            "{} is built with the tester set and lacks an identifier of the tester root, so the search cannot find one",
+            "{} is built with the tester set and lacks 3 (roles: targets, snapshot, timestamp) of the 4 key identifiers of the tester root, so the search cannot find them",
             holds_one[0]
         )),
-        "a tester build that lacks one identifier fails the search"
+        "a tester build that lacks three identifiers fails the search"
     );
     assert_eq!(
-        said(&identifiers, &holds_both, &holds_one),
+        said(&identifiers, &holds_all, &holds_one),
         Some(format!(
-            "{} is a shipped program and holds an identifier of the tester root",
+            "{} is a shipped program and holds 1 (roles: root) of the 4 key identifiers of the tester root",
             holds_one[0]
         )),
         "a shipped program that holds one identifier fails the check"
     );
     assert_eq!(
-        said(&[], &holds_both, &holds_none).as_deref(),
+        said(&[], &holds_all, &holds_none).as_deref(),
         Some("the tester root names the identifiers to look for"),
         "no identifier to look for fails the check"
     );
@@ -470,7 +755,7 @@ fn the_tester_root_check_fails_where_the_search_cannot_find_it_or_finds_it_in_a_
         "no program built with the tester set fails the check"
     );
     assert_eq!(
-        said(&identifiers, &holds_both, &[]).as_deref(),
+        said(&identifiers, &holds_all, &[]).as_deref(),
         Some("programs of both kinds are named"),
         "no shipped program fails the check"
     );
@@ -487,9 +772,13 @@ fn the_tester_root_check_fails_where_the_search_cannot_find_it_or_finds_it_in_a_
 /// suites' own with the feature, and names them in `KR_SHIPPED_HELD` and `KR_SHIPPED_PROGRAMS`, one
 /// path to a line.
 ///
-/// The control daemon built with the tester set holds the tester root's key identifier, which the
-/// generated trust file names; no shipped program holds it. The gate names the daemon in
-/// `KR_SHIPPED_TESTER_HELD`.
+/// The control daemon built with the tester set holds the key identifier of every role of the tester
+/// root file, read from that file at test time, and the root's identifiers that the generated trust
+/// file names; no shipped program holds any of them. The gate names the daemon in
+/// `KR_SHIPPED_TESTER_HELD`. The search cannot show that a shipped program lacks the two tester
+/// packages' files: they equal the development bundle's byte for byte, so a shipped program holds
+/// them too. The identifiers are what only the tester bundle's metadata and the generated trust file
+/// carry.
 #[test]
 #[ignore = "reads the programs that KR_SHIPPED_HELD, KR_SHIPPED_TESTER_HELD and KR_SHIPPED_PROGRAMS name; scripts/shipped-hold-gate.sh builds them and runs this"]
 fn a_shipped_program_holds_none_of_the_launchd_refusal() {
@@ -542,7 +831,19 @@ fn a_shipped_program_holds_none_of_the_launchd_refusal() {
     let text = std::fs::read_to_string(&generated).unwrap_or_else(|error| {
         panic!("the generated trust file of the tester set cannot be read: {error}")
     });
-    let identifiers = tester_identifiers(&text).unwrap_or_else(|error| panic!("{error}"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../bundled-plugins-tester/metadata/root.json");
+    let root = std::fs::read_to_string(&root)
+        .unwrap_or_else(|error| panic!("the tester root file cannot be read: {error}"));
+    let mut identifiers = role_identifiers(&root).unwrap_or_else(|error| panic!("{error}"));
+    identifiers.extend(
+        tester_identifiers(&text)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .into_iter()
+            .map(|identifier| ("root".to_owned(), identifier)),
+    );
+    identifiers.sort();
+    identifiers.dedup();
     the_tester_root_is_in_the_tester_build_only(&identifiers, &tester_held, &shipped);
 }
 
