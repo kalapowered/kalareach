@@ -11,8 +11,7 @@ found its work done, or had none, or whose value is your own choice, says nothin
 could not read what is done says so and changes nothing. The agents step is "partly done" where this
 run connected one agent and another agent could not be read or did not finish. The agent that was
 connected stays connected. A step whose work was set up
-before and is off now ends
-"left off": it says so and does not make the work again. Setup runs the program's own commands
+before and is off now does not make the work again. Setup runs the program's own commands
 (`kr shell install`, `kr host startup`, `kr host network`, `kr skill install`,
 `kr account sign-in`, `kr pair`) and changes nothing that a command of its own would not change.
 
@@ -85,8 +84,8 @@ needs a controlling terminal for its Enter and a terminal for its output; standa
 a terminal. Without them setup does nothing and says `setup waits for your Enter before it starts,
 so it needs a terminal: run it in one, or add --yes`.
 
-A step whose work the record shows as set up before, and which is absent now, is left off. The
-step does not do it again. The step says that it is left off. A step
+A step whose work the record shows as set up before, and which is absent now, is not done
+again. A step
 decides this at its own time, from the record as it stood before this run and from a successful
 read of the work that the record names; a read that failed is never "left off". The path is judged
 by the files that the record names: a file of a shell that you changed to is new work. The path's
