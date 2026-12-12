@@ -428,6 +428,64 @@ fn the_tester_identifiers_take_nothing_from_a_comment() {
     assert!(tester_identifiers(&only_in_a_comment).is_err());
 }
 
+/// The reader takes nothing from a block comment either: a file whose only declaration of the
+/// constant stands in one names none and fails, a declaration in one above the real declaration is
+/// no second declaration, an identifier in one between the elements is not read, and a `//` inside
+/// one does not end the line that the real declaration stands on after it. A `/*` inside a line
+/// comment starts no block.
+#[test]
+fn the_tester_identifiers_take_nothing_from_a_block_comment() {
+    let (good, commented) = ("ab".repeat(32), "01".repeat(32));
+    let declaration =
+        |digits: &str| format!("pub const TESTER_ROOT_KEYS: &[&str] = &[\n    \"{digits}\",\n];\n");
+
+    let only_in_a_block = format!("/*\n{}*/\n", declaration(&commented));
+    assert!(
+        tester_identifiers(&only_in_a_block).is_err(),
+        "a file whose only declaration is in a block comment names no identifier"
+    );
+    let above = format!(
+        "/* {} */\n{}",
+        declaration(&commented).replace('\n', " "),
+        declaration(&good)
+    );
+    assert_eq!(
+        tester_identifiers(&above),
+        Ok(vec![good.clone()]),
+        "a declaration in a block comment above the real one is not read"
+    );
+    let between = format!(
+        "pub const TESTER_ROOT_KEYS: &[&str] = &[\n    /* \"{commented}\", */ \"{good}\",\n];\n"
+    );
+    assert_eq!(
+        tester_identifiers(&between),
+        Ok(vec![good.clone()]),
+        "an identifier in a block comment between elements is not read"
+    );
+    let nested = format!(
+        "/* outer /* inner */ {} */\n{}",
+        declaration(&commented).replace('\n', " "),
+        declaration(&good)
+    );
+    assert_eq!(
+        tester_identifiers(&nested),
+        Ok(vec![good.clone()]),
+        "a block comment inside a block comment ends with its own end"
+    );
+    let slashes_inside = format!("/* // */ pub const TESTER_ROOT_KEYS: &[&str] = &[\"{good}\"];\n");
+    assert_eq!(
+        tester_identifiers(&slashes_inside),
+        Ok(vec![good.clone()]),
+        "a double slash inside a block comment does not end the line after the comment"
+    );
+    let opener_in_a_line_comment = format!("// /*\n{}", declaration(&good));
+    assert_eq!(
+        tester_identifiers(&opener_in_a_line_comment),
+        Ok(vec![good]),
+        "a block opener inside a line comment starts no block"
+    );
+}
+
 /// An element of the array that is not an identifier is an error, wherever it stands: a bad one
 /// beside a good one fails the file and does not drop out of it. Each message says which element
 /// and never says what it holds.
