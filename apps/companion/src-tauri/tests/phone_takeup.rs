@@ -4673,6 +4673,11 @@ async fn a_last_pairing_that_cannot_be_read_is_told_and_the_words_go_once_it_can
 /// is told to nobody, and a change of the file is told once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn settling_what_is_already_settled_tells_nobody() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{OnceLock, Weak};
+
+    use companion_tauri::device::Device;
+
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
@@ -4686,13 +4691,32 @@ async fn settling_what_is_already_settled_tells_nobody() {
     let capture = Arc::new(support::Capture::default());
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
     let room: Arc<dyn CandidateRoom> = Arc::new(host.room.clone());
-    let device = support::device(data.path(), secrets, room, &capture);
-    tokio::time::sleep(QUIET).await;
+    // Only settle can call the hook here. Count calls before publication so
+    // suppression of duplicate views cannot hide an extra wake-up.
+    let held: Arc<OnceLock<Weak<Device>>> = Arc::new(OnceLock::new());
+    let callbacks = Arc::new(AtomicUsize::new(0));
+    let device = Device::with(data.path(), support::parts(secrets, room), {
+        let held = Arc::clone(&held);
+        let callbacks = Arc::clone(&callbacks);
+        let capture = Arc::clone(&capture);
+        move || {
+            callbacks.fetch_add(1, Ordering::SeqCst);
+            let device = held.get().and_then(Weak::upgrade).expect("a live device");
+            device.publish_view(|view| {
+                capture.keep(&view);
+                true
+            });
+        }
+    })
+    .expect("the device opens");
+    assert!(held.set(Arc::downgrade(&device)).is_ok());
 
     // The first settle names the pairing that the file names.
     device.settle(Holding::Nothing);
     assert_eq!(device.remembered_in_use(), Some(id));
     let before = capture.len();
+    assert_eq!(before, 1, "the first settle publishes the pairing");
+    assert_eq!(callbacks.load(Ordering::SeqCst), before);
 
     device.settle(Holding::Nothing);
     device.settle(Holding::Nothing);
@@ -4701,6 +4725,7 @@ async fn settling_what_is_already_settled_tells_nobody() {
         before,
         "the pairing that is settled already is told to nobody"
     );
+    assert_eq!(callbacks.load(Ordering::SeqCst), before);
     let none = UseState {
         in_use: None,
         seen: file.seen,
@@ -4708,8 +4733,11 @@ async fn settling_what_is_already_settled_tells_nobody() {
     std::fs::write(data.path().join("command-host"), none.to_bytes()).expect("the file is made");
     device.settle(Holding::Nothing);
     assert_eq!(capture.len(), before + 1, "a change is told once");
+    assert_eq!(callbacks.load(Ordering::SeqCst), before + 1);
+    assert_eq!(device.remembered_in_use(), None);
     device.settle(Holding::Nothing);
     assert_eq!(capture.len(), before + 1, "and not again");
+    assert_eq!(callbacks.load(Ordering::SeqCst), before + 1);
     host.stop().await;
 }
 
