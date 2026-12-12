@@ -166,13 +166,28 @@ impl HostPaths {
         // Only the winner's full identity can ever name a usable witness. A crash before
         // publication can leave an inert file, never a witness for a later allocation.
         let witness = allocation_path(&self.state_root, id);
-        create_new_owner_only_file(&witness, format!("1 {id} allocated\n").as_bytes())?;
+        let (id, witness) =
+            match create_new_owner_only_file(&witness, format!("1 {id} allocated\n").as_bytes()) {
+                Ok(()) => (id, Some(witness)),
+                Err(error) => {
+                    // A failed directory flush can leave the first name published. Never
+                    // bind that uncertain witness to the identity or remove a collision.
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "automatic setup unavailable: {error}"
+                    );
+                    (EnvironmentId::new(crate::new_uuid()), None)
+                }
+            };
         match create_new_owner_only_file(&path, format!("{id}\n").as_bytes()) {
             Ok(()) => {}
             Err(IpcError::Io { source, .. })
                 if source.kind() == std::io::ErrorKind::AlreadyExists =>
             {
-                let _ = std::fs::remove_file(witness);
+                if let Some(witness) = witness {
+                    let _ = std::fs::remove_file(witness);
+                }
             }
             Err(error) => return Err(error),
         }
@@ -4989,6 +5004,52 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn an_uncertain_allocation_cannot_witness_the_published_identity() {
+        for visible in [false, true] {
+            let root = temporary_root("uncertain");
+            let paths = HostPaths::new(root.join("run"), root.join("state")).expect("roots");
+            let state = paths.state_root().to_owned();
+            let (send, receive) = std::sync::mpsc::channel();
+            BEFORE_PUBLISHING.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |temporary| {
+                    let text = std::fs::read_to_string(temporary).expect("private file");
+                    let Some(id) = text
+                        .strip_prefix("1 ")
+                        .and_then(|s| s.strip_suffix(" allocated\n"))
+                    else {
+                        return;
+                    };
+                    let candidate = EnvironmentId::new(id.parse().expect("identifier"));
+                    send.send(candidate).expect("allocation");
+                    if visible {
+                        std::fs::rename(temporary, allocation_path(&state, candidate))
+                            .expect("uncertain publication");
+                    } else {
+                        std::fs::remove_file(temporary).expect("failed publication");
+                    }
+                }));
+            });
+            let published = paths.open_environment_id().expect("identity without setup");
+            BEFORE_PUBLISHING.with(|hook| *hook.borrow_mut() = None);
+            let attempted = receive.try_recv().expect("attempted allocation");
+            assert_ne!(
+                published, attempted,
+                "never publish an uncertain allocation"
+            );
+            assert_eq!(
+                allocation_path(paths.state_root(), attempted).exists(),
+                visible
+            );
+            assert!(!allocation_path(paths.state_root(), published).exists());
+            assert_eq!(
+                paths.open_environment_id().expect("same identity"),
+                published
+            );
+            std::fs::remove_dir_all(root).ok();
+        }
     }
 
     #[test]

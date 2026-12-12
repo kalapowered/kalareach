@@ -1742,11 +1742,14 @@ async fn a_worker_that_outlives_a_restart_is_first_sent_the_policy_the_configura
     let environment_id = hosted.tree.environment_id();
     hosted
         .restart_after(|environment| {
-            let mut catalogue = Catalogue::open(
+            let mut catalogue = Catalogue::open_environment(
                 &environment.state_dir().join("catalogue"),
+                std::sync::Arc::new(kr_plugin_catalogue::UnboundBroker),
                 Arc::new(RepositoryTransport::local_only(
                     "this test reaches no repository",
                 )),
+                environment.environment_id(),
+                environment.state_root(),
             )
             .expect("the catalogue's records");
             catalogue

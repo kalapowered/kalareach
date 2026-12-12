@@ -3348,10 +3348,12 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     // binding is reported live through the broker once a test says so.
     let broker = Arc::new(support::HoldingBroker::default());
     let restart = |stop: Option<SeedPoint>| {
-        let mut catalogue = Catalogue::with_broker(
+        let mut catalogue = Catalogue::open_environment(
             &home.path().join("catalogue"),
             Arc::clone(&broker) as Arc<dyn BrokerBridge>,
             local(),
+            environment(),
+            home.path(),
         )
         .expect("a catalogue");
         catalogue.set_fetches_network(false);
@@ -3896,11 +3898,19 @@ async fn setup_history_never_returns_after_removal_even_if_the_marker_is_lost() 
     catalogue.seed(&bundle, environment(), budgets()).await;
     assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
     drop(catalogue);
-    let mut shared = shared_store(home.path());
+    assert!(Catalogue::open(&home.path().join("catalogue"), local()).is_err());
+    let mut shared = offline(home.path());
     shared.uninstall(environment(), &plugin()).expect("remove");
     drop(shared);
     assert_eq!(recorded_format(home.path()), 4);
     let writer = old_connection(home.path());
+    // A shared writer of an earlier release left the environment-specific marker.
+    writer
+        .execute(
+            "INSERT INTO settings VALUES (?1,'left')",
+            [format!("seed_installed:{}:{}", environment(), plugin())],
+        )
+        .expect("shared marker");
     assert_eq!(
         writer
             .execute(
@@ -4850,7 +4860,7 @@ async fn restoring_only_the_catalogue_cannot_restore_an_offer() {
         .set_enabled(environment(), &plugin(), false)
         .await
         .expect("ordinary disable");
-    assert_eq!(std::fs::read(&witness).expect("no repair"), after);
+    assert!(!witness.exists(), "retire the mismatched witness");
 }
 
 #[tokio::test]
@@ -4921,5 +4931,229 @@ async fn discovery_requires_the_current_witness_and_intact_format_without_writin
             .await
             .expect("disable");
         assert!(!installed(&catalogue).expect("installed").enabled);
+    }
+}
+
+fn has_checkpoint(home: &std::path::Path) -> bool {
+    old_connection(home)
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE name='setup:checkpoint')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("checkpoint")
+}
+
+#[tokio::test]
+async fn an_interrupted_checkpoint_does_not_stop_startup_or_seed() {
+    let scratch = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(scratch.path(), agent_spec(1)).await;
+    let bundle = seed_bundle(&generation);
+    for phase in ["allocation", "enrolment", "repair"] {
+        let home = tempfile::tempdir().expect("directory");
+        allocate(home.path(), environment());
+        if phase != "allocation" {
+            let mut first = offline(home.path());
+            if phase == "repair" {
+                first.seed(&bundle, environment(), budgets()).await;
+                old_connection(home.path())
+                    .execute_batch("DROP TRIGGER setup_delete")
+                    .expect("damaged history");
+            }
+            assert!(has_checkpoint(home.path()));
+        }
+        let fault = kr_flush::testing::refuse_flushes_of(home.path());
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(bundle.trust().clone());
+        let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+        drop(fault);
+        assert!(outcome.failure.is_none(), "{phase}: {}", outcome.report());
+        assert!(
+            installed(&catalogue)
+                .expect("seed")
+                .grant
+                .capabilities()
+                .is_empty()
+        );
+        assert!(!has_checkpoint(home.path()), "{phase}");
+        assert!(!kr_ipc::paths::allocation_path(home.path(), environment()).exists());
+        assert!(suggestions(&catalogue).is_empty());
+        if phase == "allocation" {
+            assert_eq!(recorded_format(home.path()), 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unconfirmed_checkpoint_never_vetoes_owner_restrictions() {
+    let scratch = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(scratch.path(), agent_spec(1)).await;
+    let bundle = seed_bundle(&generation);
+    for action in ["disable", "uninstall", "withdraw", "pin"] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(bundle.trust().clone());
+        catalogue.seed(&bundle, environment(), budgets()).await;
+        assert_eq!(suggestions(&catalogue).len(), 1);
+        if action == "withdraw" {
+            catalogue
+                .set_grant(
+                    environment(),
+                    &plugin(),
+                    InstallationGrant::with([
+                        PluginCapability::TerminalInput,
+                        PluginCapability::TranscriptTail,
+                    ]),
+                )
+                .expect("grant input");
+        }
+        let revision = catalogue.admission_revision().expect("revision");
+        let fault = kr_flush::testing::refuse_flushes_of(home.path());
+        match action {
+            "disable" => {
+                catalogue
+                    .set_enabled(environment(), &plugin(), false)
+                    .await
+                    .expect("disable");
+            }
+            "uninstall" => {
+                catalogue
+                    .uninstall(environment(), &plugin())
+                    .expect("remove");
+            }
+            "withdraw" => {
+                catalogue
+                    .set_grant(
+                        environment(),
+                        &plugin(),
+                        InstallationGrant::with([PluginCapability::TranscriptTail]),
+                    )
+                    .expect("withdraw");
+            }
+            "pin" => {
+                catalogue
+                    .pin_package(environment(), &plugin(), Some(generation.manifest_digest()))
+                    .expect("pin");
+            }
+            _ => unreachable!(),
+        }
+        drop(fault);
+        drop(catalogue);
+        assert!(!has_checkpoint(home.path()), "{action}");
+        assert!(!kr_ipc::paths::allocation_path(home.path(), environment()).exists());
+        let mut restarted = offline(home.path());
+        restarted.trust_as(bundle.trust().clone());
+        let outcome = restarted.seed(&bundle, environment(), budgets()).await;
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
+        assert!(suggestions(&restarted).is_empty());
+        if action != "pin" {
+            assert!(restarted.admission_revision().expect("revision") > revision);
+        }
+        let item = installed(&restarted);
+        match action {
+            "disable" => assert!(!item.expect("disabled").enabled),
+            "uninstall" => assert!(item.is_none()),
+            "withdraw" => {
+                let grant = item.expect("narrowed grant").grant;
+                assert!(!grant.holds(PluginCapability::TerminalInput));
+                assert!(grant.holds(PluginCapability::TranscriptTail));
+            }
+            "pin" => assert!(item.expect("pinned").pinned),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_witness_cannot_reactivate_the_current_store() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(home.path(), agent_spec(1)).await;
+    let bundle = seed_bundle(&generation);
+    let open = || {
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(bundle.trust().clone());
+        catalogue
+    };
+    let mut first = open();
+    first.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(suggestions(&first).len(), 1);
+    drop(first);
+    let db = home
+        .path()
+        .join("catalogue")
+        .join(kr_plugin_catalogue::db::DATABASE_FILE);
+    let snapshot = home.path().join("saved");
+    std::fs::copy(&db, &snapshot).expect("closed snapshot");
+    let witness = kr_ipc::paths::allocation_path(home.path(), environment());
+    let saved = home.path().join("witness");
+    let mut catalogue = open();
+    std::fs::rename(&witness, &saved).expect("hold old witness");
+    std::fs::create_dir(&witness).expect("block access");
+    catalogue
+        .set_enabled(environment(), &plugin(), false)
+        .await
+        .expect("disable");
+    assert!(witness.is_dir(), "an unexpected entry must survive");
+    assert!(!has_checkpoint(home.path()));
+    drop(catalogue);
+    std::fs::remove_dir(&witness).expect("clear fault");
+    std::fs::rename(saved, &witness).expect("old witness becomes readable");
+    // Neither external operation succeeded. Replacing the database before the
+    // next open can still restore the original pair.
+    let current = home.path().join("current");
+    std::fs::copy(&db, &current).expect("disabled snapshot");
+    std::fs::copy(&snapshot, &db).expect("rollback");
+    let mut restored = open();
+    restored.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(suggestions(&restored).len(), 1);
+    drop(restored);
+    std::fs::copy(current, &db).expect("disabled store");
+    let restarted = open();
+    assert!(!installed(&restarted).expect("disabled").enabled);
+    assert!(!witness.exists(), "retry independent retirement");
+    drop(restarted);
+    std::fs::copy(snapshot, &db).expect("rollback after retirement");
+    let mut restored = open();
+    restored.seed(&bundle, environment(), budgets()).await;
+    assert!(suggestions(&restored).is_empty());
+}
+
+#[test]
+fn a_stale_allocation_cannot_claim_after_catalogue_loss() {
+    let home = tempfile::tempdir().expect("directory");
+    allocate(home.path(), environment());
+    legacy(home.path());
+    drop(offline(home.path()));
+    assert!(!kr_ipc::paths::allocation_path(home.path(), environment()).exists());
+    std::fs::rename(home.path().join("catalogue"), home.path().join("previous"))
+        .expect("lost catalogue");
+    drop(offline(home.path()));
+    assert_eq!(recorded_format(home.path()), 2);
+    assert!(!has_checkpoint(home.path()));
+}
+
+#[test]
+fn a_missing_or_unrecognised_witness_does_not_prove_a_new_store() {
+    for state in [None, Some("unrelated contents"), Some("partial")] {
+        let home = tempfile::tempdir().expect("directory");
+        allocate(home.path(), environment());
+        let witness = kr_ipc::paths::allocation_path(home.path(), environment());
+        if let Some(contents) = state {
+            kr_ipc::paths::write_owner_only_file(&witness, contents.as_bytes())
+                .expect("replace witness");
+        } else {
+            std::fs::remove_file(&witness).expect("lost witness");
+        }
+        drop(offline(home.path()));
+        assert_eq!(recorded_format(home.path()), 2);
+        assert!(!has_checkpoint(home.path()));
+        if let Some(contents) = state {
+            assert_eq!(
+                std::fs::read_to_string(witness).expect("unknown file"),
+                contents
+            );
+        } else {
+            assert!(!witness.exists());
+        }
     }
 }
