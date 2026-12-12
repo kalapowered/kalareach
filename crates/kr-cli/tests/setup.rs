@@ -645,6 +645,9 @@ impl Surface for Stand {
                 ))
             }
             Call::SkillInstall(agent) => {
+                if done(&format!("removed-{}", agent.id())) {
+                    return self.answer(format!(r#"{{"ok":true,"left_off":"{}"}}"#, agent.id()));
+                }
                 let made = make(agent.id().to_owned());
                 let next = if *agent == Agent::Codex {
                     r#""trust the hooks""#
@@ -1367,11 +1370,11 @@ fn call_argument_lists_are_fixed() {
         ),
         (
             Call::SkillInstall(Agent::ClaudeCode),
-            "skill install --agent claude-code --scope user --json",
+            "skill install --from-setup --agent claude-code --scope user --json",
         ),
         (
             Call::SkillInstall(Agent::Codex),
-            "skill install --agent codex --scope user --json",
+            "skill install --from-setup --agent codex --scope user --json",
         ),
         (Call::Pair, "pair"),
         (Call::DeviceList, "device list --json"),
@@ -1420,9 +1423,9 @@ fn each_step_runs_the_fixed_list_of_its_step() {
             "host power --json",
             "host power --set mains_only",
             "skill status --agent claude-code --scope user --json",
-            "skill install --agent claude-code --scope user --json",
+            "skill install --from-setup --agent claude-code --scope user --json",
             "skill status --agent codex --scope user --json",
-            "skill install --agent codex --scope user --json",
+            "skill install --from-setup --agent codex --scope user --json",
             // The sign-in reads where it stands, starts the sign-in, and reads until it stands.
             "account show --json",
             "account sign-in --json",
@@ -9442,6 +9445,35 @@ fn two_agents_with_one_done_and_one_unread_give_each_agent_its_line_and_count_as
         "{:?}",
         next_commands(&results)
     );
+}
+
+#[test]
+fn interactive_setup_leaves_a_removed_agent_off_and_connects_a_new_one() {
+    let world = World::new();
+    world.program("codex");
+    let host = world.host();
+    for new_agent in [false, true] {
+        if new_agent {
+            world.program("claude");
+        }
+        let stand = Stand::new().holding("removed-codex");
+        let run = run_course(&host, &only(&[Step::Agents], false), &stand, false);
+        assert!(matches!(run.completion, Completion::Done));
+        assert_eq!(run.took_a_step, new_agent);
+        assert_eq!(stand.asks(), 1);
+        let lines = stand.said().join("\n");
+        assert!(
+            !lines.contains("Codex is connected") && !lines.contains("trust its hooks"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("left off")
+                && lines.contains("kr skill install --agent codex --scope user"),
+            "{lines}"
+        );
+        assert_eq!(lines.contains("Claude Code is connected"), new_agent);
+        assert!(!lines.contains("--from-setup"));
+    }
 }
 
 /// A store under this home lets the real installer add hooks once the foreign one is gone.

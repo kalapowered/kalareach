@@ -10,12 +10,14 @@ use kr_client::shown;
 use kr_client::shown::Shown;
 use kr_ipc::client::LocalClient;
 use kr_protocol::envelope::ActionTarget;
+use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::{ActionId, EnvironmentId};
 use kr_protocol::method::Method;
 use kr_protocol::scalars::Nullable;
 use kr_protocol::skill::{
-    AgentTarget, AgentToolsInstallResult, AgentToolsParams, AgentToolsRemoveResult,
-    AgentToolsStatusResult, ChangeManifest, ChangeOperation, InstallScope, InstalledFile,
+    AgentTarget, AgentToolsInstallResult, AgentToolsInstallUserParams, AgentToolsInstallUserResult,
+    AgentToolsParams, AgentToolsRemoveResult, AgentToolsStatusResult, ChangeManifest,
+    ChangeOperation, InstallIntent, InstallScope, InstalledFile,
 };
 
 use crate::error::{CliError, Result};
@@ -66,8 +68,46 @@ pub async fn install(
     client: &mut LocalClient,
     environment_id: EnvironmentId,
     params: &AgentToolsParams,
-) -> Result<AgentToolsInstallResult> {
-    mutate(client, environment_id, Method::AgentToolsInstall, params).await
+    intent: InstallIntent,
+) -> Result<AgentToolsInstallUserResult> {
+    if params.scope == InstallScope::Project {
+        if intent == InstallIntent::Setup {
+            return Err(CliError::Usage(Shown::said(
+                "setup installs only at user scope",
+            )));
+        }
+        let install = mutate(client, environment_id, Method::AgentToolsInstall, params).await?;
+        return Ok(AgentToolsInstallUserResult::Install { install });
+    }
+    let request = AgentToolsInstallUserParams {
+        agent: params.agent,
+        intent,
+    };
+    match mutate(
+        client,
+        environment_id,
+        Method::AgentToolsInstallUser,
+        &request,
+    )
+    .await
+    {
+        // A host with the old registry denies this method. A file the host does not own can
+        // also cause a denial, so keep those errors. Remove the probe when every supported
+        // host knows the user installation method. Never retry an unmarked install.
+        Err(CliError::Refused(error)) if error.code == ErrorCode::PermissionDenied => {
+            if status(client, params).await.is_ok()
+                && error.message == "the method is not in the registry"
+            {
+                Err(CliError::refused_in_its_own_words(
+                    ErrorCode::UnsupportedCapability,
+                    Shown::said("Update the host before you install agent tools."),
+                ))
+            } else {
+                Err(CliError::Refused(error))
+            }
+        }
+        result => result,
+    }
 }
 
 /// Reports what is installed.
@@ -373,7 +413,7 @@ async fn mutate<T: kr_protocol::wire::WireMessage>(
     client: &mut LocalClient,
     environment_id: EnvironmentId,
     method: Method,
-    params: &AgentToolsParams,
+    params: &impl serde::Serialize,
 ) -> Result<T> {
     let target = ActionTarget {
         environment_id,

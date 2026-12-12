@@ -143,6 +143,7 @@ impl Call {
                 vec![
                     "skill",
                     "install",
+                    "--from-setup",
                     "--agent",
                     agent.id(),
                     "--scope",
@@ -460,8 +461,17 @@ impl SkillDocument {
     }
 }
 
+/// Only a deliberate skip can produce this answer.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LeftOffDocument {
+    ok: bool,
+    left_off: String,
+}
+
 /// The install command can succeed even when it leaves a hook unwritten.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InstallDocument {
     ok: bool,
     install: Object<SkillInstall>,
@@ -477,6 +487,7 @@ struct SkillInstall {
 }
 
 enum Installation {
+    LeftOff,
     Finished { trust_hooks: bool },
     Unresolved(Vec<String>),
     Unread,
@@ -488,7 +499,10 @@ fn installation(ran: &Ran, agent: Agent) -> Installation {
         return Installation::Failed;
     }
     let Some(Object(document)) = read::<Object<InstallDocument>>(ran) else {
-        return Installation::Unread;
+        return match read::<Object<LeftOffDocument>>(ran) {
+            Some(Object(doc)) if doc.ok && doc.left_off == agent.id() => Installation::LeftOff,
+            _ => Installation::Unread,
+        };
     };
     let install = document.install.0;
     if !document.ok
@@ -1196,6 +1210,7 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
         return outcome;
     }
     let mut connected = 0_u32;
+    let mut left_off = Vec::new();
     // The agents whose install failed, in the agents' order.
     let mut failures = Vec::new();
     let mut not_read = false;
@@ -1232,6 +1247,14 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
         }
         let call = Call::SkillInstall(agent);
         let problem = match installation(&run_action(surface, &call, go), agent) {
+            Installation::LeftOff => {
+                left_off.push(shown!(
+                    "To reconnect {}, run `{}`.",
+                    agent.label(),
+                    call.retry()
+                ));
+                continue;
+            }
             Installation::Finished { trust_hooks } => {
                 surface.say(&Shown::said(match agent {
                     Agent::ClaudeCode => "Claude Code is connected.",
@@ -1263,6 +1286,9 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
     // the run's document says which agent failed.
     let failed = !failures.is_empty();
     if failed || not_read {
+        for line in left_off {
+            surface.say(&line);
+        }
         let words = |text| {
             let words = Words::of_lines(text, next);
             if failed {
@@ -1278,6 +1304,13 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
         } else {
             Outcome::CouldNotRead(words(Some(Shown::said("nothing was changed"))))
         }
+    } else if !left_off.is_empty() {
+        let words = Words::plain(Shown::joined(left_off, " "));
+        Outcome::LeftOff(if connected > 0 {
+            words.after_a_change()
+        } else {
+            words
+        })
     } else if connected > 0 {
         Outcome::Done
     } else {
@@ -2158,6 +2191,16 @@ mod tests {
             Installation::Finished { trust_hooks: false }
         ));
         assert!(matches!(result(&complete, false), Installation::Failed));
+        let skipped = serde_json::json!({"ok": true, "left_off": "codex"});
+        assert!(matches!(result(&skipped, true), Installation::LeftOff));
+        assert!(matches!(result(&skipped, false), Installation::Failed));
+        for invalid in [
+            serde_json::json!({"ok": false, "left_off": "codex"}),
+            serde_json::json!({"ok": true, "left_off": "claude-code"}),
+            serde_json::json!({"ok": true, "left_off": "codex", "install": complete["install"]}),
+        ] {
+            assert!(matches!(result(&invalid, true), Installation::Unread));
+        }
         for (path, changed) in [
             ("/ok", serde_json::json!(false)),
             ("/install/agent", serde_json::json!("claude-code")),
