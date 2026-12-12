@@ -6383,8 +6383,8 @@ export interface AgentSubject5 {
 /**
  * The result of `agent.terminal_commands`.
  *
- * The list describes commands and registers no operation: nothing in it is written to a terminal,
- * and no entry is a message to the agent.
+ * Readers reject unknown states and fields so they display only commands they understand.
+ * This read sends nothing to the terminal or the agent.
  */
 export interface AgentTerminalCommandsResult {
   binding: AgentBindingState4
@@ -6441,7 +6441,7 @@ export interface AgentBindingState4 {
  */
 export interface AgentTerminalCommand {
   /**
-   * The command's name, without its marker.
+   * The slash command's name. The page supplies the leading slash.
    */
   name: string
   /**

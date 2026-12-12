@@ -2627,7 +2627,7 @@
       "description": "One command that a bound agent takes at its own terminal, as the agent's package declares it.",
       "properties": {
         "name": {
-          "description": "The command's name, without its marker.",
+          "description": "The slash command's name. The page supplies the leading slash.",
           "type": "string"
         },
         "summary": {
@@ -2657,7 +2657,7 @@
     },
     "AgentTerminalCommandsResult": {
       "additionalProperties": false,
-      "description": "The result of `agent.terminal_commands`.\n\nThe list describes commands and registers no operation: nothing in it is written to a terminal,\nand no entry is a message to the agent.",
+      "description": "The result of `agent.terminal_commands`.\n\nReaders reject unknown states and fields so they display only commands they understand.\nThis read sends nothing to the terminal or the agent.",
       "properties": {
         "binding": {
           "$ref": "#/$defs/AgentBindingState",
@@ -2687,17 +2687,17 @@
       "oneOf": [
         {
           "const": "listed",
-          "description": "The agent's installed build is one its package is qualified for, and the package declares\ncommands: the list follows.",
+          "description": "The package declares commands and the installed build qualifies.",
           "type": "string"
         },
         {
           "const": "build_not_qualified",
-          "description": "The package declares commands, and the agent's installed build is not one it is qualified\nfor: a newer build, or one that no signed build record names. The list is empty.",
+          "description": "The package declares commands but the binding has a hold, the build is unknown,\nor the version is missing, invalid or outside the qualified range. The list is empty.",
           "type": "string"
         },
         {
           "const": "none_declared",
-          "description": "The package declares no commands, or the instance has no package bound. The list is empty.",
+          "description": "No declaration or live binding. Ending and revoked bindings do not count. The list is empty.",
           "type": "string"
         }
       ]
