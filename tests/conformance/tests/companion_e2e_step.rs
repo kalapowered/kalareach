@@ -20,7 +20,17 @@ const PACKAGE: &str = "apps/companion";
 const UNIT: &str = "typescript-apps-companion-s-tests";
 const SYSTEM_PACKAGES: &str = "typescript-the-system-packages-of-the-browsers";
 const BROWSERS: &str = "typescript-the-browsers-of-the-end-to-end-tests";
-const END_TO_END: &str = "typescript-apps-companion-s-end-to-end-tests";
+/// The Playwright steps, one for each engine: the step's `id` and the engine's project.
+const END_TO_END: [(&str, &str); 2] = [
+    (
+        "typescript-apps-companion-s-end-to-end-tests-in-chromium",
+        "chromium",
+    ),
+    (
+        "typescript-apps-companion-s-end-to-end-tests-in-webkit",
+        "webkit",
+    ),
+];
 const END_TO_END_FILES: &str = "apps/companion/e2e/**";
 const UNIT_FILES: &str = "apps/companion/test/**";
 /// The packages whose unit tests the plan keys, each with its `test` folder.
@@ -343,10 +353,13 @@ fn expected_browsers_step() -> StepDef {
 }
 
 /// The Playwright step, as the plan file holds it.
-fn expected_playwright_step() -> StepDef {
+fn expected_playwright_step(id: &str, engine: &str) -> StepDef {
+    let project = format!("--project={engine}");
     let mut step = linux_typescript_step(
-        END_TO_END,
-        "apps/companion's end-to-end tests, run through the package's wrapper that builds and serves both bundles",
+        id,
+        &format!(
+            "apps/companion's end-to-end tests in {engine}, run through the package's wrapper that builds and serves both bundles"
+        ),
         &[
             "pnpm",
             "--dir",
@@ -354,6 +367,7 @@ fn expected_playwright_step() -> StepDef {
             "run",
             "e2e",
             "--reporter=list,json",
+            &project,
         ],
         ReadingKind::Playwright,
         false,
@@ -365,7 +379,9 @@ fn expected_playwright_step() -> StepDef {
         "PLAYWRIGHT_JSON_OUTPUT_FILE".to_owned(),
         "{output}".to_owned(),
     )]);
-    step.output = Some("{evidence}/conformance/playwright/apps-companion.json".to_owned());
+    step.output = Some(format!(
+        "{{evidence}}/conformance/playwright/apps-companion-{engine}.json"
+    ));
     step
 }
 
@@ -375,7 +391,7 @@ fn expected_playwright_step() -> StepDef {
 /// browsers, and states no time of its own. The step is compared whole, so a changed directory,
 /// package, cover, description or any other field fails here.
 #[test]
-fn the_plan_runs_the_companions_end_to_end_tests_in_one_playwright_step_on_linux() {
+fn the_plan_runs_the_companions_end_to_end_tests_in_one_playwright_step_for_each_engine_on_linux() {
     let plan = core_plan();
     let found = playwright_definitions(&plan);
     assert_eq!(
@@ -383,9 +399,16 @@ fn the_plan_runs_the_companions_end_to_end_tests_in_one_playwright_step_on_linux
             .iter()
             .map(|step| step.id.as_str())
             .collect::<Vec<_>>(),
-        [END_TO_END]
+        END_TO_END.map(|(id, _)| id)
     );
-    assert_eq!(found[0], &expected_playwright_step());
+    for (step, (id, engine)) in found.iter().zip(END_TO_END) {
+        // The weight and the run that gave it are the plan's to refresh: they are held by the cases of
+        // the cut, and everything else of the step is compared here.
+        let mut expected = expected_playwright_step(id, engine);
+        expected.weight.clone_from(&step.weight);
+        expected.weighed.clone_from(&step.weighed);
+        assert_eq!(*step, &expected, "{id}");
+    }
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the two
@@ -399,7 +422,12 @@ fn the_two_setup_steps_and_the_playwright_step_follow_the_companions_unit_step()
         panic!("core's plan has no step `{UNIT}`");
     };
     let next: Vec<&str> = ids.iter().skip(at + 1).take(3).copied().collect();
-    assert_eq!(next, [SYSTEM_PACKAGES, BROWSERS, END_TO_END]);
+    let [(chromium, _), (webkit, _)] = END_TO_END;
+    let next: Vec<&str> = next
+        .into_iter()
+        .chain(ids.iter().skip(at + 4).take(1).copied())
+        .collect();
+    assert_eq!(next, [SYSTEM_PACKAGES, BROWSERS, chromium, webkit]);
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
@@ -443,34 +471,39 @@ fn the_browsers_are_installed_by_a_setup_step_and_no_command_installs_with_deps(
 /// runs Playwright, with the JSON reporter beside the list reporter, and writes its report beside the
 /// unit step's.
 #[test]
-fn the_playwright_step_runs_the_wrapper_and_writes_its_report_beside_the_unit_report() {
+fn the_playwright_steps_run_the_wrapper_and_write_their_reports_beside_the_unit_report() {
     let plan = core_plan();
     let found = playwright_definitions(&plan);
-    assert_eq!(found.len(), 1, "{found:?}");
-    let step = found[0];
-    assert_eq!(
-        step.command,
-        [
-            "pnpm",
-            "--dir",
-            "apps/companion",
-            "run",
-            "e2e",
-            "--reporter=list,json",
-        ]
-    );
-    assert_eq!(
-        step.env,
-        BTreeMap::from([(
-            "PLAYWRIGHT_JSON_OUTPUT_FILE".to_owned(),
-            "{output}".to_owned()
-        )])
-    );
-    assert_eq!(
-        step.output.as_deref(),
-        Some("{evidence}/conformance/playwright/apps-companion.json")
-    );
-    assert!(step.needs.is_empty(), "{step:?}");
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (step, (_, engine)) in found.iter().zip(END_TO_END) {
+        assert_eq!(
+            step.command,
+            [
+                "pnpm",
+                "--dir",
+                "apps/companion",
+                "run",
+                "e2e",
+                "--reporter=list,json",
+                &format!("--project={engine}"),
+            ]
+        );
+        assert_eq!(
+            step.env,
+            BTreeMap::from([(
+                "PLAYWRIGHT_JSON_OUTPUT_FILE".to_owned(),
+                "{output}".to_owned()
+            )])
+        );
+        assert_eq!(
+            step.output.as_deref(),
+            Some(
+                format!("{{evidence}}/conformance/playwright/apps-companion-{engine}.json")
+                    .as_str()
+            )
+        );
+        assert!(step.needs.is_empty(), "{step:?}");
+    }
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: neither
@@ -481,8 +514,8 @@ fn the_playwright_step_runs_the_wrapper_and_writes_its_report_beside_the_unit_re
 fn the_playwright_step_and_its_setup_steps_name_neither_a_timeout_nor_a_budget() {
     let plan = core_plan();
     let found = playwright_definitions(&plan);
-    assert_eq!(found.len(), 1, "{found:?}");
-    for id in [SYSTEM_PACKAGES, BROWSERS, END_TO_END] {
+    assert_eq!(found.len(), 2, "{found:?}");
+    for id in [SYSTEM_PACKAGES, BROWSERS, END_TO_END[0].0, END_TO_END[1].0] {
         let Some(step) = definition(&plan, id) else {
             panic!("core's plan has no step `{id}`");
         };
@@ -540,7 +573,11 @@ fn each_spec_file_is_covered_by_the_playwright_step_alone_and_each_test_file_by_
         tests.len()
     );
     for file in &specs {
-        assert_eq!(covering(&plan, file), [END_TO_END], "{file}");
+        assert_eq!(
+            covering(&plan, file),
+            END_TO_END.map(|(id, _)| id),
+            "{file}"
+        );
     }
     for file in &tests {
         assert_eq!(covering(&plan, file), [UNIT], "{file}");
@@ -560,7 +597,7 @@ fn an_end_to_end_test_the_playwright_step_reported_passed_reads_passed_with_its_
         .collect();
     assert_eq!(
         playwright.len(),
-        1,
+        2,
         "{:?}",
         steps.iter().map(|step| &step.id).collect::<Vec<_>>()
     );
@@ -597,7 +634,7 @@ fn an_end_to_end_test_is_reproduced_by_the_wrapper_with_its_project_and_file() {
         .collect();
     assert_eq!(
         playwright.len(),
-        1,
+        2,
         "{:?}",
         steps.iter().map(|step| &step.id).collect::<Vec<_>>()
     );

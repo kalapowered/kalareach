@@ -5784,18 +5784,18 @@ fn no_job_of_the_conformance_workflow_runs_the_report_from_the_file_the_build_wr
     );
 }
 
-/// The Linux job of the conformance workflow runs its platform's plan in two parts and the macOS job
-/// in three, one in each leg of the job's matrix: the workspace's tests took 177 minutes of the
+/// The Linux job of the conformance workflow runs its platform's plan in four parts and the macOS job
+/// in four, one in each leg of the job's matrix: the workspace's tests took 177 minutes of the
 /// Linux job's 240-minute report step in the run of 21 November, so that the step ended before its
 /// last three steps, and a hosted macOS volume that is held for more than three hours loses files.
 /// Each leg's report takes its own part, and each part keeps its evidence under a name of its own,
 /// so that one part's upload does not meet another's.
 #[test]
-fn the_linux_job_of_the_conformance_workflow_runs_its_plan_in_two_parts_and_the_macos_job_in_three()
+fn the_linux_job_of_the_conformance_workflow_runs_its_plan_in_four_parts_and_the_macos_job_in_four()
 {
     let report = fs::read_to_string(repository().join(".github/workflows/conformance.yml"))
         .expect("the conformance workflow");
-    for (name, parts) in [("linux", 2_u32), ("macos", 3)] {
+    for (name, parts) in [("linux", 4_u32), ("macos", 4)] {
         let text = job(&report, name);
         let legs: Vec<String> = (1..=parts).map(|part| part.to_string()).collect();
         assert!(
