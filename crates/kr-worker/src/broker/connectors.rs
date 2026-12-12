@@ -438,20 +438,8 @@ impl InstalledConnector {
     /// interprets.
     pub fn native_tables(&self, executable: &Digest256) -> Result<NativeTables, ConnectorRefusal> {
         let table = &self.table;
-        let version = self.qualified_version(executable).ok_or_else(|| {
-            ConnectorRefusal::new(
-                "no signed qualification record names the executable running, so its version is \
-                 unknown and the connector's table is not qualified against it",
-            )
-        })?;
-        let qualified = kr_plugin_sdk::version::PackageVersion::parse(version)
-            .is_ok_and(|version| table.protocol.qualified_range.admits(&version));
-        if !qualified {
-            return Err(ConnectorRefusal::new(format!(
-                "the connector's table is not qualified for version {version} of {}",
-                table.protocol.name
-            )));
-        }
+        let version = qualified_build(table, self.qualified_version(executable))
+            .map_err(|refusal| ConnectorRefusal::new(refusal.to_string()))?;
         if table.transport != BrokerTransport::Stdio {
             return Err(ConnectorRefusal::new(
                 "the gateway reads a backend over its standard streams, and the table's transport \
@@ -802,6 +790,54 @@ pub fn decoding_trust(connector: &InstalledConnector, now: TimestampMs) -> Optio
     })
 }
 
+/// Why a connector's table is not qualified for the build that runs.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotQualified {
+    /// No signed qualification record names the executable, so its version is unknown.
+    #[error(
+        "no signed qualification record names the executable running, so its version is unknown \
+         and the connector's table is not qualified against it"
+    )]
+    UnknownBuild,
+    /// The version a signed record names is outside the table's qualified range.
+    #[error("the connector's table is not qualified for version {version} of {protocol}")]
+    OutsideRange {
+        /// The version the signed record names.
+        version: String,
+        /// The upstream protocol the table is qualified against.
+        protocol: String,
+    },
+}
+
+/// Tests whether `table` is qualified for the build whose signed record names `version`, and gives
+/// the version back where it is.
+///
+/// This is the one test of a qualified build: the gateway's tables, a channel's opening and the
+/// read of an agent's terminal commands all make it here. A build is qualified when a signed
+/// record names the executable's digest, which is where `version` comes from, and that version is
+/// inside the range the table was qualified for. A version that is not a version is outside it.
+///
+/// # Errors
+///
+/// Returns [`NotQualified::UnknownBuild`] where `version` is `None`, and
+/// [`NotQualified::OutsideRange`] where the table's range does not admit it.
+pub fn qualified_build<'a>(
+    table: &kr_plugin_sdk::connector::ConnectorManifest,
+    version: Option<&'a str>,
+) -> Result<&'a str, NotQualified> {
+    let version = version.ok_or(NotQualified::UnknownBuild)?;
+    let qualified = kr_plugin_sdk::version::PackageVersion::parse(version)
+        .is_ok_and(|parsed| table.protocol.qualified_range.admits(&parsed));
+    if qualified {
+        Ok(version)
+    } else {
+        Err(NotQualified::OutsideRange {
+            version: version.to_owned(),
+            protocol: table.protocol.name.to_string(),
+        })
+    }
+}
+
 /// The connectors this worker may launch and serve: every connector an installation handed over,
 /// and, by the command each integration resolves, the ones that integrate a command.
 #[derive(Debug, Default)]
@@ -951,6 +987,21 @@ impl ConnectorSources {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .by_command
             .get(&*lookup_name(command))
+            .cloned()
+    }
+
+    /// Returns the connector of the package a binding runs, where this worker holds one.
+    ///
+    /// A package is the identifier, the publisher and the hash together, so a binding of one
+    /// release finds that release's table and no other's.
+    #[must_use]
+    pub fn for_package(&self, package: &PackageIdentity) -> Option<Arc<InstalledConnector>> {
+        self.held
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .connectors
+            .iter()
+            .find(|connector| connector.package() == package)
             .cloned()
     }
 
@@ -2019,10 +2070,13 @@ pub mod fixture {
         }
         if files.iter().any(|(role, _, bytes)| {
             *role == "connector"
-                && std::str::from_utf8(bytes).is_ok_and(|table| table.contains("\"agent_message\""))
+                && std::str::from_utf8(bytes).is_ok_and(|table| {
+                    table.contains("\"agent_message\"") || table.contains("\"terminal_commands\"")
+                })
         }) {
-            // A table that routes the agent's own words carries a member that arrived at this
-            // crate's own SDK, so the range starts there.
+            // A table that routes the agent's own words, or lists the commands the agent takes at
+            // its terminal, carries a member that arrived at this crate's own SDK, so the range
+            // starts there.
             manifest["sdk_range"] =
                 serde_json::json!(format!(">={}, <0.2.0", kr_plugin_sdk::version::SDK_VERSION));
         }

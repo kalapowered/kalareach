@@ -8176,6 +8176,7 @@ impl WorkerService {
             Method::AgentCapabilities => self.agent_capabilities(state, &request.params),
             Method::AgentSnapshot => self.agent_snapshot(state, &request.params, caller),
             Method::AgentCommands => self.agent_commands(state, &request.params),
+            Method::AgentTerminalCommands => self.agent_terminal_commands(state, &request.params),
             Method::AgentApprovalInspect => {
                 self.agent_approval_inspect(state, &request.params, caller)
             }
@@ -12594,6 +12595,24 @@ impl WorkerService {
     fn agent_commands(&self, state: &ConnectionState, params: &ParamsValue) -> Result<ParamsValue> {
         let params: kr_protocol::agent::AgentCommandsParams = parse(params)?;
         let answer = self.broker.agent_commands(&params)?;
+        Self::within_the_frame(state, &answer)?;
+        encode(&answer)
+    }
+
+    /// Answers `agent.terminal_commands`: what the bound agent's package declares for its terminal,
+    /// where the agent's installed build is one the package is qualified for.
+    ///
+    /// The right and the door are the standing read's, and the list is derived at the read from
+    /// the instance's current binding and the connectors this worker holds.
+    fn agent_terminal_commands(
+        &self,
+        state: &ConnectionState,
+        params: &ParamsValue,
+    ) -> Result<ParamsValue> {
+        let params: kr_protocol::agent::AgentTerminalCommandsParams = parse(params)?;
+        let answer = self
+            .broker
+            .agent_terminal_commands(&params, &self.connector_sources)?;
         Self::within_the_frame(state, &answer)?;
         encode(&answer)
     }

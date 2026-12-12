@@ -21,8 +21,9 @@ use kr_protocol::agent::{
     AgentApprovalRespondResult, AgentBindingState, AgentCancelParams, AgentCapabilitiesParams,
     AgentCapabilitiesResult, AgentCommand, AgentCommandsParams, AgentCommandsResult,
     AgentMutationResult, AgentMutationTarget, AgentPromptParams, AgentSnapshotParams,
-    AgentSnapshotResult, AgentSteerParams, AgentSubject, ConversationService,
-    PluginActionInvokeParams, PluginActionInvokeResult,
+    AgentSnapshotResult, AgentSteerParams, AgentSubject, AgentTerminalCommand,
+    AgentTerminalCommandsParams, AgentTerminalCommandsResult, AgentTerminalCommandsState,
+    ConversationService, PluginActionInvokeParams, PluginActionInvokeResult,
 };
 use kr_protocol::authority::EffectClass;
 use kr_protocol::broker::{ActionName, ActionProvenance, ActionToken, BrokerGrant, BrokerGrants};
@@ -35,6 +36,7 @@ use kr_protocol::scalars::{Nullable, TimestampMs, U64};
 use kr_protocol::semantic::{SemanticContinuation, SemanticLimit};
 
 use crate::broker::arbitration::Claim;
+use crate::broker::connectors::{ConnectorSources, qualified_build};
 use crate::broker::error::{BrokerError, Result};
 use crate::broker::semantic::{HistoryFilter, SnapshotCarried};
 use crate::broker::tokens::Invocation;
@@ -1551,6 +1553,13 @@ impl Broker {
 
     /// Answers `agent.commands`.
     ///
+    /// The list has no production writer and stays empty, on purpose: every installed application
+    /// reads this list as completion for its message field, so a writer would make each of them
+    /// send a slash line through the prompt path, which does not reach an agent's own command
+    /// reader. The commands an agent's package declares are read through
+    /// [`Broker::agent_terminal_commands`]. Remove `set_commands` and this field once no supported
+    /// application calls this read.
+    ///
     /// # Errors
     ///
     /// Returns [`BrokerError::UnknownSubject`] when the instance is not one this worker serves.
@@ -1560,6 +1569,78 @@ impl Broker {
             binding: self.binding_state(params.subject.application_instance_id)?,
             commands: self.commands(params.subject.application_instance_id),
         })
+    }
+
+    /// Answers `agent.terminal_commands`: the commands the package bound to the instance declares
+    /// for the agent's own terminal, where the agent's installed build is one it is qualified for.
+    ///
+    /// The list is derived here, from the instance's current binding and the package's table, at
+    /// each read; the broker keeps no copy. A package declares commands, and the build is
+    /// qualified, when the same test that opens a channel and builds the gateway's tables says so
+    /// of the version the binding's signed record named for the executable's digest
+    /// ([`qualified_build`]). A package that declares none, or an instance with no live binding,
+    /// is `NoneDeclared` whatever the build; a build that no signed record names, or a newer one,
+    /// is `BuildNotQualified` and gets no list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BrokerError::UnknownSubject`] when the instance is not one this worker serves.
+    pub fn agent_terminal_commands(
+        &self,
+        params: &AgentTerminalCommandsParams,
+        connectors: &ConnectorSources,
+    ) -> Result<AgentTerminalCommandsResult> {
+        self.check_subject(&params.subject)?;
+        let instance = params.subject.application_instance_id;
+        let binding = self.binding_state(instance)?;
+        let live = self
+            .state()
+            .bindings
+            .values()
+            .find(|binding| {
+                binding.application_instance_id == instance && !binding.ending && !binding.revoked
+            })
+            .map(|binding| {
+                (
+                    binding.package(),
+                    binding
+                        .executable
+                        .as_ref()
+                        .and_then(|executable| executable.version.clone()),
+                )
+            });
+        let answer = |state, commands| AgentTerminalCommandsResult {
+            binding: binding.clone(),
+            state,
+            commands,
+        };
+        let none = || answer(AgentTerminalCommandsState::NoneDeclared, Vec::new());
+        let Some((package, version)) = live else {
+            return Ok(none());
+        };
+        let Some(connector) = connectors.for_package(&package) else {
+            return Ok(none());
+        };
+        let table = connector.table();
+        let Some(declared) = table.terminal_commands.as_deref() else {
+            return Ok(none());
+        };
+        if qualified_build(table, version.as_deref()).is_err() {
+            return Ok(answer(
+                AgentTerminalCommandsState::BuildNotQualified,
+                Vec::new(),
+            ));
+        }
+        Ok(answer(
+            AgentTerminalCommandsState::Listed,
+            declared
+                .iter()
+                .map(|command| AgentTerminalCommand {
+                    name: command.name.clone(),
+                    summary: command.summary.as_str().to_owned(),
+                })
+                .collect(),
+        ))
     }
 
     /// Answers `agent.conversation`: whether this session has a conversation that its host serves,
