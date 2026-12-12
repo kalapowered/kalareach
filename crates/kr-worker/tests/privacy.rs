@@ -366,7 +366,7 @@ fn a_recovered_private_session_cannot_vouch_for_a_stored_application_name() {
     session
         .enable_privacy(PrivacyGeneration::new(1), &mut [])
         .expect("enables");
-    let count: u64 = store
+    let count: i64 = store
         .query_row("SELECT COUNT(*) FROM session_application", [], |row| {
             row.get(0)
         })
