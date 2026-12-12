@@ -122,6 +122,7 @@ pub mod predicate;
 pub mod presentation;
 pub mod scalars;
 pub mod schema;
+pub mod terminal_commands;
 pub mod text;
 pub mod validate;
 pub mod version;

@@ -3457,6 +3457,8 @@ export interface KalaReachProtocol {
   agent_snapshot_params?: AgentSnapshotParams
   agent_snapshot_result?: AgentSnapshotResult
   agent_steer_params?: AgentSteerParams
+  agent_terminal_commands_params?: AgentTerminalCommandsParams
+  agent_terminal_commands_result?: AgentTerminalCommandsResult
   agent_tools_install_result?: AgentToolsInstallResult
   agent_tools_params?: AgentToolsParams
   agent_tools_remove_result?: AgentToolsRemoveResult
@@ -6470,6 +6472,94 @@ export interface AgentMutationTarget3 {
    */
   binding_revision: string
   subject: AgentSubject1
+}
+/**
+ * Parameters of `agent.terminal_commands`.
+ */
+export interface AgentTerminalCommandsParams {
+  subject: AgentSubject5
+}
+/**
+ * The session and instance.
+ */
+export interface AgentSubject5 {
+  /**
+   * One foreground application within a terminal session.
+   */
+  application_instance_id: string
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+}
+/**
+ * The result of `agent.terminal_commands`.
+ *
+ * Readers reject unknown states and fields so they display only commands they understand.
+ * This read sends nothing to the terminal or the agent.
+ */
+export interface AgentTerminalCommandsResult {
+  binding: AgentBindingState4
+  /**
+   * The commands the agent's package declares, in the order it declares them. Empty unless the
+   * state is `listed`.
+   */
+  commands: AgentTerminalCommand[]
+  /**
+   * Which of three holds. The list follows only for `listed`.
+   */
+  state: 'listed' | 'build_not_qualified' | 'none_declared'
+}
+/**
+ * The binding this answer is about.
+ */
+export interface AgentBindingState4 {
+  /**
+   * Changes when the active upstream execution owner or selected thread changes.
+   */
+  binding_revision: string
+  /**
+   * How this instance is integrated.
+   */
+  mode: 'native_terminal' | 'gateway' | 'native_bridge'
+  /**
+   * The launch profile this instance was started under.
+   */
+  profile_id: LaunchProfileId | null
+  /**
+   * True while rich mutations are held back: a native selection could not be observed
+   * reliably, a request was not classified, or the gateway is fenced or recovering because its
+   * record store had a fault.
+   *
+   * Rich mutations are suspended until the binding is verified or the fence is lifted. The
+   * terminal stays available throughout, which is why this is a field rather than an error.
+   */
+  rich_mutations_suspended: boolean
+  /**
+   * Why they are suspended, when they are.
+   */
+  suspension_reason: string | null
+  /**
+   * The upstream's own conversation identifier, where the connector can observe one.
+   */
+  thread_id: AgentThreadId | null
+  /**
+   * The turn currently running, where one is.
+   */
+  turn_id: AgentTurnId | null
+}
+/**
+ * One command that a bound agent takes at its own terminal, as the agent's package declares it.
+ */
+export interface AgentTerminalCommand {
+  /**
+   * The slash command's name. The page supplies the leading slash.
+   */
+  name: string
+  /**
+   * What it does, for a person.
+   */
+  summary: string
 }
 /**
  * The result of `agent_tools.install`.
@@ -21638,6 +21728,7 @@ export interface MethodEntry {
     | 'agent.capabilities'
     | 'agent.snapshot'
     | 'agent.commands'
+    | 'agent.terminal_commands'
     | 'agent.approval.inspect'
     | 'agent.prompt.submit'
     | 'agent.prompt.queue'
@@ -31373,6 +31464,7 @@ export interface ServiceRequestPayload {
     | 'agent.capabilities'
     | 'agent.snapshot'
     | 'agent.commands'
+    | 'agent.terminal_commands'
     | 'agent.approval.inspect'
     | 'agent.prompt.submit'
     | 'agent.prompt.queue'

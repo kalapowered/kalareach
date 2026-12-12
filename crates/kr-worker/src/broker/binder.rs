@@ -743,6 +743,10 @@ impl BrokerState {
                 digest: executable.digest,
                 version,
             }),
+            connector: match &read {
+                ReadPackage::Connector(connector) => Some(Arc::clone(connector)),
+                ReadPackage::Declarative(_) => None,
+            },
             connector_digest: manifest
                 .payload(kr_plugin_sdk::plugin::PayloadRole::Connector)
                 .map(|payload| Digest256::from_bytes(*payload.digest.as_bytes())),

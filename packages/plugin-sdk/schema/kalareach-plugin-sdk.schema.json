@@ -1365,6 +1365,15 @@
           },
           "type": "array"
         },
+        "terminal_commands": {
+          "description": "Slash commands for the qualified build, in display order. From SDK 0.1.14,\nlist 1 to 64 commands in at most 65,536 bytes of compact JSON or omit this member.",
+          "items": {
+            "$ref": "#/$defs/TerminalCommand"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
         "transport": {
           "$ref": "#/$defs/BrokerTransport",
           "description": "How the broker reaches the upstream."
@@ -5344,6 +5353,28 @@
       "maxLength": 1000,
       "minLength": 1,
       "type": "string"
+    },
+    "TerminalCommand": {
+      "additionalProperties": false,
+      "description": "One command that an agent takes at its own terminal.",
+      "properties": {
+        "name": {
+          "description": "Use 1 to 64 printable ASCII characters. Exclude spaces, slashes and dollar signs.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[!-#%-.0-~]+$",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/Summary",
+          "description": "What the command does, in the package format's summary text."
+        }
+      },
+      "required": [
+        "name",
+        "summary"
+      ],
+      "type": "object"
     },
     "TerminalLiteral": {
       "description": "Literal text written into the terminal. Printable ASCII, tab and newline only, so a template cannot carry an escape sequence.",

@@ -1505,6 +1505,162 @@ async fn a_device_reads_an_agents_capabilities_and_commands_from_the_sessions_wo
     world.serving.abort();
 }
 
+/// `agent.terminal_commands` from a paired device is decided as `agent.commands` is. A device
+/// whose grant lacks `session.view`, and one whose grant does not admit the subject's session,
+/// are refused it with the very refusal the standing read gives them, and nothing reaches the
+/// worker. A device that holds the right is answered as the worker answered, under its own
+/// envelope.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_without_the_right_is_refused_the_terminal_commands_as_the_standing_read_is() {
+    use std::sync::Arc;
+
+    use kr_protocol::actor::ActorIngress;
+    use kr_protocol::agent::{
+        AgentBindingState, AgentCommandsParams, AgentCommandsResult, AgentSubject,
+        AgentTerminalCommand, AgentTerminalCommandsParams, AgentTerminalCommandsResult,
+        AgentTerminalCommandsState,
+    };
+    use kr_protocol::error::ErrorCode;
+    use kr_protocol::rights::ActionRight;
+
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let binding = AgentBindingState {
+        binding_revision: kr_protocol::ids::AgentBindingRevision::new(3),
+        thread_id: Nullable::null(),
+        turn_id: Nullable::null(),
+        profile_id: Nullable::null(),
+        mode: kr_protocol::broker::IntegrationMode::Gateway,
+        rich_mutations_suspended: false,
+        suspension_reason: Nullable::null(),
+    };
+    let commands = AgentCommandsResult {
+        binding: binding.clone(),
+        commands: Vec::new(),
+    };
+    let terminal_commands = AgentTerminalCommandsResult {
+        binding,
+        state: AgentTerminalCommandsState::Listed,
+        commands: vec![AgentTerminalCommand {
+            name: "compact".to_owned(),
+            summary: "summarise the conversation so far".to_owned(),
+        }],
+    };
+    let recorded: fake::Recorded = Arc::default();
+    let world = answering_worker(
+        {
+            let commands = commands.clone();
+            let terminal_commands = terminal_commands.clone();
+            Arc::new(move |request: &kr_protocol::envelope::Request| {
+                match request.method.method()? {
+                    Method::AgentCommands => ParamsValue::from_typed(&commands).ok(),
+                    Method::AgentTerminalCommands => {
+                        ParamsValue::from_typed(&terminal_commands).ok()
+                    }
+                    _ => None,
+                }
+            })
+        },
+        Arc::clone(&recorded),
+        reads_scopes(),
+    )
+    .await;
+    let controller = &world.controller;
+    fake::acknowledged(controller, world.session_id);
+    let subject = AgentSubject {
+        session_id: world.session_id,
+        application_instance_id: kr_protocol::ids::ApplicationInstanceId::new(Uuid::from_bytes(
+            [5; 16],
+        )),
+    };
+    // The standing read and the new one, as one device asks them in turn.
+    let reads = |first: u64| {
+        [
+            device_request(
+                first,
+                Method::AgentCommands,
+                &AgentCommandsParams { subject },
+            ),
+            device_request(
+                first + 1,
+                Method::AgentTerminalCommands,
+                &AgentTerminalCommandsParams { subject },
+            ),
+        ]
+    };
+
+    // A device that sees every session holds the right and is answered by the worker.
+    let viewer = paired(controller, 18, |_| {});
+    let connection = super::RemoteConnection::for_test(controller, viewer.clone());
+    let [standing_read, terminal_read] = reads(1);
+    assert_eq!(
+        answered::<AgentCommandsResult>(connection.read(&standing_read).await),
+        commands
+    );
+    assert_eq!(
+        answered::<AgentTerminalCommandsResult>(connection.read(&terminal_read).await),
+        terminal_commands
+    );
+    let forwarded = forwarded_reads(&recorded);
+    assert_eq!(
+        forwarded
+            .iter()
+            .map(|read| read.request.method.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Method::AgentCommands.into(),
+            Method::AgentTerminalCommands.into()
+        ]
+    );
+    for read in &forwarded {
+        assert_eq!(read.actor.ingress, ActorIngress::PairedDevice);
+        assert_eq!(read.actor.device_id, Nullable::some(viewer.device_id));
+        assert_eq!(read.actor.grant_id, Nullable::some(viewer.grant.grant_id));
+    }
+
+    // Without session.view, and for a session the grant does not admit, the new read is refused
+    // with the standing read's refusal, word for word.
+    let blind = paired(controller, 19, |grant| {
+        grant.actions = grant
+            .actions
+            .iter()
+            .copied()
+            .filter(|right| *right != ActionRight::SessionView)
+            .collect();
+    });
+    let elsewhere = paired(controller, 20, |grant| {
+        grant.session_selector = kr_protocol::grant::SessionSelector::These {
+            session_ids: [SessionId::new(kr_ipc::new_uuid())].into_iter().collect(),
+        };
+    });
+    for (device, first) in [(blind, 3), (elsewhere, 5)] {
+        let connection = super::RemoteConnection::for_test(controller, device);
+        let [standing_read, terminal_read] = reads(first);
+        let standing = refusal(connection.read(&standing_read).await);
+        let refused = refusal(connection.read(&terminal_read).await);
+        assert_eq!(
+            standing.code,
+            ErrorCode::PermissionDenied,
+            "the standing read: {standing:?}"
+        );
+        assert_eq!(
+            refused.code,
+            ErrorCode::PermissionDenied,
+            "agent.terminal_commands: {refused:?}"
+        );
+        assert_eq!(
+            refused.message, standing.message,
+            "the new read is refused in the standing read's words"
+        );
+    }
+    assert_eq!(
+        forwarded_reads(&recorded).len(),
+        2,
+        "a read the grant does not admit reaches no worker"
+    );
+    world.serving.abort();
+}
+
 /// KR-REQ-23.39 and KR-REQ-11.26 for the paired-device ingress: `agent.snapshot` and
 /// `agent.approval.inspect` from a paired device go to the worker of the session their subject
 /// names, under the device's own envelope and with the history scope of the grant the read was

@@ -2535,7 +2535,7 @@ fn kr_req_11_23_a_launch_is_bound_to_the_program_it_created_and_the_credential_i
 /// service has them do. What is read, of a launch whose program has reported: every delivery the
 /// view is sent from the start announcement of the instance to its end (the announcements as the
 /// JSON they travel as), and, while the program runs, the answers a paired device pulls: the
-/// broker's answers to `agent.snapshot`, `agent.capabilities`, `agent.commands` and
+/// broker's answers to `agent.snapshot`, `agent.capabilities`, `agent.commands`, `agent.terminal_commands` and
 /// `agent.approval.inspect` (the program asks for no approval, so the inspection of a resource the
 /// broker does not hold is the one inspection, and it is refused, which the case asserts) and the
 /// session's list of instances. The credential is searched for in the six forms of the shared

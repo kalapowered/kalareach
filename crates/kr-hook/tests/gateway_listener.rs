@@ -945,9 +945,9 @@ fn kr_req_12_14_the_credential_is_in_no_argument_of_the_terminal_the_server_or_w
 }
 
 /// What a paired device pulls of one instance while it is up, as the worker's methods answer it:
-/// the answers of `agent.snapshot`, `agent.capabilities`, `agent.commands`,
+/// the answers of `agent.snapshot`, `agent.capabilities`, `agent.commands`, `agent.terminal_commands`,
 /// `agent.approval.inspect` (for each pending resource, and for one the broker does not hold, whose
-/// refusal is the answer) and `agent.instances`. The first four are made with the broker's own
+/// refusal is the answer) and `agent.instances`. The first five are made with the broker's own
 /// function that serves the method; `agent.instances` is the whole result the worker's service
 /// returns to a local client over its own endpoint, the page of agent resources included. Each
 /// answer is serialised as JSON (a refusal as its debug text). What the service adds around an

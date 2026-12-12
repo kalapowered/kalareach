@@ -1590,6 +1590,14 @@ export interface ConnectorManifest {
    */
   routes: Route[]
   /**
+   * Slash commands for the qualified build, in display order. From SDK 0.1.14,
+   * list 1 to 64 commands in at most 65,536 bytes of compact JSON or omit this member.
+   *
+   * @minItems 1
+   * @maxItems 64
+   */
+  terminal_commands?: [TerminalCommand, ...TerminalCommand[]]
+  /**
    * How the broker reaches the upstream.
    */
   transport:
@@ -2501,6 +2509,19 @@ export interface Route {
    * The method name exactly as it appears on the wire.
    */
   wire_name: string
+}
+/**
+ * One command that an agent takes at its own terminal.
+ */
+export interface TerminalCommand {
+  /**
+   * Use 1 to 64 printable ASCII characters. Exclude spaces, slashes and dollar signs.
+   */
+  name: string
+  /**
+   * The package summary. One line, no control or bidirectional characters.
+   */
+  summary: string
 }
 /**
  * One document node.

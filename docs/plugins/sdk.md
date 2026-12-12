@@ -120,6 +120,20 @@ The examples use the Claude Code Channels surface. Claude Code relays a tool app
 as `notifications/claude/channel/permission` with the same `params.request_id` and a
 `params.behavior` of `allow` or `deny`.
 
+## Terminal commands
+
+The `terminal_commands` field was added to the connector table in SDK 0.1.14. List only slash
+commands you tested on the qualified build. Give each a `name` and a `summary`. The page will
+add the `/` to the beginning of your command, so you must omit it here. Each command name must be
+between 1 and 64 printable ASCII characters (no spaces, slashes, or dollar signs), and must differ
+from all other slash commands by at least one byte. Each command summary can be up to 1000 Unicode
+characters long, and must pass all of the same checks as other summaries in the SDK.
+
+This should be an array of 1 to 64 slash commands, and the UTF-8 encoded JSON of the array (when
+encoded as compactly as possible) must be no larger than 65,536 bytes. You must omit this member if
+your agent does not have any slash commands. The validator will reject this if the value is `null`
+or an empty array. The `sdk_range` must use release versions and exclude SDK versions before 0.1.14.
+
 ## Where an answer goes
 
 `connector.json` carries a `decision_destination`. Every table has the member. A table that answers

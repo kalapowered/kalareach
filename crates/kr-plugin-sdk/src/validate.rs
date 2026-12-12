@@ -520,12 +520,24 @@ fn finish(scanned: Scanned, mut report: Report) -> Validated {
         ));
     }
 
-    if connector.is_some()
-        && let Some(table) = manifests
-            .get(CONNECTOR_FILE)
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+    if let Some(table) = manifests
+        .get(CONNECTOR_FILE)
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
     {
-        check_arrivals(&manifest.sdk_range, &table, &mut report);
+        // Preserve the arrival diagnostic for an explicit null without adding
+        // unrelated findings to other unreadable manifests.
+        if connector.is_some() {
+            check_arrivals(&manifest.sdk_range, &table, &mut report);
+        } else if table
+            .get("terminal_commands")
+            .is_some_and(serde_json::Value::is_null)
+        {
+            check_arrivals(
+                &manifest.sdk_range,
+                &serde_json::json!({"terminal_commands": null}),
+                &mut report,
+            );
+        }
     }
 
     check_manifest(&manifest, connector.as_ref(), &mut report);
@@ -3180,6 +3192,11 @@ fn check_connector(connector: &ConnectorManifest, report: &mut Report) {
             ));
         }
     }
+    if let Some(commands) = &connector.terminal_commands {
+        for problem in crate::terminal_commands::problems(commands) {
+            table_invalid(report, problem);
+        }
+    }
     if connector.methods.len() > MAX_CLASSIFIED_METHODS {
         report.push(Finding::at(
             FindingCode::ConnectorTableInvalid,
@@ -4409,6 +4426,26 @@ mod tests {
         let oversized = validate_package_bytes(&many);
         assert!(oversized.report.has(FindingCode::TooManyFiles));
         assert_eq!(oversized.report.findings.len(), 1);
+    }
+
+    #[test]
+    fn an_invalid_arrival_version_fails_closed() {
+        let mut report = Report::default();
+        check_range_holds_arrival(
+            &VersionRange::parse(">=0.1.14, <0.2.0").expect("range"),
+            "the table carries ConnectorManifest.terminal_commands",
+            "bad",
+            FindingCode::ConnectorTableInvalid,
+            CONNECTOR_FILE,
+            &mut report,
+        );
+        assert!(report.has(FindingCode::ConnectorTableInvalid));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.detail.contains("not a version"))
+        );
     }
 
     #[test]

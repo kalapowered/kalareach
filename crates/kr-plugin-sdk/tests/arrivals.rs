@@ -42,7 +42,7 @@ fn fixtures_root() -> PathBuf {
 fn the_contract_lists_the_members_that_arrived_inside_a_level() {
     let contract = package_contract();
     assert_eq!(contract["sdk_version"], SDK_VERSION);
-    assert_eq!(SDK_VERSION, "0.1.13");
+    assert_eq!(SDK_VERSION, "0.1.14");
     assert_eq!(
         contract["arrivals"],
         json!([
@@ -80,6 +80,11 @@ fn the_contract_lists_the_members_that_arrived_inside_a_level() {
                 "definition": "Observation",
                 "member": "agent_message",
                 "sdk_version": "0.1.13",
+            },
+            {
+                "definition": "ConnectorManifest",
+                "member": "terminal_commands",
+                "sdk_version": "0.1.14",
             },
         ])
     );

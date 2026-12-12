@@ -708,7 +708,7 @@ pub enum EventError {
 }
 
 /// The connector manifest.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct ConnectorManifest {
     /// The manifest format version.
@@ -809,6 +809,14 @@ pub struct ConnectorManifest {
     /// table lists for this member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp: Option<crate::acp::AcpMember>,
+    /// Slash commands for the qualified build, in display order. From SDK 0.1.14,
+    /// list 1 to 64 commands in at most 65,536 bytes of compact JSON or omit this member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        with = "Vec<crate::terminal_commands::TerminalCommand>",
+        length(min = 1, max = 64)
+    )]
+    pub terminal_commands: Option<Vec<crate::terminal_commands::TerminalCommand>>,
     /// Whether the connector has a tested volatile forwarding mode.
     ///
     /// Without one it is not a resilient managed gateway, so this host serves no gateway for it:
@@ -818,6 +826,58 @@ pub struct ConnectorManifest {
     pub volatile_forwarding: bool,
     /// What the publisher says about the qualification behind this table.
     pub qualification_note: Nullable<Summary>,
+}
+
+// A derived struct also accepts positional arrays. Pass only maps to the derived
+// reader so that every accepted member has the same key the arrival check reads.
+impl<'de> Deserialize<'de> for ConnectorManifest {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(remote = "ConnectorManifest", deny_unknown_fields)]
+        struct Fields {
+            manifest_version: u32,
+            plugin_id: PluginId,
+            protocol: ProtocolPin,
+            transport: BrokerTransport,
+            framing: Framing,
+            request_id_path: FieldPath,
+            method_path: FieldPath,
+            response_correlation: ResponseCorrelation,
+            messages: Option<MessageMembers>,
+            routes: Vec<Route>,
+            methods: Vec<MethodClassification>,
+            decision_destination: Nullable<DecisionDestination>,
+            decision_response: Option<DecisionResponse>,
+            observation: Option<Observation>,
+            operations: Option<Operations>,
+            hook_events: Option<crate::hook_events::HookEvents>,
+            placement: Option<crate::placement::Placement>,
+            launch_variables: Option<Vec<crate::launch_variables::LaunchVariable>>,
+            acp: Option<crate::acp::AcpMember>,
+            #[serde(default, deserialize_with = "crate::terminal_commands::read_list")]
+            terminal_commands: Option<Vec<crate::terminal_commands::TerminalCommand>>,
+            volatile_forwarding: bool,
+            qualification_note: Nullable<Summary>,
+        }
+
+        struct Object;
+        impl<'de> serde::de::Visitor<'de> for Object {
+            type Value = ConnectorManifest;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a connector object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                Fields::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+
+        reader.deserialize_map(Object)
+    }
 }
 
 impl ConnectorManifest {
@@ -1151,6 +1211,7 @@ mod tests {
             placement: None,
             launch_variables: None,
             acp: None,
+            terminal_commands: None,
             volatile_forwarding: false,
             qualification_note: Nullable(None),
         }

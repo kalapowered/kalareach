@@ -302,6 +302,55 @@ pub struct AgentCommandsResult {
     pub commands: Vec<AgentCommand>,
 }
 
+/// One command that a bound agent takes at its own terminal, as the agent's package declares it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTerminalCommand {
+    /// The slash command's name. The page supplies the leading slash.
+    pub name: String,
+    /// What it does, for a person.
+    pub summary: String,
+}
+
+/// Which of three holds for the terminal commands of a bound agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTerminalCommandsState {
+    /// The live package declares commands. A signed record matches the executable digest,
+    /// its version qualifies and the instance has no image hold.
+    Listed,
+    /// The package declares commands but the instance has an image hold, the build is unknown,
+    /// or the version is missing, invalid or outside the qualified range. The list is empty.
+    BuildNotQualified,
+    /// No declaration or live binding. Ending bindings and those disabled by revocation
+    /// do not count. A warning alone leaves the binding live. The list is empty.
+    NoneDeclared,
+}
+
+/// Parameters of `agent.terminal_commands`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTerminalCommandsParams {
+    /// The session and instance.
+    pub subject: AgentSubject,
+}
+
+/// The result of `agent.terminal_commands`.
+///
+/// Readers reject unknown states and fields so they display only commands they understand.
+/// This read sends nothing to the terminal or the agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTerminalCommandsResult {
+    /// The binding this answer is about.
+    pub binding: AgentBindingState,
+    /// Which of three holds. The list follows only for `listed`.
+    pub state: AgentTerminalCommandsState,
+    /// The commands the agent's package declares, in the order it declares them. Empty unless the
+    /// state is `listed`.
+    pub commands: Vec<AgentTerminalCommand>,
+}
+
 /// Parameters of `agent.approval.inspect`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

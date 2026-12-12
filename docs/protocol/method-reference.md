@@ -94,7 +94,17 @@ Every agent method names a session and the exact application instance in it, nev
 
 **`agent.snapshot`** answers the entries of the bound agent's shared state in the order the connector walked them. An entry carries its node number, its kind, its text after the shared history filter, how many bytes of the text were left out, when it was observed, the binding revision in force then and the turn running then. `from_node` continues a snapshot that a limit stopped, and the answer then carries a continuation. `history_gap` is true when the retained range asked for had been evicted, and `withheld_entries` counts the entries the caller's history filter withheld inside the history the caller reaches; entries the history bound withheld are not counted when the session's worker is of this release, and a worker of an earlier release counts them.
 
-**`agent.commands`** answers the commands the bound agent advertises, in the order the upstream advertises them. Each has a name, a summary and the way its parameters are encoded when it is run upstream.
+**`agent.commands`** answers the commands the bound agent advertises, in the order the upstream advertises them. Each has a name, a summary and the way its parameters are encoded when it is run upstream. The host sets no such list for any agent, so the answer is empty.
+
+**`agent.terminal_commands`**
+
+If the caller’s device has `session.view`, they can call `agent.terminal_commands` with the same subject as `agent.commands` . The worker will return the `binding`, `state`, and `commands` (each with a `name` without the leading `/` and a `summary`). The page will re-add the leading `/` when displaying. This read does not send anything to the terminal or agent.
+
+The worker will check the live binding for each read. The state is `listed` when the live package declares commands, the instance has no image hold and a signed record for the executable digest gives a version in the package’s qualified range. The worker then returns the commands. For all other states, the worker will return an empty list of commands.
+
+For a live binding with a declaration, the state will be `build_not_qualified` if the instance has an image hold, the build is unknown or the version is missing, invalid or outside the qualified range. A suspension of rich mutations alone does not hide the list. If there is no declaration or live binding, the state will be `none_declared`. Ending bindings and bindings disabled by revocation do not count as live. Under `WarnOnly`, a revoked release stays live.
+
+Readers reject states or fields that they don’t know about, so that they won’t display commands that they don’t know how to deal with. If the worker is too old to know about this method, it can respond with `PERMISSION_DENIED`, which doesn’t answer the question.
 
 **`agent.prompt.submit`** and **`agent.prompt.queue`** take the same parameters: the mutation target, a draft identifier when the prompt has attachments or was composed elsewhere, and the text when it is short enough to travel inline. Exactly one of the two is given: a call that names both, or neither, is refused with `INVALID_ARGUMENT`. Inline prompt and steering text is 1 to 65,536 bytes; longer content belongs in a draft. They are two upstream operations and two capabilities, `agent.prompt` and `agent.prompt.queue`, and the broker checks the one that matches the call; the authority entry of `agent.prompt.queue` names the capability `agent.prompt`. Whether the upstream has a method for the operation is settled when the call is admitted.
 

@@ -2651,7 +2651,7 @@ mod tests {
 
     fn binding(reason: Option<&str>) -> kr_protocol::agent::AgentBindingState {
         kr_protocol::agent::AgentBindingState {
-            binding_revision: kr_protocol::ids::AgentBindingRevision::new(3),
+            binding_revision: kr_protocol::ids::AgentBindingRevision::new(1),
             thread_id: Nullable::null(),
             turn_id: Nullable::null(),
             profile_id: Nullable::null(),
@@ -2661,15 +2661,39 @@ mod tests {
         }
     }
 
-    /// `binding` as a device reads it in each of the three answers that carry one:
-    /// `agent.capabilities`, `agent.commands` and `agent.snapshot`.
+    /// The four reads that expose a binding to a device.
     fn bindings_a_device_reads(
         binding: &kr_protocol::agent::AgentBindingState,
-    ) -> [kr_protocol::agent::AgentBindingState; 3] {
+    ) -> [kr_protocol::agent::AgentBindingState; 4] {
         use kr_protocol::agent::{
             AgentCapabilitiesResult, AgentCommandsResult, AgentSnapshotResult,
+            AgentTerminalCommandsParams,
         };
+        use kr_protocol::ids::{ApplicationInstanceId, SessionId};
+        let session = SessionId::new(kr_protocol::scalars::Uuid::NIL);
+        let instance = ApplicationInstanceId::new(kr_protocol::scalars::Uuid::from_bytes([1; 16]));
+        let broker = kr_worker::broker::Broker::open(
+            None,
+            session,
+            kr_worker::persistence::JournalHealth::shared(),
+        )
+        .expect("broker");
+        broker
+            .register_instance(instance, binding.mode, None, None)
+            .expect("register");
+        if let Some(reason) = &binding.suspension_reason.0 {
+            broker
+                .suspend_rich_mutations(instance, reason)
+                .expect("suspend");
+        }
+        let terminal = broker
+            .agent_terminal_commands(&AgentTerminalCommandsParams {
+                subject: kr_worker::broker::subject(session, instance),
+            })
+            .expect("read");
+        assert_eq!(&terminal.binding, binding);
         [
+            read_by_a_device(&terminal).binding,
             read_by_a_device(&AgentCapabilitiesResult {
                 binding: binding.clone(),
                 capabilities: kr_protocol::broker::CapabilityMap {

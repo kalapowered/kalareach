@@ -731,6 +731,8 @@ component fault disables rich meaning without stalling or discarding valid nativ
   `attachments`: the array of its parameters that receives a prompt's files, and what each file is
   written as ([SDK reference](sdk.md#what-the-host-writes-for-its-own-operations)). A package that
   states it declares `"sdk_range": ">=0.1.12, <0.2.0"`.
+- **Terminal commands:** List tested slash commands by name and summary. Omit the leading slash.
+  See [Terminal commands](sdk.md#terminal-commands) for the limits and SDK range.
 - **Messages:** The `messages` member of an application server's table names the top-level members,
   other than the message identifier and method, that a message is read by: `params`, `result` and
   `error` each hold the name of one. A request names the method member, and a response names exactly

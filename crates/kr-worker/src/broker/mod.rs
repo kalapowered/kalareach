@@ -282,6 +282,8 @@ pub struct Binding {
     pub frame: Option<kr_protocol::admission::FrameId>,
     /// The program it was bound to, where it was made from admissions.
     pub executable: Option<crate::broker::ledger::BoundExecutable>,
+    /// The immutable connector checked when this binding was admitted.
+    connector: Option<Arc<connectors::InstalledConnector>>,
     /// The digest of its package's connector table, where the package has one.
     pub connector_digest: Option<Digest256>,
     /// True while its rich capabilities are disabled because the release it holds was revoked,
@@ -442,7 +444,7 @@ pub struct Instance {
     dispatch: Option<std::sync::Arc<dyn crate::broker::methods::UpstreamDispatch>>,
     /// What this instance has been observed doing, and the cursor a reader replays from.
     semantic: crate::broker::semantic::SemanticLog,
-    /// The commands the upstream advertises.
+    /// Message completions for older clients. Production code must leave these empty.
     commands: Vec<kr_protocol::agent::AgentCommand>,
     /// The unconsumed source frames the broker is holding for this instance's decoders.
     frames: BTreeMap<SourceEventHandle, RetainedFrame>,
@@ -1483,23 +1485,8 @@ impl Broker {
         &self,
         application_instance_id: ApplicationInstanceId,
     ) -> Result<AgentBindingState> {
-        let state = self.state();
-        let mut binding = state
-            .instances
-            .get(&application_instance_id)
-            .map(Instance::state)
-            .ok_or_else(|| unknown_instance(application_instance_id))?;
-        // The fence is the gateway's, not any one instance's: while it is up the host refuses every
-        // rich mutation, so a client that reads the binding is told the same, in the fence's own
-        // words, and offers nothing the host will refuse. A reason the instance holds for itself is
-        // the more particular one and is kept here, though a refusal names the fence first.
-        if binding.suspension_reason.0.is_none()
-            && let Err(BrokerError::RichWorkFenced { detail }) = state.volatile.require_rich_work()
-        {
-            binding.rich_mutations_suspended = true;
-            binding.suspension_reason = Nullable::some(detail);
-        }
-        Ok(binding)
+        self.state()
+            .binding_state_with_fence(application_instance_id)
     }
 
     /// Advances the binding revision, because the upstream owner or selected thread changed.
@@ -1962,6 +1949,7 @@ impl Broker {
             ending: false,
             frame: None,
             executable: None,
+            connector: None,
             connector_digest: None,
             revocation_disabled: false,
             revoked: false,
@@ -4487,7 +4475,8 @@ impl Broker {
             .map_err(|uncarried| BrokerError::InvalidArgument(uncarried.to_string()))
     }
 
-    /// Records the commands the upstream advertises.
+    /// Sets message completions for tests. Never put terminal commands in `Instance::commands`.
+    /// Older clients would send them as messages. Remove both when those clients retire.
     ///
     /// # Errors
     ///
@@ -4626,6 +4615,28 @@ impl Broker {
 }
 
 impl BrokerState {
+    fn binding_state_with_fence(
+        &self,
+        application_instance_id: ApplicationInstanceId,
+    ) -> Result<AgentBindingState> {
+        let mut binding = self
+            .instances
+            .get(&application_instance_id)
+            .map(Instance::state)
+            .ok_or_else(|| unknown_instance(application_instance_id))?;
+        // The fence is the gateway's, not any one instance's: while it is up the host refuses every
+        // rich mutation, so a client that reads the binding is told the same, in the fence's own
+        // words, and offers nothing the host will refuse. A reason the instance holds for itself is
+        // the more particular one and is kept here, though a refusal names the fence first.
+        if binding.suspension_reason.0.is_none()
+            && let Err(BrokerError::RichWorkFenced { detail }) = self.volatile.require_rich_work()
+        {
+            binding.rich_mutations_suspended = true;
+            binding.suspension_reason = Nullable::some(detail);
+        }
+        Ok(binding)
+    }
+
     /// Settles the host's claims of an instance that has left this broker: dropped at once where
     /// no server ran against its conversations or the server's retirement found nothing it started
     /// running, kept until the server's retirement is over otherwise, and kept for good where it

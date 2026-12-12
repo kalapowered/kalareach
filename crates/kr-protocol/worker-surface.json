@@ -115,6 +115,11 @@
       "result": "AgentSnapshotResult"
     },
     {
+      "name": "agent.terminal_commands",
+      "params": "AgentTerminalCommandsParams",
+      "result": "AgentTerminalCommandsResult"
+    },
+    {
       "name": "agent.turn.cancel",
       "params": "AgentCancelParams",
       "result": "AgentMutationResult"
@@ -292,6 +297,8 @@
     "AgentSnapshotParams",
     "AgentSnapshotResult",
     "AgentSteerParams",
+    "AgentTerminalCommandsParams",
+    "AgentTerminalCommandsResult",
     "AlertCreateParams",
     "AlertCreateResult",
     "AttachmentConfigureParams",

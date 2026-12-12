@@ -8176,6 +8176,7 @@ impl WorkerService {
             Method::AgentCapabilities => self.agent_capabilities(state, &request.params),
             Method::AgentSnapshot => self.agent_snapshot(state, &request.params, caller),
             Method::AgentCommands => self.agent_commands(state, &request.params),
+            Method::AgentTerminalCommands => self.agent_terminal_commands(state, &request.params),
             Method::AgentApprovalInspect => {
                 self.agent_approval_inspect(state, &request.params, caller)
             }
@@ -12598,6 +12599,35 @@ impl WorkerService {
         encode(&answer)
     }
 
+    /// Answers `agent.terminal_commands`: what the bound agent's package declares for its terminal,
+    /// where the agent's installed build is one the package is qualified for.
+    ///
+    /// The right and the door are the standing read's, and the list is derived at the read from
+    /// the instance's current binding.
+    fn agent_terminal_commands(
+        &self,
+        state: &ConnectionState,
+        params: &ParamsValue,
+    ) -> Result<ParamsValue> {
+        let params: kr_protocol::agent::AgentTerminalCommandsParams = parse(params)?;
+        let answer = self.broker.agent_terminal_commands(&params)?;
+        Self::terminal_commands_response(state, &answer)
+    }
+
+    fn terminal_commands_response(
+        state: &ConnectionState,
+        answer: &kr_protocol::agent::AgentTerminalCommandsResult,
+    ) -> Result<ParamsValue> {
+        let measured = Self::answer_bytes(answer);
+        let frame = Self::frame_bytes(state);
+        if measured > frame {
+            return Err(WorkerError::InvalidArgument(format!(
+                "the terminal commands need {measured} bytes but this frame holds {frame}"
+            )));
+        }
+        encode(answer)
+    }
+
     /// Answers `agent.approval.inspect`: what an approval's decoder read and what it offered.
     ///
     /// The record is held to the caller's history filter ([`Caller::history_filter`]): the local
@@ -16222,6 +16252,69 @@ mod tests {
         notification, send_stream, vouched_deadline, write_frame, write_frame_unless, write_within,
     };
     use crate::output::OutputDelivery;
+
+    #[test]
+    fn terminal_commands_fit_the_controller_floor_and_refuse_a_short_frame() {
+        use super::{ConnectionId, ConnectionState, PeerIdentity, WorkerService};
+        use kr_protocol::agent::{
+            AgentTerminalCommand, AgentTerminalCommandsResult, AgentTerminalCommandsState,
+        };
+        use kr_protocol::scalars::{U64, Uuid};
+        let mut state = ConnectionState::new(
+            ConnectionId::new(Uuid::NIL),
+            &PeerIdentity {
+                uid: 1,
+                gid: 1,
+                pid: None,
+            },
+            Arc::default(),
+        );
+        let broker = crate::broker::Broker::open(
+            None,
+            kr_protocol::ids::SessionId::new(Uuid::NIL),
+            crate::persistence::JournalHealth::shared(),
+        )
+        .expect("broker");
+        let instance = kr_protocol::ids::ApplicationInstanceId::new(Uuid::NIL);
+        broker
+            .register_instance(
+                instance,
+                kr_protocol::broker::IntegrationMode::NativeBridge,
+                None,
+                None,
+            )
+            .expect("instance");
+        let mut commands: Vec<_> = (0..64)
+            .map(|n| AgentTerminalCommand {
+                name: format!("cmd{n}"),
+                summary: "s".repeat(990),
+            })
+            .collect();
+        let size = serde_json::to_vec(&commands).expect("array").len();
+        assert!(size < 65536);
+        for item in commands.iter_mut().take((65536 - size).div_ceil(10)) {
+            item.summary.push_str("0123456789");
+        }
+        let excess = serde_json::to_vec(&commands).expect("array").len() - 65536;
+        commands[0].summary.truncate(1000 - excess);
+        assert_eq!(serde_json::to_vec(&commands).expect("array").len(), 65536);
+        let answer = AgentTerminalCommandsResult {
+            binding: broker.binding_state(instance).expect("binding"),
+            state: AgentTerminalCommandsState::Listed,
+            commands,
+        };
+        state.peer_limits.max_control_frame_len = U64::new(262144);
+        let wire = WorkerService::terminal_commands_response(&state, &answer).expect("wire");
+        assert_eq!(
+            super::parse::<AgentTerminalCommandsResult>(&wire).expect("read"),
+            answer
+        );
+        state.peer_limits.max_control_frame_len = U64::new(1024);
+        assert!(matches!(
+            WorkerService::terminal_commands_response(&state, &answer),
+            Err(crate::WorkerError::InvalidArgument(_))
+        ));
+    }
 
     /// A host that found the host over its output cap while another held the lock on it looks again
     /// after a few seconds, and no later than its next pass on the beat; a host that was not kept

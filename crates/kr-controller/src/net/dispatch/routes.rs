@@ -178,6 +178,7 @@ impl DeviceRead {
             | Method::AgentCapabilities
             | Method::AgentSnapshot
             | Method::AgentCommands
+            | Method::AgentTerminalCommands
             | Method::AgentApprovalInspect
             | Method::AgentInstances
             | Method::AgentConversation

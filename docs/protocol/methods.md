@@ -207,6 +207,7 @@ document.
 | `agent.capabilities` | read | `local_ipc`, `paired_device`, `workflow` | What the bound agent can currently do, with its capability evidence. | [Method reference: The agent methods](method-reference.md) |
 | `agent.snapshot` | read | `local_ipc`, `paired_device`, `workflow` | A filtered snapshot of the bound agent's shared state. | [Method reference: The agent methods](method-reference.md) |
 | `agent.commands` | read | `local_ipc`, `paired_device`, `workflow` | The commands the bound agent advertises. | [Method reference: The agent methods](method-reference.md) |
+| `agent.terminal_commands` | read | `local_ipc`, `paired_device`, `workflow` | The commands the bound agent's package declares for the agent's own terminal, only where the agent's installed build is one the package is qualified for, with the state that says which of three holds. It describes commands and writes nothing to a terminal. | [Method reference: The agent methods](method-reference.md) |
 | `agent.approval.inspect` | read | `local_ipc`, `paired_device` | What an installed decoder read of one approval request and the decisions it offered, with the request's original bytes and where it stands now. It records what the decoder said, not that the decoder read the request correctly. | [Method reference: The agent methods](method-reference.md) |
 
 ## Agent mutations

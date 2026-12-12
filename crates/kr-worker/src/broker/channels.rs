@@ -716,21 +716,12 @@ impl Broker {
             )));
         }
         let table = connector.table();
-        let version = version.ok_or_else(|| BrokerError::UnsupportedCapability {
-            detail: "no signed qualification record names the executable running, so its \
-                     version is unknown and the connector's table is not qualified against it"
-                .to_owned(),
-        })?;
-        let qualified = kr_plugin_sdk::version::PackageVersion::parse(version)
-            .is_ok_and(|version| table.protocol.qualified_range.admits(&version));
-        if !qualified {
-            return Err(BrokerError::UnsupportedCapability {
-                detail: format!(
-                    "the connector's table is not qualified for version {version} of {}",
-                    table.protocol.name
-                ),
-            });
-        }
+        let version =
+            crate::broker::connectors::qualified_build(table, version).map_err(|refusal| {
+                BrokerError::UnsupportedCapability {
+                    detail: refusal.to_string(),
+                }
+            })?;
         let publisher_id = PublisherId::new(connector.manifest().publisher_id.as_str())
             .map_err(|error| BrokerError::invalid(format!("the package's publisher: {error}")))?;
         let connection = state.mint_connection();
