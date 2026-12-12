@@ -1701,6 +1701,37 @@ describe('a pane that cannot scroll, away from the live end (KR-REQ-13.15)', () 
     expect(element).toHaveAttribute('data-following', 'true')
   })
 
+  it('leaves a reader who scrolled up where they are when the answer to the read of the pane comes', async () => {
+    const host = holding(11)
+    const element = await openWindow(host, { 9: ['row ', 12] }, 400)
+    resizeTo(200)
+    // The person scrolls up ten pixels: the newest page goes, the text fits the pane, and the pane reads
+    // that page by itself. That read is held.
+    personAt(element, element.scrollHeight - element.clientHeight - 10)
+    await waitFor(
+      () => {
+        expect(host.asked).toHaveLength(11)
+      },
+      { timeout: 4000 }
+    )
+    // The pane shrinks under the text while the read is out, and the reader scrolls up in it.
+    resizeTo(30)
+    expect(element.scrollHeight).toBeGreaterThan(element.clientHeight)
+    personAt(element, 5)
+    act(() => {
+      host.release()
+    })
+    await act(async () => {
+      await host.answered()
+    })
+    await pause()
+    // The answer brings the newest page back, and the text is over the pane again: the page is added as
+    // any newer page is, the reader is still away from the live end, and they keep their place.
+    expect(held()).toEqual(WINDOW)
+    expect(element).toHaveAttribute('data-following', 'false')
+    expect(element.scrollTop).toBe(5)
+  })
+
   it('repeats a failed read of the pane as the pane’s own, which follows at the end', async () => {
     const host = scripted((call, _params, real, controls) => {
       if (call === 11) controls.setConnected(false)
