@@ -386,7 +386,15 @@ impl RemoteConnection {
         // An open decides its own request: it names the grant to act under, which a generic
         // decision cannot, and its answer may be that the share is over.
         if entry.method == Method::SessionOpen {
-            return self.session_open(request, entry, asked).await;
+            let read_under =
+                match super::output::ReadUnder::now_carrying_none_while_private(&self.controller)
+                    .await
+                {
+                    Ok(read_under) => read_under,
+                    Err(error) => return failure(request.request_id, error),
+                };
+            let answer = self.session_open(request, entry, asked).await;
+            return hold_session(asked, read_under, entry.method, answer);
         }
         // A glance decides its own call, and the sessions it names one by one: it names no one
         // session for the generic decision to be made over.
@@ -461,12 +469,26 @@ impl RemoteConnection {
                 } else {
                     request
                 };
+                let session = if matches!(entry.method, Method::SessionRead | Method::SessionList) {
+                    match super::output::ReadUnder::now_carrying_none_while_private(
+                        &self.controller,
+                    )
+                    .await
+                    {
+                        Ok(read_under) => Some(read_under),
+                        Err(error) => return failure(request.request_id, error),
+                    }
+                } else {
+                    None
+                };
                 let mut answer = self.controller.read_method(&actor_id, request, false).await;
                 if entry.method == Method::ChangesetRead {
                     answer = self.within_the_grant(answer).await;
                 }
                 let narrowed = self.narrow(answer, &decided.acting);
-                if entry.method == Method::ChangesetRead {
+                if let Some(read_under) = session {
+                    hold_session(asked, read_under, entry.method, narrowed)
+                } else if entry.method == Method::ChangesetRead {
                     super::narrowing::without_host_text(narrowed)
                 } else {
                     narrowed
@@ -2274,7 +2296,28 @@ fn settled_by_a_service<Ended>(
     }
 }
 
-/// Holds an answer to the privacy state it was read under, when it carries text a model wrote:
+/// Keep the grant's restrictions in both versions, including a list's selector
+/// and the rights that the host granted when opening a session.
+fn hold_session(
+    asked: &mut Option<Asked>,
+    read_under: super::output::ReadUnder,
+    method: Method,
+    answer: ControlFrame,
+) -> ControlFrame {
+    if let ControlFrame::Response(Response {
+        request_id,
+        outcome: Outcome::Ok(value),
+    }) = &answer
+    {
+        match crate::service::Controller::withheld_session(method, value) {
+            Ok(withheld) => hold_text(asked, read_under, withheld),
+            Err(error) => return failure(*request_id, error.to_protocol_error()),
+        }
+    }
+    answer
+}
+
+/// Holds an answer to the privacy state it was read under when it carries session text.
 /// `withheld` is the same answer without that text, which is written in its place once the state
 /// has moved ([`RemoteConnection::write_answer`]). An answer that carries no such text is held to
 /// nothing.

@@ -9721,3 +9721,148 @@ async fn a_detach_is_taken_to_have_acted_unless_it_was_refused_before_it_could()
         "a call whose task was lost leaves the outcome unknown"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_read_and_list_held_across_a_privacy_cycle_keep_the_grant_without_the_program() {
+    use crate::service::a_read_that_meets_a_worker_on_its_way_out::{Scripted, scripted};
+    use kr_protocol::envelope::ControlFrame;
+    use kr_protocol::grant::SessionSelector;
+    use kr_protocol::session::{
+        SessionListParams, SessionListResult, SessionReadParams, SessionReadResult,
+    };
+
+    let script = Scripted::new();
+    script.show_application("sample-script.py");
+    let world = scripted(&script).await;
+    let controller = &world.controller;
+    let session_id = world.session_id;
+    let other = crate::service::a_close_a_worker_never_answers::open_session(controller).await;
+    let list = SessionListParams {
+        environment_id: Nullable::null(),
+        include_closed: false,
+    };
+    let read = SessionReadParams { session_id };
+    let device = paired(controller, 89, |grant| {
+        grant.session_selector = SessionSelector::These {
+            session_ids: [session_id].into_iter().collect(),
+        };
+        grant.history.lower_bound_ms = Nullable::some(kr_protocol::scalars::TimestampMs::new(0));
+    });
+    let kept = Kept::watching(controller.privacy.state());
+    let connection = super::RemoteConnection::for_test_writing_to(
+        controller,
+        device,
+        Box::new(std::sync::Arc::clone(&kept)),
+    );
+    let denied = device_request(
+        1,
+        Method::SessionRead,
+        &SessionReadParams { session_id: other },
+    );
+    assert_eq!(
+        refusal(connection.read(&denied).await).code,
+        kr_protocol::error::ErrorCode::PermissionDenied
+    );
+    let live = connection
+        .answer_now(ControlFrame::Request(device_request(
+            2,
+            Method::SessionRead,
+            &read,
+        )))
+        .await
+        .expect("a live read");
+    assert!(connection.write_answer(connection.output(), live).await);
+    let live: SessionReadResult = answered(kept.frames()[0].clone());
+    assert_eq!(
+        live.session.application.as_deref(),
+        Some("sample-script.py")
+    );
+    assert!(live.last_command_block.is_present());
+
+    let held = connection
+        .answer_now(ControlFrame::Request(device_request(
+            3,
+            Method::SessionRead,
+            &read,
+        )))
+        .await
+        .expect("a read");
+    let listed = connection
+        .answer_now(ControlFrame::Request(device_request(
+            4,
+            Method::SessionList,
+            &list,
+        )))
+        .await
+        .expect("a list");
+    privacy_mode_is_on_and_settled(controller, session_id).await;
+    privacy_mode_is_turned_off(controller).await;
+    assert!(connection.write_answer(connection.output(), held).await);
+    assert!(connection.write_answer(connection.output(), listed).await);
+    let frames = kept.frames();
+    assert_eq!(frames.len(), 3);
+    let shown: SessionReadResult = answered(frames[1].clone());
+    let rows: SessionListResult = answered(frames[2].clone());
+    assert_eq!(rows.sessions, std::slice::from_ref(&shown.session));
+    assert_eq!(shown.session.session_id, session_id);
+    assert!(
+        shown.session.application.is_none(),
+        "the paired write disclosed a program"
+    );
+    assert!(
+        !shown.last_command_block.is_present(),
+        "the paired write disclosed a command"
+    );
+    assert!(
+        !kept.changeable_while_handed_over()[0],
+        "the live name was not held to its generation"
+    );
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_session_open_keeps_the_decided_rights_when_it_loses_the_program() {
+    use crate::service::a_read_that_meets_a_worker_on_its_way_out::{Scripted, scripted};
+    use kr_protocol::envelope::ControlFrame;
+    use kr_protocol::session::{SessionOpenParams, SessionOpenResult};
+
+    let script = Scripted::new();
+    script.show_application("sample-script.py");
+    let world = scripted(&script).await;
+    let controller = &world.controller;
+    let (connection, kept) = describing_connection(controller, 86);
+    let params = SessionOpenParams {
+        session_id: Nullable::some(world.session_id),
+        grant_id: Nullable::null(),
+    };
+    let open = |id| ControlFrame::Request(device_request(id, Method::SessionOpen, &params));
+    let first = connection.answer_now(open(1)).await.expect("opens");
+    assert!(connection.write_answer(connection.output(), first).await);
+    let mut expected: SessionOpenResult = answered(kept.frames()[0].clone());
+    let SessionOpenResult::InForce {
+        session, actions, ..
+    } = &mut expected
+    else {
+        panic!("live")
+    };
+    assert!(actions.contains(&kr_protocol::rights::ActionRight::SessionView));
+    assert_eq!(
+        session
+            .0
+            .as_mut()
+            .expect("named")
+            .application
+            .take()
+            .as_deref(),
+        Some("sample-script.py")
+    );
+    let held = connection.answer_now(open(2)).await.expect("opens again");
+    privacy_mode_is_turned_on(controller).await;
+    assert!(connection.write_answer(connection.output(), held).await);
+    let actual: SessionOpenResult = answered(kept.frames()[1].clone());
+    assert!(
+        actual == expected,
+        "the open reply disclosed a program or changed the grant"
+    );
+    world.serving.abort();
+}
