@@ -12,6 +12,7 @@ mod support;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use kr_plugin_catalogue::db::SetupHistory::{NeverInstalled, UntouchedSeed};
 use kr_plugin_catalogue::transport::RepositoryTransport;
 use kr_plugin_catalogue::{
     BrokerBridge, CapabilityCeiling, Catalogue, CatalogueError, Change, Enrolment, Installation,
@@ -2949,6 +2950,8 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     assert!(outcome.failure.is_none(), "{}", outcome.report());
     let (new_key, value) = seeded_record(&catalogue);
     assert_ne!(new_key, old_key);
+    assert_eq!(recorded_format(home.path()), 4);
+    assert_eq!(history(&catalogue, second.manifest_digest()), None);
     assert_eq!(value, "tester");
     assert_eq!(
         catalogue.repositories().expect("records")[0].root,
@@ -3119,4 +3122,317 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
 #[test]
 fn a_build_compiles_no_tester_key() {
     assert!(SeedTrust::compiled().tester().is_none());
+}
+
+fn old_connection(home: &std::path::Path) -> rusqlite::Connection {
+    let connection = rusqlite::Connection::open(
+        home.join("catalogue")
+            .join(kr_plugin_catalogue::db::DATABASE_FILE),
+    )
+    .expect("the old writer opens");
+    connection
+        .busy_timeout(std::time::Duration::from_secs(2))
+        .expect("bounded wait");
+    connection
+}
+
+fn history(
+    catalogue: &Catalogue,
+    digest: PayloadDigest,
+) -> Option<kr_plugin_catalogue::db::SetupHistory> {
+    catalogue
+        .setup_history(
+            environment(),
+            &plugin(),
+            &seeded_record(catalogue).0,
+            digest,
+        )
+        .expect("catalogue reads")
+}
+
+#[tokio::test]
+async fn setup_history_follows_only_the_first_seed_commit() {
+    let home = tempfile::tempdir().expect("a directory");
+    let generation = adapter(home.path()).await;
+    let bundle = seed_bundle(&generation);
+    let digest = generation.manifest_digest();
+    let mut catalogue = offline(home.path());
+    catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_some());
+    assert_eq!(recorded_format(home.path()), 4);
+    assert_eq!(history(&catalogue, digest), Some(NeverInstalled));
+    let key = seeded_record(&catalogue).0;
+    let other = EnvironmentId::new(Uuid::from_bytes([1; 16]));
+    let different = kr_plugin_catalogue::EnrolmentKey::generate().expect("a key");
+    let other_plugin = PluginId::new("example/other").expect("a plugin");
+    let check_identity = |catalogue: &Catalogue| {
+        for (env, id, source, hash) in [
+            (other, plugin(), &key, digest),
+            (environment(), other_plugin.clone(), &key, digest),
+            (environment(), plugin(), &different, digest),
+            (
+                environment(),
+                plugin(),
+                &key,
+                PayloadDigest::of(b"another release"),
+            ),
+        ] {
+            assert_eq!(
+                catalogue
+                    .setup_history(env, &id, source, hash)
+                    .expect("records"),
+                None
+            );
+        }
+    };
+    check_identity(&catalogue);
+    drop(catalogue);
+    assert!(
+        kr_plugin_catalogue::db::Db::open_as_an_older_release(&home.path().join("catalogue"), 3)
+            .is_err()
+    );
+    let mut catalogue = offline(home.path());
+    let writer = old_connection(home.path());
+    writer
+        .execute_batch(
+            "CREATE TRIGGER stop_seed BEFORE INSERT ON setup_history WHEN NEW.seeded = 1
+        BEGIN SELECT RAISE(ABORT, 'stop'); END;",
+        )
+        .expect("interrupt the seed");
+    let aborted = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert!(aborted.installed.is_empty());
+    assert!(installed(&catalogue).is_none());
+    assert_eq!(history(&catalogue, digest), Some(NeverInstalled));
+    writer
+        .execute_batch("DROP TRIGGER stop_seed")
+        .expect("allow retry");
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+    assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
+    check_identity(&catalogue);
+    drop(catalogue);
+    let mut catalogue = offline(home.path());
+    assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
+    writer
+        .execute_batch(
+            "CREATE TEMP TABLE other AS SELECT * FROM installations;
+        UPDATE other SET environment_id='01010101-0101-0101-0101-010101010101';
+        INSERT INTO installations SELECT * FROM other",
+        )
+        .expect("another environment");
+    assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
+    check_identity(&catalogue);
+    catalogue
+        .set_enabled(environment(), &plugin(), false)
+        .await
+        .expect("disable");
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enable");
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(history(&catalogue, digest), None);
+}
+
+#[tokio::test]
+async fn setup_history_requires_creation_without_a_gap() {
+    let scratch = tempfile::tempdir().expect("a directory");
+    let generation = adapter(scratch.path()).await;
+    let bundle = seed_bundle(&generation);
+    for legacy in [true, false] {
+        let home = tempfile::tempdir().expect("a directory");
+        let mut catalogue = offline(home.path());
+        if legacy {
+            drop(catalogue);
+            catalogue = offline(home.path());
+        } else {
+            old_connection(home.path())
+                .execute_batch("INSERT INTO settings VALUES ('old','1'); DELETE FROM settings")
+                .expect("another commit");
+        }
+        let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+        assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+        assert_eq!(recorded_format(home.path()), 2);
+        assert_eq!(history(&catalogue, generation.manifest_digest()), None);
+        catalogue
+            .set_enabled(environment(), &plugin(), false)
+            .await
+            .expect("management still works");
+    }
+}
+
+#[tokio::test]
+async fn setup_history_survives_rollback_but_no_owner_reversal() {
+    let scratch = tempfile::tempdir().expect("a directory");
+    let generation = adapter(scratch.path()).await;
+    let digest = generation.manifest_digest();
+    let bundle = seed_bundle(&generation);
+    for sql in [
+        "UPDATE installations SET enabled=0; UPDATE installations SET enabled=1",
+        "UPDATE installations SET plugin_id='another/id'; UPDATE installations SET plugin_id=(SELECT plugin_id FROM original)",
+        "UPDATE installations SET pinned=1; UPDATE installations SET pinned=0",
+        "UPDATE installations SET granted='[1]'; UPDATE installations SET granted='[]'",
+        "UPDATE installations SET package_digest='changed'; UPDATE installations SET package_digest=(SELECT package_digest FROM original)",
+        "UPDATE enrolments SET root=root",
+        "UPDATE enrolments SET pinned_generation=1; UPDATE enrolments SET pinned_generation=NULL",
+        "INSERT OR REPLACE INTO enrolments SELECT * FROM enrolments",
+        "INSERT OR REPLACE INTO installations SELECT * FROM original",
+        "DELETE FROM installations",
+        "DELETE FROM enrolments",
+    ] {
+        let home = tempfile::tempdir().expect("a directory");
+        let mut catalogue = offline(home.path());
+        let writer = old_connection(home.path());
+        writer
+            .pragma_update(None, "foreign_keys", false)
+            .expect("old writer");
+        let mut statement = writer
+            .prepare("UPDATE installations SET enabled=0")
+            .expect("prepare before the upgrade");
+        let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+        assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+        assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
+        writer
+            .execute_batch(
+                "CREATE TEMP TABLE original AS SELECT * FROM installations; BEGIN IMMEDIATE",
+            )
+            .expect("writer starts");
+        assert_eq!(statement.execute([]).expect("old statement"), 1);
+        let rival = old_connection(home.path());
+        rival
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("no wait");
+        let blocked = rival
+            .execute_batch("DELETE FROM installations")
+            .expect_err("one writer");
+        assert_eq!(
+            blocked.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        let count = || {
+            writer
+                .query_row("SELECT count(*) FROM setup_history", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .expect("evidence count")
+        };
+        assert_eq!(count(), 0);
+        assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
+        writer.execute_batch("ROLLBACK").expect("abort");
+        assert_eq!(count(), 1);
+        writer.execute_batch(sql).expect("owner writes");
+        assert_eq!(count(), 0, "{sql}");
+        drop(catalogue);
+        let mut catalogue = offline(home.path());
+        catalogue.seed(&bundle, environment(), budgets()).await;
+        assert_eq!(history(&catalogue, digest), None, "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn setup_history_rejects_damaged_evidence_without_blocking_management() {
+    let scratch = tempfile::tempdir().expect("a directory");
+    let generation = adapter(scratch.path()).await;
+    let bundle = seed_bundle(&generation);
+    for sql in [
+        "UPDATE setup_history SET seeded=0",
+        "UPDATE setup_history SET seeded=7",
+        "UPDATE setup_history SET package_digest='bad'",
+        "DELETE FROM setup_history",
+        "DROP TRIGGER setup_delete",
+        "PRAGMA user_version=3",
+    ] {
+        let home = tempfile::tempdir().expect("a directory");
+        let mut catalogue = offline(home.path());
+        catalogue.seed(&bundle, environment(), budgets()).await;
+        let digest = generation.manifest_digest();
+        assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
+        old_connection(home.path())
+            .execute_batch(sql)
+            .expect("damage one record");
+        assert_eq!(history(&catalogue, digest), None, "{sql}");
+        catalogue
+            .pin_package(environment(), &plugin(), Some(digest))
+            .expect("pin");
+        catalogue
+            .pin_package(environment(), &plugin(), None)
+            .expect("unpin");
+        catalogue
+            .uninstall(environment(), &plugin())
+            .expect("remove");
+        assert_eq!(history(&catalogue, digest), None);
+    }
+}
+
+#[tokio::test]
+async fn setup_history_checks_the_installation_against_the_record() {
+    let scratch = tempfile::tempdir().expect("a directory");
+    let generation = adapter(scratch.path()).await;
+    let bundle = seed_bundle(&generation);
+    let digest = generation.manifest_digest();
+    let mut catalogue = offline(scratch.path());
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    let writer = old_connection(scratch.path());
+    writer
+        .execute_batch(
+            "CREATE TEMP TABLE snapshot AS SELECT * FROM installations;
+         CREATE TEMP TABLE saved AS SELECT * FROM setup_history",
+        )
+        .expect("save the record");
+    for sql in [
+        "UPDATE installations SET enabled=0",
+        "UPDATE installations SET pinned=1",
+        "UPDATE installations SET granted='[1]'",
+        "UPDATE installations SET repository_id='different'",
+        "UPDATE installations SET enrolment_key='different'",
+        "UPDATE installations SET package_digest='different'",
+        "DELETE FROM installations",
+        "UPDATE enrolments SET pinned_generation=1",
+    ] {
+        assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
+        writer
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("hold the catalogue");
+        writer.execute_batch(sql).expect("change one field");
+        writer
+            .execute_batch("INSERT INTO setup_history SELECT * FROM saved; COMMIT")
+            .expect("stale record");
+        assert_eq!(history(&catalogue, digest), None, "{sql}");
+        writer
+            .execute_batch(
+                "DELETE FROM installations;
+            INSERT INTO installations SELECT * FROM snapshot;
+            UPDATE enrolments SET pinned_generation=NULL;
+            INSERT INTO setup_history SELECT * FROM saved",
+            )
+            .expect("restore the control");
+    }
+}
+
+#[tokio::test]
+async fn setup_history_never_returns_after_removal_even_if_the_marker_is_lost() {
+    let home = tempfile::tempdir().expect("a directory");
+    let generation = adapter(home.path()).await;
+    let bundle = seed_bundle(&generation);
+    let digest = generation.manifest_digest();
+    let mut catalogue = offline(home.path());
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
+    catalogue
+        .uninstall(environment(), &plugin())
+        .expect("remove");
+    let writer = old_connection(home.path());
+    assert_eq!(
+        writer
+            .execute(
+                "DELETE FROM settings WHERE name LIKE 'seed_installed:%'",
+                []
+            )
+            .expect("lose the marker"),
+        1
+    );
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+    assert_eq!(history(&catalogue, digest), None);
 }
