@@ -7,6 +7,7 @@
 import { expect, test, type Page } from './page-errors'
 import type { PendingResource } from '@kalareach/protocol'
 
+import { ANSWERS_SETTLE_MS } from '../src/mobile/needs-you/settle'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { formOf } from './answer-press'
@@ -290,43 +291,51 @@ type QuestionLooks = Awaited<ReturnType<typeof questionLooks>>
 const within = (box: { top: number; bottom: number }, frame: { top: number; bottom: number }): boolean =>
   box.top >= frame.top - 0.5 && box.bottom <= frame.bottom + 0.5
 
-/**
- * Waits until the sheet's own scroll has stood still for two frames in a row, and says how many frames it
- * saw. While a field has the focus the sheet keeps the line that holds the caret inside the part of its
- * scroll that a person sees: at the focus, in the frame after it, and when the sheet first reports its size.
- * The last two run only when the page draws a frame, and a runner that has just taken a screenshot can go a
- * few hundred milliseconds without one. A scroll that a case makes before then is undone by them, as the
- * caret's line is brought back into view. Two frames at rest mean that both have run. Gives up after
- * `PRESENTATION_DEADLINE`, and then says that the scroll did not stand still for two frames in a row.
- */
+// Focus and the first resize both reveal the caret. A short pause between them is not
+// enough. Check the full range of positions over one answer settle interval.
 const sheetScrollStill = (page: Page) =>
   page.evaluate(
-    (bound) =>
-      new Promise<{ still: boolean; frames: number }>((done) => {
-        const sheet = document.querySelector<HTMLElement>('.sheet')
-        if (sheet === null) throw new Error('the sheet is not drawn')
+    ({ bound, interval }) =>
+      new Promise<void>((done, fail) => {
+        const answers = document.querySelector('[data-testid="needs-you-sheet"]')
+        const sheet = answers?.closest('.sheet')
+        if (!answers || !sheet) throw new Error('the sheet is not drawn')
+        let low = sheet.scrollTop
+        let high = low
+        let since = performance.now()
         let frames = 0
-        let steady = 0
-        let last = sheet.scrollTop
         let next = 0
         const gaveUp = setTimeout(() => {
           cancelAnimationFrame(next)
-          done({ still: false, frames })
+          fail(new Error(
+            `Sheet scroll did not settle within ${bound} ms: ${low} to ${high} px in ${frames} frames, ` +
+            `answers settled: ${answers.getAttribute('data-settled')}`
+          ))
         }, bound)
-        const look = (): void => {
-          frames += 1
-          const now = sheet.scrollTop
-          // The sheet moves its own scroll by whole pixels, so half a pixel hides none of its moves.
-          steady = Math.abs(now - last) <= 0.5 ? steady + 1 : 0
-          last = now
-          if (steady >= 2) {
+        const look = (time: number): void => {
+          if (!answers.isConnected || answers.closest('.sheet') !== sheet || sheet.getAttribute('data-presentation') !== 'here') {
             clearTimeout(gaveUp)
-            done({ still: true, frames })
+            fail(new Error('the question sheet left while its scroll settled'))
+            return
+          }
+          const now = sheet.scrollTop
+          low = Math.min(low, now)
+          high = Math.max(high, now)
+          frames += 1
+          if (high - low > 0.5) {
+            low = now
+            high = now
+            since = time
+            frames = 0
+          }
+          if (frames >= 3 && time - since >= interval && answers.getAttribute('data-settled') === 'true') {
+            clearTimeout(gaveUp)
+            done()
           } else next = requestAnimationFrame(look)
         }
         next = requestAnimationFrame(look)
       }),
-    PRESENTATION_DEADLINE
+    { bound: PRESENTATION_DEADLINE, interval: ANSWERS_SETTLE_MS }
   )
 
 // On a screen 320 by 568 a keyboard of 270 leaves 298 above it. The sheet is one scroll above the
@@ -381,11 +390,7 @@ for (const scale of [1, 1.5, LARGEST]) {
       .toBe('whole')
     // The sheet reveals the caret's line again in the frame after the focus (`sheetScrollStill`): the case
     // scrolls away from that line only after the sheet's own scroll has come to rest.
-    const placed = await sheetScrollStill(page)
-    expect(
-      placed.still,
-      `the sheet's own scroll stands still for two frames once the caret's line is placed (${String(placed.frames)} frames seen)`
-    ).toBe(true)
+    await sheetScrollStill(page)
     const caret = await questionLooks(page)
     await page.screenshot({
       path: screenshotPath(`needs-you-question-keyboard-${String(Math.round(scale * 100))}-light-${info.project.name}`)
