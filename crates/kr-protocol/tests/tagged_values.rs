@@ -79,7 +79,7 @@ fn operations() -> Vec<ChangeOperation> {
     ]
 }
 
-/// KR-REQ-11.50: every change operation an installation records, and the three `agent_tools`
+/// KR-REQ-11.50: every change operation an installation records, and the `agent_tools`
 /// results that carry them, read back through the wire value a Rust client decodes a daemon's
 /// answer from; so `kr skill install`, `kr skill status` and `kr skill remove` can read what the
 /// daemon did, including the removal record.
@@ -102,6 +102,7 @@ fn agent_tools_results_carrying_change_operations_decode_in_a_rust_client() {
     };
     use kr_protocol::skill::{
         AgentToolsInstallUserParams, AgentToolsInstallUserResult, InstallIntent,
+        UnfinishedInstallation,
     };
     for intent in [InstallIntent::Setup, InstallIntent::Explicit] {
         travels(&AgentToolsInstallUserParams {
@@ -112,6 +113,21 @@ fn agent_tools_results_carrying_change_operations_decode_in_a_rust_client() {
     travels(&AgentToolsInstallUserResult::LeftOff {
         agent: manifest.agent,
     });
+    for (change, name) in [
+        (UnfinishedInstallation::Removal, "removal"),
+        (UnfinishedInstallation::Reinstallation, "reinstallation"),
+        (UnfinishedInstallation::Unconfirmed, "unconfirmed"),
+    ] {
+        let result = AgentToolsInstallUserResult::Unfinished {
+            agent: AgentTarget::Codex,
+            change,
+        };
+        travels(&result);
+        assert_eq!(
+            serde_json::to_value(&result).expect("encodes"),
+            serde_json::json!({"outcome":"unfinished","agent":"codex","change":name})
+        );
+    }
     let install = AgentToolsInstallResult {
         manifest: manifest.clone(),
         already_installed: false,
