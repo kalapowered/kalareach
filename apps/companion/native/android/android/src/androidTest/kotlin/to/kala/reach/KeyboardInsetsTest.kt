@@ -14,6 +14,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,19 +42,20 @@ class KeyboardInsetsTest {
 
     @Test
     fun reservesTheOverlapOnceWhenTheKeyboardOpensTurnsAndCloses() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        ActivityScenario.launch(KeyboardInsetsActivity::class.java).use { scenario ->
             // The activity can resume before the initial document replaces about:blank.
             var ready = false
             for (attempt in 1..100) {
                 scenario.onActivity { activity ->
                     val content = activity.findViewById<ViewGroup>(android.R.id.content)
                     val page = content.descendants.filterIsInstance<WebView>().firstOrNull()
-                    ready = page != null && page.progress == 100 && !page.url.isNullOrBlank() && page.url != "about:blank"
+                    ready = page != null && page.progress == 100 && page.url?.startsWith("data:") == true &&
+                        page.isLaidOut && !content.isLayoutRequested
                 }
                 if (ready) break
                 Thread.sleep(100)
             }
-            assertTrue("The WebView loaded the application", ready)
+            assertTrue("The WebView loaded the keyboard document", ready)
             val visibility = LinkedBlockingQueue<String>(2)
             scenario.onActivity { activity ->
                 @Suppress("DEPRECATION")
@@ -63,6 +65,17 @@ class KeyboardInsetsTest {
                 )
                 val content = activity.findViewById<ViewGroup>(android.R.id.content)
                 val web = content.descendants.filterIsInstance<WebView>().first()
+                // Check the actual window before dispatching any synthetic insets.
+                val root = ViewCompat.getRootWindowInsets(content)
+                assertNotNull("The window supplied insets", root)
+                val edges = root!!.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime() or
+                        WindowInsetsCompat.Type.displayCutout(),
+                )
+                assertEquals(edges.left, web.left)
+                assertEquals(edges.top, web.top)
+                assertEquals(content.width - edges.right, web.right)
+                assertEquals(content.height - edges.bottom, web.bottom)
                 // Read what a child receives before the WebView can consume it.
                 val probe = View(activity)
                 content.addView(probe, 0, ViewGroup.LayoutParams(1, 1))
