@@ -231,13 +231,38 @@ const END_BOUND: Duration = Duration::from_secs(10);
 /// What a reader thread read of one of a child's output streams.
 type Read = mpsc::Receiver<std::io::Result<Vec<u8>>>;
 
+/// How much of each stream is kept, which is 8 MiB. A program that writes more is not held on a
+/// full pipe: the rest is read and dropped, and the step fails for it once the stream has closed.
+const OUTPUT_CAP: usize = 8 * 1024 * 1024;
+
 /// Reads a child's output to its end on a thread of its own, so that a full pipe never holds the
-/// child.
+/// child. It keeps the first [`OUTPUT_CAP`] bytes and reads and drops the rest; a stream that held
+/// more is sent as an error that names the cap.
 fn drain(mut pipe: impl std::io::Read + Send + 'static) -> Read {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = sender.send(pipe.read_to_end(&mut bytes).map(|_| bytes));
+        let mut kept = Vec::new();
+        let mut over_the_cap = false;
+        let mut chunk = [0_u8; 64 * 1024];
+        let read = loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(count) => {
+                    let room = OUTPUT_CAP - kept.len();
+                    kept.extend_from_slice(&chunk[..count.min(room)]);
+                    over_the_cap |= count > room;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => break Err(error),
+            }
+        };
+        let _ = sender.send(match read {
+            Err(error) => Err(error),
+            Ok(()) if over_the_cap => Err(std::io::Error::other(format!(
+                "it held more than the cap of {OUTPUT_CAP} bytes"
+            ))),
+            Ok(()) => Ok(kept),
+        });
     });
     receiver
 }
@@ -792,14 +817,14 @@ fn run_step(
                 }
             }
         }
-        for (receiver, bytes) in &mut streams {
+        for (name, (receiver, bytes)) in ["output", "error stream"].into_iter().zip(&mut streams) {
             if bytes.is_none()
                 && let Ok(read) = receiver.try_recv()
             {
                 match read {
                     Ok(read) => *bytes = Some(read),
                     Err(error) => {
-                        break 'wait Some(format!("its output could not be read: {error}"));
+                        break 'wait Some(format!("its {name} could not be read: {error}"));
                     }
                 }
             }
