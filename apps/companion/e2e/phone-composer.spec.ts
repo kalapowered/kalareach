@@ -16,7 +16,7 @@ import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
-import { bringAboveKeyboard, expectCaretInView, expectKeyboardDown, keyboard } from './keyboard'
+import { expectCaretInView, expectKeyboardDown, keyboard } from './keyboard'
 import { overrunning } from './layout'
 
 // A control that is not there fails its case at once, at the line that asks for it.
@@ -846,7 +846,11 @@ async function expectFoundAbove(page: Page, control: Locator, covered: number, w
 // with a field that has text and with an empty one while the turn runs: the line of the field that
 // holds the caret stands above the keyboard, Send (with its control) or Stop stands in view above the
 // keyboard and a hit test at each centre finds it, and the openers of the attach sheet and of the sheet
-// of Send are each brought whole into view by a scroll of the page with the keyboard still up.
+// of Send stand whole in view above the keyboard as the page's own scroll leaves them. In the
+// conversation the area that holds the foot has `overflow: hidden`: no finger scrolls it, and the page
+// alone moves it, to rest the field's line on the keyboard's edge. So what a person sees of an opener
+// is what the page leaves once it has settled, and no scroll of the case moves it: a scroll that centres
+// a control in the whole window carries the opener under the keyboard, which no finger can do here.
 for (const [size, percent] of SIZES) {
 for (const screen of [
   { surface: 'ios', height: 568 },
@@ -873,21 +877,14 @@ for (const screen of [
       const more = page.getByRole('button', { name: 'More ways to send' })
       const stop = page.getByTestId('composer-interrupt')
       const attach = page.getByRole('button', { name: 'Attach a photo or file' })
-      // The row with Send or Stop is what the layout puts nearest the keyboard.
-      const row = typed ? [send, more] : [stop]
+      // The row with Send or Stop is what the layout puts nearest the keyboard, and the opener of the attach sheet stands in it.
+      const row = typed ? [attach, send, more] : [attach, stop]
       await expect(typed ? send : stop).toBeVisible()
       await expectInView(page, row, NARROW_KEYBOARD)
       await expectFoundAbove(page, typed ? send : stop, NARROW_KEYBOARD, typed ? 'Send' : 'Stop')
       if (typed) await expectFoundAbove(page, more, NARROW_KEYBOARD, 'the control beside Send')
+      await expectFoundAbove(page, attach, NARROW_KEYBOARD, 'the attach opener')
       await expectCaretInView(field, NARROW_KEYBOARD)
-      // Nothing is lost for good: each opener is brought whole into view by the page's scroll.
-      const openers: Array<[string, Locator]> = [['the attach opener', attach]]
-      if (typed) openers.push(['the opener of the sheet of Send', more])
-      for (const [name, opener] of openers) {
-        const seen = await bringAboveKeyboard(opener, NARROW_KEYBOARD)
-        expect(seen.lacking, `what of ${name} a person does not see after the scroll`).toBeLessThanOrEqual(SHORT_OF_VIEW)
-        expect(seen.found, `a hit test at the centre of ${name} finds it`).toBe(true)
-      }
     })
   }
 }
