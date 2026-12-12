@@ -5,9 +5,9 @@
  *
  * The reader joins a run of returns into one line end, so many pages of repaints read as a few lines
  * of text. The view reads older pages by itself while its text does not fill it, within the bounds of
- * 512 KiB fetched, eight requests and the window it holds, and offers `Older output` where a bound
- * ended that with the text still short. It keeps its place when it moves itself to the foot, a short
- * text stands at the foot of a pane that has a height, and the edge of a page breaks no line.
+ * 512 KiB fetched, eight requests and the window it holds, and never lets the live end go to make
+ * room. It keeps its place when it moves itself to the foot, a short text stands at the foot of a
+ * pane that has a height, and the edge of a page breaks no line.
  */
 
 import { expect, test, type Page } from './page-errors'
@@ -82,8 +82,6 @@ const afterFrames = (page: Page): Promise<void> =>
       })
   )
 
-const older = (page: Page) => page.getByRole('button', { name: 'Older output' })
-
 test.describe("a session's retained output of returns and erases with nothing printed between", () => {
   test('is read back by the view itself until the top of the output is reached', async ({ page }) => {
     await page.goto('/harness.html')
@@ -100,8 +98,6 @@ test.describe("a session's retained output of returns and erases with nothing pr
     const room = await scroll.evaluate((element) => element.clientHeight - element.scrollHeight)
     expect(room).toBeGreaterThanOrEqual(0)
     await expect(scroll).toHaveAttribute('data-following', 'true')
-    // The top is reached, so there is nothing more to offer.
-    await expect(older(page)).toHaveCount(0)
     await page.screenshot({ path: screenshotPath(`scrollback-output-fill-${test.info().project.name}`) })
   })
 
@@ -114,21 +110,21 @@ test.describe("a session's retained output of returns and erases with nothing pr
     const scroll = page.getByTestId('output-scroll')
     const pages = scroll.locator('[data-from]')
     await expect(scroll).toContainText('last line')
-    // The view offers more where its reads ended with the text still short: that is its signal that
-    // it has done, and nothing it reads after that is its own.
-    await expect(older(page)).toBeVisible()
+    // The window holds eight pages: the page at the end and seven older ones, the room it has.
     await expect(pages).toHaveCount(8)
     await expect(scroll).not.toContainText('first line')
     await expect(page.getByTestId('output-gap')).toHaveCount(0)
     await expect(scroll).toHaveAttribute('data-following', 'true')
     await page.screenshot({ path: screenshotPath(`scrollback-output-bounded-${test.info().project.name}`) })
 
-    // A press reads one older page; the window is full, so the page at the end goes.
-    const firstFrom = async () => BigInt((await pages.first().getAttribute('data-from')) ?? '0')
-    const before = await firstFrom()
-    await older(page).click()
-    await expect.poll(firstFrom).toBe(before - 65_536n)
-    await expect(pages).toHaveCount(8)
+    // Nothing reads older output from here, so no page goes: the same eight pages stand after the
+    // frames in which any later read would have shown, with the page at the end among them.
+    const cursors = () => pages.evaluateAll((spans) => spans.map((span) => span.getAttribute('data-from')))
+    const before = await cursors()
+    await afterFrames(page)
+    expect(await cursors()).toEqual(before)
+    await expect(scroll).toContainText('last line')
+    await expect(scroll).toHaveAttribute('data-following', 'true')
   })
 
   test('keeps following where the fill ends with the text a little over the view', async ({ page }) => {

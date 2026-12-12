@@ -6,9 +6,12 @@
  * holds a bounded run of pages and lets pages go from the far end, and the page the reader is
  * looking at stays where it is on the screen as pages come and go. A change of view and back
  * returns the reader to the same place. While the text does not fill the view, the view reads the
- * next older page by itself, within a bound on what it fetches, and never lets the live end go to
- * make room. Where the host no longer keeps output, the view says so in
- * the host's terms rather than showing a shorter history as if it were all there was.
+ * next older page by itself, until the text fills the view, the window has no room for another page
+ * or the bound on what it fetches is met. It never lets the live end go to make room: a read of an
+ * older page that would is made only as the act of a person who scrolled a text that overflows the
+ * pane. Where those reads ended and the text still does not fill the pane, the pane shows what it
+ * has; the terminal's own view reads earlier rows. Where the host no longer keeps output, the view
+ * says so in the host's terms rather than showing a shorter history as if it were all there was.
  *
  * A live session's output is read from its own worker and an ended one's from the host's archive,
  * by native code, with the same method and the same answer. Over a host this device is paired with,
@@ -89,8 +92,6 @@ interface Fill {
   over: boolean
   /** Whether a request of theirs failed: the one stop that `Try again` undoes, by making that read again. */
   failed: boolean
-  /** Whether they ended on a bound: the bytes, the requests, or the room the window has for a page. */
-  limit: boolean
   /** Whether the first of them is due, which is when the opening they run under is taken. */
   begun: boolean
   /** The opening they run under: the one that stood when the first of them was due. */
@@ -194,15 +195,11 @@ export function RetainedOutput({
     bytes: 0,
     over: false,
     failed: false,
-    limit: false,
     begun: false,
     under: undefined
   })
   // The read that failed last, as it was made, for `Try again`.
   const lastFailed = useRef<Again>({ read: 'opening' })
-  // Whether the reader is offered a read of older output: the fill ended on a bound and the text is
-  // still short.
-  const [offered, setOffered] = useState(false)
   // The opening and its state as the view has them now, for a read that began under an older render.
   const latest = useRef({ token, waiting })
   // Where the view put the scroller itself, read back after the write: a scroll event that finds the
@@ -378,8 +375,7 @@ export function RetainedOutput({
    * A read that fills a short view is counted in its `fill`, and ends the reads that fill the view
    * where it meets a stop: an answer that is empty or does not join the window, a page the window
    * has no room for, a first page of the window that is not the one it began at, an opening that was
-   * replaced, or a request that failed. A bound, the room or a spent budget, is the stop after
-   * which the reader is offered a read of their own.
+   * replaced, or a request that failed.
    */
   const readOlder = useCallback(
     (by: OlderBy) =>
@@ -398,14 +394,10 @@ export function RetainedOutput({
           !(window.following && underFoot(pane) < FOOT_PX)
         if (fill !== undefined && spent(fill)) {
           fill.over = true
-          fill.limit = true
           return
         }
         if (!mayDrop && !roomForOlder(window, olderBytes(window, pageBytes), windowBytes)) {
-          if (fill !== undefined) {
-            fill.over = true
-            fill.limit = true
-          }
+          if (fill !== undefined) fill.over = true
           return
         }
         const upTo = BigInt(first.from)
@@ -438,8 +430,6 @@ export function RetainedOutput({
             now().pages[0]?.from !== first.from)
         ) {
           fill.over = true
-          // A page that stopped short on the budget, or one the window has no room for, is a bound.
-          if (!fits || (!joins && spent(fill))) fill.limit = true
         }
         change((held) =>
           joins && fits
@@ -478,38 +468,17 @@ export function RetainedOutput({
     // less than a page, so that the fill does not stop a short page before the start.
     if (spent(fill) || !roomForOlder(window, olderBytes(window, pageBytes), windowBytes)) {
       fill.over = true
-      fill.limit = true
       return false
     }
     return true
   }, [waiting, token, current, now, pageBytes, windowBytes])
-
-  /**
-   * Whether the reader is offered a read of older output: the reads that fill a short view ended on
-   * a bound, the text is still short, and there is older output to read.
-   */
-  const offers = useCallback((): boolean => {
-    const element = scroller.current
-    const window = now()
-    return (
-      filling.current.limit &&
-      element !== null &&
-      element.clientHeight > 0 &&
-      !overflows(element) &&
-      !reachedStart(window)
-    )
-  }, [now])
 
   /** Reads the next older page when the view has room for text above what it holds. */
   const fillShortView = useCallback(async () => {
     // A read on its way may be the one that fills the view: it is waited for, and then the view is looked at.
     while (reading.current !== null && reading.current.under === token) await reading.current.done
     if (wantsOlder()) await readOlder(filling.current)
-    // After the layout that asked, not during it.
-    queueMicrotask(() => {
-      setOffered(offers())
-    })
-  }, [token, wantsOlder, readOlder, offers])
+  }, [token, wantsOlder, readOlder])
   // The fill check as the latest render has it, for the observer of the view's size.
   const refill = useRef(fillShortView)
 
@@ -641,14 +610,16 @@ export function RetainedOutput({
 
   /**
    * Makes the read that failed again, as it was made: at the opening, at the live end, or older, by
-   * the reads that fill a short view with the room check and the count that they have, or by a person.
+   * the reads that fill a short view with the room check and the count that they have, or by a
+   * person. A fill that a person's scroll ended while its read was out has left the read to the person.
    */
   const tryAgain = () => {
     const read = lastFailed.current
     if (read.read === 'opening') void openAtEnd()
     else if (read.read === 'newer') void readNewer()
+    else if (read.by === 'person' || read.by.over) void readOlder('person')
     else {
-      if (read.by !== 'person') read.by.failed = false
+      read.by.failed = false
       void readOlder(read.by)
     }
   }
@@ -676,22 +647,8 @@ export function RetainedOutput({
           tone="warning"
           title="This session's output could not be read"
           detail={failure}
-          action={
-            <Button onClick={tryAgain}>Try again</Button>
-          }
+          action={<Button onClick={tryAgain}>Try again</Button>}
         />
-      ) : null}
-      {offered ? (
-        <div className="output-edge">
-          <Button
-            tone="quiet"
-            onClick={() => {
-              void readOlder('person')
-            }}
-          >
-            Older output
-          </Button>
-        </div>
       ) : null}
       <div
         className="output-scroll"

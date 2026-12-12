@@ -640,7 +640,8 @@
 /*
  * What a session wrote, as text. It streams, so nothing here moves or fades: new output is simply
  * there, and a page read above or below the reader appears without shifting what they are reading.
- * A text too short to fill the pane stands at its foot, so that an older page comes in above it.
+ * Once the text fills the pane, the reader's lines stay where they are as pages come in above. A pane
+ * that has a height of its own, as the phone's has, also stands a shorter text at its foot.
  */
 .retained-output {
   display: flex;

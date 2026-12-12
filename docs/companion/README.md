@@ -94,10 +94,10 @@ the conversation cannot take that input yet; or the document does not say what t
 A session has three views: the conversation, the raw terminal and its output. The output view reads
 what the session wrote, as the host keeps it, with `history.page`: from the live end, a page at a
 time with a cursor and a byte bound, towards older output as the reader scrolls up and newer output
-as they scroll down. Where the text does not fill the pane, it reads older output by itself, up to a
-bound on what it fetches, and an `Older output` control reads more. It holds a bounded run of pages and
-lets pages go from the far end, and the text the reader is looking at stays where it is as pages come and
-go, a short text standing at the foot of the pane. It shows the text the session
+as they scroll down. A pane whose text is short reads older output by itself until the text fills it, the
+window has no room for another page, or the bound on what it fetches is met. It holds a bounded run of
+pages and lets pages go from the far end, and once the text fills the view, the text the reader is looking
+at stays where it is as pages come and go. It shows the text the session
 printed, decoded across page boundaries, and leaves out what a terminal would act on: colours,
 titles, cursor moves and clipboard writes. Where the host no longer keeps output it says so, and
 why. Over a host this device is paired with, the host serves the output the device's grant reaches,

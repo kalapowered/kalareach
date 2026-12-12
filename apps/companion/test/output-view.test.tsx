@@ -662,8 +662,6 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(asked).toHaveLength(7)
     expect(screen.getByTestId('output-scroll').textContent).toBe('first line\n\nlast line\n')
     expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
-    // The start is met, so there is no more to offer.
-    expect(screen.queryByRole('button', { name: 'Older output' })).toBeNull()
   })
 
   it('stops when the text fills the view', async () => {
@@ -683,8 +681,6 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(held()).toEqual(['85', '4181', '8277', '12373'])
     expect(asked).toHaveLength(5)
     expect(screen.getByTestId('output-scroll').textContent).toContain('row 09')
-    // The text fills the view: no bound was met, and nothing is offered.
-    expect(screen.queryByRole('button', { name: 'Older output' })).toBeNull()
   })
 
   it('stops where the host says it no longer keeps output', async () => {
@@ -798,7 +794,7 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(await readLiveEnd(controls, asked)).toBe(2)
   })
 
-  it('stops after eight requests of its own, however short the text stays, and offers more', async () => {
+  it('stops after eight requests of its own, however short the text stays', async () => {
     laidOut()
     const { port, asked, controls } = scripted()
     // Fourteen pages of repaints and a line: more than eight reads reach.
@@ -815,8 +811,8 @@ describe('the view reading older pages by itself while its text does not fill it
     // The probe and the page at the end, then eight reads.
     expect(asked).toHaveLength(10)
     expect(screen.queryByTestId('output-gap')).toBeNull()
-    // The text is still short and the start is not met: the person is offered the next page.
-    expect(await screen.findAllByRole('button', { name: 'Older output' })).toHaveLength(1)
+    // The text is still short and the start is not met: the pane shows what it has, and a read at the
+    // live end adds a page with no older read after it.
     expect(await readLiveEnd(controls, asked)).toBe(8)
   })
 
@@ -861,11 +857,10 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(kept).toBe(5 * 65_536)
     expect(fetched - kept).toBe(319_488)
     expect(held()).toHaveLength(6)
-    expect(await screen.findAllByRole('button', { name: 'Older output' })).toHaveLength(1)
     expect(await readLiveEnd(controls, asked)).toBe(5)
   }, 30_000)
 
-  it('never lets a page go from the live end to make room for an older one, and offers more', async () => {
+  it('never lets a page go from the live end to make room for an older one', async () => {
     laidOut()
     const { port, asked, controls } = scripted()
     controls.records.appendOutput(SESSION_BUILD, REPAINTED)
@@ -881,7 +876,8 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(held()).toEqual(['8215', '12311', '16407'])
     expect(asked).toHaveLength(4)
     expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
-    expect(await screen.findAllByRole('button', { name: 'Older output' })).toHaveLength(1)
+    // A read at the live end adds a page, and no older read follows it.
+    expect(await readLiveEnd(controls, asked)).toBe(2)
   })
 
   it('reads one page at a time', async () => {
@@ -937,8 +933,6 @@ describe('the view reading older pages by itself while its text does not fill it
       personScrolls(800)
     })
     expect(await readLiveEnd(controls, asked)).toBe(1)
-    // The person took the view over; the bounds were not what ended the fill.
-    expect(screen.queryByRole('button', { name: 'Older output' })).toBeNull()
   })
 
   it('stops when the person scrolls in the middle of a page that comes in parts', async () => {
@@ -1162,51 +1156,6 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
   })
 
-  it('offers older output while the text is short, and the control goes when the text fills the view', async () => {
-    laidOut()
-    const person = userEvent.setup()
-    const { port, asked, controls } = scripted()
-    // Eleven pages of 4,096 bytes: the oldest repaints, then ten lines of text, eight pages of
-    // repaints and the page at the end, which holds a line.
-    const rows = Array.from({ length: 10 }, (_, index) => `row ${String(index).padStart(2, '0')}\r\n`).join('')
-    controls.records.appendOutput(
-      SESSION_BUILD,
-      `${repaints(1024)}${rows}${repaints(1004)}${repaints(8192)}${repaints(1023)}xx\r\n`
-    )
-    openFilling(port, 81_920)
-    const control = await screen.findByRole('button', { name: 'Older output' }, { timeout: 6000 })
-    expect(held()).toHaveLength(9)
-    expect(asked).toHaveLength(10)
-    // One press, one read: the page of lines, which the eight requests did not count.
-    await person.click(control)
-    await waitFor(() => {
-      expect(held()).toHaveLength(10)
-    })
-    expect(asked).toHaveLength(11)
-    // The text fills the view now, and the control is gone.
-    await waitFor(() => {
-      expect(screen.queryByRole('button', { name: 'Older output' })).toBeNull()
-    })
-    expect(asked).toHaveLength(11)
-  })
-
-  it('reads one older page for each press while the text stays short', async () => {
-    laidOut()
-    const person = userEvent.setup()
-    const { port, asked, controls } = scripted()
-    controls.records.appendOutput(SESSION_BUILD, `${repaints(14 * 1024)}x\r\n`)
-    openFilling(port, 81_920)
-    await screen.findByRole('button', { name: 'Older output' }, { timeout: 6000 })
-    expect(asked).toHaveLength(10)
-    for (const [index, pages] of [10, 11].entries()) {
-      await person.click(screen.getByRole('button', { name: 'Older output' }))
-      await waitFor(() => {
-        expect(held()).toHaveLength(pages)
-      })
-      expect(asked).toHaveLength(11 + index)
-      expect(screen.getAllByRole('button', { name: 'Older output' })).toHaveLength(1)
-    }
-  })
 })
 
 describe('an older page and the live end, at a window that is full (KR-REQ-13.15)', () => {
