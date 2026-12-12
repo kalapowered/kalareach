@@ -725,6 +725,15 @@ export function useTerminalView(
    * to return to, in any position of its window: the composer's commands go from it at once, as they
    * go from a view at the live screen, and the inputs and launches, which need a view that holds the
    * program, are not made.
+   *
+   * What it does not do, each named. A view that attaches again has no link until native code gives
+   * it one, and until then it is as an ended view for the composer: its commands go with no move, even
+   * where the screen kept from before shows rows above. Where an earlier input is unanswered, an input
+   * waits for it after the last reading of the window, one host round trip before it is sent. A key's
+   * release is held like its press, so where its return fails the release is not sent and the program
+   * can keep the key down. The take's move is sent at the live screen too, and an act made until it
+   * answers waits for it. No time bound stands: a move that never answers holds every act that waits
+   * for it.
    */
   const dispatch = useCallback(
     <T>(open: Opening | null, act: () => Promise<T>, needs: Needs<T> | null): Promise<T> => {
