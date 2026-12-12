@@ -196,13 +196,19 @@ test.describe("a session's retained output of returns and erases with nothing pr
     // The view moved itself to the foot to follow, and that move raised a scroll event; by the
     // second frame it has been sent and anything it asked for has been asked. The host's held reads
     // carry no cursor, and their count holds every read, the live end's own too: so the reads from here
-    // are answered, and the pages the view holds show whether an older one was read.
+    // are answered as they arrive, round by round, until a round brings none, and the pages the view
+    // holds show whether an older one was read.
     await afterFrames(page)
     const pages = scroll.locator('[data-from]')
     const cursors = () => pages.evaluateAll((spans) => spans.map((span) => span.getAttribute('data-from')))
     const standing = await cursors()
-    await releaseReads(page)
-    await afterFrames(page)
+    for (let round = 0; round < 20; round += 1) {
+      await afterFrames(page)
+      const arrived = await heldCount(page)
+      if (arrived === answered) break
+      for (; answered < arrived; answered += 1) await answerRead(page, answered)
+    }
+    expect(await heldCount(page)).toBe(answered)
     expect(await cursors()).toEqual(standing)
     // The text is over the view by less than a row: the last page was the only one the fill read
     // past the point where the text filled the view.
@@ -252,11 +258,14 @@ test.describe("a session's retained output of returns and erases with nothing pr
     expect(Math.abs(await foot())).toBeLessThan(2)
 
     // The pane shrinks under the text, and grows past it, again and again; the newest row stands at
-    // the foot after each change, every page is still there, and the pane still follows. The step to
-    // 240 px is a move that the browser makes after the view's own write: the view wrote the foot at
-    // 200 px, and the browser puts the scroller at the new, nearer foot, which is a scroll event at the
-    // foot of a window that follows over a text that still overflows; it is nobody's act.
-    for (const height of ['200px', '400px', '240px', '400px']) {
+    // the foot after each change, every page is still there, and the pane still follows. The step from
+    // 200 px straight to 240 px grows the pane over a text that still overflows: the view wrote the
+    // foot at 200 px, and at 240 px the foot is nearer. No page goes there, and the window follows.
+    // The check that a scroll event at the foot of a window that follows is nobody's act is held by
+    // the unit case 'goes on filling after a scroll event at the foot of a window that follows, over
+    // the view by a few pixels': the read that could drop a page has the same check of its own, so
+    // no assertion here fails where the one in the scroll handler is gone.
+    for (const height of ['200px', '240px', '400px', '240px', '400px']) {
       await scroll.evaluate((element, each) => {
         element.style.maxHeight = each
       }, height)
