@@ -105,8 +105,9 @@ pub fn assemble(inputs: &Inputs) -> Result<ReleaseManifest> {
             .map(|row| row.major)
             .collect(),
         retained_levels: retained::levels(),
-        shells: shells::packages(&inputs.tree, &inputs.checkout, &inputs.target)?,
+        // The agents come first: the repository's own record of them is read before the built packages.
         agents: agents::agents(&inputs.checkout, &inputs.target, bundle)?,
+        shells: shells::packages(&inputs.tree, &inputs.checkout, &inputs.target)?,
         dependencies: Some(pins::dependencies(&inputs.checkout, &inputs.target)?),
         stores: stores(&inputs.checkout)?,
         files,
