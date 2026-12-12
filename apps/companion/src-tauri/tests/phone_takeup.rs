@@ -196,7 +196,8 @@ struct Views {
 /// Reads the views one after another with no lock over them all. Two of them can differ in what
 /// they say where a choice, a forget or a settle step comes between two reads: a case that needs
 /// them to agree holds the decision that follows its act, as `after_a_choice` does, and a baseline
-/// is compared with [`unmoved_since`] inside that hold.
+/// is compared with [`unmoved_since`] inside that hold. The `known` view reads the list of hosts
+/// again, so a case that spoils the list reads its baseline after the spoil.
 fn views_of(companion: &Companion) -> Views {
     let state = companion.app.state::<companion_tauri::AppState>();
     let stand = state.contact_owner().stand();
@@ -1713,9 +1714,16 @@ async fn a_list_that_cannot_be_read_at_the_step_ends_the_connection_and_leaves_t
         .host_by_reference(&reference_for(companion, &host))
         .expect("the list is read")
         .expect("the host is listed");
-    let before = views_of(companion);
     let list = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
     let aside = spoil_the_list(&list);
+    // `known` reads the list again, so a spoiled list reads as not known with no decision made: the
+    // baseline is read once the list is spoiled, and says that the keeper and the connection still
+    // stand. A decision between the spoil and the baseline would end them, and fails here.
+    let before = views_of(companion);
+    assert!(
+        before.keeper && before.held && before.connected && !before.known,
+        "the connection stands over the spoiled list until a step reads it: {before:?}"
+    );
 
     let mut stale = record;
     stale.device_id = DeviceId::new(kr_ipc::new_uuid());
