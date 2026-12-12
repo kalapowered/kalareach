@@ -177,7 +177,7 @@
   .m-setup .btn {
     font-size: calc(0.625rem + 6px);
     line-height: 1.1;
-    padding-block: 1px;
+    padding-block: 0;
   }
 }
 
