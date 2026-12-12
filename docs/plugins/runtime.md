@@ -1135,9 +1135,9 @@ What the seed leaves alone is as much of its work. A store that holds the bundle
 with another index keeps the index it holds, pinned or not, and the seed's outcome says so with the
 number and both digests. It never replaces an installation that is already
 there, whatever repository it came from and in whatever state, and it records that it left it.
-An uninstall records the decision atomically, even before seeding. Upgrades can recover a
-removal from a retired release or the controller's applied removal receipt. Without evidence,
-the seed can reinstall the plugin with an empty grant.
+An uninstall records the decision atomically, even before seeding. Upgrades can recover
+removals from retired releases. If a decision is missing, the controller checks applied
+removal receipts. Without evidence, the seed can reinstall with an empty grant.
 Removing the repository the seed made keeps the record that it made it, so the seed
 never enrols again. A pin on the repository stops the sync and not the installs. A store a network
 sync has moved past the bundle gets any package it lacks from the active index and the bundle's
