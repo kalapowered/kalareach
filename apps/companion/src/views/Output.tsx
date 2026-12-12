@@ -463,7 +463,8 @@ export function RetainedOutput({
   /**
    * Reads the page after the window's last, or from where the output ended when it holds none. The
    * view reads it `toEnd` for a pane that cannot scroll: the window follows again where it reaches
-   * the end, as a reader who scrolled down to it would.
+   * the end, as a reader who scrolled down to it would, unless the text has come to overflow the pane
+   * and the reader has scrolled up in it by the time the answer comes.
    */
   const readNewer = useCallback(
     (toEnd = false) =>
@@ -480,6 +481,10 @@ export function RetainedOutput({
         }
         if (!current()) return
         const before = now()
+        // Where the answer reaches the end, the pane follows only if the reader is not away from it: one
+        // who scrolled up in a text that still overflows the pane keeps their place, and the page is
+        // added as any newer page is.
+        const away = scroller.current !== null && overflows(scroller.current) && !before.following
         keep.current = before.following ? null : keepPlace(scroller.current, before)
         change((held) => {
           const next = withNewer(
@@ -492,7 +497,7 @@ export function RetainedOutput({
             },
             windowBytes
           )
-          return toEnd && atEnd(next) ? placed(next, true, null) : next
+          return toEnd && !away && atEnd(next) ? placed(next, true, null) : next
         })
         // An answer that changes nothing leaves no place to put back.
         if (now() === before) keep.current = null
