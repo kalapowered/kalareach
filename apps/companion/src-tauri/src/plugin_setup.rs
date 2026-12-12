@@ -210,12 +210,25 @@ impl Desk {
         let old = self.lock().take();
         drop(old);
     }
+    #[cfg(any(mobile, feature = "testing"))]
+    pub(crate) fn suspend(&self) {
+        let old = self.lock().take();
+        if let Some(visit) = old {
+            // Dropping a waiting reservation can flush the journal.
+            tauri::async_runtime::spawn_blocking(move || drop(visit));
+        }
+    }
     pub(crate) fn cancel(&self, request: Cancel) {
-        self.lock().take_if(|v| v.id == request.visit);
+        let old = self.lock().take_if(|v| v.id == request.visit);
+        drop(old);
     }
     fn with<T>(&self, work: impl FnOnce(&mut Visit) -> Result<T>) -> Result<T> {
         let mut held = self.lock();
-        held.take_if(|v| !v.born.live(Stamp::read(&*v.clock)));
+        let expired = held.take_if(|v| !v.born.live(Stamp::read(&*v.clock)));
+        if expired.is_some() {
+            drop(held);
+            return Err(refused());
+        }
         work(held.as_mut().ok_or_else(refused)?)
     }
     fn current(&self, id: &str) -> Result<()> {
@@ -323,21 +336,21 @@ impl Scope {
         state.after_setup_read();
         let links = state.paired_links();
         Ok(move || {
-            links
-                .setup_opening(
-                    self.environment,
-                    self.request.session_id,
-                    &self.request.opening,
-                    self.host.grant_id,
-                )
-                .is_some_and(|worker| worker.ptr_eq(&self.worker))
+            session.can_write()
+                && links
+                    .setup_opening(
+                        self.environment,
+                        self.request.session_id,
+                        &self.request.opening,
+                        self.host.grant_id,
+                    )
+                    .is_some_and(|worker| worker.ptr_eq(&self.worker))
                 && links.generation() == self.generation
                 && state
                     .paired_snapshot()
                     .is_ok_and(|(_, _, installed, link)| {
                         link == self.link && Arc::ptr_eq(&installed, &session)
                     })
-                && session.can_write()
                 && hosts.revision() == Some(revision)
         })
     }
@@ -677,6 +690,24 @@ struct Reservation {
     path: PathBuf,
     environment: EnvironmentId,
     spend: ActionId,
+    #[cfg(feature = "testing")]
+    released: Option<tokio::sync::oneshot::Sender<std::thread::ThreadId>>,
+}
+#[cfg(feature = "testing")]
+impl AppState {
+    /// Reports which thread released the waiting reservation.
+    #[must_use]
+    pub fn setup_release(&self) -> Option<tokio::sync::oneshot::Receiver<std::thread::ThreadId>> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        self.plugin_setup
+            .lock()
+            .as_mut()?
+            .waiting
+            .as_mut()?
+            ._reservation
+            .released = Some(send);
+        Some(receive)
+    }
 }
 impl Drop for Reservation {
     fn drop(&mut self) {
@@ -691,6 +722,10 @@ impl Drop for Reservation {
         {
             book.journal.records.retain(|r| r.spend != self.spend);
             let _ = book.save();
+        }
+        #[cfg(feature = "testing")]
+        if let Some(sender) = self.released.take() {
+            let _ = sender.send(std::thread::current().id());
         }
     }
 }
@@ -870,13 +905,14 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
     let timer = tokio::spawn(async move {
         tokio::time::sleep(LIFE).await;
         if let Some(visit) = weak.upgrade() {
-            visit
+            let old = visit
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take_if(|v| v.id == expiry);
+            drop(old);
         }
     });
-    *desk.lock() = Some(Visit {
+    let old = desk.lock().replace(Visit {
         id: id.clone(),
         expiry: timer.abort_handle(),
         born: Stamp::read(&*clock),
@@ -886,6 +922,7 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
         available: Vec::new(),
         waiting: None,
     });
+    drop(old);
     let mut book = Book::open(state, &scope)?;
     let unresolved = book
         .journal
@@ -1173,6 +1210,8 @@ pub(crate) async fn ask(state: &AppState, reference: &str) -> Result<OwnerView> 
             .join(scope.environment.to_string()),
         environment: scope.environment,
         spend: record.spend,
+        #[cfg(feature = "testing")]
+        released: None,
     };
     let listed = pending(&session, &scope.host, &offer, &challenge.request, false).await?;
     let review = format!("setup:{}", token());

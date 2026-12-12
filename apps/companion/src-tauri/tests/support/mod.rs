@@ -1669,10 +1669,61 @@ pub async fn phone_paired_with(host: &Host, owner: &DeviceKeys, rights: &[Action
     phone
 }
 
+/// Pauses inside the network writer's admission callback. The writer checks
+/// once on entry, then for the length prefix and again for the payload.
+pub struct WriterHold {
+    method: kr_protocol::method::Method,
+    admission: usize,
+    reached: tokio::sync::Notify,
+    release: (
+        std::sync::mpsc::Sender<()>,
+        Mutex<std::sync::mpsc::Receiver<()>>,
+    ),
+    pub written: Mutex<Option<(kr_client::transport::SendOutcome, bool)>>,
+}
+
+impl WriterHold {
+    pub fn install(
+        control: &LinkControl,
+        method: kr_protocol::method::Method,
+        admission: usize,
+    ) -> &Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        control.setup_writer.get_or_init(|| Self {
+            method,
+            admission,
+            reached: tokio::sync::Notify::new(),
+            release: (tx, Mutex::new(rx)),
+            written: Mutex::new(None),
+        })
+    }
+
+    pub async fn reached(&self) {
+        tokio::time::timeout(WATCHDOG, self.reached.notified())
+            .await
+            .expect("writer admission");
+    }
+
+    pub fn release(&self) {
+        self.release.0.send(()).expect("release writer");
+    }
+
+    fn pause(&self) {
+        self.reached.notify_one();
+        self.release
+            .1
+            .lock()
+            .expect("writer")
+            .recv_timeout(WATCHDOG)
+            .expect("writer released");
+    }
+}
+
 /// What a test does to the connections a phone makes to its host: holds them until it says, makes
 /// them fail as a host that cannot be reached does, or makes the host refuse them at admission.
 #[derive(Default)]
 pub struct LinkControl {
+    pub setup_writer: OnceLock<WriterHold>,
     pub setup_spends: Mutex<Vec<kr_protocol::ids::ActionId>>,
     pub hide_setup: std::sync::atomic::AtomicBool,
     pub setup_busy: std::sync::atomic::AtomicBool,
@@ -3286,7 +3337,12 @@ impl Tapped {
         if let Some(refusal) = self.control.refusal_of(frame) {
             return Err(kr_client::ClientError::Host(refusal));
         }
-        let lost = self.control.sent_and_lost(frame);
+        let setup = matches!(method_of(frame), Some(method) if [
+            kr_protocol::method::Method::OwnerConfirmationRequest,
+            kr_protocol::method::Method::OwnerConfirmationComplete,
+            kr_protocol::method::Method::PluginSetup,
+        ].iter().any(|item| method == item.as_str()));
+        let lost = !setup && self.control.sent_and_lost(frame);
         self.note_asked(frame);
         if let Some(request) = self.control.garbled_request(frame) {
             self.garbled.lock().expect("the record").push(request);
@@ -3297,11 +3353,29 @@ impl Tapped {
         if let Some(request) = self.control.admitted_request(frame) {
             self.admitted.lock().expect("the record").push(request);
         }
-        let outcome = self.inner.send_before(frame, not_after, wanted).await?;
+        let outcome = if let Some(hold) = self
+            .control
+            .setup_writer
+            .get()
+            .filter(|hold| method_of(frame) == Some(hold.method.as_str()))
+        {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            let check = || {
+                if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == hold.admission {
+                    hold.pause();
+                }
+                wanted()
+            };
+            let sent = self.inner.send_before(frame, not_after, &check).await?;
+            *hold.written.lock().expect("writer result") = Some((sent, self.inner.is_closed()));
+            sent
+        } else {
+            self.inner.send_before(frame, not_after, wanted).await?
+        };
         if outcome != kr_client::transport::SendOutcome::Whole {
             return Ok(outcome);
         }
-        if lost {
+        if lost || (setup && self.control.sent_and_lost(frame)) {
             // The host has the request and acts on it; the caller never hears.
             return Err(kr_client::ClientError::ConnectionEnded);
         }

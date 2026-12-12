@@ -11,11 +11,21 @@ use net_support::worker::Adopted;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
+use kr_client::transport::SendOutcome;
 use kr_protocol::method::Method;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
     BackgroundSpend,
+    BackgroundWaiting,
+    CancelSpendRead,
+    CancelProofWriter,
+    CancelSpendWriter,
+    CutSpendWriter,
+    PermitSpendWriter,
+    LeaseSpendWriter,
+    GrantSpendWriter,
+    SignOutWriter,
     CancelAtRead,
     Hidden,
     Busy,
@@ -51,6 +61,10 @@ struct Observed {
     after: serde_json::Value,
     outcome: serde_json::Value,
     sent: usize,
+    prompts: usize,
+    spends: usize,
+    written: Option<(SendOutcome, bool)>,
+    off_thread: bool,
     original: Vec<kr_protocol::ids::ActionId>,
     replacement: Vec<kr_protocol::ids::ActionId>,
 }
@@ -140,7 +154,13 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
         scopes: Vec::new(),
         generation: "first".into(),
     });
-    if matches!(scenario, Scenario::SignOutProof | Scenario::LoseLeaseSpend) {
+    if matches!(
+        scenario,
+        Scenario::SignOutProof
+            | Scenario::LoseLeaseSpend
+            | Scenario::LeaseSpendWriter
+            | Scenario::SignOutWriter
+    ) {
         assert!(control.account.set(status).is_ok());
     }
     let phone = support::controlled_with_ceremony(host, &control, ceremony.clone());
@@ -363,6 +383,47 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
         );
         assert!(page.call("setup_finish", review.clone()).is_err());
         let completions = control.sent(Method::OwnerConfirmationComplete);
+        if scenario == Scenario::BackgroundWaiting {
+            use tauri::Manager;
+            let state = page.app.state::<companion_tauri::AppState>();
+            let released = state.setup_release().expect("waiting");
+            let caller = std::thread::current().id();
+            state.background();
+            observed.off_thread = tokio::time::timeout(support::WATCHDOG, released)
+                .await
+                .expect("release deadline")
+                .expect("released reservation")
+                != caller;
+            let _ = page.call("owner_confirmation_review", review);
+            observed.prompts = ceremony.asked().len();
+            observed.sent = control.sent(Method::OwnerConfirmationComplete) - completions;
+            drop(phone);
+            adopted.stop().await;
+            return;
+        }
+        if matches!(
+            scenario,
+            Scenario::CancelProofWriter | Scenario::SignOutWriter
+        ) {
+            let held = support::WriterHold::install(&control, Method::OwnerConfirmationComplete, 2);
+            let queued = page.start_call("owner_confirmation_review", review);
+            held.reached().await;
+            if scenario == Scenario::SignOutWriter {
+                account.send_replace(AccountStatus::SignedOut);
+            } else {
+                page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
+                    .expect("cancel");
+            }
+            held.release();
+            observed.outcome = queued.await.expect("review").unwrap_or_default();
+            observed.written = *held.written.lock().expect("writer");
+            observed.prompts = ceremony.asked().len();
+            observed.sent = control.sent(Method::OwnerConfirmationComplete) - completions;
+            observed.spends = control.sent(Method::PluginSetup);
+            drop(phone);
+            adopted.stop().await;
+            return;
+        }
         if scenario == Scenario::CancelAtRead {
             use tauri::Manager;
             let state = page.app.state::<companion_tauri::AppState>();
@@ -372,10 +433,10 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
             page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
                 .expect("cancel");
             held.release();
-            let _ = queued.await.expect("review");
+            observed.outcome = queued.await.expect("review").unwrap_or_default();
             observed.sent = control.sent(Method::OwnerConfirmationComplete) - completions;
-            assert!(ceremony.asked().is_empty());
-            assert_eq!(control.sent(Method::PluginSetup), 0);
+            observed.prompts = ceremony.asked().len();
+            observed.spends = control.sent(Method::PluginSetup);
             drop(phone);
             adopted.stop().await;
             return;
@@ -483,6 +544,66 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
                 control.sent(Method::OwnerConfirmationComplete),
                 completions + 1
             );
+            if scenario == Scenario::CancelSpendRead {
+                use tauri::Manager;
+                let state = page.app.state::<companion_tauri::AppState>();
+                let mut held = state.hold_setup_read();
+                let queued = page.start_call("setup_finish", ask);
+                tokio::time::timeout(support::WATCHDOG, held.reached())
+                    .await
+                    .expect("spend guard");
+                page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
+                    .expect("cancel");
+                held.release();
+                observed.outcome = queued.await.expect("finish").unwrap_or_default();
+                observed.sent = control.sent(Method::PluginSetup);
+                observed.after = list().expect("after cancellation");
+                drop(phone);
+                adopted.stop().await;
+                return;
+            }
+            if matches!(
+                scenario,
+                Scenario::CancelSpendWriter
+                    | Scenario::CutSpendWriter
+                    | Scenario::PermitSpendWriter
+                    | Scenario::LeaseSpendWriter
+                    | Scenario::GrantSpendWriter
+            ) {
+                let admission = if scenario == Scenario::CutSpendWriter {
+                    3
+                } else {
+                    2
+                };
+                let held = support::WriterHold::install(&control, Method::PluginSetup, admission);
+                let queued = page.start_call("setup_finish", ask);
+                held.reached().await;
+                if scenario == Scenario::LeaseSpendWriter {
+                    control
+                        .lease_lost
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                } else if scenario == Scenario::GrantSpendWriter {
+                    let device = page.device();
+                    let mut paired = device.owner_hosts().pop().expect("pairing");
+                    paired.grant_id = kr_protocol::ids::GrantId::new(kr_ipc::new_uuid());
+                    device
+                        .pairing()
+                        .hosts
+                        .record(paired)
+                        .expect("replace grant");
+                } else if scenario != Scenario::PermitSpendWriter {
+                    use tauri::Manager;
+                    page.app.state::<companion_tauri::AppState>().background();
+                }
+                held.release();
+                observed.outcome = queued.await.expect("finish").unwrap_or_default();
+                observed.written = *held.written.lock().expect("writer");
+                observed.sent = control.sent(Method::PluginSetup);
+                observed.prompts = ceremony.asked().len();
+                drop(phone);
+                adopted.stop().await;
+                return;
+            }
             if scenario == Scenario::ChangedSpend {
                 remove_winner();
                 assert_eq!(
@@ -1024,7 +1145,12 @@ async fn cancellation_during_the_final_pairing_read_withholds_proof() {
     let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::CancelAtRead))
         .await
         .expect("bounded setup");
-    assert_eq!(seen.sent, 0);
+    if seen.trusted {
+        assert_eq!(seen.prompts, 0);
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.spends, 0);
+        assert_eq!(seen.outcome, "cannot_check");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1059,5 +1185,129 @@ async fn a_busy_ask_holds_the_reservation_until_expiry() {
         assert_eq!(seen.fresh["rows"][0]["status"], "pending");
         assert_eq!(seen.after["rows"][0]["status"], "available");
         assert!(seen.after["rows"][0]["previous"].is_null());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn background_releases_a_waiting_reservation_off_the_calling_thread() {
+    let seen = tokio::time::timeout(
+        Duration::from_secs(180),
+        paired(Scenario::BackgroundWaiting),
+    )
+    .await
+    .expect("bounded setup");
+    if seen.trusted {
+        assert!(seen.off_thread);
+        assert_eq!(seen.prompts, 0);
+        assert_eq!(seen.sent, 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn cancellation_at_the_proof_writer_withholds_the_first_byte() {
+    let seen = tokio::time::timeout(
+        Duration::from_secs(180),
+        paired(Scenario::CancelProofWriter),
+    )
+    .await
+    .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.written, Some((SendOutcome::NoneWent, false)));
+        assert_eq!(seen.prompts, 1);
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.spends, 0);
+        assert_eq!(seen.outcome, "cannot_check");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn cancellation_after_the_spend_pairing_read_withholds_setup() {
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::CancelSpendRead))
+        .await
+        .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.outcome, "not_sent");
+        assert_eq!(seen.after["rows"][0]["status"], "pending");
+        assert!(seen.after["rows"][0]["previous"].is_null());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn background_at_the_spend_writer_withholds_the_first_byte() {
+    let seen = tokio::time::timeout(
+        Duration::from_secs(180),
+        paired(Scenario::CancelSpendWriter),
+    )
+    .await
+    .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.written, Some((SendOutcome::NoneWent, false)));
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.outcome, "not_sent");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn background_after_the_prefix_cuts_the_spend_and_ends_the_connection() {
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::CutSpendWriter))
+        .await
+        .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.written, Some((SendOutcome::PartWent, true)));
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.outcome, "not_sent");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_unchanged_visit_at_the_writer_sends_one_whole_spend() {
+    let seen = tokio::time::timeout(
+        Duration::from_secs(180),
+        paired(Scenario::PermitSpendWriter),
+    )
+    .await
+    .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.written, Some((SendOutcome::Whole, false)));
+        assert_eq!(seen.prompts, 1);
+        assert_eq!(seen.sent, 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn lease_loss_at_the_spend_writer_prevents_submission() {
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::LeaseSpendWriter))
+        .await
+        .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.written, Some((SendOutcome::NoneWent, true)));
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.outcome, "not_sent");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_changed_grant_at_the_spend_writer_withholds_the_first_byte() {
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::GrantSpendWriter))
+        .await
+        .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.written, Some((SendOutcome::NoneWent, false)));
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.outcome, "not_sent");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn sign_out_at_the_proof_writer_withholds_the_first_byte() {
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::SignOutWriter))
+        .await
+        .expect("bounded setup");
+    if seen.trusted {
+        assert_eq!(seen.written, Some((SendOutcome::NoneWent, true)));
+        assert_eq!(seen.prompts, 1);
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.spends, 0);
     }
 }

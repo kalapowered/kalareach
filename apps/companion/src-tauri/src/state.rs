@@ -139,7 +139,7 @@ impl AppState {
     /// Withdraws the visit even when the WebView cannot send a cancellation.
     #[cfg(any(mobile, feature = "testing"))]
     pub fn background(&self) {
-        self.plugin_setup.clear();
+        self.plugin_setup.suspend();
     }
 
     /// Builds the state of an application that has not connected to anything yet.
