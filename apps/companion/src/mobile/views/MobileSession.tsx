@@ -918,6 +918,9 @@ export function MobileSession({
       const native = root.hasAttribute('data-native-ime')
       const open = native || covered > 0
       const up = native || covered > under
+      // Keep the last inset until the chat leaves its keyboard layout. Dropping it first
+      // briefly enlarges the pane and the browser reports the clamp as a reader scroll.
+      if (up) element.style.setProperty('--chat-keyboard', `${covered}px`)
       // A keyboard lowered with its field still holding the focus (Android's Back) ends the input method's
       // composition, and the field would send it: the word is dropped, as it is where the focus leaves.
       if (wasUp && !up && document.activeElement?.hasAttribute('data-program-keyboard') === true) drop()

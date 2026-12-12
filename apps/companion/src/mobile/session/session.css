@@ -261,6 +261,11 @@
   padding-block-start: calc(var(--gap-1) - 1px);
 }
 
+/* Release the inset and restore the space above the chat in the same layout. */
+.m-session[data-pane='semantic'][data-keyboard] > .m-composer {
+  --keyboard: var(--chat-keyboard);
+}
+
 /*
  * The line holds the field and the controls beside it. The two panels (attach, and the ways to send)
  * are the look's sheets and stand against the screen, not against the line, so the line has nothing

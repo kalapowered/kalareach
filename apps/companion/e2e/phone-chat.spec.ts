@@ -968,6 +968,48 @@ test('keeps the end in view, and the row the reader holds in place, when the key
   expect(Math.abs((await reading(page)).offset - above.offset), 'it lies where it did, within one pixel').toBeLessThanOrEqual(1)
 })
 
+test('keeps the chat at the live end through keyboard dismissal and the next message', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 60)
+  await expect(page.getByText('Entry 60 said.')).toBeVisible({ timeout: READ })
+  const pane = page.locator('.m-pane')
+  const fullHeight = await pane.evaluate((box) => box.clientHeight)
+  await keyboard(page, 291)
+  const field = page.getByLabel('Message this session')
+  await field.focus()
+  await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+  await frames(page)
+  expect((await reading(page)).fromEnd).toBeLessThanOrEqual(8)
+  // Read inside the viewport event. A temporary enlargement here can trigger a scroll
+  // even when both the preceding and the following frames show the right height.
+  const sample = await pane.evaluateHandle((box) => {
+    const viewport = window.visualViewport
+    if (viewport === null) throw new Error('missing visual viewport')
+    const size = { raised: box.clientHeight, closing: -1 }
+    const measure = () => {
+      if (Math.abs(viewport.height - window.innerHeight) >= 0.5) return
+      size.closing = box.clientHeight
+      viewport.removeEventListener('resize', measure)
+    }
+    viewport.addEventListener('resize', measure)
+    return size
+  })
+  await field.blur()
+  await expectKeyboardDown(page, 'the keyboard fell')
+  const size = await sample.jsonValue()
+  await sample.dispose()
+  expect(size.raised).toBeLessThan(fullHeight)
+  expect(size.closing).toBeGreaterThanOrEqual(size.raised)
+  expect(size.closing, 'the pane never grows beyond its final height').toBeLessThanOrEqual(fullHeight)
+  await expect(page.locator('.m-session')).not.toHaveAttribute('data-keyboard', '')
+  expect(await pane.evaluate((box) => box.clientHeight)).toBe(fullHeight)
+  expect((await reading(page)).fromEnd).toBeLessThanOrEqual(8)
+  await sayMany(page, 1, 61)
+  await expect(page.getByText('Entry 61 said.')).toBeVisible({ timeout: READ })
+  expect((await reading(page)).fromEnd).toBeLessThanOrEqual(8)
+  await expect(page.getByRole('button', { name: 'New messages' })).toHaveCount(0)
+})
+
 test('keeps the row the reader holds where it was when a row above it grows', async ({ page }) => {
   await open(page)
   await sayMany(page, 60)
