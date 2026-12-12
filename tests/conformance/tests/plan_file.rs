@@ -2239,13 +2239,24 @@ fn the_reason_of_an_unrun_target_is_the_plans_first_group_whatever_the_selection
 #[test]
 fn the_one_expansion_rule_gives_the_words_the_steps_are_run_with() {
     let plan = core_plan();
-    // Captured: the Linux workspace step. Raw skip: the Windows startup step. Uncaptured: a
-    // measurement. Structured skips: the macOS workspace step. Build: the end-to-end build.
+    // Captured: the three Linux workspace steps, one for each group of the landing workflow's Linux
+    // test division. Raw skip: the Windows startup step. Uncaptured: a measurement. Structured
+    // skips: the macOS workspace step. Build: the end-to-end build.
     for (platform, group, line) in [
         (
             Platform::Linux,
             "rust",
-            "cargo test --locked --workspace --no-fail-fast -- --show-output",
+            "cargo test --locked -p kr-controller --no-fail-fast -- --show-output",
+        ),
+        (
+            Platform::Linux,
+            "rust",
+            "cargo test --locked --workspace --exclude kr-controller --exclude kr-cli --exclude kr-worker --no-fail-fast -- --show-output",
+        ),
+        (
+            Platform::Linux,
+            "rust",
+            "cargo test --locked -p kr-cli -p kr-worker --no-fail-fast -- --show-output",
         ),
         (
             Platform::Windows,

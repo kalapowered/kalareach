@@ -4337,7 +4337,7 @@ fn without_display(command: &str) -> String {
 }
 
 /// The test steps the plan holds for Windows are the tests the landing workflow's Windows job runs,
-/// its build steps are builds that job also runs, and each of the three package steps it holds for
+/// its build steps are builds that job also runs, and each of the five package steps it holds for
 /// macOS in place of the workspace's one step leaves out, by name, the cases the macOS job's
 /// workspace run leaves out.
 fn platform_drift(plan: &Plan) -> Result<(), String> {
@@ -4392,7 +4392,7 @@ fn platform_drift(plan: &Plan) -> Result<(), String> {
         .map(|pair| pair[1].to_owned())
         .collect();
     left_out.sort();
-    // The workspace's tests are three package steps on macOS, and each leaves out the same cases.
+    // The workspace's tests are five package steps on macOS, and each leaves out the same cases.
     let packages: Vec<Step> = plan
         .steps(
             Platform::MacOs,
@@ -4403,9 +4403,9 @@ fn platform_drift(plan: &Plan) -> Result<(), String> {
         .into_iter()
         .filter(|step| step.command.iter().any(|word| word == "--no-fail-fast"))
         .collect();
-    if packages.len() != 3 {
+    if packages.len() != 5 {
         return Err(format!(
-            "the plan has {} macOS package steps, not three",
+            "the plan has {} macOS package steps, not five",
             packages.len()
         ));
     }
@@ -4449,8 +4449,8 @@ fn each_macos_package_step_has_the_programs_its_suites_start_built_before_it_in_
         .collect();
     assert_eq!(
         packages.len(),
-        3,
-        "the macOS plan has three package steps: {:?}",
+        5,
+        "the macOS plan has five package steps: {:?}",
         packages.iter().map(|step| &step.id).collect::<Vec<_>>()
     );
     let form = "cargo build --locked --workspace --exclude kr-sync-integration --examples";
@@ -4513,15 +4513,15 @@ fn each_macos_package_step_has_the_programs_its_suites_start_built_before_it_in_
         .iter()
         .flat_map(|step| step.after.iter().map(String::as_str))
         .collect();
-    for number in 1..=3 {
-        let part = plan::part_of(steps.clone(), (number, 3));
+    for number in 1..=4 {
+        let part = plan::part_of(steps.clone(), (number, 4));
         for (at, step) in part.iter().enumerate() {
             if packages.iter().any(|package| package.id == step.id) {
                 for name in &step.after {
                     let before = part.iter().position(|other| other.id == *name);
                     assert!(
                         before.is_some_and(|place| place < at),
-                        "part {number}/3 holds `{}` and not `{name}` before it",
+                        "part {number}/4 holds `{}` and not `{name}` before it",
                         step.id
                     );
                 }
@@ -4529,7 +4529,7 @@ fn each_macos_package_step_has_the_programs_its_suites_start_built_before_it_in_
             if named.contains(step.id.as_str()) {
                 assert!(
                     part.iter().any(|other| other.after.contains(&step.id)),
-                    "part {number}/3 holds the set-up step `{}` and no step that names it",
+                    "part {number}/4 holds the set-up step `{}` and no step that names it",
                     step.id
                 );
             }

@@ -619,7 +619,7 @@ fn a_macos_part_that_holds_no_javascript_step_records_node_and_pnpm() {
             Some("node" | "pnpm")
         )
     };
-    let parts = 3;
+    let parts = 4;
     let part = (1..=parts)
         .find(|number| {
             !plan::part_of(steps.clone(), (*number, parts))
