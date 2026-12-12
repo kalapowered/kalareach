@@ -805,6 +805,8 @@ pub struct Following {
     producer: Arc<Producer>,
     /// The agents whose records end when their program no longer holds the terminal.
     agents: Arc<crate::signals::Agents>,
+    #[cfg(test)]
+    forget_before_restore: bool,
 }
 
 /// What a reading of whether a leader runs a command was made of.
@@ -823,7 +825,12 @@ impl Following {
     /// Follows what holds `producer`'s session's terminal.
     #[must_use]
     pub const fn new(producer: Arc<Producer>, agents: Arc<crate::signals::Agents>) -> Self {
-        Self { producer, agents }
+        Self {
+            producer,
+            agents,
+            #[cfg(test)]
+            forget_before_restore: false,
+        }
     }
 
     /// Ends the agents' records whose program does not hold the terminal at this look, without a
@@ -873,6 +880,10 @@ impl Following {
             held.ran.take()
         };
         let name = program_of(foreground, &mut ran);
+        #[cfg(test)]
+        if std::mem::take(&mut self.forget_before_restore) {
+            self.producer.forget_name(foreground.generation);
+        }
         self.producer.join(|held| {
             if held.generation != foreground.generation {
                 return false;
@@ -1137,40 +1148,85 @@ mod tests {
         assert_eq!(name_of("/"), None, "a path with no file name names nothing");
     }
 
+    struct Leader(std::process::Child);
+
+    impl Drop for Leader {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    impl Leader {
+        fn start() -> Self {
+            use std::os::unix::process::CommandExt as _;
+
+            Self(
+                std::process::Command::new("sleep")
+                    .arg("60")
+                    .process_group(0)
+                    .spawn()
+                    .expect("a program to name"),
+            )
+        }
+
+        fn line(&self, private: bool) -> crate::broker::adoption::Foreground {
+            crate::broker::adoption::Foreground {
+                group: i32::try_from(self.0.id()).expect("a process group"),
+                root_shell: kr_ipc::identity::current_process_start_identity()
+                    .expect("this process"),
+                answered: vec![("/nowhere/typed".to_owned(), None)],
+                generation: crate::privacy::PrivacyGeneration::INITIAL,
+                private,
+            }
+        }
+    }
+
+    #[test]
+    fn a_delayed_look_cannot_restore_forgotten_arguments_at_the_same_generation() {
+        let leader = Leader::start();
+        let line = leader.line(false);
+        let producer = Producer::new(Weak::new());
+        let agents = Arc::new(crate::signals::Agents::new(
+            Arc::new(crate::notices::SessionNotices::default()),
+            Arc::new(kr_ipc::clock::SystemSharedClock),
+        ));
+        let mut following = Following::new(Arc::clone(&producer), agents);
+        following.look(Some(&line));
+        assert!(
+            producer.facts().ran.is_some(),
+            "the first look cached the command"
+        );
+
+        // Clear the name after the process read, while the cache is outside the lock.
+        following.forget_before_restore = true;
+        following.look(Some(&line));
+        assert!(
+            producer.facts().ran.is_none(),
+            "late look restored the argument cache"
+        );
+        following.look(Some(&line));
+        assert_eq!(
+            producer.facts().holder,
+            Holder::Unread,
+            "late look counted as a fresh observation"
+        );
+        following.look(Some(&line));
+        assert_eq!(
+            producer.facts().holder,
+            Holder::Program(Some("sleep".to_owned()))
+        );
+        assert!(producer.facts().ran.is_some());
+    }
+
     /// While the session keeps no content, the naming of the foreground reads nothing of what the
     /// leader ran with: the watch's record of what ran stays absent, and the image names the
     /// program. The control is the same line kept, which builds the record.
     #[test]
     fn the_naming_of_a_private_line_leaves_the_record_of_what_ran_absent() {
-        use std::os::unix::process::CommandExt as _;
-
-        /// The case's own program, ended when the case ends.
-        struct Leader(std::process::Child);
-        impl Drop for Leader {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-
-        // A program that leads a process group of its own, and ends by itself after a minute.
-        let leader = Leader(
-            std::process::Command::new("sleep")
-                .arg("60")
-                .process_group(0)
-                .spawn()
-                .expect("a program to name"),
-        );
-        let line = |private| crate::broker::adoption::Foreground {
-            group: i32::try_from(leader.0.id()).expect("a process group"),
-            root_shell: kr_ipc::identity::current_process_start_identity().expect("this process"),
-            answered: vec![("/nowhere/typed".to_owned(), None)],
-            generation: crate::privacy::PrivacyGeneration::INITIAL,
-            private,
-        };
-
+        let leader = Leader::start();
         let mut ran = None;
-        let kept = program_of(&line(false), &mut ran);
+        let kept = program_of(&leader.line(false), &mut ran);
         assert!(
             kept.is_some(),
             "the control: the program the leader runs is named"
@@ -1181,7 +1237,7 @@ mod tests {
         );
 
         let mut ran = None;
-        let private = program_of(&line(true), &mut ran);
+        let private = program_of(&leader.line(true), &mut ran);
         assert!(ran.is_none(), "a private line builds no record of what ran");
         assert_eq!(private, kept, "and the image names the program");
     }
