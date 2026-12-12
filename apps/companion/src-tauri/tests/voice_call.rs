@@ -2958,9 +2958,15 @@ async fn a_stop_waiting_during_a_failed_open_whose_state_cannot_be_read_is_told_
         .phone
         .companion
         .start_call("voice_stop", json!({ "voiceSessionId": null }));
-    // The stop is queued behind the open the owner is waiting for.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let calls = scene.phone.companion.app.state::<Calls>();
+    let queued = tokio::time::timeout(WATCHDOG, async {
+        while !calls.command_waiting() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
     scene.platform.release("open");
+    assert!(queued.is_ok(), "the stop reached the queue");
 
     let closure = tokio::time::timeout(WATCHDOG, stopping)
         .await
@@ -3818,17 +3824,15 @@ async fn a_call_is_not_ended_while_the_choice_of_host_is_not_known() {
     // Each tick of the call's own check reads the host first and then asks native code for a sign
     // of life, so fifteen more signs are fifteen ticks that ended nothing.
     let signs = scene.platform.count("alive");
-    tokio::time::timeout(WATCHDOG, async {
+    let ticks = tokio::time::timeout(WATCHDOG, async {
         while scene.platform.count("alive") < signs + 15 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await
-    .expect(
-        "fifteen ticks of the call's own check ran within their bound, and the call did not end",
-    );
+    .await;
     let state = scene.state();
     assert_eq!(state["running"], true, "the call went on: {state}");
+    assert!(ticks.is_ok(), "fifteen checks finished");
     assert!(
         state["ended"].is_null(),
         "a choice that is not known ended nothing: {state}"

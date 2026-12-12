@@ -39,6 +39,8 @@ pub struct AppState {
     /// other and what the device records is never at odds with the choice the owner holds. It holds
     /// no fact.
     choice_gate: Mutex<()>,
+    #[cfg(test)]
+    gate_waits: std::sync::atomic::AtomicUsize,
     /// What asks for the decision that takes a paired phone's connection up.
     takeup: Arc<crate::takeup::Slot>,
     device: OnceLock<Arc<Device>>,
@@ -156,6 +158,8 @@ impl AppState {
         Self {
             inbox: Arc::new(crate::inbox::InboxDesk::with_owner(Arc::clone(&contact))),
             contact,
+            #[cfg(test)]
+            gate_waits: std::sync::atomic::AtomicUsize::new(0),
             choice_gate: Mutex::new(()),
             takeup: Arc::new(crate::takeup::Slot::new()),
             device: OnceLock::new(),
@@ -272,6 +276,8 @@ impl AppState {
             // the host before the change then finds the generation moved when it hands its link
             // over.
             self.paired_links.close_all();
+            #[cfg(feature = "testing")]
+            self.pauses.after_cleanup.wait();
             drop((chosen.disposal, stale));
             true
         });
@@ -339,6 +345,9 @@ impl AppState {
             Ok(gate) => gate,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => blocking(|| {
+                #[cfg(test)]
+                self.gate_waits
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 self.choice_gate
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -1282,6 +1291,7 @@ pub mod testing {
         pub(super) before_gate: Place,
         pub(super) before_start: Place,
         pub(super) before_cleanup: Place,
+        pub(super) after_cleanup: Place,
         pub(super) before_replacement: Place,
         pub(super) after_replacement: Place,
     }
@@ -1296,6 +1306,8 @@ pub mod testing {
         /// Inside the choice gate, after the owner has accepted the choice and before the sessions
         /// the host before held are let go.
         BeforeCleanup,
+        /// After the first close and before the settle step.
+        AfterCleanup,
     }
 
     impl super::AppState {
@@ -1337,6 +1349,7 @@ pub mod testing {
                 ChoicePoint::BeforeGate => self.pauses.before_gate.set(),
                 ChoicePoint::BeforeStart => self.pauses.before_start.set(),
                 ChoicePoint::BeforeCleanup => self.pauses.before_cleanup.set(),
+                ChoicePoint::AfterCleanup => self.pauses.after_cleanup.set(),
             }
         }
     }
@@ -1539,7 +1552,17 @@ mod tests {
             });
             // This thread is not a worker: it lets the task reach the gate and wait there, and
             // then looks for a task that only a free worker can run.
-            std::thread::sleep(Duration::from_millis(300));
+            let until = std::time::Instant::now() + ENDS_WITHIN;
+            while state.gate_waits.load(std::sync::atomic::Ordering::SeqCst) < leg + 1
+                && std::time::Instant::now() < until
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                state.gate_waits.load(std::sync::atomic::Ordering::SeqCst),
+                leg + 1,
+                "every contender found the gate held"
+            );
             assert!(
                 !waiting.is_finished(),
                 "leg {leg}: the task waits for the gate while the choice holds it"
@@ -1599,7 +1622,11 @@ mod tests {
                         }));
                     }
                 }));
-                std::thread::sleep(Duration::from_millis(300));
+                let until = std::time::Instant::now() + ENDS_WITHIN;
+ while state.gate_waits.load(std::sync::atomic::Ordering::SeqCst) < 3 && std::time::Instant::now() < until {
+ std::thread::sleep(Duration::from_millis(5));
+ }
+ assert_eq!(state.gate_waits.load(std::sync::atomic::Ordering::SeqCst),3,"every contender found the gate held");
                 assert_eq!(
                     state.contact_owner().snapshot().reason.as_deref(),
                     Some(SAID),

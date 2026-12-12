@@ -156,7 +156,7 @@ async fn until_no_choice_is_under_way(companion: &Companion) {
     let handle = companion.app.handle().clone();
     tokio::time::timeout(
         TASK_ENDS_WITHIN,
-        tokio::task::spawn_blocking(move || {
+        support::on_thread(move || {
             handle
                 .state::<companion_tauri::AppState>()
                 .under_the_choice_gate(|| ());
@@ -173,7 +173,7 @@ async fn choice_under_the_gate(companion: &Companion) -> u64 {
     let handle = companion.app.handle().clone();
     tokio::time::timeout(
         TASK_ENDS_WITHIN,
-        tokio::task::spawn_blocking(move || {
+        support::on_thread(move || {
             let state = handle.state::<companion_tauri::AppState>();
             state.under_the_choice_gate(|| state.contact_owner().stand().choice)
         }),
@@ -1432,10 +1432,12 @@ async fn a_choice_by_hand_whose_write_renames_nothing_leaves_the_device_unsaved_
     until_no_choice_is_under_way(companion).await;
 
     companion
-        .call(
+        .call_within(
             "hosts_use",
             json!({ "reference": reference_for(companion, &host) }),
+            TAKEN_WITHIN,
         )
+        .await
         .expect_err("the choice is refused: the file could not be written");
     assert_eq!(
         companion.device().use_read(),
@@ -1443,7 +1445,8 @@ async fn a_choice_by_hand_whose_write_renames_nothing_leaves_the_device_unsaved_
         "the write renamed nothing, so no file stands"
     );
     let refused = companion
-        .call("pairing_start_read", json!({}))
+        .call_within("pairing_start_read", json!({}), TAKEN_WITHIN)
+        .await
         .expect_err("the start is refused while the file is not on disk");
     assert!(
         refused["message"]
@@ -1576,7 +1579,7 @@ async fn a_forget_whose_records_cannot_be_read_again_ends_the_connection_and_lea
         "the choice number moved, so a keeper that connects late is refused as stale"
     );
     assert!(
-        after.links > before.links,
+        after.links == before.links + 2,
         "the session links were let go with the host"
     );
 
@@ -1853,7 +1856,7 @@ async fn a_choice_whose_keeper_the_step_ends_lets_the_links_go_again_where_no_pa
         "the step ended the keeper of the host that the file no longer names: {after:?}"
     );
     assert!(
-        after.links >= before.links + 2,
+        after.links == before.links + 2,
         "the links were let go with the choice and again where the step ended its keeper: {before:?} then {after:?}"
     );
     later.release();
@@ -2860,13 +2863,7 @@ async fn a_forget_that_cannot_prove_the_stop_of_an_attempt_on_the_network_does_n
     waited_for.stop().await;
 }
 
-/// A forget of a listed host over an attempt that waits for its owner and has stored its file, with
-/// the flush of the records' folder refused for the whole forget. The stop of the attempt marks the
-/// file and clears it, and the clear's removal runs and cannot be proved; the stop is protected where
-/// a mark was proved, so the forget goes on and forgets the host. `first_mark_refused` makes the first
-/// mark fail before it writes, so that the second call is the one that marks. The forget is asked once
-/// and its answer is asserted here.
-async fn forget_over_a_waiting_attempt_whose_folder_cannot_be_flushed(first_mark_refused: bool) {
+async fn waiting_to_forget() -> (Phone, Host, Host, support::Awaiting) {
     let owner = DeviceKeys::generate().expect("keys");
     let listed = Host::start(&owner).await;
     let waited_for = Host::start(&owner).await;
@@ -2879,7 +2876,7 @@ async fn forget_over_a_waiting_attempt_whose_folder_cannot_be_flushed(first_mark
     hosts
         .record(paired_with(&listed, "Desk"))
         .expect("the first host is listed");
-    let _awaiting = awaiting_under(
+    let awaiting = awaiting_under(
         &phone,
         &waited_for,
         &owner,
@@ -2891,16 +2888,28 @@ async fn forget_over_a_waiting_attempt_whose_folder_cannot_be_flushed(first_mark
         "the attempt has stored its file while it waits for the owner"
     );
 
-    if first_mark_refused {
-        hosts.fail_next_attempt_mark();
-    }
+    (phone, listed, waited_for, awaiting)
+}
+
+/// A forget over a stop whose first call proved its mark durable and whose second call found the
+/// file marked and could not prove it again goes on: the mark of the first call protects the stop,
+/// and a clear whose removal ran and whose proof failed is no reason to stop the forget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_goes_on_over_a_stop_whose_first_mark_was_proved_and_whose_second_flush_fails() {
+    let (phone, listed, waited_for, _awaiting) = waiting_to_forget().await;
+    let companion = &phone.companion;
+    let device = companion.device();
+    let hosts = &device.pairing().hosts;
     let refused_flush = hosts.fail_folder_flush();
-    let told = companion.call(
-        "hosts_forget",
-        json!({ "reference": reference_for(companion, &listed) }),
-    );
+    let told = companion
+        .call_within(
+            "hosts_forget",
+            json!({ "reference": reference_for(companion, &listed) }),
+            TAKEN_WITHIN,
+        )
+        .await;
     drop(refused_flush);
-    told.expect("the forget goes on over a stop that a durable mark protects");
+    assert!(told.is_ok(), "a durable mark protects the stop: {told:?}");
     assert!(
         listed_by(companion).is_empty(),
         "the host is forgotten by the forget that went on"
@@ -2917,19 +2926,39 @@ async fn forget_over_a_waiting_attempt_whose_folder_cannot_be_flushed(first_mark
     waited_for.stop().await;
 }
 
-/// A forget over a stop whose first call proved its mark durable and whose second call found the
-/// file marked and could not prove it again goes on: the mark of the first call protects the stop,
-/// and a clear whose removal ran and whose proof failed is no reason to stop the forget.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_forget_goes_on_over_a_stop_whose_first_mark_was_proved_and_whose_second_flush_fails() {
-    forget_over_a_waiting_attempt_whose_folder_cannot_be_flushed(false).await;
-}
-
 /// A forget over a stop whose first mark was refused and whose second call made the mark goes on: the
 /// second call's durable mark protects the stop, though the proof of the clear that followed failed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forget_goes_on_over_a_stop_whose_second_mark_was_made_and_whose_clear_flush_fails() {
-    forget_over_a_waiting_attempt_whose_folder_cannot_be_flushed(true).await;
+    let (phone, listed, waited_for, _awaiting) = waiting_to_forget().await;
+    let companion = &phone.companion;
+    let device = companion.device();
+    let hosts = &device.pairing().hosts;
+    hosts.fail_next_attempt_mark();
+    let refused_flush = hosts.fail_folder_flush();
+    let told = companion
+        .call_within(
+            "hosts_forget",
+            json!({ "reference": reference_for(companion, &listed) }),
+            TAKEN_WITHIN,
+        )
+        .await;
+    drop(refused_flush);
+    assert!(told.is_ok(), "a durable mark protects the stop: {told:?}");
+    assert!(
+        listed_by(companion).is_empty(),
+        "the host is forgotten by the forget that went on"
+    );
+    assert!(
+        matches!(companion.device().view().state, AttemptState::Idle),
+        "the stop ended the attempt"
+    );
+    assert!(
+        matches!(hosts.waiting_attempt(), Ok(None)),
+        "the stopped attempt left no file"
+    );
+    listed.stop().await;
+    waited_for.stop().await;
 }
 
 /// A start is refused while a forget is under way, from the moment it has stopped the attempt until
@@ -2979,7 +3008,7 @@ async fn a_start_is_refused_while_a_forget_is_under_way_and_allowed_when_it_is_d
     let (gate_taken, taken) = tokio::sync::oneshot::channel::<()>();
     let (let_go, waiting) = std::sync::mpsc::channel::<()>();
     let handle = companion.app.handle().clone();
-    let holder = tokio::task::spawn_blocking(move || {
+    let holder = support::on_thread(move || {
         handle
             .state::<companion_tauri::AppState>()
             .under_the_choice_gate(|| {
@@ -3253,7 +3282,7 @@ async fn a_launch_after_the_attempt_of_a_computer_that_was_forgotten_unread_has_
     assert!(
         tokio::time::timeout(TASK_ENDS_WITHIN, attempt)
             .await
-            .is_ok(),
+            .is_ok_and(|joined| joined.is_ok()),
         "the attempt of the forgotten computer ended by itself within its bound"
     );
     assert!(
@@ -5970,4 +5999,115 @@ async fn a_reference_over_a_list_that_cannot_be_read_is_a_failed_read_and_not_an
         "the host is the one in use"
     );
     host.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mark_on_an_earlier_attempt_does_not_protect_a_replacement() {
+    let (phone, listed, waited_for, _awaiting) = waiting_to_forget().await;
+    let companion = &phone.companion;
+    let device = companion.device();
+    let hosts = &device.pairing().hosts;
+    let marked = hosts.hold_after_stop_mark();
+    let call = companion.start_call(
+        "hosts_forget",
+        json!({"reference":reference_for(companion,&listed)}),
+    );
+    assert!(tokio::task::block_in_place(
+        || marked.wait_reached(TAKEN_WITHIN)
+    ));
+    let replacement = attempt_for(&paired_with(&waited_for, "other"));
+    hosts
+        .keep_attempt(&replacement)
+        .expect("the new attempt replaces the marked file");
+    hosts.fail_next_attempt_mark();
+    let flush = hosts.fail_folder_flush();
+    marked.release();
+    let told = tokio::time::timeout(TAKEN_WITHIN, call)
+        .await
+        .expect("the forget answered")
+        .expect("the call ran");
+    drop(flush);
+    assert!(
+        told.is_err(),
+        "the earlier mark protected a different attempt: {told:?}"
+    );
+    assert_eq!(listed_by(companion).len(), 1);
+    assert!(matches!(hosts.waiting_attempt(), Ok(None)));
+    listed.stop().await;
+    waited_for.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreadable_attempt_on_either_read_includes_every_pairing_in_the_stop() {
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum OtherRead {
+        Absent,
+        MarkFailed,
+        FlushFailed,
+    }
+    for unread_first in [false, true] {
+        for other in [
+            OtherRead::Absent,
+            OtherRead::MarkFailed,
+            OtherRead::FlushFailed,
+        ] {
+            let owner = DeviceKeys::generate().expect("keys");
+            let two = two_pairings(&owner).await;
+            let companion = &two.phone.companion;
+            let device = companion.device();
+            let records = &device.pairing().hosts;
+            let file = two
+                .phone
+                .data
+                .path()
+                .join(HOSTS_DIRECTORY)
+                .join("attempt.json");
+            let prepare = |unread: bool| {
+                if unread {
+                    std::fs::write(&file, b"unreadable").expect("a damaged file");
+                } else if other == OtherRead::MarkFailed {
+                    records
+                        .keep_attempt(&attempt_for(&two.named))
+                        .expect("a readable file");
+                    records.fail_next_attempt_mark();
+                } else if file.exists() {
+                    std::fs::remove_file(&file).expect("an absent file");
+                }
+            };
+            prepare(unread_first);
+            let first_fault = (!unread_first && other == OtherRead::FlushFailed)
+                .then(|| records.fail_folder_flush());
+            let held = records.hold_after_stop_mark();
+            let stopping = companion.start_call("pairing_stop", json!({}));
+            assert!(tokio::task::block_in_place(
+                || held.wait_reached(TAKEN_WITHIN)
+            ));
+            drop(first_fault);
+            prepare(!unread_first);
+            let second_fault = (unread_first && other == OtherRead::FlushFailed)
+                .then(|| records.fail_folder_flush());
+            held.release();
+            let told = tokio::time::timeout(TAKEN_WITHIN, stopping)
+                .await
+                .expect("stop answered")
+                .expect("call ran");
+            // A failed flush at the second read also prevents proof of the clear.
+            assert_eq!(
+                told.is_err(),
+                second_fault.is_some(),
+                "{unread_first} {other:?}: {told:?}"
+            );
+            drop(second_fault);
+            assert!(matches!(records.waiting_attempt(), Ok(None)));
+            assert_eq!(
+                device.use_read(),
+                UseRead::State(UseState {
+                    in_use: None,
+                    seen: marks_of(&[two.named, two.unnamed])
+                })
+            );
+            two.waited_for.stop().await;
+            two.other.stop().await;
+        }
+    }
 }

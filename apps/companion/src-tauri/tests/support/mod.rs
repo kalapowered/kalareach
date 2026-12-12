@@ -824,6 +824,19 @@ pub async fn next_read_hold(
         .expect("a hold")
 }
 
+/// Detaches blocking work from runtime shutdown. The caller bounds the receiver.
+pub fn on_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let (answer, receiver) = tokio::sync::oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        let _ = answer.send(work());
+    });
+    tokio::spawn(async move { receiver.await.expect("the worker answered") })
+}
+
 impl Companion {
     /// Starts the backend on `parts`, with its records under `data`, answering confirmations
     /// through `ceremony` and pasting through `paste`.
@@ -1188,12 +1201,7 @@ impl Companion {
         body: serde_json::Value,
         within: Duration,
     ) -> Result<serde_json::Value, serde_json::Value> {
-        let (answer, receiver) = tokio::sync::oneshot::channel();
-        let (window, name) = (self.window.clone(), command.to_owned());
-        std::thread::spawn(move || {
-            let _ = answer.send(invoke(&window, name, body));
-        });
-        let answered = tokio::time::timeout(within, receiver)
+        let answered = tokio::time::timeout(within, self.start_call(command, body))
             .await
             .unwrap_or_else(|_| panic!("{command} answers within {within:?}"))
             .expect("the call ran");
@@ -1213,7 +1221,7 @@ impl Companion {
     ) -> tokio::task::JoinHandle<Result<serde_json::Value, serde_json::Value>> {
         let window = self.window.clone();
         let command = command.to_owned();
-        tokio::task::spawn_blocking(move || invoke(&window, command, body))
+        on_thread(move || invoke(&window, command, body))
     }
 
     /// Every state `channel` has been sent so far.
@@ -1494,10 +1502,12 @@ pub async fn awaiting_under(
     phone.paste.copy(qr_text.as_str(), false);
     let companion = &phone.companion;
     companion
-        .call("pairing_paste", json!({}))
+        .call_within("pairing_paste", json!({}), WATCHDOG)
+        .await
         .expect("the invitation is read");
     companion
-        .call("pairing_start_read", json!({}))
+        .call_within("pairing_start_read", json!({}), WATCHDOG)
+        .await
         .expect("pairing starts");
     companion
         .reached(|state| state["state"] == "awaiting_approval")

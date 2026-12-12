@@ -1185,7 +1185,7 @@ fn publish_the_pairing_view<R: tauri::Runtime>(app: &tauri::AppHandle<R>, device
     device.publish_view(|view| {
         #[cfg(feature = "testing")]
         told::tap(app, pairing::PAIRING_EVENT, &view);
-        let _ = app.emit(pairing::PAIRING_EVENT, view);
+        app.emit(pairing::PAIRING_EVENT, view).is_ok()
     });
 }
 

@@ -2935,7 +2935,7 @@ async fn seen_before_it_is_recorded(phone: &Phone, record: &PairedHost) {
     let handle = phone.companion.app.handle().clone();
     tokio::time::timeout(
         WATCHDOG,
-        tokio::task::spawn_blocking(move || {
+        support::on_thread(move || {
             handle
                 .state::<companion_tauri::AppState>()
                 .under_the_choice_gate(|| companion_tauri::device::usefile::write(&file, &state))
@@ -3105,6 +3105,80 @@ async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_the_request_t
     assert_eq!(
         again.reference, waiting.reference,
         "the same request is listed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_with_a_new_host_waits_for_the_visit_before_reporting_a_complete_list() {
+    use tauri::Manager as _;
+    let rig = Rig::start().await;
+    let control = LinkControl::new();
+    control.ignore_presentation();
+    let (phone, _tokens) = signed_in_phone(
+        &rig.fixture,
+        &rig.served,
+        &rig.waits,
+        &control,
+        Some(&rig.fixture.owner),
+        Arc::new(NoOwner),
+    )
+    .await;
+    let watcher = phone
+        .companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .owner()
+        .expect("owner");
+    until_list_read(&watcher, true).await;
+    let owned = support::owned_under(
+        &rig.fixture.host,
+        "the test host",
+        OrganisationRequirement {
+            organisation_id: rig.fixture.organisation.organisation_id,
+            policy_revision: rig.fixture.revision,
+        },
+    );
+    seen_before_it_is_recorded(&phone, &owned).await;
+    let told = &phone.companion.told;
+    let before = told.len();
+    let last_flag = || {
+        told.texts()
+            .into_iter()
+            .skip(before)
+            .filter_map(|text| {
+                let view: serde_json::Value = serde_json::from_str(&text).ok()?;
+                view.get("requests")?;
+                view["hosts_known"].as_bool()
+            })
+            .next_back()
+    };
+    control.hold_next_request(Method::OwnerConfirmationPending);
+    phone
+        .companion
+        .device()
+        .pairing()
+        .hosts
+        .record(owned)
+        .expect("the new host");
+    control.until_request_held().await;
+    let known = watcher.view().hosts_known;
+    let during = last_flag();
+    control.release_request();
+    assert!(!known, "the previous empty list no longer applies");
+    assert_eq!(
+        during,
+        Some(false),
+        "the owner reported the change before the visit"
+    );
+    let complete = tokio::time::timeout(WATCHDOG, async {
+        while !watcher.view().hosts_known || last_flag() != Some(true) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        complete.is_ok(),
+        "the owner reported completion after the visit"
     );
 }
 
@@ -3693,9 +3767,9 @@ async fn a_lease_stop_reads_refused_with_its_words_before_the_next_attempt() {
             .is_some_and(|words| words.contains("not a member")),
         "the organisation's words: {ended}"
     );
-    // The connection's end follows the stop, and tells nothing more: no second event, no loss.
+    // The next dial follows the end of the previous connection.
+    rig.holds_the_application_back().await;
     rig.companion().told_everything().await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
     let told = contacts_told(&rig);
     assert!(!told.contains(&"out_of_contact".to_owned()), "{told:?}");
     assert_eq!(

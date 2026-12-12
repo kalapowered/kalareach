@@ -444,6 +444,10 @@ pub struct Device {
     /// view under this lock. The settle step and the read command compare what they find with them,
     /// and tell the page where they differ.
     shown: Mutex<Option<Known>>,
+    #[cfg(feature = "testing")]
+    publication_waits: std::sync::atomic::AtomicUsize,
+    #[cfg(feature = "testing")]
+    views_built: std::sync::atomic::AtomicUsize,
     use_file: PathBuf,
     /// Why the file that keeps the host in use could not be brought to the shape this build reads,
     /// while it could not. An attempt is refused until it is on disk: a pairing that an attempt
@@ -989,6 +993,10 @@ impl Device {
             contact: Mutex::new(BTreeMap::new()),
             in_use: Mutex::new(InUse::Unknown(NOT_SETTLED.to_owned())),
             shown: Mutex::new(None),
+            #[cfg(feature = "testing")]
+            publication_waits: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "testing")]
+            views_built: std::sync::atomic::AtomicUsize::new(0),
             use_file,
             unmigrated: Mutex::new(unmigrated),
             gate: OnceLock::new(),
@@ -1101,6 +1109,9 @@ impl Device {
     /// that is not known are each said by a member of the view, and neither is shown as none.
     #[must_use]
     pub fn view(&self) -> PairingView {
+        #[cfg(feature = "testing")]
+        self.views_built
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let contact = lock(&self.contact).clone();
         let choice = lock(&self.in_use).clone();
         let in_use = choice.pairing();
@@ -1131,19 +1142,38 @@ impl Device {
         }
     }
 
+    /// Counts publications that found the lock held, and views built.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn publication_counts(&self) -> (usize, usize) {
+        (
+            self.publication_waits
+                .load(std::sync::atomic::Ordering::SeqCst),
+            self.views_built.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
     /// Publishes the pairing view: builds it, writes its two 'known' members as what the page was
     /// last sent, and hands it to `send`, all before the lock that keeps those members is let go.
     /// Two publications therefore send in the order they built in, and the members kept are those of
     /// the view sent last. This is the one writer of them, and `send` must not wait: it tells the
     /// page and returns.
-    pub fn publish_view(&self, send: impl FnOnce(PairingView)) {
+    pub fn publish_view(&self, send: impl FnOnce(PairingView) -> bool) {
+        #[cfg(feature = "testing")]
+        if matches!(
+            self.shown.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ) {
+            self.publication_waits
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         let mut shown = lock(&self.shown);
         let view = self.view();
         *shown = Some(Known {
             hosts: view.hosts_known,
             in_use: view.in_use_known,
         });
-        send(view);
+        let _ = send(view);
     }
 
     /// The view as the answer to a read. The answer is not recorded: only a publication is, so a

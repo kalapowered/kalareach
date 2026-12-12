@@ -1140,7 +1140,7 @@ async fn a_choice_of_host_that_cannot_be_kept_is_not_made() {
     let handle = companion.app.handle().clone();
     tokio::time::timeout(
         WATCHDOG,
-        tokio::task::spawn_blocking(move || {
+        support::on_thread(move || {
             handle
                 .state::<companion_tauri::AppState>()
                 .under_the_choice_gate(|| ());

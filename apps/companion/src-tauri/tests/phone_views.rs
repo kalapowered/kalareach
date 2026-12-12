@@ -54,15 +54,18 @@ const NO_HOST_IN_USE: &str = r#"{"version":1,"in_use":null,"seen":[]}"#;
 /// is sent. It is not started, so nothing tells the page but the settle step.
 fn device_in(data: &Path, capture: &Arc<support::Capture>) -> Arc<Device> {
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
-    let held: Arc<OnceLock<Arc<Device>>> = Arc::new(OnceLock::new());
+    let held: Arc<OnceLock<std::sync::Weak<Device>>> = Arc::new(OnceLock::new());
     let (seen, kept) = (Arc::clone(capture), Arc::clone(&held));
     let device = Device::with(data, support::parts(secrets, Arc::new(NoRoom)), move || {
-        if let Some(device) = kept.get() {
-            device.publish_view(|view| seen.keep(&view));
+        if let Some(device) = kept.get().and_then(std::sync::Weak::upgrade) {
+            device.publish_view(|view| {
+                seen.keep(&view);
+                true
+            });
         }
     })
     .expect("the device opens");
-    let _ = held.set(Arc::clone(&device));
+    let _ = held.set(Arc::downgrade(&device));
     device
 }
 
@@ -246,10 +249,6 @@ async fn a_read_between_two_steps_does_not_stop_the_event_of_a_known_member_that
     );
 }
 
-/// How long a test reads the absence of an end: a publication that waits for the record's lock has
-/// not ended by then.
-const ABSENCE_READ: Duration = Duration::from_millis(300);
-
 /// Waits until the thread of `handle` has ended, for at most `bound`, and answers whether it did.
 fn ended_within(handle: &std::thread::JoinHandle<()>, bound: Duration) -> bool {
     let until = Instant::now() + bound;
@@ -262,81 +261,131 @@ fn ended_within(handle: &std::thread::JoinHandle<()>, bound: Duration) -> bool {
     true
 }
 
-/// A publication is held while it sends, the list changes, and a second publication starts. The
-/// second cannot build its view until the first has sent, so the page is sent the views in the
-/// order they were built, and the record names the last of them. The first sends the list as read
-/// when `readable_first` is true, and as not read when it is false.
-fn publications_cross(readable_first: bool) {
-    let data = tempfile::tempdir().expect("a directory");
-    let device = device_in(data.path(), &Arc::new(support::Capture::default()));
-    if !readable_first {
-        spoil_the_list(data.path());
-    }
-    let sent: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
-    let (entered, entered_rx) = mpsc::channel::<()>();
-    let (release, release_rx) = mpsc::channel::<()>();
-    let first = {
-        let (device, sent) = (Arc::clone(&device), Arc::clone(&sent));
-        std::thread::spawn(move || {
-            device.publish_view(|view| {
-                entered.send(()).expect("the test waits for the first send");
-                release_rx
-                    .recv_timeout(support::WATCHDOG)
-                    .expect("the test lets the first send go");
-                sent.lock().expect("the sends").push(view.hosts_known);
-            });
-        })
-    };
-    entered_rx
-        .recv_timeout(support::WATCHDOG)
-        .expect("the first publication reaches its send");
+/// The local callbacks run in build order. IPC delivery is outside this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_publications_keep_the_last_local_send_in_the_record() {
+    for readable_first in [true, false] {
+        let data = tempfile::tempdir().expect("a directory");
+        let device = device_in(data.path(), &Arc::new(support::Capture::default()));
+        if !readable_first {
+            spoil_the_list(data.path());
+        }
+        let sent: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let (entered, entered_rx) = mpsc::channel::<()>();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let first = {
+            let (device, sent) = (Arc::clone(&device), Arc::clone(&sent));
+            std::thread::spawn(move || {
+                device.publish_view(|view| {
+                    entered.send(()).expect("the test waits for the first send");
+                    release_rx
+                        .recv_timeout(support::WATCHDOG)
+                        .expect("the test lets the first send go");
+                    sent.lock().expect("the sends").push(view.hosts_known);
+                    true
+                });
+            })
+        };
+        entered_rx
+            .recv_timeout(support::WATCHDOG)
+            .expect("the first publication reaches its send");
 
-    if readable_first {
-        spoil_the_list(data.path());
-    } else {
-        mend_the_list(data.path());
-    }
-    let second = {
-        let (device, sent) = (Arc::clone(&device), Arc::clone(&sent));
-        std::thread::spawn(move || {
-            device.publish_view(|view| sent.lock().expect("the sends").push(view.hosts_known));
-        })
-    };
-    let ran_alongside = ended_within(&second, ABSENCE_READ);
-    release.send(()).expect("the first send waits");
-    assert!(
-        !ran_alongside,
-        "a second publication built and sent while the first held the record"
-    );
-    assert!(
-        ended_within(&first, support::WATCHDOG),
-        "the first publication did not end"
-    );
-    assert!(
-        ended_within(&second, support::WATCHDOG),
-        "the second publication did not end"
-    );
-    first.join().expect("the first publication ended well");
-    second.join().expect("the second publication ended well");
+        if readable_first {
+            spoil_the_list(data.path());
+        } else {
+            mend_the_list(data.path());
+        }
+        let (waits, builds) = device.publication_counts();
+        let second = {
+            let (device, sent) = (Arc::clone(&device), Arc::clone(&sent));
+            std::thread::spawn(move || {
+                device.publish_view(|view| {
+                    sent.lock().expect("the sends").push(view.hosts_known);
+                    true
+                });
+            })
+        };
+        let until = Instant::now() + support::WATCHDOG / 2;
+        while device.publication_counts().0 == waits
+            && !second.is_finished()
+            && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let during = device.publication_counts();
+        release.send(()).expect("the first send waits");
+        assert_eq!(
+            during,
+            (waits + 1, builds),
+            "the other publisher met the lock before building"
+        );
+        assert!(
+            ended_within(&first, support::WATCHDOG),
+            "the first publication did not end"
+        );
+        assert!(
+            ended_within(&second, support::WATCHDOG),
+            "the second publication did not end"
+        );
+        first.join().expect("the first publication ended well");
+        second.join().expect("the second publication ended well");
 
-    assert_eq!(
-        *sent.lock().expect("the sends"),
-        vec![readable_first, !readable_first],
-        "the views were sent in the order they were built"
-    );
-    assert_eq!(
-        device.published_known(),
-        Some((!readable_first, false)),
-        "the record names the view that was sent last"
-    );
+        assert_eq!(
+            *sent.lock().expect("the sends"),
+            vec![readable_first, !readable_first],
+            "the views were sent in the order they were built"
+        );
+        assert_eq!(
+            device.published_known(),
+            Some((!readable_first, false)),
+            "the record names the view that was sent last"
+        );
+    }
 }
 
-/// Two publications that cross leave the last event that the page got equal to the record, in
-/// both orders: the list read and then not read, and not read and then read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_publications_leave_the_last_event_the_page_got_equal_to_the_record() {
-    publications_cross(true);
-    publications_cross(false);
+async fn a_publication_compares_the_whole_view_and_retries_a_failed_send() {
+    let data = tempfile::tempdir().expect("a directory");
+    let capture = Arc::new(support::Capture::default());
+    let device = device_in(data.path(), &capture);
+    let mut calls = 0;
+    device.publish_view(|_| {
+        calls += 1;
+        false
+    });
+    assert_eq!(device.published_known(), None);
+    device.publish_view(|_| {
+        calls += 1;
+        true
+    });
+    device.publish_view(|_| {
+        calls += 1;
+        true
+    });
+    assert_eq!(calls, 2);
+    std::fs::write(data.path().join("command-host"), DAMAGED_CHOICE).expect("damage the choice");
+    device.settle(Holding::Nothing);
+    assert_eq!(
+        capture.len(),
+        1,
+        "settled changed with both known flags unchanged"
+    );
+    assert_eq!(last_sent(&capture)["in_use_settled"], true);
+    spoil_the_list(data.path());
+    device.publish_view(|_| false);
+    assert_eq!(device.published_known(), None);
+    device.settle(Holding::Nothing);
+    assert_eq!(
+        capture.len(),
+        1,
+        "the settle from a failed send must not wake itself"
+    );
+    assert!(!device.read_view().hosts_known);
+    assert_eq!(
+        capture.len(),
+        2,
+        "a fresh read retried the unsuccessful send"
+    );
 }
 
 /// Waits until the owner's view says `wanted` of its last cycle's read, for at most the suite's
@@ -371,8 +420,7 @@ async fn until_told(told: &Mutex<Vec<bool>>, calls: usize) -> bool {
 
 /// The owner's view says that its cycle did not read the list of hosts: before the first cycle, and
 /// at each cycle whose read failed. It says that the list was read again once a cycle reads it. The
-/// page is told once at each of those changes, and what the owner's view says when it is told is
-/// what the page then holds.
+/// hook records the value once at each change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owners_view_says_whether_its_last_cycle_read_the_list_of_hosts() {
     let data = tempfile::tempdir().expect("a directory");
@@ -383,17 +431,17 @@ async fn the_owners_view_says_whether_its_last_cycle_read_the_list_of_hosts() {
     };
     // Each call of the hook keeps `hosts_known` as the owner's view then says it.
     let told: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
-    let held: Arc<OnceLock<Arc<Owner>>> = Arc::new(OnceLock::new());
+    let held: Arc<OnceLock<std::sync::Weak<Owner>>> = Arc::new(OnceLock::new());
     let (calls, kept) = (Arc::clone(&told), Arc::clone(&held));
     let owner = Owner::with_rates(device, Arc::new(support::NoOwner), rates, move || {
-        if let Some(owner) = kept.get() {
+        if let Some(owner) = kept.get().and_then(std::sync::Weak::upgrade) {
             calls
                 .lock()
                 .expect("the calls")
                 .push(owner.view().hosts_known);
         }
     });
-    let _ = held.set(Arc::clone(&owner));
+    let _ = held.set(Arc::downgrade(&owner));
     assert!(
         !owner.view().hosts_known,
         "no cycle has run, so no list was read"

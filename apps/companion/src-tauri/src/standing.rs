@@ -1694,6 +1694,37 @@ impl Opened {
     }
 }
 
+/// A retained link for identity and closure checks after its lease ends.
+#[cfg(feature = "testing")]
+pub struct ObservedLink(Arc<Link>);
+
+#[cfg(feature = "testing")]
+impl ObservedLink {
+    /// Whether both observations name the same connection.
+    #[must_use]
+    pub fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Waits for the connection itself to close.
+    pub async fn closed(&self) {
+        self.0.session.closed().await;
+    }
+}
+
+#[cfg(feature = "testing")]
+impl PairedLinks {
+    /// Takes an ambient lease and keeps the link for observation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure of the ambient call.
+    pub async fn observe_ambient(&self, dial: &Dial, session: SessionId) -> Result<ObservedLink> {
+        let leased = self.ambient_link(dial, session, self.generation()).await?;
+        Ok(ObservedLink(Arc::clone(leased.link())))
+    }
+}
+
 /// The environment, session and epoch a link reaches.
 #[derive(Clone, Copy, Debug)]
 pub struct LinkIds {

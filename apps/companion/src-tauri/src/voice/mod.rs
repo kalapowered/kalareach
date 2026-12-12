@@ -1771,6 +1771,20 @@ impl Calls {
         }
     }
 
+    /// Whether the owner has a command waiting in its channel.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn command_waiting(&self) -> bool {
+        self.shared.as_ref().is_some_and(|shared| {
+            shared
+                .slot
+                .lock()
+                .expect("the slot")
+                .as_ref()
+                .is_some_and(|(_, sender)| sender.capacity() < sender.max_capacity())
+        })
+    }
+
     /// Lets the calls this makes from now on hand spoken delegations to the host, or stops it. For
     /// cases and the debug build's probe only: a release build compiles no way to say so.
     #[cfg(any(test, feature = "testing", debug_assertions))]

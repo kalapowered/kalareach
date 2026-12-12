@@ -1755,7 +1755,7 @@ async fn kr_req_19_08_the_phone_holds_no_more_links_than_its_limits() {
         })
         .collect();
     for read in reads {
-        let read = read.await.expect("the call ran").expect("each is answered");
+        let read = answered_within(read).await.expect("each is answered");
         assert_eq!(
             read["questions"].as_array().map(Vec::len),
             Some(1),
@@ -2908,7 +2908,7 @@ async fn kr_req_19_08_nine_opens_made_together_hold_eight() {
     let mut opened = 0;
     let mut turned_away = Vec::new();
     for call in calls {
-        match call.await.expect("the call ran") {
+        match answered_within(call).await {
             Ok(standing) => {
                 assert_eq!(standing["state"], "open", "{standing}");
                 opened += 1;
@@ -3008,7 +3008,7 @@ async fn kr_req_19_08_two_opens_that_complete_in_reverse_order_leave_the_later_o
         .expect("the later opens");
     assert_eq!(later["state"], "open", "{later}");
     control.release(0);
-    let earlier = first.await.expect("the call ran").expect("an answer");
+    let earlier = answered_within(first).await.expect("an answer");
     assert_eq!(earlier["state"], "superseded", "{earlier}");
 
     let agents = |opening: &str| {
@@ -3048,7 +3048,7 @@ async fn kr_req_19_08_a_leave_while_the_open_is_in_flight_leaves_no_link() {
     leave(companion, session, "left-early");
     control.stop_holding();
     control.release_all();
-    let answered = opening.await.expect("the call ran").expect("an answer");
+    let answered = answered_within(opening).await.expect("an answer");
     assert_eq!(answered["state"], "superseded", "{answered}");
     assert_eq!(
         companion
@@ -3409,9 +3409,8 @@ async fn kr_req_19_08_an_ambient_open_the_host_changed_under_serves_nothing() {
     control.stop_holding();
     control.release_all();
 
-    let refused = asking
+    let refused = answered_within(asking)
         .await
-        .expect("the call ran")
         .expect_err("a connection made for the host that was forgotten serves nothing");
     assert_eq!(code(&refused), "RESOURCE_UNAVAILABLE", "{refused}");
     assert_eq!(
@@ -3529,7 +3528,7 @@ async fn kr_req_19_08_ambient_calls_for_one_session_share_one_open() {
     control.stop_holding();
     control.release_all();
     for call in calls {
-        call.await.expect("the call ran").expect("answered");
+        answered_within(call).await.expect("answered");
     }
     // The three calls were answered, and the host was asked for one connection among them.
     assert_eq!(control.asked() - asked, 1, "one connection is asked for");
@@ -3590,8 +3589,8 @@ async fn kr_req_19_08_a_busy_ambient_link_is_not_let_go_for_a_fifth() {
     control.stop_holding();
     control.release_all();
     for call in calls {
-        call.await
-            .expect("the call ran")
+        answered_within(call)
+            .await
             .expect("answered on a link nobody let go");
     }
     assert!(
@@ -5666,10 +5665,14 @@ async fn a_refused_choice_leaves_the_sessions_open_on_the_host_in_use() {
         .expect("a host")
         .to_owned();
 
-    let opened = opening_call(companion, session, None, "before-the-stale-choice")
-        .await
-        .expect("the call ran")
-        .expect("the host opens the session");
+    let opened = answered_within(opening_call(
+        companion,
+        session,
+        None,
+        "before-the-stale-choice",
+    ))
+    .await
+    .expect("the host opens the session");
     assert_eq!(opened["state"], "open", "{opened}");
     assert_eq!(state.paired_links().opened(), 1, "the session is open");
     let before = state.contact_owner().revision();
@@ -5731,10 +5734,14 @@ async fn a_refused_choice_lets_go_of_the_open_sessions_of_a_host_that_the_file_d
         .as_str()
         .expect("a host")
         .to_owned();
-    let opened = opening_call(companion, session, None, "before-the-earlier-file")
-        .await
-        .expect("the call ran")
-        .expect("the host opens the session");
+    let opened = answered_within(opening_call(
+        companion,
+        session,
+        None,
+        "before-the-earlier-file",
+    ))
+    .await
+    .expect("the host opens the session");
     assert_eq!(opened["state"], "open", "{opened}");
     assert_eq!(state.paired_links().opened(), 1, "the session is open");
     let links = state.paired_links().generation();
@@ -5809,15 +5816,12 @@ async fn a_refused_choice_lets_go_of_the_ambient_link_of_a_host_that_the_file_do
         .as_str()
         .expect("a host")
         .to_owned();
-    companion
-        .start_call(
+    answered_within(companion.start_call(
             "question_read",
             json!({
                 "params": { "session_id": session.to_string(), "question_id": null, "include_resolved": false },
             }),
-        )
-        .await
-        .expect("the call ran")
+        )).await
         .expect("the call is answered");
     assert_eq!(
         state.paired_links().ambient(),
@@ -6036,10 +6040,14 @@ async fn a_memory_that_leaves_a_pairing_lets_go_of_its_links_though_no_choice_en
     let (phone, _control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
-    let opened = opening_call(companion, session, None, "before-the-memory-moves")
-        .await
-        .expect("the call ran")
-        .expect("the host opens the session");
+    let opened = answered_within(opening_call(
+        companion,
+        session,
+        None,
+        "before-the-memory-moves",
+    ))
+    .await
+    .expect("the host opens the session");
     assert_eq!(opened["state"], "open", "{opened}");
     assert_eq!(state.paired_links().opened(), 1, "the session is open");
 
@@ -6398,7 +6406,7 @@ async fn view_takes_control_and_the_reader_proves_the_fence(
         json!({ "view": view, "input": { "kind": "take", "number": 1 } }),
     );
     reader_proves_a_fence(&adopted.workers[0]).await;
-    taking.await.expect("ran").expect("the take is taken");
+    answered_within(taking).await.expect("the take is taken");
     phone
         .companion
         .state_where(channel, |state| state["control"]["state"] == "controlling")
@@ -6857,4 +6865,95 @@ async fn kr_req_13_11_a_phone_lists_the_hosts_launch_commands_and_is_refused_a_s
         .expect("the read is answered");
     assert_eq!(shared["state"], "refused", "{shared}");
     adopted.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ambient_call_skips_an_opening_of_another_pairing() {
+    use companion_tauri::standing::Dial;
+    use tauri::Manager as _;
+    let adopted = Adopted::start(1).await;
+    let session = adopted.workers[0].session_id;
+    let phone = phone_under(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let links = state.paired_links();
+    let device = companion.device();
+    let mut record = device.host_in_use().expect("choice").expect("host");
+    let dial = Dial::new(device.clone(), record.clone());
+    let ambient = tokio::time::timeout(WATCHDOG, links.observe_ambient(&dial, session))
+        .await
+        .expect("bounded")
+        .expect("ambient");
+    let opened = answered_within(opening_call(companion, session, None, "screen"))
+        .await
+        .expect("open");
+    assert_eq!(opened["state"], "open");
+    let same = tokio::time::timeout(WATCHDOG, links.observe_ambient(&dial, session))
+        .await
+        .expect("bounded")
+        .expect("same pairing");
+    assert!(!ambient.same_as(&same));
+    record.device_id = kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid());
+    let other = Dial::new(device, record);
+    let different = tokio::time::timeout(WATCHDOG, links.observe_ambient(&other, session))
+        .await
+        .expect("bounded")
+        .expect("other pairing");
+    assert!(ambient.same_as(&different));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_step_closes_a_live_link_when_the_choice_ends_without_a_previous_pairing() {
+    use companion_tauri::device::UseRead;
+    use companion_tauri::standing::Dial;
+    use companion_tauri::state::testing::ChoicePoint;
+    use tauri::Manager as _;
+    let adopted = Adopted::start(1).await;
+    let session = adopted.workers[0].session_id;
+    let phone = phone_under(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let device = companion.device();
+    let record = device.host_in_use().expect("choice").expect("host");
+    let reference = device.view().hosts[0].reference.clone();
+    let UseRead::State(mut file) = device.use_read() else {
+        panic!("the choice stands")
+    };
+    file.in_use = None;
+    let path = phone.data.path().join("command-host");
+    std::fs::write(&path, file.to_bytes()).expect("clear the choice");
+    let handle = companion.app.handle().clone();
+    tokio::time::timeout(
+        WATCHDOG,
+        support::on_thread(move || handle.state::<companion_tauri::AppState>().settle()),
+    )
+    .await
+    .expect("bounded")
+    .expect("settled");
+    assert!(matches!(device.host_in_use(), Ok(None)));
+    let mut hold = state.hold_the_choice_at(ChoicePoint::AfterCleanup);
+    let choosing = companion.start_call("hosts_use", json!({"reference":reference}));
+    tokio::time::timeout(WATCHDOG, hold.reached())
+        .await
+        .expect("first cleanup");
+    assert!(matches!(device.host_in_use(), Ok(None)));
+    std::fs::write(&path, "damaged").expect("damage the choice");
+    let links = state.paired_links();
+    let dial = Dial::new(device, record);
+    let link = tokio::time::timeout(WATCHDOG, links.observe_ambient(&dial, session))
+        .await
+        .expect("bounded")
+        .expect("live connection");
+    assert_eq!(links.ambient(), 1);
+    assert!(
+        tokio::time::timeout(Duration::ZERO, link.closed())
+            .await
+            .is_err()
+    );
+    hold.release();
+    answered_within(choosing)
+        .await
+        .expect("the choice completed");
+    assert_eq!(links.ambient(), 0);
+    assert!(tokio::time::timeout(WATCHDOG, link.closed()).await.is_ok());
 }
