@@ -55,8 +55,17 @@ enum Scenario {
     RefusedSpend,
 }
 
+struct SeedRestart {
+    history: Option<kr_plugin_catalogue::db::SetupHistory>,
+    grant: kr_plugin_catalogue::InstallationGrant,
+    requests: usize,
+    launches: usize,
+    started: bool,
+}
+
 #[derive(Default)]
 struct Observed {
+    restart: Option<SeedRestart>,
     trusted: bool,
     fresh: serde_json::Value,
     after: serde_json::Value,
@@ -220,23 +229,7 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
         );
         if restart_before_seed {
             assert!(seed.enrolled, "{}", seed.report());
-            let offers = list().expect("first visit after restart");
-            let pending = scenario == Scenario::PendingSeed;
-            if pending {
-                let rows = offers["rows"].as_array().expect("setup offers");
-                assert_eq!(rows.len(), 1);
-                let row = &rows[0];
-                assert_eq!(row["plugin_id"], "kalareach/codex");
-                assert_eq!(row["label"], "Codex CLI");
-                assert_eq!(row["status"], "available");
-                for field in ["attempt", "reference"] {
-                    assert!(row[field].as_str().is_some_and(|value| !value.is_empty()));
-                }
-                assert_eq!(row.get("previous"), Some(&serde_json::Value::Null));
-                assert_eq!(row["earlier_unknown"], false);
-            } else {
-                assert_eq!(offers["rows"], json!([]));
-            }
+            observed.fresh = list().expect("first visit after restart");
             {
                 let catalogue = host.controller().catalogue().catalogue().lock().await;
                 let installed = catalogue.installations().expect("seeded packages");
@@ -244,25 +237,24 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
                     .iter()
                     .find(|item| item.plugin_id.as_str() == "kalareach/codex")
                     .expect("seeded Codex");
-                assert_eq!(codex.grant, kr_plugin_catalogue::InstallationGrant::none());
-                assert_eq!(
-                    catalogue
+                observed.restart = Some(SeedRestart {
+                    history: catalogue
                         .setup_history(
                             host.environment_id,
                             &codex.plugin_id,
                             &codex.enrolment,
-                            codex.package_digest
+                            codex.package_digest,
                         )
                         .expect("creation history"),
-                    pending.then_some(kr_plugin_catalogue::db::SetupHistory::UntouchedSeed)
-                );
+                    grant: codex.grant.clone(),
+                    requests: control.sent(Method::OwnerConfirmationRequest),
+                    launches: worker.launches_received(),
+                    started: marker.exists(),
+                });
             }
-            assert_eq!(control.sent(Method::OwnerConfirmationRequest), 0);
-            assert_eq!(control.sent(Method::OwnerConfirmationComplete), 0);
-            assert_eq!(control.sent(Method::PluginSetup), 0);
-            assert!(ceremony.asked().is_empty());
-            assert_eq!(worker.launches_received(), 0);
-            assert!(!marker.exists());
+            observed.sent = control.sent(Method::OwnerConfirmationComplete);
+            observed.spends = control.sent(Method::PluginSetup);
+            observed.prompts = ceremony.asked().len();
             drop(phone);
             adopted.stop().await;
             return;
@@ -1133,16 +1125,59 @@ async fn a_writable_ancestor_withholds_the_setup_offer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restart_before_the_first_seed_lacks_creation_evidence() {
-    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::InterruptedSeed))
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::InterruptedSeed))
         .await
         .expect("bounded setup");
+    if seen.trusted {
+        let restart = seen.restart.expect("restart observations");
+        assert_eq!(seen.fresh["rows"], json!([]));
+        assert_eq!(restart.history, None);
+        assert_eq!(
+            restart.grant,
+            kr_plugin_catalogue::InstallationGrant::none()
+        );
+        assert_eq!(restart.requests, 0);
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.spends, 0);
+        assert_eq!(seen.prompts, 0);
+        assert_eq!(restart.launches, 0);
+        assert!(!restart.started);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restart_with_a_matching_pending_claim_offers_setup_without_granting_it() {
-    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::PendingSeed))
+    let seen = tokio::time::timeout(Duration::from_secs(180), paired(Scenario::PendingSeed))
         .await
         .expect("bounded setup");
+    if seen.trusted {
+        let restart = seen.restart.expect("restart observations");
+        assert_eq!(
+            restart.history,
+            Some(kr_plugin_catalogue::db::SetupHistory::UntouchedSeed)
+        );
+        let rows = seen.fresh["rows"].as_array().expect("setup offers");
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["plugin_id"], "kalareach/codex");
+        assert_eq!(row["label"], "Codex CLI");
+        assert_eq!(row["status"], "available");
+        for field in ["attempt", "reference"] {
+            assert!(row[field].as_str().is_some_and(|value| !value.is_empty()));
+        }
+        assert_eq!(row.get("previous"), Some(&serde_json::Value::Null));
+        assert_eq!(row["earlier_unknown"], false);
+        assert_eq!(
+            restart.grant,
+            kr_plugin_catalogue::InstallationGrant::none()
+        );
+        assert_eq!(restart.requests, 0);
+        assert_eq!(seen.sent, 0);
+        assert_eq!(seen.spends, 0);
+        assert_eq!(seen.prompts, 0);
+        assert_eq!(restart.launches, 0);
+        assert!(!restart.started);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
