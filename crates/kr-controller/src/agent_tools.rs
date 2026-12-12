@@ -211,7 +211,7 @@ impl Installer {
         );
         let mut record = InstallationRecord {
             version: InstallationRecord::VERSION,
-            state: InstallationRecord::INSTALLING.to_owned(),
+            state: InstallationState::Installing,
             manifest: previous,
             pending: carried,
         };
@@ -301,7 +301,7 @@ impl Installer {
             })
             .collect();
         if unresolved.is_empty() {
-            record.state = InstallationRecord::INSTALLED.to_owned();
+            record.state = InstallationState::Installed;
         }
         self.write(params, &record)?;
         // What the hooks need from the person does not hold the record open: the skill and the
@@ -1497,8 +1497,8 @@ struct InstallationRecord {
     /// is read as evidence of something uncertain rather than as ownership.
     #[serde(default)]
     version: u32,
-    /// `installing` while the journal is being carried out, `installed` once it has been.
-    state: String,
+    /// Which changes the owner has authorised.
+    state: InstallationState,
     /// What this installation has actually done, in the order it did it.
     ///
     /// Only these are undone. An operation reaches this list after its effect, so nothing here is
@@ -1514,33 +1514,33 @@ struct InstallationRecord {
     pending: Vec<ChangeOperation>,
 }
 
+/// Only an explicit installation can leave a protected state for an installed one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum InstallationState {
+    Installing,
+    Installed,
+    Removing,
+    Removed,
+    Reinstalling,
+}
+
 /// The format of the retained installation actions this build writes, recorded in each as `version`.
-pub const ACTION_RECORD_VERSION: u32 = 2;
+pub const ACTION_RECORD_VERSION: u32 = 3;
 
 /// The shape of the installation record this build writes, recorded in it as `version`. A record
 /// that states none is one of two earlier shapes, which `read_record` converts.
 pub const INSTALLATION_RECORD_VERSION: u32 = InstallationRecord::VERSION;
 
 impl InstallationRecord {
-    /// The shape this build writes, in which a recorded operation is one that happened and an
-    /// entry under `hooks.` is a hook element of an agent's settings, not a server entry. A release
-    /// from before the hook elements reads that entry as a server and would call it missing, so it
-    /// refuses a record of this version.
-    const VERSION: u32 = 2;
-
-    /// The shape before the hook elements, which this build still reads: it holds the same
-    /// operations, and no entry under `hooks.`.
+    /// Version 2 treats an unknown state as repairable. It must refuse a removal record.
+    const VERSION: u32 = 3;
+    const WITH_HOOKS: u32 = 2;
     const BEFORE_HOOKS: u32 = 1;
-
-    /// The state of a record whose journal has been carried out.
-    const INSTALLED: &'static str = "installed";
-
-    /// The state of a record that was begun and may not have been finished.
-    const INSTALLING: &'static str = "installing";
 
     /// Returns true when the installation finished.
     fn is_complete(&self) -> bool {
-        self.state == Self::INSTALLED && self.pending.is_empty()
+        self.state == InstallationState::Installed && self.pending.is_empty()
     }
 }
 
@@ -1869,7 +1869,7 @@ fn read_record(text: &str) -> std::result::Result<InstallationRecord, String> {
             serde_json::from_value(value).map_err(|error| error.to_string())?;
         return Ok(InstallationRecord {
             version: InstallationRecord::VERSION,
-            state: InstallationRecord::INSTALLING.to_owned(),
+            state: InstallationState::Installing,
             manifest,
             pending: Vec::new(),
         });
@@ -1880,6 +1880,7 @@ fn read_record(text: &str) -> std::result::Result<InstallationRecord, String> {
     let predicted = version == UNVERSIONED && value.get("pending").is_none();
     if version != UNVERSIONED
         && version != u64::from(InstallationRecord::VERSION)
+        && version != u64::from(InstallationRecord::WITH_HOOKS)
         && version != u64::from(InstallationRecord::BEFORE_HOOKS)
     {
         return Err(format!(
@@ -1889,6 +1890,14 @@ fn read_record(text: &str) -> std::result::Result<InstallationRecord, String> {
     }
     let mut record: InstallationRecord =
         serde_json::from_value(value).map_err(|error| error.to_string())?;
+    if version < u64::from(InstallationRecord::VERSION)
+        && !matches!(
+            record.state,
+            InstallationState::Installing | InstallationState::Installed
+        )
+    {
+        return Err("this installation state needs record version 3".to_owned());
+    }
     record.version = InstallationRecord::VERSION;
     if predicted {
         // A record from the build that wrote its intentions rather than its effects. Those
@@ -1901,7 +1910,7 @@ fn read_record(text: &str) -> std::result::Result<InstallationRecord, String> {
             .drain(..)
             .chain(record.pending)
             .collect();
-        record.state = InstallationRecord::INSTALLING.to_owned();
+        record.state = InstallationState::Installing;
     }
     Ok(record)
 }
@@ -3920,7 +3929,7 @@ mod tests {
             .expect("the Stop element");
         let note = record.manifest.operations.remove(index);
         record.pending.push(note);
-        record.state = InstallationRecord::INSTALLING.to_owned();
+        record.state = InstallationState::Installing;
         installer.write(&claude_params(), &record).expect("writes");
         let result = installer.install(&claude_params()).expect("installs");
         assert!(result.unresolved.is_empty(), "{:?}", result.unresolved);
@@ -3976,7 +3985,7 @@ mod tests {
             .partition(hooks::is_hook_operation);
         record.manifest.operations = rest;
         record.pending.extend(hooked);
-        record.state = InstallationRecord::INSTALLING.to_owned();
+        record.state = InstallationState::Installing;
         installer.write(&claude_params(), &record).expect("writes");
     }
 
@@ -4374,7 +4383,7 @@ mod tests {
             .expect("the Stop element");
         let note = record.manifest.operations.remove(index);
         record.pending.push(note);
-        record.state = InstallationRecord::INSTALLING.to_owned();
+        record.state = InstallationState::Installing;
         installer.write(&claude_params(), &record).expect("writes");
         // The program moved to another store, so the next installation changes every element, and
         // it stops between the notes and the replacement.
@@ -5160,7 +5169,7 @@ mod tests {
             read_record(&std::fs::read_to_string(&path).expect("the record")).expect("reads");
         let interrupted = tree.home().join("somebody-elses-file.md");
         std::fs::write(&interrupted, "not this host's").expect("writes");
-        record.state = InstallationRecord::INSTALLING.to_owned();
+        record.state = InstallationState::Installing;
         record.pending = vec![ChangeOperation::WriteFile {
             path: display(&interrupted),
             digest: digest_of(b"not this host's"),
@@ -5215,7 +5224,7 @@ mod tests {
         let operation = record.manifest.operations.remove(in_flight);
         let file = PathBuf::from(operation.path().to_owned());
         record.pending = vec![operation];
-        record.state = InstallationRecord::INSTALLING.to_owned();
+        record.state = InstallationState::Installing;
         std::fs::write(
             &path,
             serde_json::to_string_pretty(&record).expect("encodes"),
@@ -5267,7 +5276,7 @@ mod tests {
             })
             .expect("an entry was written");
         record.pending = vec![record.manifest.operations.remove(written)];
-        record.state = InstallationRecord::INSTALLING.to_owned();
+        record.state = InstallationState::Installing;
         std::fs::write(
             &path,
             serde_json::to_string_pretty(&record).expect("encodes"),
@@ -5318,7 +5327,7 @@ mod tests {
             })
             .expect("an entry was written");
         record.pending = vec![record.manifest.operations.remove(written)];
-        record.state = InstallationRecord::INSTALLING.to_owned();
+        record.state = InstallationState::Installing;
         std::fs::write(
             &path,
             serde_json::to_string_pretty(&record).expect("encodes"),
@@ -5547,7 +5556,7 @@ mod tests {
             digest: digest_of(b"who wrote this?"),
             replaced_digest: Nullable::null(),
         }];
-        record.state = InstallationRecord::INSTALLING.to_owned();
+        record.state = InstallationState::Installing;
         std::fs::write(
             &path,
             serde_json::to_string_pretty(&record).expect("encodes"),
@@ -5587,7 +5596,7 @@ mod tests {
         record.pending = vec![ChangeOperation::CreateDirectory {
             path: display(&directory),
         }];
-        record.state = InstallationRecord::INSTALLING.to_owned();
+        record.state = InstallationState::Installing;
         std::fs::write(
             &path,
             serde_json::to_string_pretty(&record).expect("encodes"),
@@ -6016,17 +6025,11 @@ mod tests {
         assert!(error.contains(&format!("version {newer}")), "{error}");
     }
 
-    /// A release from before the hook elements reads an entry under `hooks.` as a server entry and
-    /// refuses a record of any version but 0 and 1, so the record of this release has to say 2; and
-    /// this release still reads what that one wrote.
     #[test]
-    fn a_record_of_the_version_before_the_hook_elements_is_read_and_this_release_writes_the_next() {
-        assert_eq!(
-            InstallationRecord::BEFORE_HOOKS + 1,
-            InstallationRecord::VERSION
-        );
+    fn installation_records_survive_the_addition_of_hooks_and_removal_states() {
         for version in [
             InstallationRecord::BEFORE_HOOKS,
+            InstallationRecord::WITH_HOOKS,
             InstallationRecord::VERSION,
         ] {
             let text = serde_json::json!({
