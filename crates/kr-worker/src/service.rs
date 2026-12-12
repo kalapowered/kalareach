@@ -16236,6 +16236,70 @@ mod tests {
     };
     use crate::output::OutputDelivery;
 
+    #[test]
+    fn terminal_commands_fit_the_controller_floor_and_refuse_a_short_frame() {
+        use super::{ConnectionId, ConnectionState, PeerIdentity, WorkerService};
+        use kr_protocol::agent::{
+            AgentTerminalCommand, AgentTerminalCommandsResult, AgentTerminalCommandsState,
+        };
+        use kr_protocol::scalars::{U64, Uuid};
+        let mut state = ConnectionState::new(
+            ConnectionId::new(Uuid::NIL),
+            &PeerIdentity {
+                uid: 1,
+                gid: 1,
+                pid: None,
+            },
+            Arc::default(),
+        );
+        let broker = crate::broker::Broker::open(
+            None,
+            kr_protocol::ids::SessionId::new(Uuid::NIL),
+            crate::persistence::JournalHealth::shared(),
+        )
+        .expect("broker");
+        let instance = kr_protocol::ids::ApplicationInstanceId::new(Uuid::NIL);
+        broker
+            .register_instance(
+                instance,
+                kr_protocol::broker::IntegrationMode::NativeBridge,
+                None,
+                None,
+            )
+            .expect("instance");
+        let mut commands: Vec<_> = (0..64)
+            .map(|n| AgentTerminalCommand {
+                name: format!("cmd{n}"),
+                summary: "s".repeat(990),
+            })
+            .collect();
+        let size = serde_json::to_vec(&commands).expect("array").len();
+        assert!(size < 65536);
+        for item in commands.iter_mut().take((65536 - size).div_ceil(10)) {
+            item.summary.push_str("0123456789");
+        }
+        let excess = serde_json::to_vec(&commands).expect("array").len() - 65536;
+        commands[0].summary.truncate(1000 - excess);
+        assert_eq!(serde_json::to_vec(&commands).expect("array").len(), 65536);
+        let answer = AgentTerminalCommandsResult {
+            binding: broker.binding_state(instance).expect("binding"),
+            state: AgentTerminalCommandsState::Listed,
+            commands,
+        };
+        state.peer_limits.max_control_frame_len = U64::new(262144);
+        assert!(WorkerService::within_the_frame(&state, &answer).is_ok());
+        let wire = super::encode(&answer).expect("wire");
+        assert_eq!(
+            super::parse::<AgentTerminalCommandsResult>(&wire).expect("read"),
+            answer
+        );
+        state.peer_limits.max_control_frame_len = U64::new(1024);
+        assert!(matches!(
+            WorkerService::within_the_frame(&state, &answer),
+            Err(crate::WorkerError::InvalidArgument(_))
+        ));
+    }
+
     /// A host that found the host over its output cap while another held the lock on it looks again
     /// after a few seconds, and no later than its next pass on the beat; a host that was not kept
     /// from the cap by the lock keeps to the beat and draws no delay.

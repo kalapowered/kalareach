@@ -9,7 +9,6 @@
 
 use std::path::Path;
 
-use kr_plugin_sdk::terminal_commands::TerminalCommand;
 use kr_protocol::admission::{AdmittedPackage, FrameId};
 use kr_protocol::agent::{
     AgentCommandsParams, AgentSubject, AgentTerminalCommand, AgentTerminalCommandsParams,
@@ -284,10 +283,11 @@ fn an_instance_with_no_package_bound_declares_none() {
     let params = AgentTerminalCommandsParams {
         subject: subject(9),
     };
-    let refused = worker
+    let result = worker
         .broker
-        .agent_terminal_commands(&params, &worker.sources)
-        .expect_err("no such instance");
+        .agent_terminal_commands(&params, &worker.sources);
+    assert!(result.is_err());
+    let refused = result.expect_err("no such instance");
     let standing = worker
         .broker
         .agent_commands(&AgentCommandsParams {
@@ -332,16 +332,14 @@ fn the_one_test_of_a_qualified_build_says_each_of_its_three_answers() {
             table.protocol.name
         )
     );
-    // The command the package declares are the ones the format checks.
-    let declared: Vec<TerminalCommand> = table.terminal_commands.clone().expect("declared");
-    assert_eq!(declared.len(), 2);
+    assert_eq!(json!(table.terminal_commands), declared());
 }
 
 /// One document for each of the three states, made by the worker's own function and read back by
 /// the protocol's own reader. Where `KR_TERMINAL_COMMANDS_FIXTURE` names a file, the three are
 /// written there as one JSON object, which the page's reader of the result is fed.
 #[test]
-fn the_worker_makes_a_document_for_each_state_and_writes_them_for_the_page() {
+fn the_worker_makes_a_document_for_each_state_and_exports_them_on_request() {
     let worker = Worker::open();
     let source = worker.package(Some(declared()));
     worker.bind(&source, vec![qualified_program(), newer_program()]);
@@ -385,4 +383,123 @@ fn the_worker_makes_a_document_for_each_state_and_writes_them_for_the_page() {
         )
         .expect("the fixture is written");
     }
+}
+
+#[test]
+fn an_older_or_invalid_version_fails_qualification() {
+    for version in ["1.0.0", "bad"] {
+        let worker = Worker::open();
+        let mut source = worker.package(Some(declared()));
+        source.qualified[0].version = version.to_owned();
+        worker.bind(&source, vec![qualified_program()]);
+        let result = worker.terminal_commands(2);
+        assert_eq!(result.state, AgentTerminalCommandsState::BuildNotQualified);
+        assert!(result.commands.is_empty());
+        assert_eq!(worker.standing_commands(2), 0);
+    }
+}
+
+#[test]
+fn the_read_checks_session_instance_revision_and_image_hold() {
+    let worker = Worker::open();
+    let source = worker.package(Some(declared()));
+    worker.bind(&source, vec![qualified_program(), unknown_program()]);
+    let mut wrong = subject(2);
+    wrong.session_id = SessionId::new(Uuid::NIL);
+    assert!(
+        worker
+            .broker
+            .agent_terminal_commands(
+                &AgentTerminalCommandsParams { subject: wrong },
+                &worker.sources
+            )
+            .is_err()
+    );
+    assert_eq!(worker.terminal_commands(2).commands, entries());
+    assert_eq!(
+        worker.terminal_commands(3).state,
+        AgentTerminalCommandsState::BuildNotQualified
+    );
+    let revision = worker
+        .broker
+        .advance_binding(instance(2), None, kr_ipc::now_ms())
+        .expect("new revision");
+    worker.broker.image_refused(instance(2), "image changed");
+    let held = worker.terminal_commands(2);
+    assert_eq!(held.binding.binding_revision, revision);
+    assert_eq!(held.state, AgentTerminalCommandsState::BuildNotQualified);
+    assert!(held.commands.is_empty());
+    assert_eq!(worker.standing_commands(2), 0);
+}
+
+#[test]
+fn a_displaced_release_keeps_its_own_commands_until_replaced() {
+    let worker = Worker::open();
+    let source = worker.package(Some(declared()));
+    worker.bind(&source, vec![qualified_program()]);
+    let mut changed = declared();
+    changed[0]["name"] = json!("different");
+    let replacement = worker.package(Some(changed.clone()));
+    assert_ne!(source.package_digest, replacement.package_digest);
+    let mut snapshot = Snapshot::admitting(2, vec![testing::admitted(&replacement)]);
+    snapshot
+        .releases
+        .push(testing::release_of(&testing::admitted(&source)));
+    let frame = testing::hand_over(
+        &worker.admissions,
+        &worker.sources,
+        &worker.broker,
+        snapshot,
+    );
+    assert_eq!(worker.terminal_commands(2).commands, entries());
+    worker.broker.forget_binding(binding(2));
+    assert_eq!(
+        worker.terminal_commands(2).state,
+        AgentTerminalCommandsState::NoneDeclared
+    );
+    worker
+        .broker
+        .bind(
+            binding(3),
+            instance(2),
+            replacement.package_digest,
+            frame,
+            qualified_program(),
+            kr_ipc::now_ms(),
+        )
+        .expect("replace");
+    assert_eq!(json!(worker.terminal_commands(2).commands), changed);
+    assert_eq!(worker.standing_commands(2), 0);
+}
+
+#[test]
+fn a_revoked_release_stops_listing_at_the_next_admission() {
+    let worker = Worker::open();
+    let source = worker.package(Some(declared()));
+    worker.bind(&source, vec![qualified_program()]);
+    let mut snapshot = Snapshot::admitting(2, vec![testing::admitted(&source)]);
+    snapshot.policy = kr_protocol::admission::RevocationPolicy::DisableAtNextAdmission;
+    snapshot.packages.clear();
+    snapshot.releases[0].revocation =
+        kr_protocol::scalars::Nullable::some(kr_protocol::admission::AdmissionRevocation {
+            reason: "compromised".to_owned(),
+            revoked_at: kr_ipc::now_ms(),
+            statement: "Withdraw this release.".to_owned(),
+        });
+    testing::hand_over(
+        &worker.admissions,
+        &worker.sources,
+        &worker.broker,
+        snapshot,
+    );
+    assert!(
+        worker
+            .broker
+            .binding_record(binding(2))
+            .expect("live")
+            .revoked
+    );
+    let result = worker.terminal_commands(2);
+    assert_eq!(result.state, AgentTerminalCommandsState::NoneDeclared);
+    assert!(result.commands.is_empty());
 }

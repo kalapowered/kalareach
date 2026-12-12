@@ -3388,3 +3388,124 @@ pub const fn subject(
         application_instance_id,
     }
 }
+
+#[cfg(test)]
+#[test]
+fn terminal_commands_require_a_live_binding_with_matching_identity() {
+    use crate::broker::binder::MatchedExecutable;
+    use crate::broker::catalogue::{Admissions, testing};
+    use crate::broker::connectors::{ConnectorSources, QualifiedExecutable, fixture};
+    use kr_protocol::ids::{PluginId, PublisherId};
+    use kr_protocol::scalars::{Digest256, Uuid};
+    use serde_json::json;
+
+    let root = tempfile::tempdir().expect("package directory");
+    let path = root.path().join("session.sqlite");
+    let journal = crate::journal::Journal::open(&path).expect("journal");
+    let session = kr_protocol::ids::SessionId::new(Uuid::NIL);
+    let instance = ApplicationInstanceId::new(Uuid::from_bytes([1; 16]));
+    let id = BrokerBindingId::new(Uuid::from_bytes([2; 16]));
+    let broker = Broker::open(
+        Some(&path),
+        session,
+        std::sync::Arc::clone(journal.health()),
+    )
+    .expect("broker");
+    broker
+        .register_instance(
+            instance,
+            kr_protocol::broker::IntegrationMode::NativeBridge,
+            None,
+            None,
+        )
+        .expect("registered");
+    let mut table: serde_json::Value =
+        serde_json::from_str(&fixture::connector_json()).expect("table");
+    table["terminal_commands"] = json!([{"name":"help","summary":"Show help."}]);
+    let mut source = fixture::package_with_connector(
+        root.path(),
+        std::path::Path::new(fixture::FORWARDER),
+        &fixture::Shape::claude_code(),
+        table.to_string(),
+    )
+    .expect("package");
+    let digest = Digest256::from_bytes(fixture::QUALIFIED_DIGEST);
+    source.qualified = vec![QualifiedExecutable {
+        digest,
+        version: fixture::QUALIFIED_VERSION.to_owned(),
+    }];
+    let sources = ConnectorSources::new();
+    let frame = testing::admit(
+        &Admissions::new(),
+        &sources,
+        &broker,
+        vec![testing::admitted(&source)],
+        1,
+    );
+    broker
+        .bind(
+            id,
+            instance,
+            source.package_digest,
+            frame,
+            MatchedExecutable {
+                path: "/usr/local/bin/claude".to_owned(),
+                digest,
+            },
+            kr_ipc::now_ms(),
+        )
+        .expect("bind");
+    let read = || {
+        broker
+            .agent_terminal_commands(
+                &AgentTerminalCommandsParams {
+                    subject: subject(session, instance),
+                },
+                &sources,
+            )
+            .expect("read")
+    };
+    assert_eq!(read().state, AgentTerminalCommandsState::Listed);
+    let original = broker.binding_record(id).expect("bound");
+    let mut annotation = original.clone();
+    annotation.executable = None;
+    broker.state().bindings.insert(id, annotation);
+    let result = read();
+    assert_eq!(result.state, AgentTerminalCommandsState::BuildNotQualified);
+    assert!(result.commands.is_empty());
+    for mut changed in [
+        crate::broker::Binding {
+            ending: true,
+            ..original.clone()
+        },
+        crate::broker::Binding {
+            plugin_id: PluginId::new("other/plugin").expect("id"),
+            ..original.clone()
+        },
+        crate::broker::Binding {
+            publisher_id: PublisherId::new("other").expect("publisher"),
+            ..original.clone()
+        },
+        crate::broker::Binding {
+            package_digest: Digest256::from_bytes([0x55; 32]),
+            ..original.clone()
+        },
+    ] {
+        changed.revoked = false;
+        broker.state().bindings.insert(id, changed);
+        let answer = read();
+        assert_eq!(answer.state, AgentTerminalCommandsState::NoneDeclared);
+        assert!(answer.commands.is_empty());
+    }
+    broker.state().bindings.insert(id, original);
+    broker
+        .state()
+        .volatile
+        .raise("storage", 0, kr_ipc::now_ms());
+    let result = read();
+    assert!(result.binding.rich_mutations_suspended);
+    assert_eq!(
+        result.binding,
+        broker.binding_state(instance).expect("fence")
+    );
+}
