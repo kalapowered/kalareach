@@ -114,8 +114,7 @@ pub enum Acceptance {
 struct SentFrame {
     frame: FrameId,
     covered: BTreeSet<ReleaseKey>,
-    /// The releases the frame holds back because the index that decides them cannot be read: it
-    /// carries nothing of them, and a report that lists one of them is not news.
+    /// The releases that still need an index check, even after the worker applied their caps.
     withheld: BTreeSet<ReleaseKey>,
     /// Where the snapshot the frame was made from stood among the module's snapshots, as the round
     /// that took the frame recorded it; nought until then.
@@ -513,12 +512,9 @@ impl WorkerBridge {
         let Some(sent) = member.sent.iter().find(|sent| sent.frame == report.frame) else {
             return Acceptance::Ignored;
         };
-        // A release the frame held back is one it knows of: it is not news, and the member that
-        // lists it is reconciled at the frame's revision all the same.
-        let covered = report
-            .releases()
-            .iter()
-            .all(|key| sent.covered.contains(key) || sent.withheld.contains(key));
+        // Only a state sent to the worker can carry a withdrawal. Knowing that an index was
+        // unreadable is not evidence that the worker applied the cap.
+        let covered = report.releases().is_subset(&sent.covered);
         let reconciled_at = covered.then(|| sent.frame.revision.get());
         let (frame, whole, epoch) = (sent.frame, sent.withheld.is_empty(), sent.epoch);
         member.accepted = Some(Accepted {
@@ -1253,27 +1249,41 @@ mod tests {
         assert!(bridge.needs_round(member, 5, &installed));
     }
 
-    /// A report that lists a release the frame held back is not news: the member is reconciled at
-    /// the frame's revision, nothing waits for it, and the release it holds stays live, so what
-    /// is kept for it is kept. A release that no frame knows is news, as it always was.
+    /// A worker can account for a release with an unreadable index only after it receives the
+    /// cap. The next pass still owes it another index check.
     #[test]
     fn a_report_listing_a_held_back_release_is_reconciled_and_the_release_stays_live() {
         let bridge = known_bridge(3);
         let member = recorded(&bridge, 1);
-        let frame = bridge
+        let missing = bridge
             .next_frame(member, 5, keys(&[release(1)]), keys(&[release(2)]))
+            .expect("a frame");
+        assert_eq!(
+            bridge.accept(member, report(missing, 1, vec![binding(release(2), false)])),
+            Acceptance::Discovered,
+            "withholding a release without sending its cap cannot reconcile the worker"
+        );
+        assert_eq!(bridge.live_packages(5).pending.len(), 1);
+        let frame = bridge
+            .next_frame(
+                member,
+                5,
+                keys(&[release(1), release(2)]),
+                keys(&[release(2)]),
+            )
             .expect("a frame");
         assert_eq!(
             bridge.accept(
                 member,
                 report(
                     frame,
-                    1,
+                    2,
                     vec![binding(release(1), false), binding(release(2), false)]
                 )
             ),
             Acceptance::Reconciled
         );
+        assert!(bridge.needs_round(member, 5, &|_| true));
         let live = bridge.live_packages(5);
         assert!(live.pending.is_empty(), "{:?}", live.pending);
         assert_eq!(
@@ -1287,7 +1297,7 @@ mod tests {
             .next_frame(member, 5, keys(&[release(1)]), keys(&[release(2)]))
             .expect("a frame");
         assert_eq!(
-            bridge.accept(member, report(next, 2, vec![binding(release(3), false)])),
+            bridge.accept(member, report(next, 3, vec![binding(release(3), false)])),
             Acceptance::Discovered,
             "no frame knows release 3"
         );
