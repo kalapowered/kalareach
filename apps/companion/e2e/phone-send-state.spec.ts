@@ -60,16 +60,51 @@ function lowRoomOf(page: Page): Promise<boolean> {
   return page.locator('.m-session').evaluate((session) => session.hasAttribute('data-low-room'))
 }
 
-/** The top, the bottom and the height of each box, on a grid of sixty-fourths of a pixel, as the words that a failure prints. */
-function edgesOf(page: Page, selectors: readonly string[]): Promise<string[]> {
-  return page.evaluate((list) => {
-    const grid = (value: number): string => (Math.round(value * 64) / 64).toFixed(2)
-    return list.map((selector) => {
-      const box = document.querySelector(selector)?.getBoundingClientRect()
-      if (box === undefined) return `${selector}: none`
-      return `${selector}: top ${grid(box.top)}, bottom ${grid(box.bottom)}, height ${grid(box.height)}`
-    })
-  }, selectors)
+/** The top, the bottom and the height of a box, on the grid of sixty-fourths of a pixel that the layout works in. */
+interface Edges {
+  readonly top: number
+  readonly bottom: number
+  readonly height: number
+}
+
+/** The field's row and the control in Send's place, as they stand. */
+interface Stand {
+  readonly row: Edges
+  readonly control: Edges
+}
+
+function standOf(page: Page): Promise<Stand> {
+  return page.evaluate(
+    ({ row, control }) => {
+      const grid = (value: number): number => Math.round(value * 64) / 64
+      const read = (selector: string): Edges => {
+        const box = document.querySelector(selector)?.getBoundingClientRect()
+        if (box === undefined) throw new Error(`${selector} is not drawn`)
+        return { top: grid(box.top), bottom: grid(box.bottom), height: grid(box.height) }
+      }
+      return { row: read(row), control: read(control) }
+    },
+    { row: ROW, control: CONTROL }
+  )
+}
+
+/**
+ * What moved between two readings of the row and the control, as words. The control's top, bottom and height and the row's
+ * bottom must be the same; the row's top and height may differ by half a pixel.
+ */
+function movedBetween(before: Stand, after: Stand): string[] {
+  const moved: string[] = []
+  const compare = (what: string, was: number, now: number, within: number): void => {
+    if (Math.abs(now - was) > within) moved.push(`${what} was ${was.toFixed(2)} and is ${now.toFixed(2)}`)
+  }
+  compare('the control top', before.control.top, after.control.top, 0)
+  compare('the control bottom', before.control.bottom, after.control.bottom, 0)
+  compare('the control height', before.control.height, after.control.height, 0)
+  compare('the row bottom', before.row.bottom, after.row.bottom, 0)
+  // The field's own height is a fraction where it is empty (a line and its padding) and a whole number where it holds text, and a send clears the draft.
+  compare('the row top', before.row.top, after.row.top, 0.5)
+  compare('the row height', before.row.height, after.row.height, 0.5)
+  return moved
 }
 
 /** The box of a locator, which the case needs drawn. */
@@ -144,7 +179,7 @@ for (const place of PLACES) {
     if (place.text.scale > 1) expect(low, 'the session is in its low-room state at the largest text').toBe(true)
     if (place.text.scale === 1 && place.screen.height === 844) expect(low, 'the session is not in its low-room state').toBe(false)
     await writeWord(page)
-    const before = await edgesOf(page, [ROW, CONTROL])
+    const before = await standOf(page)
     const first = await tapAt(page, '.ms-send-button')
     const line = page.getByTestId('send-state')
     await expect(line, 'the state line of the send').toBeAttached()
@@ -156,7 +191,8 @@ for (const place of PLACES) {
     const held = await boxOf(stop, 'Stop')
     expect(first.x >= held.x && first.x <= held.x + held.width, 'the first point lies across Stop').toBe(true)
     expect(first.y >= held.y && first.y <= held.y + held.height, 'the first point lies down Stop').toBe(true)
-    expect(await edgesOf(page, [ROW, CONTROL]), "the field's row and the control in Send's place").toEqual(before)
+    const after = await standOf(page)
+    expect(movedBetween(before, after), `what moved in the field's row and the control in Send's place (before ${JSON.stringify(before)}, after ${JSON.stringify(after)})`).toEqual([])
 
     // The line is drawn where the session has room, in the group above the row, and is not where it has little.
     const where = await line.boundingBox()
