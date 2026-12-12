@@ -243,6 +243,8 @@ impl Controller {
                 snapshot.map_or_else(|| Arc::from([]), |state| Arc::from(state.packages)),
                 Arc::from(standings),
             );
+            #[cfg(feature = "testing")]
+            module.reached(crate::catalogue::TestingPoint::Resolved);
             (result, permit)
         });
         let ((mut answer, mut selections), permit) =

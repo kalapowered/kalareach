@@ -514,6 +514,8 @@ pub enum TestingPoint {
     /// The look for agent programs, on the blocking thread that holds its permit, before it reads
     /// anything.
     Look,
+    /// The initial look is complete and the final checks have not started.
+    Resolved,
 }
 
 /// A hook a test runs at each [`TestingPoint`].

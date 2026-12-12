@@ -9732,7 +9732,9 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
     use kr_protocol::rights::ActionRight;
     use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
-    for scenario in ["viewer", "expired", "changed", "revoked", "missing"] {
+    for scenario in [
+        "viewer", "expired", "changed", "revoked", "missing", "replaced",
+    ] {
         let (temp, controller, _clock) = daemon().await;
         let (_, owner) = admitted(&controller).await;
         let environment = temp.environment_id();
@@ -9815,6 +9817,21 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
             let second: HostAgentProgramsListResult = answered(connection.read(&request).await);
             assert!(second.setup.is_empty(), "{second:?}");
             assert!(directory.join("plugin.json").exists());
+            continue;
+        }
+        if scenario == "replaced" {
+            catalogue.at_testing_point(move |point| {
+                if point == TestingPoint::Resolved {
+                    std::fs::rename(&executable, executable.with_extension("old"))
+                        .expect("replace");
+                    std::fs::write(&executable, b"replacement").expect("file");
+                    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+                        .expect("mode");
+                }
+            });
+            let second: HostAgentProgramsListResult = answered(connection.read(&request).await);
+            assert!(second.setup.is_empty(), "{second:?}");
+            assert!(temp.root().join("codex.old").exists());
             continue;
         }
         let weak = Arc::downgrade(&controller);

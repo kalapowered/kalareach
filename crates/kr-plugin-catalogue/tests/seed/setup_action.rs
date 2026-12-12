@@ -136,7 +136,14 @@ fn apply(
     };
     let mut change = Change::settling(answer, key.clone(), 2, &mut settle);
     catalogue
-        .setup_with(plan, &expected(key), &mut change)
+        .setup_with(
+            plan,
+            &expected(&ReceiptKey::new(
+                plan.actor_id.as_str(),
+                plan.params.action_id.to_string(),
+            )),
+            &mut change,
+        )
         .map(|_| ())
 }
 
