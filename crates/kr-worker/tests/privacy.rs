@@ -1477,12 +1477,8 @@ fn a_session_reopened_under_privacy_mode_serves_no_retained_byte_before_its_firs
     assert_eq!(told(&reopened), owing, "and a reader is told the same");
 }
 
-/// Opens a session again over the stores of one whose journal says `state` ("generation, enabled")
-/// where `sabotage` made the privacy record unreadable, and returns it with the means to put the
-/// record right.
-fn reopened_with_an_unreadable_privacy_record(
-    earlier_output: bool,
-) -> (kr_ipc::testing::TempHost, Session, SessionId) {
+/// Makes the stored privacy record unreadable before the next open.
+fn unreadable_privacy_config(earlier_output: bool) -> (kr_ipc::testing::TempHost, SessionConfig) {
     let (temp, mut session) = session_on_disk();
     let session_id = session.summary().session_id;
     if earlier_output {
@@ -1497,7 +1493,16 @@ fn reopened_with_an_unreadable_privacy_record(
             [],
         )
         .expect("the record is made unreadable");
-    let reopened = Session::open(config_at(&temp, session_id, journal)).expect("opens again");
+    let config = config_at(&temp, session_id, journal);
+    (temp, config)
+}
+
+fn reopened_with_an_unreadable_privacy_record(
+    earlier_output: bool,
+) -> (kr_ipc::testing::TempHost, Session, SessionId) {
+    let (temp, config) = unreadable_privacy_config(earlier_output);
+    let session_id = config.session_id;
+    let reopened = Session::open(config).expect("opens again");
     (temp, reopened, session_id)
 }
 
@@ -1514,6 +1519,96 @@ fn put_the_privacy_record_right(
             [generation, enabled],
         )
         .expect("the record is put right");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delayed_name_cannot_outlive_recovery_at_the_same_generation() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use kr_worker::application::{Following, Producer};
+
+    const BOUND: Duration = Duration::from_secs(30);
+    let (temp, mut config) = unreadable_privacy_config(false);
+    let id = config.session_id;
+    // A stable image for both pairs of foreground reads.
+    config.shell.program = "/bin/sleep".to_owned();
+    config.shell.arguments = vec!["60".to_owned()];
+    let runtime = kr_worker::runtime::start(config, Arc::new(kr_ipc::clock::SystemSharedClock))
+        .expect("a session with its privacy record unreadable");
+    let producer = Producer::new(Arc::downgrade(&runtime));
+    let agents = Arc::new(kr_worker::signals::Agents::new(
+        Arc::new(kr_worker::notices::SessionNotices::default()),
+        Arc::new(kr_ipc::clock::SystemSharedClock),
+    ));
+    let mut following = Following::new(Arc::clone(&producer), agents);
+    let look = || runtime.session().foreground().expect("foreground");
+    assert!(runtime.session().privacy_cleanup_failure().is_some());
+    let first = look();
+    assert!(first.private);
+    assert_eq!(first.generation, PrivacyGeneration::INITIAL);
+
+    let named = producer.wait_for(|app| app.name.is_some());
+    tokio::pin!(named);
+    tokio::select! {
+        biased;
+        _ = &mut named => panic!("the watch started with a name"),
+        () = std::future::ready(()) => {}
+    }
+    let (arrived, resume) = producer.pause_before_the_send();
+    following.look(Some(&first));
+    following.look(Some(&look()));
+    tokio::time::timeout(BOUND, arrived)
+        .await
+        .expect("bounded")
+        .expect("before send");
+    assert_eq!(
+        runtime.session().summary().application.as_deref(),
+        Some("sleep")
+    );
+    assert_eq!(
+        runtime.published().latest().application.as_deref(),
+        Some("sleep")
+    );
+
+    put_the_privacy_record_right(&temp, id, 0, 0);
+    runtime.session().collect_expired();
+    assert!(runtime.session().privacy_cleanup_failure().is_none());
+    assert_eq!(look().generation, first.generation);
+    resume.send(()).expect("resume");
+    producer.settle();
+    let check_names = |expected: Option<&str>| {
+        assert_eq!(runtime.session().summary().application.as_deref(), expected);
+        let held = runtime.published().answer(runtime.input());
+        assert_eq!(held.summary.application.as_deref(), expected);
+        assert_eq!(
+            producer.application().name.as_deref(),
+            expected,
+            "late send restored the old name"
+        );
+    };
+    check_names(None);
+    following.look(Some(&look()));
+    producer.settle();
+    check_names(None);
+    tokio::select! {
+        biased;
+        _ = &mut named => panic!("the watch saw a stale name"),
+        () = std::future::ready(()) => {}
+    }
+    following.look(Some(&look()));
+    producer.settle();
+    check_names(Some("sleep"));
+    let observed = tokio::time::timeout(BOUND, named)
+        .await
+        .expect("fresh name");
+    assert_eq!(observed.name.as_deref(), Some("sleep"));
+    let (_, gate) = runtime.close(kr_protocol::session::ClosureReason::CloseRequested);
+    gate.release();
+    tokio::time::timeout(BOUND, runtime.wait_closed())
+        .await
+        .expect("closed");
 }
 
 #[test]

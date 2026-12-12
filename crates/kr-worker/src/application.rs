@@ -243,7 +243,9 @@ struct Held {
     evidence: Evidence,
     holder: Holder,
     generation: crate::privacy::PrivacyGeneration,
-    // The program must agree across two looks in one generation. Its arguments and
+    // Recovery can clear a name without changing the recorded generation.
+    forgets: u64,
+    // The program must agree across two looks since the last clear. Its arguments and
     // the command they matched must be forgotten with the name.
     #[cfg(unix)]
     previous: Option<(i32, Option<String>)>,
@@ -346,6 +348,7 @@ impl Producer {
     pub(crate) fn forget_name(&self, generation: crate::privacy::PrivacyGeneration) {
         let mut held = self.facts();
         held.generation = generation;
+        held.forgets = held.forgets.wrapping_add(1);
         if let Holder::Program(name) = &mut held.holder {
             *name = None;
         }
@@ -497,7 +500,7 @@ impl Producer {
         let Some(runtime) = self.runtime.upgrade() else {
             return;
         };
-        let (application, generation) = {
+        let (application, generation, forgets) = {
             let mut session = runtime.session();
             #[cfg(feature = "testing")]
             self.after_the_take.stand();
@@ -506,22 +509,26 @@ impl Producer {
                 // had. What was held waits for a session that is.
                 return;
             }
-            let (application, generation) = {
+            let (application, generation, forgets) = {
                 let held = self.facts();
-                (describe(held.evidence, &held.holder), held.generation)
+                (
+                    describe(held.evidence, &held.holder),
+                    held.generation,
+                    held.forgets,
+                )
             };
             if *self.published.borrow() == application {
                 return;
             }
             session.set_application(application.name.clone());
-            (application, generation)
+            (application, generation, forgets)
         };
         #[cfg(feature = "testing")]
         self.before_the_send.stand();
-        // A privacy transition can occur after the session write. Keep the generation
-        // check and the send under the same lock as the transition's invalidation.
+        // The session may have cleared the name after the write. Check and send
+        // under the same lock that invalidates the name.
         let held = self.facts();
-        if held.generation == generation {
+        if held.generation == generation && held.forgets == forgets {
             self.published.send_replace(application);
         }
     }
@@ -805,6 +812,8 @@ pub struct Following {
     producer: Arc<Producer>,
     /// The agents whose records end when their program no longer holds the terminal.
     agents: Arc<crate::signals::Agents>,
+    #[cfg(test)]
+    forget_before_restore: bool,
 }
 
 /// What a reading of whether a leader runs a command was made of.
@@ -823,7 +832,12 @@ impl Following {
     /// Follows what holds `producer`'s session's terminal.
     #[must_use]
     pub const fn new(producer: Arc<Producer>, agents: Arc<crate::signals::Agents>) -> Self {
-        Self { producer, agents }
+        Self {
+            producer,
+            agents,
+            #[cfg(test)]
+            forget_before_restore: false,
+        }
     }
 
     /// Ends the agents' records whose program does not hold the terminal at this look, without a
@@ -864,17 +878,21 @@ impl Following {
             return;
         };
         // Looking at the process and reading its script can wait on the file system.
-        // Take the cache out briefly and put it back only in its original generation.
-        let mut ran = {
+        // Restore the cache only if the session kept the name throughout the read.
+        let (mut ran, forgets) = {
             let mut held = self.producer.facts();
             if held.generation != foreground.generation {
                 return;
             }
-            held.ran.take()
+            (held.ran.take(), held.forgets)
         };
         let name = program_of(foreground, &mut ran);
+        #[cfg(test)]
+        if std::mem::take(&mut self.forget_before_restore) {
+            self.producer.forget_name(foreground.generation);
+        }
         self.producer.join(|held| {
-            if held.generation != foreground.generation {
+            if held.generation != foreground.generation || held.forgets != forgets {
                 return false;
             }
             held.ran = ran;
@@ -1137,40 +1155,85 @@ mod tests {
         assert_eq!(name_of("/"), None, "a path with no file name names nothing");
     }
 
+    struct Leader(std::process::Child);
+
+    impl Drop for Leader {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    impl Leader {
+        fn start() -> Self {
+            use std::os::unix::process::CommandExt as _;
+
+            Self(
+                std::process::Command::new("sleep")
+                    .arg("60")
+                    .process_group(0)
+                    .spawn()
+                    .expect("a program to name"),
+            )
+        }
+
+        fn line(&self, private: bool) -> crate::broker::adoption::Foreground {
+            crate::broker::adoption::Foreground {
+                group: i32::try_from(self.0.id()).expect("a process group"),
+                root_shell: kr_ipc::identity::current_process_start_identity()
+                    .expect("this process"),
+                answered: vec![("/nowhere/typed".to_owned(), None)],
+                generation: crate::privacy::PrivacyGeneration::INITIAL,
+                private,
+            }
+        }
+    }
+
+    #[test]
+    fn a_delayed_look_cannot_restore_forgotten_arguments_at_the_same_generation() {
+        let leader = Leader::start();
+        let line = leader.line(false);
+        let producer = Producer::new(Weak::new());
+        let agents = Arc::new(crate::signals::Agents::new(
+            Arc::new(crate::notices::SessionNotices::default()),
+            Arc::new(kr_ipc::clock::SystemSharedClock),
+        ));
+        let mut following = Following::new(Arc::clone(&producer), agents);
+        following.look(Some(&line));
+        assert!(
+            producer.facts().ran.is_some(),
+            "the first look cached the command"
+        );
+
+        // Clear the name after the process read, while the cache is outside the lock.
+        following.forget_before_restore = true;
+        following.look(Some(&line));
+        assert!(
+            producer.facts().ran.is_none(),
+            "late look restored the argument cache"
+        );
+        following.look(Some(&line));
+        assert_eq!(
+            producer.facts().holder,
+            Holder::Unread,
+            "late look counted as a fresh observation"
+        );
+        following.look(Some(&line));
+        assert_eq!(
+            producer.facts().holder,
+            Holder::Program(Some("sleep".to_owned()))
+        );
+        assert!(producer.facts().ran.is_some());
+    }
+
     /// While the session keeps no content, the naming of the foreground reads nothing of what the
     /// leader ran with: the watch's record of what ran stays absent, and the image names the
     /// program. The control is the same line kept, which builds the record.
     #[test]
     fn the_naming_of_a_private_line_leaves_the_record_of_what_ran_absent() {
-        use std::os::unix::process::CommandExt as _;
-
-        /// The case's own program, ended when the case ends.
-        struct Leader(std::process::Child);
-        impl Drop for Leader {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-
-        // A program that leads a process group of its own, and ends by itself after a minute.
-        let leader = Leader(
-            std::process::Command::new("sleep")
-                .arg("60")
-                .process_group(0)
-                .spawn()
-                .expect("a program to name"),
-        );
-        let line = |private| crate::broker::adoption::Foreground {
-            group: i32::try_from(leader.0.id()).expect("a process group"),
-            root_shell: kr_ipc::identity::current_process_start_identity().expect("this process"),
-            answered: vec![("/nowhere/typed".to_owned(), None)],
-            generation: crate::privacy::PrivacyGeneration::INITIAL,
-            private,
-        };
-
+        let leader = Leader::start();
         let mut ran = None;
-        let kept = program_of(&line(false), &mut ran);
+        let kept = program_of(&leader.line(false), &mut ran);
         assert!(
             kept.is_some(),
             "the control: the program the leader runs is named"
@@ -1181,7 +1244,7 @@ mod tests {
         );
 
         let mut ran = None;
-        let private = program_of(&line(true), &mut ran);
+        let private = program_of(&leader.line(true), &mut ran);
         assert!(ran.is_none(), "a private line builds no record of what ran");
         assert_eq!(private, kept, "and the image names the program");
     }
