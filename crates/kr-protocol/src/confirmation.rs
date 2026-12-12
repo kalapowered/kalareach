@@ -324,6 +324,8 @@ pub struct PluginSetupPlan {
     pub host_device_id: DeviceId,
     /// The authenticated principal.
     pub actor_id: crate::ids::ActorId,
+    /// Hash of the complete pairing grant, including issuer and revision.
+    pub pairing_digest: Digest256,
     /// The repository instance.
     pub enrolment: String,
     /// The accepted root.
@@ -349,6 +351,15 @@ pub struct PluginSetupPlan {
 }
 
 impl PluginSetupPlan {
+    /// Binds the issuer, recipient, authority revision, lifetime and scope of the grant.
+    ///
+    /// # Errors
+    ///
+    /// Returns the canonical encoding error.
+    pub fn pairing_digest(grant: &Grant) -> Result<Digest256, kr_cbor::CborError> {
+        digest_of(&("kr-setup-pairing/1", grant))
+    }
+
     /// Binds every display field to this operation alone.
     ///
     /// # Errors

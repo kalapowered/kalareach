@@ -591,8 +591,6 @@ pub struct PluginSetupParams {
     pub device_id: crate::ids::DeviceId,
     /// The device's live grant.
     pub grant_id: crate::ids::GrantId,
-    /// The authority under which the grant was issued.
-    pub authority_revision: crate::ids::AuthorityRevision,
     /// The target environment.
     pub environment_id: EnvironmentId,
     /// The enrolled catalogue.

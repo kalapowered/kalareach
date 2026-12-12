@@ -186,7 +186,9 @@ pub(crate) const fn described_in(method: Method) -> Section {
         Method::CatalogueAdd | Method::CatalogueRemove => at(CATALOGUE, "Enrolment comes first"),
         Method::CatalogueSync => at(CATALOGUE, "What a sync does"),
 
-        Method::PluginInstall | Method::PluginSetup => at(CATALOGUE, "Two activations, each atomic on its own"),
+        Method::PluginInstall | Method::PluginSetup => {
+            at(CATALOGUE, "Two activations, each atomic on its own")
+        }
         Method::PluginEnable | Method::PluginDisable => {
             at(CATALOGUE, "Matching, enabling and binding")
         }
