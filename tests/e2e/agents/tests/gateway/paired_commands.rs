@@ -260,6 +260,7 @@ fn invite_viewer(
         .and_then(|s| s["display_number"].as_u64())
         .expect("shared session")
         .to_string();
+    // A fixed 15-minute share would outlast the remaining time on this guest pairing.
     let issued = host.kr_json(&[
         "share",
         "invite",
@@ -269,7 +270,7 @@ fn invite_viewer(
         "--role",
         "viewer",
         "--for",
-        "5m",
+        "pairing",
         "--yes",
     ]);
     assert_eq!(issued["actions"], json!(["session.view"]));
@@ -287,7 +288,9 @@ fn accept_view(ctx: &Context, viewer: &Remote, subject: AgentSubject) {
             },
         ))
         .expect("guest offers");
+    assert!(pending.shares.is_empty() && !pending.shares_more);
     assert_eq!(pending.offers.len(), 1);
+    assert!(!pending.offers_more);
     let offer = &pending.offers[0];
     assert_eq!(offer.session_id, subject.session_id);
     assert!(!offer.includes_live_screen);
@@ -308,6 +311,16 @@ fn accept_view(ctx: &Context, viewer: &Remote, subject: AgentSubject) {
             },
         ))
         .expect("accept session view");
+    assert_eq!(accepted.invitation_id, offer.invitation_id);
+    assert_eq!(accepted.grant.grant_id, offer.grant_id);
+    assert_eq!(accepted.grant.actions, offer.actions);
+    assert_eq!(
+        accepted.grant.session_selector,
+        kr_protocol::grant::SessionSelector::These {
+            session_ids: [subject.session_id].into_iter().collect(),
+        }
+    );
+    assert!(!accepted.grant.history.include_live_screen);
     assert_eq!(accepted.grant.actions.len(), 1);
     assert!(accepted.grant.permits(ActionRight::SessionView));
 }
