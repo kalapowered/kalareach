@@ -290,6 +290,10 @@ async fn owned_hosts_that_cannot_be_listed_are_not_asked_and_the_answer_says_so(
 
     let records = rig._data.path().join("pairing").join("hosts.json");
     std::fs::write(&records, "not a list of hosts").expect("the list is damaged");
+    // The connection that the application holds to the host in use is asked over, and it stands
+    // until a settle step reads the list: the case runs that step, as a return of the person does,
+    // so that no connection is held to a host that nothing says is in use.
+    companion_tauri::hosts::take_up_now(rig.companion.app.handle()).await;
     let unread = rig.asked().await;
     assert!(
         unread.not_asked,
