@@ -771,6 +771,8 @@ pub enum SeedPoint {
     AfterEnrolment,
     /// After the generation is activated and before any package is installed.
     AfterActivation,
+    /// After writing the installation but before committing it.
+    BeforeInstallCommit,
     /// After a tester enrolment of a root this build does not trust is disabled, before it is
     /// removed.
     AfterTesterRootDisabled,
@@ -914,7 +916,7 @@ impl Catalogue {
         digest: PayloadDigest,
     ) -> CatalogueResult<Option<crate::db::SetupHistory>> {
         self.db
-            .read_history(|records| records.setup_history(environment, plugin, key, digest))
+            .read(|records| records.setup_history(environment, plugin, key, digest))
     }
 
     /// Seeds this catalogue from `bundle`, in `environment_id`, enrolling with `budgets`.
@@ -1453,6 +1455,8 @@ impl Catalogue {
         let root = self.root.clone();
         let key = enrolled.key.clone();
         let id = enrolled.enrolment.id.clone();
+        #[cfg(any(test, feature = "testing"))]
+        let stop = self.seed_stop;
         let ceiling = enrolled.enrolment.ceiling.clone();
         committing(
             &mut self.db,
@@ -1489,6 +1493,12 @@ impl Catalogue {
                     &crate::admission::ReleaseOrigin::of(&installation),
                 )?;
                 changes.install_seed(&installation)?;
+                #[cfg(any(test, feature = "testing"))]
+                if stop == Some(SeedPoint::BeforeInstallCommit) {
+                    return Err(CatalogueError::StorageUnavailable {
+                        detail: "interrupted seed".to_owned(),
+                    });
+                }
                 changes.put_setting(&record, "installed")?;
                 let view = crate::installation_view(&root, changes, installation)?;
                 Ok((Seeded::Installed, Transition::Installed(view)))

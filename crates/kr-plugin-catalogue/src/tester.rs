@@ -347,7 +347,7 @@ pub enum Origin {
     Owner,
     /// The seed made it under a root of the production or development set.
     Seeded,
-    /// The seed made it under the tester root, and the record says so.
+    /// The tester restrictions apply. An unreadable mark cannot confer standing.
     Tester,
 }
 
@@ -360,12 +360,16 @@ pub enum Origin {
 ///
 /// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
 pub(crate) fn origin(records: &Records<'_>, key: &EnrolmentKey) -> CatalogueResult<Origin> {
+    if records.tester_lineage()?.as_ref() == Some(key)
+        || records.setting(&format!("{LEFT_TESTER}{key}"))?.is_some()
+    {
+        return Ok(Origin::Tester);
+    }
     Ok(
         match records.setting(&format!("{SEEDED}{key}"))?.as_deref() {
-            None if records.setting(&format!("{LEFT_TESTER}{key}"))?.is_some() => Origin::Tester,
             None => Origin::Owner,
-            Some(MARK) => Origin::Tester,
-            Some(_) => Origin::Seeded,
+            Some("1" | "development") => Origin::Seeded,
+            Some(_) => Origin::Tester,
         },
     )
 }
@@ -417,7 +421,11 @@ pub(crate) fn honours(
     if origin == Origin::Owner || (origin == Origin::Seeded && trust.tester().is_none()) {
         return Ok(true);
     }
-    if origin == Origin::Tester && trust.tester().is_none() {
+    // Independent lineage can deny authority, but cannot stand in for a valid mark.
+    if origin == Origin::Tester
+        && (trust.tester().is_none()
+            || records.setting(&format!("{SEEDED}{key}"))?.as_deref() != Some(MARK))
+    {
         return Ok(false);
     }
     // A tester enrolment whose record cannot be read is not honoured: it fails closed.
@@ -449,6 +457,9 @@ pub(crate) fn dishonoured(
     records: &Records<'_>,
 ) -> CatalogueResult<Vec<String>> {
     let mut keys = BTreeSet::new();
+    if let Some(key) = records.tester_lineage()? {
+        keys.insert(key);
+    }
     for prefix in [SEEDED, LEFT_TESTER] {
         for (name, _) in records.settings_with_prefix(prefix)? {
             keys.insert(EnrolmentKey::parse(&name[prefix.len()..])?);

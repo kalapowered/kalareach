@@ -309,6 +309,42 @@ async fn only_the_first_controller_can_start_package_history() {
             );
         }
     }
+    // Start with no seed. Admission must settle even when the bundle never runs.
+    if kr_plugin_catalogue::SeedTrust::compiled()
+        .tester()
+        .is_some()
+    {
+        let writer = rusqlite::Connection::open(&file).expect("catalogue");
+        assert_eq!(
+            writer
+                .execute(
+                    "DELETE FROM settings WHERE name GLOB 'seeded:*' AND value='tester'",
+                    []
+                )
+                .expect("remove tester mark"),
+            1
+        );
+        writer
+            .execute_batch("DROP TABLE setup_history")
+            .expect("lose history");
+        drop(writer);
+        let daemon = Daemon::start(&program, &host, false);
+        let (_, plugins) = answers(&host).await;
+        assert!(!plugins.plugins.is_empty());
+        for plugin in plugins.plugins {
+            assert!(
+                matches!(
+                    plugin.admission.0,
+                    Some(kr_protocol::catalogue::PluginAdmission::LeftOut {
+                        reason: kr_protocol::catalogue::PluginLeftOutReason::NotAllowed,
+                        ..
+                    })
+                ),
+                "{plugin:?}"
+            );
+        }
+        drop(daemon);
+    }
     std::fs::rename(&directory, host.root().join("previous-catalogue"))
         .expect("save the first catalogue");
     let _daemon = Daemon::start(&program, &host, true);

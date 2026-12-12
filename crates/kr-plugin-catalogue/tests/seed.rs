@@ -3276,19 +3276,12 @@ async fn setup_history_follows_only_the_first_seed_commit() {
     );
     let mut catalogue = offline(home.path());
     let writer = old_connection(home.path());
-    writer
-        .execute_batch(
-            "CREATE TRIGGER stop_seed BEFORE UPDATE ON setup_history WHEN NEW.seeded = 1
-        BEGIN SELECT RAISE(ABORT, 'stop'); END;",
-        )
-        .expect("interrupt the seed");
+    catalogue.stop_seed_at(Some(SeedPoint::BeforeInstallCommit));
     let aborted = catalogue.seed(&bundle, environment(), budgets()).await;
     assert!(aborted.installed.is_empty());
     assert!(installed(&catalogue).is_none());
     assert_eq!(history(&catalogue, digest), Some(NeverInstalled));
-    writer
-        .execute_batch("DROP TRIGGER stop_seed")
-        .expect("allow retry");
+    catalogue.stop_seed_at(None);
     let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
     assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
     assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
@@ -3717,6 +3710,9 @@ async fn a_decision_outlives_restoration_of_the_history_row() {
         writer
             .execute_batch("INSERT OR REPLACE INTO setup_history SELECT * FROM stale")
             .expect("stale restore");
+        if never {
+            catalogue.seed(&bundle, environment(), budgets()).await;
+        }
         assert_eq!(history(&catalogue, generation.manifest_digest()), None);
     }
 }
@@ -3799,6 +3795,95 @@ async fn a_changed_tester_root_retires_an_untouched_seed() {
 }
 
 #[tokio::test]
+async fn tester_lineage_alone_cannot_grant_standing_or_prevent_removal() {
+    let scratch = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(scratch.path(), agent_spec(1)).await;
+    let bundle = seed_bundle_trusting(&generation, support::tester_trust_of(&generation));
+    for damage in [
+        "DELETE FROM settings WHERE name GLOB 'seeded:*'",
+        "UPDATE settings SET value='1' WHERE name GLOB 'seeded:*'",
+        "UPDATE settings SET value=X'ff' WHERE name GLOB 'seeded:*'",
+    ] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(bundle.trust().clone());
+        catalogue.seed(&bundle, environment(), budgets()).await;
+        let installation = installed(&catalogue).expect("installed");
+        let id = &installation.repository;
+        let live = live_release(&installation);
+        assert!(catalogue.honours_enrolment(id).expect("control"));
+        assert!(
+            !catalogue
+                .settle_tester_standing(&Owner::acting())
+                .expect("no change")
+        );
+        let before = catalogue.admission_revision().expect("revision");
+        let writer = old_connection(home.path());
+        assert_eq!(writer.execute(damage, []).expect("damage"), 1);
+        let settled = catalogue.settle_tester_standing(&Owner::acting());
+        assert!(matches!(settled, Ok(true)), "{damage}: {settled:?}");
+        assert!(catalogue.admission_revision().expect("revision") > before);
+        for trust in [
+            bundle.trust().clone(),
+            SeedTrust::named(Vec::new(), 1, None),
+        ] {
+            catalogue.trust_as(trust);
+            assert!(!catalogue.honours_enrolment(id).expect("standing"));
+            assert!(
+                catalogue
+                    .is_tester_enrolment(&installation.enrolment)
+                    .expect("origin")
+            );
+            let state = state_of(
+                &release_states(&catalogue, std::slice::from_ref(&live)),
+                &live.origin,
+            );
+            assert!(
+                state.grant_cap.is_empty() && state.ends_at_next_boundary,
+                "{state:?}"
+            );
+            assert!(matches!(
+                catalogue.sync(id).await,
+                Err(CatalogueError::Untrusted { .. })
+            ));
+        }
+        catalogue
+            .set_enabled(environment(), &plugin(), false)
+            .await
+            .expect("disable");
+        catalogue
+            .uninstall(environment(), &plugin())
+            .expect("uninstall");
+        catalogue.remove_repository(id).expect("remove");
+    }
+}
+
+#[tokio::test]
+async fn malformed_decisions_do_not_stop_the_ordinary_seed() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = adapter(home.path()).await;
+    let bundle = seed_bundle(&generation);
+    let mut catalogue = offline(home.path());
+    catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    let digest = generation.manifest_digest();
+    assert_eq!(history(&catalogue, digest), Some(NeverInstalled));
+    assert_eq!(
+        old_connection(home.path())
+            .execute(
+                "UPDATE settings SET value=X'ff' WHERE name GLOB 'setup:decision:*'",
+                []
+            )
+            .expect("damage"),
+        1
+    );
+    catalogue.stop_seed_at(None);
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+    assert_eq!(history(&catalogue, digest), None);
+}
+
+#[tokio::test]
 async fn an_unmarked_catalogue_must_exclude_every_tester_origin() {
     let home = tempfile::tempdir().expect("directory");
     let generation = adapter(home.path()).await;
@@ -3866,9 +3951,9 @@ async fn damaged_history_cannot_block_a_write_before_the_next_read() {
     writer.execute_batch("DROP TRIGGER setup_update;
         CREATE TRIGGER setup_update AFTER UPDATE ON installations BEGIN DELETE FROM setup_history; END;
         DROP TABLE setup_history").expect("old broken dependency");
-    catalogue
-        .pin_package(environment(), &plugin(), Some(generation.manifest_digest()))
-        .expect("pin before read");
+    let pinned =
+        catalogue.pin_package(environment(), &plugin(), Some(generation.manifest_digest()));
+    assert!(pinned.is_ok(), "{pinned:?}");
     let retired: String = writer
         .query_row(
             "SELECT value FROM settings WHERE name='setup:origin'",
@@ -4032,13 +4117,16 @@ async fn setup_uses_the_signed_targets_and_only_the_outstanding_grant() {
     }
     writer.execute_batch("CREATE TEMP TABLE original AS SELECT * FROM installations; CREATE TEMP TABLE evidence AS SELECT * FROM setup_history;
     CREATE TEMP TABLE decisions AS SELECT * FROM settings WHERE name GLOB 'setup:decision:*' ").expect("save");
+    let original = installed(&catalogue).expect("seed");
+    assert_eq!(original.ceiling, CapabilityCeiling::default_ceiling());
+    let widen = r#"UPDATE installations SET ceiling='["terminal.input"]'"#;
     for change in [
         "UPDATE installations SET version='0.2.0'",
         "UPDATE installations SET plugin_name='different'",
         "UPDATE installations SET publisher_id='other'",
         "UPDATE installations SET requested='[]'",
         "UPDATE installations SET payloads='[]'",
-        "UPDATE installations SET ceiling='[]'",
+        widen,
     ] {
         writer.execute_batch(change).expect("change installation");
         writer
@@ -4047,9 +4135,21 @@ async fn setup_uses_the_signed_targets_and_only_the_outstanding_grant() {
             INSERT OR REPLACE INTO settings SELECT * FROM decisions",
             )
             .expect("restore proof");
+        let altered = installed(&catalogue).expect("changed installation");
+        assert_ne!(altered, original, "{change}");
+        if change == widen {
+            assert!(original.ceiling.widens(&altered.ceiling));
+            assert!(altered.ceiling.permits(PluginCapability::TerminalInput));
+        }
+        assert_eq!(
+            history(&catalogue, original.package_digest),
+            Some(UntouchedSeed),
+            "{change}"
+        );
         assert!(suggestions(&catalogue).is_empty(), "{change}");
         writer.execute_batch("DELETE FROM installations; INSERT INTO installations SELECT * FROM original; INSERT OR REPLACE INTO setup_history SELECT * FROM evidence;
             INSERT OR REPLACE INTO settings SELECT * FROM decisions").expect("restore control");
+        assert_eq!(installed(&catalogue).as_ref(), Some(&original), "{change}");
         check(&catalogue, SetupPrior::UntouchedSeed);
     }
     writer
