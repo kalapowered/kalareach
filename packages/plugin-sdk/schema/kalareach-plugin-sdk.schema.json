@@ -1365,6 +1365,16 @@
           },
           "type": "array"
         },
+        "terminal_commands": {
+          "description": "The commands the package's agent takes at its own terminal, each a name and a summary,\nfor the build the table is qualified for.\n\nThe list describes commands. It registers no operation and grants nothing, and no host\nwrites a command to a terminal from it. A table that does not state it leaves the member\nout and declares no commands, so a connector written before the member existed reads and\nhashes exactly as it did. The member arrived at SDK 0.1.14: a package that states it\ndeclares an `sdk_range` written in release versions only that admits no SDK version\nbefore the one the contract's `arrivals` table lists for it. A member that lists no\ncommand is refused: a table that declares none leaves it out.",
+          "items": {
+            "$ref": "#/$defs/TerminalCommand"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "transport": {
           "$ref": "#/$defs/BrokerTransport",
           "description": "How the broker reaches the upstream."
@@ -5344,6 +5354,25 @@
       "maxLength": 1000,
       "minLength": 1,
       "type": "string"
+    },
+    "TerminalCommand": {
+      "additionalProperties": false,
+      "description": "One command that an agent takes at its own terminal.",
+      "properties": {
+        "name": {
+          "description": "The command's name, without its marker: one token of at most 64 characters, with no marker\n(`/` or `$`), no white space and no control character.",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/Summary",
+          "description": "What the command does, in the package format's summary text."
+        }
+      },
+      "required": [
+        "name",
+        "summary"
+      ],
+      "type": "object"
     },
     "TerminalLiteral": {
       "description": "Literal text written into the terminal. Printable ASCII, tab and newline only, so a template cannot carry an escape sequence.",

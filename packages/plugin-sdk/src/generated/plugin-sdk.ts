@@ -1590,6 +1590,19 @@ export interface ConnectorManifest {
    */
   routes: Route[]
   /**
+   * The commands the package's agent takes at its own terminal, each a name and a summary,
+   * for the build the table is qualified for.
+   *
+   * The list describes commands. It registers no operation and grants nothing, and no host
+   * writes a command to a terminal from it. A table that does not state it leaves the member
+   * out and declares no commands, so a connector written before the member existed reads and
+   * hashes exactly as it did. The member arrived at SDK 0.1.14: a package that states it
+   * declares an `sdk_range` written in release versions only that admits no SDK version
+   * before the one the contract's `arrivals` table lists for it. A member that lists no
+   * command is refused: a table that declares none leaves it out.
+   */
+  terminal_commands?: TerminalCommand[] | null
+  /**
    * How the broker reaches the upstream.
    */
   transport:
@@ -2501,6 +2514,20 @@ export interface Route {
    * The method name exactly as it appears on the wire.
    */
   wire_name: string
+}
+/**
+ * One command that an agent takes at its own terminal.
+ */
+export interface TerminalCommand {
+  /**
+   * The command's name, without its marker: one token of at most 64 characters, with no marker
+   * (`/` or `$`), no white space and no control character.
+   */
+  name: string
+  /**
+   * The package summary. One line, no control or bidirectional characters.
+   */
+  summary: string
 }
 /**
  * One document node.
