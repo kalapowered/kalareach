@@ -230,7 +230,7 @@ def invite(options: argparse.Namespace) -> int:
         return 2
     (out / "invitation-id.txt").write_text(found.group(1) + "\n")
     (out / f"{options.name}-qr.png").write_bytes(png(drawn_code(text), 8))
-    print(f"ISSUER invite ok: invitation {found.group(1)}")
+    print("ISSUER invite ok")
     return 0
 
 
