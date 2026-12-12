@@ -1032,7 +1032,7 @@ async fn a_file_that_could_not_be_read_at_the_start_and_is_of_the_earlier_form_l
 /// On a computer whose choice is not known when the records open, the open wakes the decision,
 /// with no asking.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_choice_that_is_unknown_at_the_open_is_decided_once_without_being_asked() {
+async fn a_choice_that_is_unknown_at_the_open_wakes_a_decision_without_being_asked() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
@@ -3450,8 +3450,9 @@ async fn a_retried_stop_flushes_the_folder_of_the_choice_file_before_it_clears_t
     host.stop().await;
 }
 
-/// A stop marks the file, and the attempt's own clear then leaves the mark: a decision between the
-/// two finds a pairing under a stopped file, which is not owed, and takes nothing.
+/// The store's mark of a stop stands after the attempt's own clear: a decision that the case asks for
+/// after both finds a pairing under a stopped file, which is not owed, and takes nothing. The case
+/// calls the store's mark, not the stop command, and runs the decision after the two calls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_decision_after_the_stop_mark_and_the_attempts_clear_takes_nothing() {
     let owner = DeviceKeys::generate().expect("keys");
@@ -3628,10 +3629,10 @@ async fn a_stop_over_a_damaged_use_file_sees_every_pairing_and_no_decision_takes
 
 /// The stop's step ends the keeper of a host that the file no longer names. The file is damaged under
 /// a running keeper, and the stop replaces it as an absent file is made (none in use, every pairing
-/// seen): the step that ends the stop reads that and ends the keeper, the generation of the session
-/// links and its words, before any decision can take a host, and the choice is known to be none.
-/// The records of the hosts are made with the records' own functions, so the keeper tries the host
-/// and holds no connection: the case claims the keeper, the links' generation and the words, and no
+/// seen): the step that ends the stop reads that, ends the keeper, moves the choice number and the
+/// generation of the session links, and takes the keeper's words away, before any decision can take
+/// a host; and the choice is known to be none. The records of the hosts are made with the records'
+/// own functions, so the keeper tries the host and holds no connection: the case reads no
 /// connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_over_a_damaged_use_file_ends_the_keeper_of_the_host_that_the_file_no_longer_names()
