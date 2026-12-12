@@ -1131,7 +1131,9 @@ impl Device {
 
     /// The view as the page is sent it, whether as an event or as the answer to a read. It is
     /// [`Self::view`], and the device keeps the view's two 'known' members as what the page was last
-    /// given, for the settle step to compare its own read with.
+    /// given, for the settle step to compare its own read with. What it keeps is the view built
+    /// last, not the order the page took views in: two sends at one moment can leave the page an
+    /// older 'known' member until the next send.
     #[must_use]
     pub fn sent_view(&self) -> PairingView {
         let view = self.view();
