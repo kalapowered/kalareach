@@ -73,8 +73,79 @@ describe('reading retained output as the text it printed (KR-REQ-13.15)', () => 
     expect(textOfPages(cutOff, false)).toEqual(['half a line\nwhole line\n', 'next\n'])
   })
 
-  it('shows a first page with no line end whole, whether or not the window begins where the output does', () => {
+  it('shows a window whose text holds no line end whole: it is all one line, and its start is not held', () => {
     expect(textOfPages([page(10, 'one line, cut at both ends')], false)).toEqual(['one line, cut at both ends'])
+    expect(textOfPages([page(10, 'one line, cut'), page(23, ' at both ends')], false)).toEqual([
+      'one line, cut',
+      ' at both ends'
+    ])
+  })
+
+  it('cuts at the first line end of the window, across pages, and not of its first page', () => {
+    // The first page holds no line end: a long line cut at both ends runs into the next page.
+    expect(textOfPages([page(10, 'tail of a long line, '), page(31, 'and its end\r\nnext\r\n')], false)).toEqual([
+      '',
+      'next\n'
+    ])
+    // The first page ends in a return, and the second begins with a line feed: one line end, after the `K`.
+    expect(textOfPages([page(10, 'K\r'), page(12, '\nOK\r\n')], false)).toEqual(['', 'OK\n'])
+    // Where the window begins where the output does, nothing is cut.
+    expect(textOfPages([page(0, 'K\r'), page(2, '\nOK\r\n')], true)).toEqual(['K', '\nOK\n'])
+  })
+})
+
+describe('a character or a byte that a page edge leaves unfinished (KR-REQ-13.15)', () => {
+  const characters = ['é', '€', '😀']
+
+  it('finishes each character at each cut of its bytes, and shows it once', () => {
+    for (const character of characters) {
+      const encoded = bytes(`a${character}b`)
+      for (let cut = 2; cut < encoded.length - 1; cut += 1) {
+        const texts = textOfPages([page(0, encoded.subarray(0, cut)), page(cut, encoded.subarray(cut))], true)
+        expect(texts.join('')).toBe(`a${character}b`)
+        // The bytes held at the edge are not shown on the page they end, and the next page shows the character.
+        expect(texts[0]).toBe('a')
+        expect(texts[1]).toBe(`${character}b`)
+      }
+    }
+  })
+
+  it('shows a byte that cannot begin a character, or an invalid start of one, as soon as it is read', () => {
+    const replacement = '�'
+    // A lone byte that is no lead, and a lead that is no lead of a character, end a window at once.
+    expect(textOfPages([page(0, new Uint8Array([0x61, 0xff]))], true)).toEqual([`a${replacement}`])
+    expect(textOfPages([page(0, new Uint8Array([0x61, 0xc0]))], true)).toEqual([`a${replacement}`])
+    expect(textOfPages([page(0, new Uint8Array([0x61, 0xf5]))], true)).toEqual([`a${replacement}`])
+    // A lead followed by a byte that its sequence cannot take is invalid, and is not held back.
+    expect(textOfPages([page(0, new Uint8Array([0x61, 0xe0, 0x80]))], true)).toEqual([`a${replacement}${replacement}`])
+    expect(textOfPages([page(0, new Uint8Array([0x61, 0xed, 0xa0]))], true)).toEqual([`a${replacement}${replacement}`])
+    expect(textOfPages([page(0, new Uint8Array([0x61, 0xf0, 0x80, 0x80]))], true)).toEqual([
+      `a${replacement}${replacement}${replacement}`
+    ])
+    // A valid start of a sequence is held back for the next page, and shows nothing yet.
+    expect(textOfPages([page(0, new Uint8Array([0x61, 0xe2, 0x82]))], true)).toEqual(['a'])
+    expect(textOfPages([page(0, new Uint8Array([0x61, 0xf0, 0x9f, 0x98]))], true)).toEqual(['a'])
+  })
+
+  it('shows what a next page that does not continue the held bytes makes of them', () => {
+    const texts = textOfPages([page(0, new Uint8Array([0x61, 0xe2, 0x82])), page(3, 'b')], true)
+    expect(texts).toEqual(['a', '�b'])
+  })
+
+  it('reads a page again as the first of the window when the page before it, which held bytes, has gone', () => {
+    const euro = bytes('€')
+    const before = page(0, new Uint8Array([0x61, euro[0] ?? 0]))
+    const after = page(2, new Uint8Array([...euro.subarray(1), 0x62]))
+    expect(textOfPages([before, after], true)).toEqual(['a', '€b'])
+    // The first page left the window: the continuation bytes at the start of the next belong to a
+    // character the window does not hold, and are left out.
+    expect(textOfPages([after], true)).toEqual(['b'])
+  })
+
+  it('keeps a byte-order mark that a page begins with, as the character it is', () => {
+    // Each page is decoded by itself; the decoder's default would drop a U+FEFF at the start of each.
+    expect(textOfPages([page(0, 'a'), page(1, '﻿b')], true).join('')).toBe('a﻿b')
+    expect(new OutputReader().read(bytes('﻿a'))).toBe('﻿a')
   })
 })
 

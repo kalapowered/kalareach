@@ -1394,3 +1394,20 @@ describe('an older page and the live end, at a window that is full (KR-REQ-13.15
     expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'false')
   })
 })
+
+describe('the first line of the text the pane draws (KR-REQ-13.15)', () => {
+  it('shows the first line of a window that begins at the oldest byte the host keeps', async () => {
+    // No height, so that nothing is read for the view and the draw is the opening's alone. The host's
+    // output begins at its sixth byte, with the first line the host keeps, and the page at the end
+    // begins there: the host has said nothing about a gap, because nothing was asked from before it.
+    const { port, controls } = scripted()
+    controls.records.appendOutput(SESSION_BUILD, 'gone\r\none line\r\ntwo line\r\n')
+    controls.records.forgetOutput(SESSION_BUILD, 6n)
+    openFilling(port)
+    await waitFor(() => {
+      expect(held()).toEqual(['6'])
+    })
+    expect(screen.queryByTestId('output-gap')).toBeNull()
+    expect(screen.getByTestId('output-scroll').textContent).toBe('one line\ntwo line\n')
+  })
+})
