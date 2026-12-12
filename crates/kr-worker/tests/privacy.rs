@@ -2433,3 +2433,244 @@ fn a_session_that_cannot_read_its_state_keeps_no_command_and_one_it_left_out_sta
         "the ending of the command left out is not kept once the state reads as off"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_off_launch_owns_its_first_command_before_the_first_notice() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let id = SessionId::new(kr_ipc::new_uuid());
+    let path = temp.environment().journal_database(id);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("journal directory");
+    let runtime = start_printing(&temp, id, path, launched(2, false)).expect("fresh launch");
+    first_output(&runtime).await;
+    {
+        let mut session = runtime.session();
+        let recorded = session.journal().unwrap().read_privacy().unwrap().unwrap();
+        assert_eq!(recorded.generation, 2, "off launch missed its generation");
+        assert!(!recorded.enabled);
+        assert_eq!((recorded.questions_head, recorded.host_events_head), (0, 0));
+        let facts = session.description_facts();
+        assert_eq!(facts.read(0, None).privacy_generation, 2);
+        report(&mut session, 1, "assistant", None);
+        session.set_application(Some("assistant".to_owned()));
+        let before = facts.read(0, None);
+        assert_eq!(
+            session
+                .disable_privacy(PrivacyGeneration::new(2))
+                .expect("same notice"),
+            None
+        );
+        assert_eq!(
+            session.command_records_resumed_at(),
+            None,
+            "first command cut off"
+        );
+        assert_eq!(last_command(&session), Some(("assistant".to_owned(), None)));
+        assert_eq!(session.summary().application.as_deref(), Some("assistant"));
+        assert_eq!(facts.read(0, None), before);
+        assert_eq!(
+            session.journal().unwrap().read_privacy().unwrap(),
+            Some(recorded)
+        );
+        assert!(session.retained_output_bytes() > 0);
+    }
+    end(&runtime).await;
+}
+
+#[test]
+fn a_later_off_notice_withholds_content_without_inventing_a_transition() {
+    let (temp, mut session) = session_on_disk();
+    let id = session.id();
+    session
+        .enable_privacy(PrivacyGeneration::new(3), &mut [])
+        .unwrap();
+    session.disable_privacy(PrivacyGeneration::new(4)).unwrap();
+    let started = a_moment_after(resumed_at(&session));
+    report_at(&mut session, 1, "assistant", None, started);
+    session.set_application(Some("assistant".to_owned()));
+    session.ingest_output(b"earlier output");
+    settle_two_receipts(&mut session);
+    session
+        .journal_mut()
+        .unwrap()
+        .accept(&submission(3))
+        .unwrap();
+    assert!(last_command(&session).is_some());
+    assert_eq!(reads(&session), whole());
+    let recorded = session.journal().unwrap().read_privacy().unwrap().unwrap();
+    assert_eq!(recorded.generation, 4);
+    for generation in [6, 6, 4] {
+        assert!(
+            session
+                .disable_privacy(PrivacyGeneration::new(generation))
+                .is_err(),
+            "worker acknowledged an unexplained release"
+        );
+        session.collect_expired();
+        assert_eq!(session.privacy().generation().get(), 4);
+        assert_eq!(
+            session.journal().unwrap().read_privacy().unwrap(),
+            Some(recorded)
+        );
+        assert_eq!(session.retained_output_bytes(), 0, "old output visible");
+        assert!(last_command(&session).is_none(), "old command visible");
+        assert!(session.summary().application.is_none());
+        assert!(session.description_facts().read(0, None).private);
+        assert_eq!(reads(&session), after_the_removal());
+        assert_eq!(what_the_store_holds(&temp, id), whole());
+        assert!(segments(&temp, id) > 0);
+        assert!(!session.reconcile_privacy(&[]).is_complete());
+        session.ingest_output(b"unresolved");
+    }
+    assert!(
+        session
+            .enable_privacy(PrivacyGeneration::new(5), &mut [])
+            .is_err()
+    );
+    session
+        .enable_privacy(PrivacyGeneration::new(7), &mut [])
+        .expect("actual enable");
+    assert_eq!(what_the_store_holds(&temp, id), after_the_removal());
+    assert_eq!(segments(&temp, id), 0);
+    session
+        .disable_privacy(PrivacyGeneration::new(8))
+        .expect("release");
+    session.ingest_output(b"fresh");
+    assert_eq!(session.retained_output_bytes(), 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recovered_off_launch_requires_the_recorded_generation() {
+    let (temp, mut session) = session_on_disk();
+    let id = session.id();
+    let path = temp.environment().journal_database(id);
+    session
+        .enable_privacy(PrivacyGeneration::new(3), &mut [])
+        .unwrap();
+    session.disable_privacy(PrivacyGeneration::new(4)).unwrap();
+    session.ingest_output(b"keep");
+    drop(session);
+    for generation in [6, 2] {
+        let result = start_printing(&temp, id, path.clone(), launched(generation, false));
+        let Err(failure) = result else {
+            end(&result.unwrap()).await;
+            panic!("recovery ignored conflicting off generation");
+        };
+        assert!(!failure.shell_may_run);
+    }
+    let runtime = start_printing(&temp, id, path, launched(4, false)).expect("matching recovery");
+    assert_eq!(
+        runtime
+            .session()
+            .history_page(0, 4)
+            .unwrap()
+            .bytes
+            .as_slice(),
+        b"keep"
+    );
+    end(&runtime).await;
+}
+
+#[test]
+fn a_repaired_off_record_must_match_the_unreadable_launch() {
+    let (temp, mut session, id) = reopened_with_an_unreadable_privacy_record(true);
+    session
+        .take_launch_privacy(&launched(2, false))
+        .expect("degraded launch");
+    put_the_privacy_record_right(&temp, id, 0, 0);
+    session.collect_expired();
+    assert_eq!(
+        session.retained_output_bytes(),
+        0,
+        "stale recovery released history"
+    );
+    assert!(session.disable_privacy(PrivacyGeneration::new(2)).is_err());
+    assert!(segments(&temp, id) > 0);
+    put_the_privacy_record_right(&temp, id, 2, 0);
+    session.collect_expired();
+    assert_eq!(session.privacy().generation().get(), 2);
+    assert_eq!(session.retained_output_bytes(), 4096);
+    assert!(session.privacy_cleanup_failure().is_none());
+}
+
+#[test]
+fn a_missing_privacy_row_is_not_a_fresh_session() {
+    let (temp, mut session) = session_on_disk();
+    let id = session.id();
+    let path = temp.environment().journal_database(id);
+    session.ingest_output(b"kept");
+    drop(session);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DELETE FROM privacy")
+        .unwrap();
+    let mut session = Session::open(config_at(&temp, id, path)).unwrap();
+    session.collect_expired();
+    assert_eq!(
+        session.retained_output_bytes(),
+        0,
+        "missing record released history"
+    );
+    assert!(session.disable_privacy(PrivacyGeneration::INITIAL).is_err());
+    assert!(segments(&temp, id) > 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_journal_cannot_vouch_for_an_existing_spool() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let id = SessionId::new(kr_ipc::new_uuid());
+    let path = temp.environment().journal_database(id);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("journal directory");
+    let mut config = config_at(&temp, id, path.clone());
+    config.journal_path = None;
+    let mut session = Session::open(config).expect("old spool");
+    session.ingest_output(b"earlier output");
+    drop(session);
+    let runtime = start_printing(&temp, id, path, launched(2, false)).expect("degraded launch");
+    {
+        let mut session = runtime.session();
+        session.collect_expired();
+        assert_eq!(session.retained_output_bytes(), 0, "orphaned spool visible");
+        assert!(session.disable_privacy(PrivacyGeneration::new(2)).is_err());
+        assert!(segments(&temp, id) > 0);
+    }
+    end(&runtime).await;
+}
+
+#[test]
+fn a_private_recovery_finishes_cleanup_before_recording_the_launch_release() {
+    let (temp, mut session) = session_on_disk();
+    let id = session.id();
+    let path = temp.environment().journal_database(id);
+    session.ingest_output(b"private");
+    let boundary = temp.environment().session_spool(id).join("boundary");
+    std::fs::create_dir(&boundary).expect("blocks discard");
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .unwrap();
+    drop(session);
+    let mut session = Session::open(config_at(&temp, id, path.clone())).expect("recover");
+    assert!(
+        session.take_launch_privacy(&launched(2, false)).is_err(),
+        "release ignored unfinished discard"
+    );
+    std::fs::remove_dir(boundary).expect("allow discard");
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("CREATE TRIGGER stop_release BEFORE INSERT ON privacy BEGIN SELECT RAISE(ABORT, 'refused'); END;").unwrap();
+    assert!(session.take_launch_privacy(&launched(2, false)).is_err());
+    assert!(session.privacy().is_enabled());
+    assert!(
+        session
+            .journal()
+            .unwrap()
+            .read_privacy()
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    db.execute_batch("DROP TRIGGER stop_release").unwrap();
+    session
+        .take_launch_privacy(&launched(2, false))
+        .expect("release after cleanup");
+    assert!(!session.privacy().is_enabled());
+    assert_eq!(segments(&temp, id), 0);
+}

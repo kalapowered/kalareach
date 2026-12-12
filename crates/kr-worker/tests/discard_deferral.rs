@@ -572,3 +572,33 @@ async fn the_discard_is_made_within_one_cycle_of_sustained_output() {
     assert_eq!(host.segments(), 0, "none of what followed was retained");
     assert_eq!(host.read().2, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_privacy_answer_counts_the_observation_batch_until_the_pump_drops_it() {
+    let host = host(true).await;
+    let mut authority = authority(&host).await;
+    let lane = host.service.broker().observation();
+    let mark = lane.privacy_mark();
+    let batch = lane.begin_batch(73);
+    let outstanding = |answer: PrivacyGenerationAck| match answer.completion {
+        PrivacyCompletion::Complete => None,
+        PrivacyCompletion::Reconciling { outstanding }
+        | PrivacyCompletion::Unavailable { outstanding, .. } => outstanding
+            .into_iter()
+            .find(|item| item.subsystem == "plugin_observation")
+            .map(|item| item.count.get()),
+    };
+    let first = tell_privacy(&host, &mut authority, 1, true).await;
+    assert_eq!(
+        outstanding(first),
+        Some(73),
+        "ack omitted in-flight observation"
+    );
+    assert!(!lane.unchanged_since(mark));
+    drop(batch);
+    let again = tell_privacy(&host, &mut authority, 1, true).await;
+    assert_eq!(outstanding(again), None);
+    let released = tell_privacy(&host, &mut authority, 2, false).await;
+    assert!(!released.enabled);
+    assert!(!lane.unchanged_since(mark));
+}

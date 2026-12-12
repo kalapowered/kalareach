@@ -3034,3 +3034,39 @@ async fn a_journal_with_no_privacy_record_keeps_its_connection() {
     assert!(question_texts(&answered).iter().all(Option::is_none));
     assert_eq!(answered.privacy_generation, Nullable::null());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unexplained_release_withholds_both_attention_reads() {
+    let host = host().await;
+    ask(&host, "r-1", "earlier question");
+    notify(&host, "earlier event");
+    let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
+    let open = page(&mut link, sources(0, 0, 0)).await;
+    assert!(question_texts(&open)[0].is_some());
+    assert!(host_texts(&open)[0].is_some());
+    let _ = host
+        .service
+        .runtime()
+        .session()
+        .disable_privacy(kr_worker::privacy::PrivacyGeneration::new(2));
+    let held = page(&mut link, sources(0, 0, 0)).await;
+    assert_eq!(
+        question_texts(&held),
+        vec![None],
+        "unresolved question visible"
+    );
+    assert_eq!(host_texts(&held), vec![None], "unresolved event visible");
+    let named = text(
+        &mut link,
+        texts(&[
+            (AttentionSource::Questions, 1),
+            (AttentionSource::HostEvents, 1),
+        ]),
+    )
+    .await;
+    assert_eq!(named.texts.len(), 2);
+    assert!(
+        named.texts.iter().all(|one| one.text.0.is_none()),
+        "unresolved text visible"
+    );
+}
