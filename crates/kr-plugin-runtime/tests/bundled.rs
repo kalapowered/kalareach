@@ -1069,7 +1069,12 @@ impl TesterBundle {
         let mut lock = self.lock_value();
         lock["trust_root"]["digest"] =
             serde_json::json!(kr_plugin_sdk::digest::PayloadDigest::of(&bytes).to_string());
-        lock["trust_root"]["key_ids"] = root["signed"]["roles"]["root"]["keyids"].clone();
+        // A role whose `keyids` is absent or no list has none for the lock to copy: the lock names
+        // none, and what a case reads is the script's own finding about the member.
+        lock["trust_root"]["key_ids"] = match &root["signed"]["roles"]["root"]["keyids"] {
+            keys @ serde_json::Value::Array(_) => keys.clone(),
+            _ => serde_json::json!([]),
+        };
         self.write_lock(&lock);
     }
 
@@ -1567,6 +1572,79 @@ fn a_tester_root_with_no_root_key_is_refused() {
     let bundle = prepared_tester_bundle();
     let before = bundle.generated();
     bundle.change_root(|role| role["keyids"] = serde_json::json!([]));
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(!verified.status.success(), "{}", said(&verified));
+    assert_eq!(
+        said_lines(&verified),
+        bundle.findings(&[finding]),
+        "the verification refuses it for that and for nothing else"
+    );
+    let generated = bundle.run(&["--generate"]);
+    assert!(!generated.status.success(), "{}", said(&generated));
+    assert_eq!(
+        said_lines(&generated),
+        bundle.findings(&[finding]),
+        "the generation refuses it for that and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "a refused generation leaves both generated files as they were"
+    );
+}
+
+/// A root whose root role has no `keyids` member is refused with the finding of that member, and the
+/// script ends with its findings and not with a traceback. The verification and the generation both
+/// refuse it for that finding alone, and the generation leaves both generated files as they were.
+#[cfg(unix)]
+#[test]
+fn a_tester_root_whose_root_role_has_no_key_member_is_refused() {
+    require_script_programs();
+    let finding =
+        "metadata/1.root.json names no key in roles.root.keyids, and a tester root names one";
+    let bundle = prepared_tester_bundle();
+    let before = bundle.generated();
+    bundle.change_root(|role| {
+        role.as_object_mut()
+            .expect("a root role is an object")
+            .remove("keyids");
+    });
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(!verified.status.success(), "{}", said(&verified));
+    assert_eq!(
+        said_lines(&verified),
+        bundle.findings(&[finding]),
+        "the verification refuses it for that and for nothing else"
+    );
+    let generated = bundle.run(&["--generate"]);
+    assert!(!generated.status.success(), "{}", said(&generated));
+    assert_eq!(
+        said_lines(&generated),
+        bundle.findings(&[finding]),
+        "the generation refuses it for that and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "a refused generation leaves both generated files as they were"
+    );
+}
+
+/// A root whose root role has a `keyids` member that is null is refused with the finding of that
+/// member, and the script ends with its findings and not with a traceback. The verification and the
+/// generation both refuse it for that finding alone, and the generation leaves both generated files
+/// as they were.
+#[cfg(unix)]
+#[test]
+fn a_tester_root_whose_root_role_has_a_null_key_member_is_refused() {
+    require_script_programs();
+    let finding =
+        "metadata/1.root.json names no key in roles.root.keyids, and a tester root names one";
+    let bundle = prepared_tester_bundle();
+    let before = bundle.generated();
+    bundle.change_root(|role| role["keyids"] = serde_json::Value::Null);
 
     let verified = bundle.run(&["--verify"]);
     assert!(!verified.status.success(), "{}", said(&verified));
