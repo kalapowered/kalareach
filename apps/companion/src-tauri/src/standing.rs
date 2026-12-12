@@ -709,9 +709,12 @@ impl PairedLinks {
         } = admitted;
         // A dial that another opening or a leave has made no longer wanted stops here, and what it
         // held of the host's places goes back with it.
+        // The branches are polled in the order written: an opening that was let go before its dial
+        // is first polled answers `Superseded` and asks for no connection.
         let reached = tokio::select! {
-            reached = dial.open(session_id, grant_id) => reached,
+            biased;
             () = superseded.notified() => return Ok(SessionStanding::Superseded),
+            reached = dial.open(session_id, grant_id) => reached,
         };
         let mut inner = self.lock();
         let still_mine = inner
