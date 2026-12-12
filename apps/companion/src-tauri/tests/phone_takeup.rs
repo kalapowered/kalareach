@@ -745,45 +745,81 @@ async fn a_use_file_that_cannot_be_understood_is_not_replaced_by_a_pairing() {
 async fn the_reads_of_the_records_keep_their_answers_apart() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
-    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
-    let companion = &phone.companion;
-    let device = companion.device();
-    let file = phone.data.path().join("command-host");
+    // Only this test settles the isolated records. A running phone can settle
+    // while a file is damaged and remember the error after its repair.
+    let data = tempfile::tempdir().expect("a directory");
+    let device = companion_tauri::device::Device::with(
+        data.path(),
+        support::parts(Arc::new(MemoryStore::new()), Arc::new(host.room.clone())),
+        || {},
+    )
+    .expect("the device opens");
+    let file = data.path().join("command-host");
 
     assert_eq!(
         device.use_read(),
         UseRead::State(UseState::default()),
         "the first start of a fresh install wrote the file: no host in use and nothing seen"
     );
+    device.settle(Holding::Nothing);
+    assert!(matches!(device.host_in_use(), Ok(None)));
     std::fs::remove_file(&file).expect("the file is removed");
     assert_eq!(device.use_read(), UseRead::Absent);
     std::fs::write(&file, "not a host").expect("the file is written");
     assert!(matches!(device.use_read(), UseRead::Invalid(_)));
+    device.settle(Holding::Nothing);
+    assert!(device.host_in_use().is_err());
     std::fs::remove_file(&file).expect("the file is removed");
     std::fs::create_dir(&file).expect("a directory stands in its place");
     assert!(matches!(device.use_read(), UseRead::Unreadable(_)));
+    device.settle(Holding::Nothing);
+    assert!(device.host_in_use().is_err());
     std::fs::remove_dir(&file).expect("the place is free");
-    the_first_start_wrote_its_file(phone.data.path());
+    the_first_start_wrote_its_file(data.path());
+    assert_eq!(device.use_read(), UseRead::State(UseState::default()));
+    assert!(
+        device.host_in_use().is_err(),
+        "restoring the file does not settle the choice"
+    );
+    device.settle(Holding::Nothing);
     assert!(
         device.host_in_use().expect("the records read").is_none(),
         "no host is in use before a pairing"
     );
 
+    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
+    let companion = &phone.companion;
+    let live = companion.device();
+    assert_eq!(live.use_read(), UseRead::State(UseState::default()));
+    assert!(live.host_in_use().expect("the records read").is_none());
     pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host))
     );
-    assert!(matches!(device.use_read(), UseRead::State(_)));
+    let UseRead::State(choice) = live.use_read() else {
+        panic!("the phone did not save the choice after pairing");
+    };
+    let paired = live
+        .host_in_use()
+        .expect("a readable list")
+        .expect("a host");
+    let id = PairingId::of(&paired);
+    assert_eq!(choice.in_use, Some(Mark::of(&id)));
 
-    let list = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
+    device.pairing().hosts.record(paired).expect("the pairing");
+    std::fs::write(&file, choice.to_bytes()).expect("the saved choice");
+    device.settle(Holding::Nothing);
+    assert_eq!(device.remembered_in_use(), Some(id));
+    let list = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
     let aside = spoil_the_list(&list);
     assert!(
         device.host_in_use().is_err(),
         "a host in use whose records cannot be read is an error, not none"
     );
     mend_the_list(&list, &aside);
-    assert!(device.host_in_use().expect("the records read").is_some());
+    let restored = device.host_in_use().expect("the records read");
+    assert_eq!(restored.as_ref().map(PairingId::of), Some(id));
     host.stop().await;
 }
 
