@@ -78,7 +78,7 @@ pub type Answer<T> = std::result::Result<T, ProtocolError>;
 /// says which wall-clock deadline the mutation was accepted under, which its receipt records.
 pub trait Admission: Authority {
     /// The revision at which a paired caller's agent won its command.
-    fn setup_revision(&self) -> Option<u64> {
+    fn setup_selection(&self) -> Option<(u64, &agent_programs::Selection)> {
         None
     }
 
@@ -112,7 +112,8 @@ impl Admission for Owner {
 /// withdrawing a connection wait for the commit, so neither can be ordered between the check and
 /// the change.
 pub struct DaemonAdmission {
-    pub(crate) setup: Option<(u64, Vec<crate::grants::policy::HeldBound>)>,
+    pub(crate) setup: Option<(u64, agent_programs::Selection)>,
+    pub(crate) setup_bounds: Vec<crate::grants::policy::HeldBound>,
     controller: Arc<crate::service::Controller>,
     admitted: crate::authority::AdmittedMutation,
 }
@@ -128,6 +129,7 @@ impl DaemonAdmission {
             controller,
             admitted,
             setup: None,
+            setup_bounds: Vec::new(),
         }
     }
 }
@@ -137,14 +139,12 @@ impl Authority for DaemonAdmission {
         self.controller
             .check_registration(&self.admitted)
             .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?;
-        if let Some((_, bounds)) = &self.setup
-            && bounds.iter().any(|bound| {
-                bound.stands_at(
-                    self.controller.continuous_now(),
-                    self.controller.settled_utc_now(),
-                ) != crate::grants::policy::Stands::Holds
-            })
-        {
+        if self.setup_bounds.iter().any(|bound| {
+            bound.stands_at(
+                self.controller.continuous_now(),
+                self.controller.settled_utc_now(),
+            ) != crate::grants::policy::Stands::Holds
+        }) {
             return Err(CatalogueError::Refused(setup_refused()));
         }
         Ok(())
@@ -166,8 +166,10 @@ impl Authority for DaemonAdmission {
 }
 
 impl Admission for DaemonAdmission {
-    fn setup_revision(&self) -> Option<u64> {
-        self.setup.as_ref().map(|(revision, _)| *revision)
+    fn setup_selection(&self) -> Option<(u64, &agent_programs::Selection)> {
+        self.setup
+            .as_ref()
+            .map(|(revision, selection)| (*revision, selection))
     }
     fn accepted_deadline_ms(&self) -> Option<u64> {
         self.controller.receipt_deadline_ms(&self.admitted)
@@ -236,17 +238,50 @@ fn setup_refused() -> ProtocolError {
 }
 
 struct SetupAuthority<'a> {
-    checked: Confirmed<'a>,
+    admission: &'a dyn Authority,
     owner: &'a crate::service::net::owner::OwnerAuthority,
     plan: &'a kr_protocol::confirmation::PluginSetupPlan,
+    selection: &'a agent_programs::Selection,
+    confirmed: std::sync::OnceLock<(ConfirmedAction, Digest256)>,
+}
+
+fn missing_setup() -> CatalogueError {
+    CatalogueError::Refused(setup_refused())
 }
 
 impl Authority for SetupAuthority<'_> {
-    fn setup_digest(&self) -> Option<Digest256> {
-        Some(self.checked.action_digest)
+    fn confirm_setup(&self, digest: Digest256) -> CatalogueResult<()> {
+        if self.plan.selection_digest != self.selection.identity() || self.confirmed.get().is_some()
+        {
+            return Err(missing_setup());
+        }
+        let rights = kr_protocol::scalars::CanonicalSet::new();
+        let expectation = self.owner.expectation(
+            kr_protocol::pairing::SensitiveAction::GrantExecutableCapability,
+            digest,
+            None,
+            &rights,
+        );
+        self.selection.while_current(|| {
+            self.admission.check()?;
+            let live=self.owner.setup_pairing(&self.plan.params,&self.plan.actor_id)
+                .map_err(|error|CatalogueError::Refused(error.to_protocol_error()))?;
+            if live!=self.plan.pairing_digest {
+                return Err(missing_setup());
+            }
+            let answer=self.owner.spend_answered(&expectation,&|display|{
+                matches!(display,kr_protocol::confirmation::ConfirmationDisplay::PluginSetup(shown) if shown.as_ref()==self.plan)
+            },"catalogue").map_err(|error|CatalogueError::Refused(error.to_protocol_error()))?;
+            self.confirmed.set((answer,digest)).map_err(|_|missing_setup())
+        }).ok_or_else(missing_setup)?
     }
+
     fn check(&self) -> CatalogueResult<()> {
-        self.checked.check()
+        self.admission.check()?;
+        let (proof, digest) = self.confirmed.get().ok_or_else(missing_setup)?;
+        self.owner
+            .covers(proof, *digest, "plugin setup")
+            .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))
     }
 
     fn commit(
@@ -254,20 +289,24 @@ impl Authority for SetupAuthority<'_> {
         effect: &Effect,
         commit: &mut dyn FnMut() -> CatalogueResult<()>,
     ) -> CatalogueResult<()> {
-        // Registration precedes the device directory in the daemon's lock order.
-        // Check both deadlines again after the directory's write lock is ours.
-        self.checked.commit(effect, &mut || {
-            self.owner
-                .under_setup_owner(self.plan, &self.checked.confirmed, || {
-                    self.checked.check()?;
-                    commit()
+        let (proof, _) = self.confirmed.get().ok_or_else(missing_setup)?;
+        // The executable walk finishes before any registration or device lock.
+        self.selection
+            .while_current(|| {
+                self.admission.commit(effect, &mut || {
+                    self.owner
+                        .under_setup_owner(self.plan, proof, || {
+                            self.check()?;
+                            commit()
+                        })
+                        .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?
                 })
-                .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?
-        })
+            })
+            .ok_or_else(missing_setup)?
     }
 
     fn owner_confirmed(&self) -> bool {
-        true
+        self.confirmed.get().is_some()
     }
 }
 
@@ -476,8 +515,8 @@ impl Authority for Committing {
 
 #[cfg(feature = "testing")]
 impl Admission for Committing {
-    fn setup_revision(&self) -> Option<u64> {
-        self.inner.setup_revision()
+    fn setup_selection(&self) -> Option<(u64, &agent_programs::Selection)> {
+        self.inner.setup_selection()
     }
     fn accepted_deadline_ms(&self) -> Option<u64> {
         self.inner.accepted_deadline_ms()
@@ -1178,16 +1217,18 @@ impl CatalogueModule {
         actor: ActorId,
         host: kr_protocol::ids::DeviceId,
         pairing: Digest256,
-        revision: u64,
+        winner: (u64, agent_programs::Selection),
     ) -> Answer<crate::service::net::owner::Resolved> {
         self.check_environment(params.environment_id)?;
         self.read_within(
             tokio::time::Instant::now() + std::time::Duration::from_secs(30),
             move |catalogue| {
                 let plan = catalogue
-                    .setup_plan(&params, host, &actor, pairing)
+                    .setup_plan(&params, host, &actor, pairing, winner.1.identity())
                     .map_err(ProtocolError::from)?;
-                if plan.admission_revision.get() != revision {
+                if plan.admission_revision.get() != winner.0
+                    || winner.1.while_current(|| ()).is_none()
+                {
                     return Err(setup_refused());
                 }
                 Ok(crate::service::net::owner::Resolved {
@@ -1370,7 +1411,7 @@ impl CatalogueModule {
         &self,
         deadline: tokio::time::Instant,
         evidence: kr_plugin_catalogue::setup::Evidence,
-    ) -> bool {
+    ) -> Answer<bool> {
         let environment = self.environment_id;
         self.read_within(deadline, move |catalogue| {
             catalogue
@@ -1378,7 +1419,6 @@ impl CatalogueModule {
                 .map_err(ProtocolError::from)
         })
         .await
-        .unwrap_or(false)
     }
 
     /// The search path this daemon looks for programs on, as the native bridges hold it. A clone
@@ -1898,7 +1938,7 @@ impl CatalogueModule {
                 confirmations,
                 &recording,
                 actor_id,
-                admission.setup_revision(),
+                admission.setup_selection(),
                 key.clone(),
                 removal,
             )
@@ -2013,7 +2053,7 @@ impl CatalogueModule {
         confirmations: Option<&dyn OwnerConfirmations>,
         admission: &dyn Authority,
         actor: &ActorId,
-        setup_revision: Option<u64>,
+        setup_selection: Option<(u64, &agent_programs::Selection)>,
         key: ReceiptKey,
         removal: Option<(u64, u64)>,
     ) -> Answer<ParamsValue> {
@@ -2139,47 +2179,28 @@ impl CatalogueModule {
                 }
                 let confirmations = confirmations.ok_or_else(setup_refused)?;
                 let owner = confirmations.setup_owner().ok_or_else(setup_refused)?;
+                let (revision, selection) = setup_selection.ok_or_else(setup_refused)?;
                 let pairing = owner
                     .setup_pairing(&params, actor)
                     .map_err(|e| e.to_protocol_error())?;
                 let plan = catalogue
-                    .setup_plan(&params, confirmations.host_device_id(), actor, pairing)
-                    .map_err(ProtocolError::from)?;
-                if setup_revision != Some(plan.admission_revision.get()) {
-                    return Err(setup_refused());
-                }
-                let action_digest = plan.action_digest().map_err(plan_error)?;
-                let rights = kr_protocol::scalars::CanonicalSet::new();
-                let expectation = owner.expectation(
-                    kr_protocol::pairing::SensitiveAction::GrantExecutableCapability,
-                    action_digest,
-                    None,
-                    &rights,
-                );
-                let confirmed = owner
-                    .spend_answered(
-                        &expectation,
-                        &|display| {
-                            matches!(display, kr_protocol::confirmation::ConfirmationDisplay::PluginSetup(shown) if **shown == plan)
-                        },
-                        "catalogue",
+                    .setup_plan(
+                        &params,
+                        confirmations.host_device_id(),
+                        actor,
+                        pairing,
+                        selection.identity(),
                     )
-                    .map_err(|e| e.to_protocol_error())?;
-                if confirmed.channel()
-                    != kr_protocol::pairing::ConfirmationChannel::OwnerDevicePresence
-                {
+                    .map_err(ProtocolError::from)?;
+                if revision != plan.admission_revision.get() {
                     return Err(setup_refused());
                 }
                 let authority = SetupAuthority {
                     plan: &plan,
                     owner,
-                    checked: Confirmed {
-                        admission,
-                        confirmed,
-                        action_digest,
-                        confirmations,
-                        subject: "plugin setup",
-                    },
+                    admission,
+                    selection,
+                    confirmed: std::sync::OnceLock::new(),
                 };
                 let mut render = settle(&mut answer, |transition| match transition {
                     Transition::Installed(view) => Ok(wire::PluginInstallResult {
@@ -2193,7 +2214,6 @@ impl CatalogueModule {
                         &plan,
                         &mut Change::settling(&authority, key, now, &mut render),
                     )
-                    .await
                     .map_err(ProtocolError::from)?;
             }
             Method::PluginInstall => {

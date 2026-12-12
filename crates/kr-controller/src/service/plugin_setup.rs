@@ -172,19 +172,19 @@ async fn setup_admission_ends_with_the_original_authority_bounds() {
     let end = now.checked_add(Duration::from_secs(30));
     let live = BoundCell::new(id, end, Some(utc + 30_000), false);
     let held = HeldBound::load(&live);
-    admission.setup = Some((1, vec![held.clone()]));
+    admission.setup_bounds = vec![held.clone()];
     admission.check().expect("live lease");
     for expired in [
         BoundCell::new(id, Some(now), None, false),
         BoundCell::new(id, None, Some(utc), false),
         BoundCell::new(id, None, None, true),
     ] {
-        admission.setup = Some((1, vec![held.clone(), HeldBound::load(&expired)]));
+        admission.setup_bounds = vec![held.clone(), HeldBound::load(&expired)];
         assert!(admission.check().is_err());
     }
-    admission.setup = Some((1, vec![held]));
+    admission.setup_bounds = vec![held];
     live.publish(id, end, Some(utc + 60_000), false, false);
     assert!(admission.check().is_err());
-    admission.setup = Some((1, vec![HeldBound::load(&live)]));
+    admission.setup_bounds = vec![HeldBound::load(&live)];
     admission.check().expect("fresh decision");
 }

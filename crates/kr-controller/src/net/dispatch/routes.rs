@@ -1463,6 +1463,30 @@ impl RemoteConnection {
             // and an installed package belong to the environment, so no worker owns them and the
             // module performs them under its own lock.
             DeviceWrite::Catalogue => {
+                // Busy or failed discovery leaves the route and action unclaimed.
+                let setup = if entry.method == Method::PluginSetup {
+                    if !setup_allowed(self.setup_negotiated, decided.acting.held, &rights) {
+                        return Err(ProtocolError::new(
+                            ErrorCode::PermissionDenied,
+                            "setup needs a paired owner",
+                        ));
+                    }
+                    let params = mutation
+                        .params
+                        .to_typed::<kr_protocol::catalogue::PluginSetupParams>()
+                        .map_err(|_| {
+                            ProtocolError::new(ErrorCode::InvalidArgument, "invalid setup request")
+                        })?;
+                    let winner = self
+                        .controller
+                        .setup_winner(&params)
+                        .await
+                        .map_err(|error| error.to_protocol_error())?;
+                    Some((winner, decided.decision.bounds()))
+                } else {
+                    None
+                };
+
                 // The route is claimed before the effect, the way a project mutation claims its
                 // own. It is this host's `(verified actor, action)` uniqueness check, and it is
                 // what a device that lost its connection has left to say the daemon owns the
@@ -1490,9 +1514,6 @@ impl RemoteConnection {
                 let mutation = mutation.clone();
                 let request_id = mutation.request_id;
                 let method = entry.method;
-                let setup_bounds = (method == Method::PluginSetup
-                    && setup_allowed(self.setup_negotiated, decided.acting.held, &rights))
-                .then(|| decided.decision.bounds());
                 // On a task that outlives this connection: a sync writes verified metadata and an
                 // installation extracts a package onto disk, and dropping that future part way
                 // through is a cancellation. The admission travels with it, because the module
@@ -1503,16 +1524,9 @@ impl RemoteConnection {
                         .as_deref()
                         .map(|host| host as &dyn crate::sharing::OwnerConfirmations);
                     let mut admission = crate::catalogue::DaemonAdmission::new(admitting, carried);
-                    if let Some(bounds) = setup_bounds
-                        && let Ok(params) = mutation
-                            .params
-                            .to_typed::<kr_protocol::catalogue::PluginSetupParams>()
-                    {
-                        admission.setup = controller
-                            .setup_winner(&params)
-                            .await
-                            .ok()
-                            .map(|revision| (revision, bounds));
+                    if let Some((winner, bounds)) = setup {
+                        admission.setup = Some(winner);
+                        admission.setup_bounds = bounds;
                     }
                     let admission: Arc<dyn crate::catalogue::Admission> = Arc::new(admission);
                     controller

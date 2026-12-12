@@ -36,11 +36,14 @@ pub enum Refused {
     TooManyEntries,
     /// The directories of the report add up to more bytes than the bound allows.
     TooManyBytes,
+    /// Setup holds the current path for publication.
+    Busy,
 }
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
+            Self::Busy => "a plugin setup is using the search path; try again",
             Self::TooManyEntries => "a search path report holds at most 256 directories",
             Self::TooManyBytes => "a search path report holds at most 16,384 bytes of directories",
         })
@@ -132,7 +135,14 @@ impl SearchPath {
             kept: directories.len(),
             dropped: report.len() - directories.len(),
         };
-        *self.record.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(Record {
+        // Reports run under registration. Never wait behind setup, which takes
+        // the path lock before registration.
+        let mut held = match self.record.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(Refused::Busy),
+        };
+        *held = Some(Arc::new(Record {
             generation: kr_ipc::new_uuid(),
             directories,
             source: SearchPathSource::KrCommand,
@@ -374,5 +384,17 @@ mod tests {
             .expect("kept");
         assert!(other.has_record());
         assert_eq!(other.directories(), vec![dir("one")]);
+    }
+    #[test]
+    fn setup_never_blocks_a_report_under_registration() {
+        let path = SearchPath::new();
+        let now = Instant::now();
+        let (snapshot, _) = path.snapshot_at(now);
+        assert_eq!(
+            snapshot.while_current(|| path.report_at(&[], now)),
+            Some(Err(Refused::Busy))
+        );
+        assert!(path.report_at(&[], now).is_ok());
+        assert_eq!(snapshot.while_current(|| true), None);
     }
 }

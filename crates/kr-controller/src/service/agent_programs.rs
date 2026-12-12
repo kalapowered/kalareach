@@ -9,8 +9,8 @@ use std::time::Instant;
 
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_protocol::agent_programs::{
-    AgentAdmission, HostAgentProgramsListParams, HostSearchPathReportParams,
-    HostSearchPathReportResult,
+    AgentAdmission, HostAgentProgramsListParams, HostAgentProgramsListResult,
+    HostSearchPathReportParams, HostSearchPathReportResult,
 };
 use kr_protocol::catalogue::PluginAdmission;
 use kr_protocol::envelope::{MutationRequest, ParamsValue};
@@ -78,7 +78,12 @@ impl Controller {
             .under_registration(carried, || {
                 search_path.report_at(&params.directories, Instant::now())
             })?
-            .map_err(|refused| ControllerError::InvalidArgument(refused.to_string()))?;
+            .map_err(|refused| match refused {
+                crate::search_path::Refused::Busy => {
+                    ControllerError::supervision(refused.to_string())
+                }
+                _ => ControllerError::InvalidArgument(refused.to_string()),
+            })?;
         encode(&HostSearchPathReportResult {
             kept: counted(kept.kept),
             dropped: counted(kept.dropped),
@@ -110,9 +115,14 @@ impl Controller {
     pub(crate) async fn setup_winner(
         self: &Arc<Self>,
         params: &kr_protocol::catalogue::PluginSetupParams,
-    ) -> Result<u64> {
-        let (answer, revision, _) = self.agent_programs(true).await?;
-        revision
+    ) -> Result<(u64, agent_programs::Selection)> {
+        let (answer, revision, mut selections) = self.agent_programs(true).await?;
+        let revision = revision.ok_or_else(|| {
+            ControllerError::supervision("the setup catalogue is busy; try again".to_owned())
+        })?;
+        selections
+            .remove(&params.plugin_id)
+            .map(|selection| (revision, selection))
             .filter(|_| {
                 answer.setup.iter().any(|offer| {
                     offer.plugin_id == params.plugin_id
@@ -169,6 +179,7 @@ impl Controller {
         let search_path = self.catalogue.search_path();
         #[cfg(any(feature = "testing", all(test, unix)))]
         let module = Arc::clone(&self.catalogue);
+        let revision = revision.filter(|revision| *revision == evidence.revision);
         let snapshot = snapshot.filter(|state| state.revision == evidence.revision);
         let deadline = tokio::time::Instant::now() + READS;
         let answered = tokio::task::spawn_blocking(move || {
@@ -230,7 +241,13 @@ impl Controller {
                 ));
             }
         };
-        if !self.catalogue.discovery_current(deadline, evidence).await {
+        let current = self
+            .catalogue
+            .discovery_current(deadline, evidence)
+            .await
+            .map_err(|error| ControllerError::refused(&error))?;
+        let revision = revision.filter(|_| current);
+        if !current {
             answer.setup.clear();
             for row in &mut answer.packages {
                 if row.installed {
