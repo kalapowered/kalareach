@@ -5164,8 +5164,8 @@ const SEEDED_AT_MS: u64 = 1_790_000_000_000;
 /// two failed attempts at `WATCH_RATES`.
 const UNLOOKABLE_VISITS: usize = 10;
 
-/// How long the list of hosts stays unreadable in the case that breaks it, after a cycle has read
-/// it broken: several visits long.
+/// How long the list of hosts stays unreadable in the case that breaks it: eight visits long, and
+/// shorter than the third delay of `BACK_OFF`.
 const HOSTS_UNREADABLE: Duration = Duration::from_millis(400);
 
 /// This computer as the owner of one scripted host, with the files in place that a case sets up
@@ -5386,11 +5386,10 @@ async fn w12_a_checkpoints_file_that_cannot_be_looked_at_sends_no_request_until_
 /// sooner than its delay after the third, whether or not the list was unreadable meanwhile: a cycle
 /// that took the failed read for an empty list would have forgotten the host, which is then due at
 /// once. The list is overwritten with text that is no list, and written back, so that the file is
-/// never absent, which reads as no host. The case sees that a cycle read the broken list by the end
-/// of the connection that carried the last visit: a cycle that cannot read the list lets go of its
-/// sessions, as `retain_current` of an empty list does. A later change that keeps the sessions over
-/// a failed read ends no connection, and the case then fails with no cycle seen while the watcher
-/// still meets the rule; the case would have to see the failed cycle another way.
+/// never absent, which reads as no host. The window with the list broken is several cycles long:
+/// the host logs no visit in it after one cycle's slack, and no end of the connection that carried
+/// the last visit. The case cannot tell a cycle that did not run from a cycle that read nothing:
+/// the cycle timer and the resumption carry that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w12_a_list_of_hosts_that_cannot_be_read_visits_nothing_and_removes_no_delay() {
     let watched = Watched::start(Step::PermissionDenied).await;
@@ -5413,28 +5412,32 @@ async fn w12_a_list_of_hosts_that_cannot_be_read_visits_nothing_and_removes_no_d
         .last()
         .map(|seen| seen.connection);
     assert!(kept.is_some(), "the host is visited before the list breaks");
+    let kept = kept.expect("a visit was logged");
+    let broken = Instant::now();
     std::fs::write(&hosts_file, b"{").expect("the list of hosts is broken");
-    // A cycle that cannot read the list lets go of the session that carries the visits, which the
-    // host logs as the end of that connection: the end shows that a cycle read the broken list. A
-    // visit that a cycle made before it read the list broken is logged before that end, on its
-    // connection, so a visit logged after the end is one that the broken list did not stop.
-    let dropped = ended_connection(host, kept.expect("a visit was logged")).await;
-    assert!(
-        dropped.is_some(),
-        "no cycle read the broken list of hosts within {AWAITED:?}"
-    );
-    let dropped = dropped.expect("the connection ended");
     tokio::time::sleep(HOSTS_UNREADABLE).await;
     let mended = Instant::now();
     std::fs::write(&hosts_file, &records).expect("the list of hosts is written back");
+    // A visit that a cycle began before it read the broken list may be logged one cycle later.
+    let counted_from = broken + WATCH_RATES.visit_every;
     let visits = host
         .asked(Method::OwnerConfirmationPending)
         .into_iter()
-        .filter(|seen| seen.at > dropped.at && seen.at < mended)
+        .filter(|seen| seen.at > counted_from && seen.at < mended)
         .count();
     assert_eq!(
         visits, 0,
         "the host was visited while the list of hosts could not be read"
+    );
+    let ended = host.log().into_iter().find(|seen| {
+        seen.connection == kept
+            && seen.event == Event::Ended
+            && seen.at > broken
+            && seen.at < mended
+    });
+    assert!(
+        ended.is_none(),
+        "the connection that carried the last visit ended while the list of hosts could not be read: {ended:?}"
     );
     let asked = asks(host, Method::BackupCheckpoint, 4).await;
     assert!(
