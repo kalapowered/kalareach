@@ -1438,6 +1438,212 @@ mod tests {
         assert_eq!(bridge.surface, crate::broker::bridge::BridgeSurface::Hook);
     }
 
+    #[cfg(unix)]
+    mod hook_privacy {
+        use super::*;
+        use crate::broker::bridge::{BridgeSurface, InstalledBridge};
+        use crate::broker::process::{
+            BrokerTransport, CREDENTIAL_BYTES, Credential, ManagedProcess, TransportHandle,
+        };
+        use kr_protocol::gateway::NativeFraming;
+        use kr_protocol::ids::{EnvironmentId, LaunchProfileId, SessionId, StreamCursor};
+        use kr_protocol::scalars::{Digest256, TimestampMs, Uuid};
+        use tokio::io::AsyncWriteExt as _;
+
+        // The parent process stands for the application. The gateway checks the real socket
+        // peer, process ancestry, executable and launch credential before admitting this hook.
+        fn gateway(directory: &std::path::Path) -> NativeGateway {
+            let broker = Arc::new(
+                Broker::open(
+                    None,
+                    SessionId::new(Uuid::from_bytes([1; 16])),
+                    crate::persistence::JournalHealth::shared(),
+                )
+                .expect("broker"),
+            );
+            let parent =
+                kr_ipc::identity::process_start_identity(std::os::unix::process::parent_id())
+                    .expect("the application");
+            let id = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+            let process = ManagedProcess::new(
+                id,
+                parent.clone(),
+                TransportHandle {
+                    transport: BrokerTransport::PrivateSocket,
+                    application_instance_id: id,
+                    executable_digest: Digest256::from_bytes([3; 32]),
+                    process: parent.clone(),
+                },
+                Credential::from_bytes([9; CREDENTIAL_BYTES]),
+                TimestampMs::new(1),
+            );
+            broker
+                .register_instance(
+                    id,
+                    kr_protocol::broker::IntegrationMode::NativeBridge,
+                    None,
+                    Some(process),
+                )
+                .expect("registered launch");
+            let installed = InstalledBridge {
+                plugin_id: PluginId::new("kalareach/claude-code").expect("plugin"),
+                application: "claude-code".to_owned(),
+                surfaces: [BridgeSurface::Hook].into_iter().collect(),
+                forwarder: std::env::current_exe().expect("this hook"),
+            };
+            let launch = NativeLaunch {
+                profile_id: LaunchProfileId::new("lp-1").expect("profile"),
+                expected_process: Some(parent),
+                application_instance_id: id,
+                plugin_id: installed.plugin_id.clone(),
+                installed_protocol_version: "1".to_owned(),
+                framing: Framing::new(NativeFraming::JsonLines),
+                site: EnvironmentId::new(Uuid::from_bytes([4; 16])),
+                os_user: "agent-user".to_owned(),
+            };
+            NativeGateway::bind(broker, directory, launch)
+                .expect("gateway")
+                .with_bridge(installed)
+                .expect("installed bridge")
+        }
+
+        #[derive(Clone, Copy)]
+        enum Release {
+            AcrossCycle,
+            DuringRead,
+            BeforeAuthentication,
+            BeforeAdmission,
+            BeforeObservation,
+            BeforeRead,
+        }
+
+        async fn replay_after(release: Release) -> Vec<String> {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let directory = tempfile::tempdir().expect("launch directory");
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("private directory");
+            let gateway = gateway(directory.path());
+            let lane = gateway.broker.observation();
+            let me = kr_ipc::identity::current_process_start_identity().expect("hook identity");
+            let hello = serde_json::json!({"kr_hello":{
+                "credential": "09".repeat(CREDENTIAL_BYTES),
+                "pid": me.pid.get(), "start": me.start_value.get(),
+                "bridge": {"application":"claude-code", "surface":"hook"}
+            }});
+            let report =
+                r#"{"kr_observation":{"event":"notification","thread":"a","text":"notice"}}"#;
+            let frames = format!("{hello}\n{report}\n");
+            let mut hook = tokio::net::UnixStream::connect(gateway.address().for_diagnostics())
+                .await
+                .expect("connected hook");
+            let accepted = gateway.accept_next().await.expect("accepted hook");
+            lane.set_private(!matches!(release, Release::AcrossCycle));
+            let opening = gateway.open(accepted);
+            tokio::pin!(opening);
+            if matches!(release, Release::DuringRead) {
+                assert!(futures_util::poll!(&mut opening).is_pending());
+            }
+            if matches!(release, Release::BeforeRead | Release::DuringRead) {
+                lane.set_private(false);
+            }
+            hook.write_all(frames.as_bytes())
+                .await
+                .expect("both frames");
+            let Opening::Bridge(pending) = opening.await.expect("hello") else {
+                panic!("expected a bridge");
+            };
+            assert_eq!(
+                pending.held,
+                format!("{report}\n").as_bytes(),
+                "buffered observation"
+            );
+            if matches!(release, Release::AcrossCycle) {
+                lane.set_private(true);
+            }
+            if matches!(
+                release,
+                Release::BeforeAuthentication | Release::AcrossCycle
+            ) {
+                lane.set_private(false);
+            }
+            let authenticated = gateway
+                .authenticate_bridge(
+                    pending,
+                    gateway.registration.get().expect("launch registration"),
+                )
+                .expect("authenticated hook");
+            if matches!(release, Release::BeforeAdmission) {
+                lane.set_private(false);
+            }
+            let admitted = authenticated.admit().await.expect("admitted hook");
+            if matches!(release, Release::BeforeObservation) {
+                lane.set_private(false);
+            }
+            let live = gateway.observe_hook(admitted).await.expect("applied hook");
+            assert_eq!(live.observation.text.as_deref(), Some("notice"));
+            assert_eq!(live.cursor, StreamCursor::new(1));
+            gateway
+                .broker
+                .replay(
+                    gateway.launch.application_instance_id,
+                    None,
+                    &crate::broker::semantic::GrantLowerBound {
+                        from: StreamCursor::new(1),
+                    },
+                    kr_protocol::semantic::MAX_SEMANTIC_SNAPSHOT_BYTES,
+                )
+                .expect("history")
+                .entries
+                .into_iter()
+                .map(|entry| entry.text)
+                .collect()
+        }
+
+        async fn history(release: Release) -> Vec<String> {
+            tokio::time::timeout(std::time::Duration::from_secs(10), replay_after(release))
+                .await
+                .expect("hook exchange completed")
+        }
+
+        #[tokio::test]
+        async fn a_buffered_notification_keeps_the_mark_from_before_authentication() {
+            assert!(
+                history(Release::BeforeAuthentication).await.is_empty(),
+                "buffered private notification entered history"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_buffered_notification_cannot_cross_a_privacy_cycle() {
+            assert!(
+                history(Release::AcrossCycle).await.is_empty(),
+                "stale notification entered history"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_hook_keeps_the_mark_from_before_the_first_read() {
+            assert!(
+                history(Release::DuringRead).await.is_empty(),
+                "notification marked after the first read"
+            );
+        }
+
+        #[tokio::test]
+        async fn admission_and_observation_preserve_the_mark_and_new_hooks_can_record() {
+            assert!(
+                history(Release::BeforeAdmission).await.is_empty(),
+                "admission replaced the mark"
+            );
+            assert!(
+                history(Release::BeforeObservation).await.is_empty(),
+                "observation replaced the mark"
+            );
+            assert_eq!(history(Release::BeforeRead).await, ["notice"]);
+        }
+    }
+
     fn page(reset: bool, lost_through: Option<u64>) -> crate::broker::TransitionReplay {
         crate::broker::TransitionReplay {
             events: Vec::new(),

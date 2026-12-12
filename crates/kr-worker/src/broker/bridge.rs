@@ -2305,6 +2305,218 @@ mod tests {
         assert_eq!(kept(), ["outside", "after"]);
     }
 
+    #[test]
+    fn late_thread_reports_change_the_binding_without_feeding_descriptions() {
+        use crate::privacy::PrivacyGeneration;
+
+        let id = instance(1);
+        let broker = broker_with(&[id]);
+        let lane = broker.observation();
+        let facts =
+            crate::description_facts::DescriptionFacts::new(false, PrivacyGeneration::new(0));
+        broker.set_description_facts(facts.clone());
+        let report = |tick, mut event: Observation, mark| {
+            event.detail = Some(format!("detail-{tick}"));
+            broker
+                .observe_bridge(id, &reporter(id, tick), &event, TimestampMs::new(1), mark)
+                .expect("applied")
+                .0
+        };
+        let before = lane.privacy_mark();
+        facts.fence(PrivacyGeneration::new(1));
+        lane.set_private(true);
+        let private = lane.privacy_mark();
+        facts.release(PrivacyGeneration::new(2));
+        lane.set_private(false);
+
+        let read = || facts.read(0, Some(2)).facts.expect("released facts");
+        let empty = read();
+        assert!(matches!(
+            report(10, start("private"), private),
+            ThreadChange::Selected(_)
+        ));
+        assert_eq!(selected(&broker, id).as_deref(), Some("private"));
+        assert_eq!(read(), empty, "private selection entered descriptions");
+
+        assert!(matches!(
+            report(20, end("private"), before),
+            ThreadChange::Ended(_)
+        ));
+        assert_eq!(selected(&broker, id), None);
+        assert_eq!(read(), empty, "stale end entered descriptions");
+
+        assert!(matches!(
+            report(30, start("fresh"), lane.privacy_mark()),
+            ThreadChange::Selected(_)
+        ));
+        let fresh = read();
+        assert_eq!(fresh.thread.0.as_deref(), Some("fresh"));
+        assert_eq!(fresh.events.len(), 1);
+        assert_eq!(fresh.events[0].summary, "detail-30");
+        assert!(matches!(
+            report(40, start("late"), private),
+            ThreadChange::Selected(_)
+        ));
+        assert_eq!(read(), fresh, "a late report changed fresh facts");
+    }
+
+    #[test]
+    fn an_overtaken_report_cannot_restore_a_private_selection_to_descriptions() {
+        use crate::privacy::PrivacyGeneration;
+
+        let id = instance(1);
+        let broker = broker_with(&[id]);
+        let lane = broker.observation();
+        let facts =
+            crate::description_facts::DescriptionFacts::new(true, PrivacyGeneration::new(1));
+        broker.set_description_facts(facts.clone());
+        let report = |tick, event: Observation| {
+            broker
+                .observe_bridge(
+                    id,
+                    &reporter(id, tick),
+                    &event,
+                    TimestampMs::new(1),
+                    lane.privacy_mark(),
+                )
+                .expect("applied")
+                .0
+        };
+        lane.set_private(true);
+        assert!(matches!(
+            report(10, start("private")),
+            ThreadChange::Selected(_)
+        ));
+        assert_eq!(report(30, continued("private")), ThreadChange::Unchanged);
+        facts.release(PrivacyGeneration::new(2));
+        lane.set_private(false);
+        let empty = facts.read(0, Some(2));
+        assert!(matches!(
+            report(20, start("other")),
+            ThreadChange::Overtaken(_)
+        ));
+        assert_eq!(selected(&broker, id).as_deref(), Some("private"));
+        assert_eq!(
+            facts.read(0, Some(2)),
+            empty,
+            "overtaken report exposed a private thread"
+        );
+    }
+
+    #[test]
+    fn a_private_switch_cannot_record_the_turn_it_drops() {
+        let id = instance(1);
+        let broker = broker_with(&[id]);
+        let lane = broker.observation();
+        lane.set_private(true);
+        let private = lane.privacy_mark();
+        lane.set_private(false);
+        let switch = |tick, mark, turn: &str| {
+            broker
+                .set_turn(
+                    id,
+                    Some(kr_protocol::ids::AgentTurnId::new(turn).expect("turn")),
+                )
+                .expect("live turn");
+            let (change, cursor) = broker
+                .observe_bridge(
+                    id,
+                    &reporter(id, tick),
+                    &start("next"),
+                    TimestampMs::new(1),
+                    mark,
+                )
+                .expect("applied");
+            assert!(matches!(change, ThreadChange::Selected(_)));
+            assert_eq!(broker.binding_state(id).expect("instance").turn_id.0, None);
+            cursor
+        };
+        assert_eq!(switch(10, private, "hidden"), StreamCursor::new(2));
+        assert_eq!(
+            switch(20, lane.privacy_mark(), "visible"),
+            StreamCursor::new(4)
+        );
+        let replay = broker
+            .replay(
+                id,
+                None,
+                &crate::broker::semantic::GrantLowerBound {
+                    from: StreamCursor::new(1),
+                },
+                kr_protocol::semantic::MAX_SEMANTIC_SNAPSHOT_BYTES,
+            )
+            .expect("replay");
+        let drops: Vec<_> = replay
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == HistoryKind::TurnDropped.as_str())
+            .map(|entry| entry.text.as_str())
+            .collect();
+        assert_eq!(drops, ["visible"], "private switch entered turn history");
+    }
+
+    #[test]
+    fn new_hook_reports_do_not_name_a_turn_started_in_privacy() {
+        let id = instance(1);
+        let broker = broker_with(&[id]);
+        let lane = broker.observation();
+        lane.set_private(true);
+        let turn = kr_protocol::ids::AgentTurnId::new("private").expect("turn");
+        broker
+            .observe_bridge(
+                id,
+                &reporter(id, 10),
+                &start("thread"),
+                TimestampMs::new(1),
+                lane.privacy_mark(),
+            )
+            .expect("selected thread");
+        broker.set_turn(id, Some(turn.clone())).expect("live turn");
+        broker
+            .state()
+            .instances
+            .get_mut(&id)
+            .expect("instance")
+            .turn_marks
+            .first_start(&turn, lane.privacy_mark());
+        lane.set_private(false);
+        for (tick, event) in [
+            (20, observed(ObservedEvent::Notification, "thread")),
+            (30, end("thread")),
+        ] {
+            broker
+                .observe_bridge(
+                    id,
+                    &reporter(id, tick),
+                    &event,
+                    TimestampMs::new(1),
+                    lane.privacy_mark(),
+                )
+                .expect("applied");
+        }
+        let replay = broker
+            .replay(
+                id,
+                None,
+                &crate::broker::semantic::GrantLowerBound {
+                    from: StreamCursor::new(1),
+                },
+                kr_protocol::semantic::MAX_SEMANTIC_SNAPSHOT_BYTES,
+            )
+            .expect("replay");
+        assert_eq!(replay.entries[0].kind, HistoryKind::Notification.as_str());
+        assert_eq!(
+            replay.entries[0].turn_id.0, None,
+            "fresh report exposed a private turn"
+        );
+        assert_eq!(
+            replay.entries.len(),
+            2,
+            "fresh switch exposed a private turn"
+        );
+        assert_eq!(replay.entries[1].kind, HistoryKind::ThreadEnded.as_str());
+    }
+
     /// KR-REQ-12.04: a report from a hook that started before the report that began the current
     /// revision names no turn either, even about the thread selected now: the thread was selected
     /// again since, and the turn running in it began after the report was made.
