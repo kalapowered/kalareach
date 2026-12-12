@@ -7,6 +7,7 @@
 import { expect, test, type Locator, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
+import { expectKeyboardDown, keyboard } from './keyboard'
 import { brokenAddress, brokenWords, overrunning } from './layout'
 import type { AccountView, ListedComputer, MachinesView } from '../src/model/account'
 
@@ -255,6 +256,30 @@ async function expectSmallPhoneWhole(page: Page, name: string): Promise<void> {
   }
 }
 
+async function pan(page: Page, top: number): Promise<void> {
+  await page.evaluate((offset) => {
+    const viewport = window.visualViewport
+    if (!viewport) throw new Error('Missing visual viewport')
+    Object.defineProperty(viewport, 'offsetTop', { configurable: true, value: offset })
+    viewport.dispatchEvent(new Event('scroll'))
+  }, top)
+}
+
+/** Check the actual hit point. Playwright alone can click through a simulated keyboard. */
+async function aboveKeyboard(control: Locator, scroll: boolean): Promise<void> {
+  await expect.poll(() => control.evaluate((node, move) => {
+    const viewport = window.visualViewport
+    if (!viewport) return false
+    if (move) node.scrollIntoView({ block: 'center' })
+    const box = node.getBoundingClientRect()
+    const x = box.left + box.width / 2
+    const y = box.top + box.height / 2
+    return box.left >= 0 && box.right <= window.innerWidth &&
+      box.top >= viewport.offsetTop && box.bottom <= viewport.offsetTop + viewport.height &&
+      node.contains(document.elementFromPoint(x, y))
+  }, scroll), { message: `Reach ${control.toString()} above the keyboard` }).toBe(true)
+}
+
 for (const surface of ['ios', 'android'] as const) {
   for (const [size, ratio] of [
     ['the default text size', 1],
@@ -268,6 +293,93 @@ for (const surface of ['ios', 'android'] as const) {
         await page.setViewportSize({ width: 390, height: 844 })
         await page.goto(`/harness.html?surface=${surface}&first_run=1&scan=both`)
         await expect(page.getByRole('heading', { name: 'Pair your computer' })).toBeVisible()
+      })
+
+      for (const phone of [NARROWEST, { width: 390, height: 844 }]) {
+        test(`keeps pairing actions above the keyboard at ${String(phone.width)}px`, async ({ page }) => {
+          const small = phone.width === 320
+          const inset = small ? 224 : 330
+          if (small) await page.emulateMedia({ reducedMotion: 'reduce', contrast: 'more' })
+          await page.setViewportSize(phone)
+          await page.evaluate(() => document.documentElement.style.setProperty('--safe-bottom', '34px'))
+          await page.getByRole('button', { name: 'Enter code' }).click()
+          const field = page.getByTestId('code-input')
+          const pair = page.getByTestId('pair')
+          const back = page.getByTestId('enter-back')
+          await expect(field).toBeFocused()
+          await field.fill('123')
+          await expect(pair).toBeDisabled()
+          await keyboard(page, inset)
+          await aboveKeyboard(field, false)
+          await field.fill('AbCd-EfG-H23')
+          await expect(pair).toBeEnabled()
+          await picture(page, `keyboard-${label}-${String(phone.width)}`)
+          const scroll = small || ratio !== 1
+          await aboveKeyboard(pair, scroll)
+          await pan(page, 64)
+          await expect.poll(async () => (await page.getByRole('main').boundingBox())?.y).toBe(64)
+          for (const id of ['code-input', 'pair', 'paste-invitation', 'choose-photo', 'enter-back']) {
+            await aboveKeyboard(page.getByTestId(id), scroll)
+          }
+          const bounds = await back.evaluate((node) => {
+            const main = node.closest('main')
+            if (!main) throw new Error('Missing form page')
+            main.scrollTop = main.scrollHeight
+            return { bottom: node.getBoundingClientRect().bottom, overflow: main.scrollWidth - main.clientWidth }
+          })
+          expect(bounds.bottom).toBeLessThanOrEqual(64 + phone.height - inset - 33)
+          expect(bounds.overflow).toBe(0)
+          await pan(page, 0)
+          if (ratio === 1) {
+            await keyboard(page, 144)
+            await page.setViewportSize({ width: phone.height, height: phone.width })
+            await expect.poll(async () => (await page.getByRole('main').boundingBox())?.height).toBe(phone.width - 144)
+            await aboveKeyboard(field, false)
+            await aboveKeyboard(pair, true)
+            await aboveKeyboard(back, true)
+            await page.setViewportSize(phone)
+          }
+          await keyboard(page, 0)
+          await expect.poll(async () => (await page.getByRole('main').boundingBox())?.height).toBe(phone.height)
+          await expect(field).toHaveValue('AbCd-EfG-H23')
+          await keyboard(page, inset)
+          await aboveKeyboard(back, true)
+          await back.click()
+          await expectKeyboardDown(page, 'Back closes the keyboard')
+          await expect(page.getByRole('heading', { name: 'Pair your computer' })).toBeVisible()
+          expect(await page.evaluate(() => window.krTestHost?.startedCodes)).toEqual([])
+        })
+      }
+
+      test('lets a person paste above the keyboard and cancel before pairing', async ({ page }) => {
+        await page.evaluate(() => {
+          window.krTestHost?.setIntake('pasteboard', {
+            invitation: {
+              mode: 'code',
+              origin_host: 'reach.kala.to',
+              names_another_origin: false,
+              rights: null,
+              authority: null,
+              grant_expires_at_ms: null,
+              expires_at_ms: null
+            },
+            failure: null,
+            cleared: false,
+            declined: false,
+            cancelled: false
+          })
+        })
+        await page.getByRole('button', { name: 'Enter code' }).click()
+        await expect(page.getByTestId('code-input')).toBeFocused()
+        await keyboard(page, 330)
+        const paste = page.getByTestId('paste-invitation')
+        await aboveKeyboard(paste, true)
+        await paste.click()
+        await expectKeyboardDown(page, 'A pasted invitation closes the keyboard')
+        await expect(page.getByRole('heading', { name: 'Pair with this code?' })).toBeFocused()
+        await page.getByTestId('cancel-invitation').click()
+        await expect(page.getByRole('heading', { name: 'Enter code' })).toBeFocused()
+        expect(await page.evaluate(() => window.krTestHost?.startedCodes)).toEqual([])
       })
 
       test('shows only pairing, with no tab, and Scan code and Enter code a finger tall', async ({ page }) => {
