@@ -54,8 +54,14 @@ pub const REMOVED: &str = "removed:";
 /// The prefix of the record that says the seed found the owner's own enrolment of this root.
 pub const DECLINED: &str = "declined:";
 
-/// The prefix of the record that says what the seed did with one bundled package.
+/// The prefix of the seed's package decisions and the owner's removals.
 pub const SEED_INSTALLED: &str = "seed_installed:";
+
+// The owner removes one installation. Replacing a root clears the seed's own per-plugin
+// decision but must keep the owner's decision in each environment.
+pub(crate) fn uninstalled(environment_id: EnvironmentId, plugin_id: &PluginId) -> String {
+    format!("{SEED_INSTALLED}{environment_id}:{plugin_id}")
+}
 
 /// The prefix of the record that says where the seeded generation came from.
 pub const PROVENANCE: &str = "seed_provenance:";
@@ -347,7 +353,7 @@ impl SeedBundle {
         Self::assemble(lock, files, SeedTrust::compiled())
     }
 
-    /// Uses the embedded fixture's own root for a stored format check.
+    /// Keeps the tester mark in a tester build. Otherwise admits the fixture's development root.
     ///
     /// # Errors
     ///
@@ -355,7 +361,9 @@ impl SeedBundle {
     #[cfg(feature = "testing")]
     pub fn format_fixture() -> CatalogueResult<Self> {
         let mut bundle = Self::embedded()?;
-        bundle.trust = SeedTrust::trusting_root_of(bundle.highest_root())?;
+        if bundle.trust.tester().is_none() {
+            bundle.trust = SeedTrust::trusting_root_of(bundle.highest_root())?;
+        }
         Ok(bundle)
     }
 
@@ -769,6 +777,8 @@ pub enum SeedPoint {
     AfterEnrolment,
     /// After the generation is activated and before any package is installed.
     AfterActivation,
+    /// After writing the installation but before committing it.
+    BeforeInstallCommit,
     /// After a tester enrolment of a root this build does not trust is disabled, before it is
     /// removed.
     AfterTesterRootDisabled,
@@ -876,6 +886,8 @@ enum Seeded {
     Left,
     /// Already settled by an earlier run.
     Settled,
+    /// The controller recovered the owner's decision from the removal receipt.
+    Recovered,
     /// Not installed this run, for a reason that may pass.
     Skipped(String),
 }
@@ -899,16 +911,6 @@ fn key_set_digest(keys: &[String]) -> String {
 }
 
 impl Catalogue {
-    /// Binds the creation of this catalogue to the controller's first generation.
-    /// The caller holds the singleton lock and just created this environment's key.
-    ///
-    /// # Errors
-    ///
-    /// Returns a storage error if the connection cannot record the witness.
-    pub fn record_creation(&mut self, environment: EnvironmentId) -> CatalogueResult<()> {
-        self.db.record_creation(environment)
-    }
-
     /// Reads the history for one exact release without granting authority.
     ///
     /// # Errors
@@ -922,7 +924,7 @@ impl Catalogue {
         digest: PayloadDigest,
     ) -> CatalogueResult<Option<crate::db::SetupHistory>> {
         self.db
-            .read_history(|records| records.setup_history(environment, plugin, key, digest))
+            .read(|records| records.setup_history(environment, plugin, key, digest))
     }
 
     /// Seeds this catalogue from `bundle`, in `environment_id`, enrolling with `budgets`.
@@ -959,6 +961,14 @@ impl Catalogue {
         budgets: RepositoryBudgets,
         outcome: &mut SeedOutcome,
     ) -> CatalogueResult<()> {
+        if self
+            .environment
+            .is_some_and(|owner| owner != environment_id)
+        {
+            return Err(CatalogueError::InvalidArgument {
+                detail: "the catalogue belongs to another environment".to_owned(),
+            });
+        }
         // A bundle this build does not trust is not seeded, and nothing is written for it: a
         // later build, or the release made after the production root exists, can still seed.
         let permitted = match bundle.trust.permit(bundle.highest_root()) {
@@ -1108,7 +1118,13 @@ impl Catalogue {
         let packages: Vec<BundledPackage> = bundle.packages().to_vec();
         for package in &packages {
             match self
-                .seed_package(&enrolled, environment_id, package, bundle)
+                .seed_package(
+                    &enrolled,
+                    environment_id,
+                    package,
+                    bundle,
+                    !outcome.enrolled,
+                )
                 .await
             {
                 Ok(Seeded::Installed) => {
@@ -1120,6 +1136,7 @@ impl Catalogue {
                     outcome.left.push(package.plugin_id.clone());
                 }
                 Ok(Seeded::Settled) => {}
+                Ok(Seeded::Recovered) => outcome.committed = true,
                 Ok(Seeded::Skipped(reason)) => {
                     outcome.skipped.push((package.plugin_id.clone(), reason));
                 }
@@ -1356,6 +1373,9 @@ impl Catalogue {
             |changes| {
                 let created = changes.start_history(environment_id)?;
                 changes.enrol(&key, &enrolment)?;
+                if let Some(environment) = self.environment {
+                    changes.recover_removal_receipts(environment, None)?;
+                }
                 if tester {
                     // The first mark raises the catalogue's format in this same commit, so a
                     // release from before the mark does not open the state it is written to.
@@ -1392,16 +1412,18 @@ impl Catalogue {
         environment_id: EnvironmentId,
         package: &BundledPackage,
         bundle: &SeedBundle,
+        resuming: bool,
     ) -> CatalogueResult<Seeded> {
         let plugin_id = &package.plugin_id;
         let record = format!("{SEED_INSTALLED}{plugin_id}");
+        let removal = uninstalled(environment_id, plugin_id);
         let (existing, recorded) = self.db.read(|records| {
             Ok((
                 records.installation(environment_id, plugin_id)?,
-                records.setting(&record)?,
+                records.setting(&record)?.is_some() || records.setting(&removal)?.is_some(),
             ))
         })?;
-        if recorded.is_some() {
+        if recorded {
             return Ok(Seeded::Settled);
         }
         if existing.is_some() {
@@ -1461,7 +1483,13 @@ impl Catalogue {
         let root = self.root.clone();
         let key = enrolled.key.clone();
         let id = enrolled.enrolment.id.clone();
+        #[cfg(any(test, feature = "testing"))]
+        let stop = self.seed_stop;
         let ceiling = enrolled.enrolment.ceiling.clone();
+        #[cfg(test)]
+        if let Some(before) = self.before_seed_commit.take() {
+            before(&root, environment_id, plugin_id);
+        }
         committing(
             &mut self.db,
             &*self.broker,
@@ -1473,13 +1501,21 @@ impl Catalogue {
                     .ok_or_else(|| CatalogueError::NotFound {
                         detail: format!("{id} was removed while the seed installed {plugin_id}"),
                     })?;
-                if changes.setting(&record)?.is_some() {
+                if changes.setting(&record)?.is_some() || changes.setting(&removal)?.is_some() {
                     return Ok((Seeded::Settled, Transition::SeedRecorded));
                 }
                 if let Some(existing) = changes.installation(environment_id, plugin_id)? {
                     changes.put_setting(&record, "left")?;
                     let view = crate::installation_view(&root, changes, existing)?;
                     return Ok((Seeded::Left, Transition::Changed(view)));
+                }
+                // Enrolment already checked the receipts. On a later run a missing decision
+                // warrants a search only when this transaction would otherwise install.
+                if resuming && self.environment.is_some() {
+                    changes.recover_removal_receipts(environment_id, Some(plugin_id))?;
+                    if changes.setting(&record)?.is_some() {
+                        return Ok((Seeded::Recovered, Transition::SeedRecorded));
+                    }
                 }
                 let mut installation = Installation::from_package(
                     &ready,
@@ -1497,6 +1533,12 @@ impl Catalogue {
                     &crate::admission::ReleaseOrigin::of(&installation),
                 )?;
                 changes.install_seed(&installation)?;
+                #[cfg(any(test, feature = "testing"))]
+                if stop == Some(SeedPoint::BeforeInstallCommit) {
+                    return Err(CatalogueError::StorageUnavailable {
+                        detail: "interrupted seed".to_owned(),
+                    });
+                }
                 changes.put_setting(&record, "installed")?;
                 let view = crate::installation_view(&root, changes, installation)?;
                 Ok((Seeded::Installed, Transition::Installed(view)))
@@ -1552,7 +1594,7 @@ impl Catalogue {
     }
 
     /// What the seed has recorded, by record name: which enrolment it made, where the generation
-    /// came from, and what it did with each package.
+    /// came from, what it did with each package and the owner's removals.
     ///
     /// # Errors
     ///

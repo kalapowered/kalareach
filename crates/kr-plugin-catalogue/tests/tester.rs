@@ -685,6 +685,12 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
         .expect("records")
         .expect("installed");
     catalogue.trust_as(no_tester_set());
+    assert!(
+        !catalogue
+            .effective_capabilities(environment(), &plugin())
+            .expect("capabilities")
+            .is_empty()
+    );
     let intact = states(&catalogue, &[]);
     assert!(
         intact[0]
@@ -738,6 +744,27 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
     let connection =
         rusqlite::Connection::open(home.path().join("catalogue").join("catalogue.sqlite3"))
             .expect("the records open");
+    let retired_cap = || {
+        connection.query_row(
+            "SELECT cap FROM retired_releases
+             WHERE environment_id = ?1 AND plugin_id = ?2 AND package_digest = ?3
+               AND enrolment_key = ?4 AND repository_id = ?5",
+            rusqlite::params![
+                installation.environment_id.to_string(),
+                installation.plugin_id.as_str(),
+                installation.package_digest.to_string(),
+                installation.enrolment.as_str(),
+                installation.repository.as_str()
+            ],
+            |row| row.get::<_, String>(0),
+        )
+    };
+    let cap = retired_cap().expect("the live release retains its exact retirement");
+    let grants: Vec<String> = serde_json::from_str(&cap).expect("a readable cap");
+    assert!(
+        grants.is_empty(),
+        "the unreadable enrolment leaves no retired cap"
+    );
     connection
         .busy_timeout(std::time::Duration::from_secs(30))
         .expect("a bound on the wait for the records");
@@ -747,19 +774,28 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
             rusqlite::params![kinds[0]],
         )
         .expect("the record put back");
-    drop(connection);
     let mut catalogue = holding(home.path(), vec![release.clone()]);
     catalogue.trust_as(no_tester_set());
     let retired = states(&catalogue, std::slice::from_ref(&release));
     assert_eq!(retired.len(), 1, "{retired:?}");
     assert!(
+        retired[0].ends_at_next_boundary,
+        "the removal ends the live release"
+    );
+    assert!(
         retired[0].grant_cap.is_empty(),
         "a release retired where the record could not be read keeps no cap: {retired:?}"
     );
+    drop(catalogue);
+    let mut after = holding(home.path(), Vec::new());
+    after
+        .remove_repository(&installation.repository)
+        .expect("the owner removes the repository");
     assert!(
-        retired[0].ends_at_next_boundary,
-        "and it ends at the next boundary: {retired:?}"
+        matches!(retired_cap(), Err(rusqlite::Error::QueryReturnedNoRows)),
+        "the next change collects the released retirement"
     );
+    assert!(states(&after, &[]).is_empty());
 }
 
 /// In a build WITH a tester set, an enrolment the development seed made, whose root the build does

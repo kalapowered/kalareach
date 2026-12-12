@@ -162,13 +162,33 @@ impl HostPaths {
         // their own identity and walk away believing different answers, and the per-environment
         // singleton lock cannot undo a split that happened before it existed. Exactly one caller
         // creates the file; every other caller reads what that one wrote.
-        match create_new_owner_only_file(
-            &path,
-            format!("{}\n", EnvironmentId::new(crate::new_uuid())).as_bytes(),
-        ) {
+        let id = EnvironmentId::new(crate::new_uuid());
+        // Only the winner's full identity can ever name a usable witness. A crash before
+        // publication can leave an inert file, never a witness for a later allocation.
+        let witness = allocation_path(&self.state_root, id);
+        let (id, witness) =
+            match create_new_owner_only_file(&witness, format!("1 {id} allocated\n").as_bytes()) {
+                Ok(()) => (id, Some(witness)),
+                Err(error) => {
+                    // A failed directory flush can leave the first name published. Never
+                    // bind that uncertain witness to the identity or remove a collision.
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "automatic setup unavailable: {error}"
+                    );
+                    (EnvironmentId::new(crate::new_uuid()), None)
+                }
+            };
+        match create_new_owner_only_file(&path, format!("{id}\n").as_bytes()) {
             Ok(()) => {}
             Err(IpcError::Io { source, .. })
-                if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+                if source.kind() == std::io::ErrorKind::AlreadyExists =>
+            {
+                if let Some(witness) = witness {
+                    let _ = std::fs::remove_file(witness);
+                }
+            }
             Err(error) => return Err(error),
         }
         read_environment_id(&path)?.ok_or_else(|| IpcError::IdentityUnavailable {
@@ -205,6 +225,12 @@ impl HostPaths {
             state_dir: self.state_root.join("environments").join(&prefix),
         }
     }
+}
+
+/// The allocation witness stays outside the environment's replaceable directory.
+#[must_use]
+pub fn allocation_path(state_root: &Path, id: EnvironmentId) -> PathBuf {
+    state_root.join(format!("environment-new-{id}"))
 }
 
 /// The eight hexadecimal characters that name an environment's directories.
@@ -4978,6 +5004,102 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn an_uncertain_allocation_cannot_witness_the_published_identity() {
+        for visible in [false, true] {
+            let root = temporary_root("uncertain");
+            let paths = HostPaths::new(root.join("run"), root.join("state")).expect("roots");
+            let state = paths.state_root().to_owned();
+            let (send, receive) = std::sync::mpsc::channel();
+            BEFORE_PUBLISHING.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |temporary| {
+                    let text = std::fs::read_to_string(temporary).expect("private file");
+                    let Some(id) = text
+                        .strip_prefix("1 ")
+                        .and_then(|s| s.strip_suffix(" allocated\n"))
+                    else {
+                        return;
+                    };
+                    let candidate = EnvironmentId::new(id.parse().expect("identifier"));
+                    send.send(candidate).expect("allocation");
+                    if visible {
+                        std::fs::rename(temporary, allocation_path(&state, candidate))
+                            .expect("uncertain publication");
+                    } else {
+                        std::fs::remove_file(temporary).expect("failed publication");
+                    }
+                }));
+            });
+            let published = paths.open_environment_id().expect("identity without setup");
+            BEFORE_PUBLISHING.with(|hook| *hook.borrow_mut() = None);
+            let attempted = receive.try_recv().expect("attempted allocation");
+            assert_ne!(
+                published, attempted,
+                "never publish an uncertain allocation"
+            );
+            assert_eq!(
+                allocation_path(paths.state_root(), attempted).exists(),
+                visible
+            );
+            assert!(!allocation_path(paths.state_root(), published).exists());
+            assert_eq!(
+                paths.open_environment_id().expect("same identity"),
+                published
+            );
+            std::fs::remove_dir_all(root).ok();
+        }
+    }
+
+    #[test]
+    fn only_the_published_identity_keeps_its_allocation() {
+        let root = temporary_root("competing");
+        let paths = HostPaths::new(root.join("run"), root.join("state")).expect("roots");
+        let other = paths.clone();
+        BEFORE_PUBLISHING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |temporary| {
+                let text = std::fs::read_to_string(temporary).expect("private file");
+                let Ok(id) = text.trim().parse::<Uuid>() else {
+                    return;
+                };
+                let proof = allocation_path(other.state_root(), EnvironmentId::new(id));
+                assert_eq!(
+                    read_owner_only_file(&proof, 128).expect("private witness"),
+                    Some(format!("1 {id} allocated\n").into_bytes())
+                );
+                let winner = other.clone();
+                std::thread::spawn(move || winner.open_environment_id().expect("winner"))
+                    .join()
+                    .expect("published");
+            }));
+        });
+        let id = paths
+            .open_environment_id()
+            .expect("the losing allocator reads the winner");
+        BEFORE_PUBLISHING.with(|hook| *hook.borrow_mut() = None);
+        let proof = allocation_path(paths.state_root(), id);
+        assert_eq!(
+            read_owner_only_file(&proof, 128).expect("private winner"),
+            Some(format!("1 {id} allocated\n").into_bytes())
+        );
+        assert_eq!(
+            std::fs::read_dir(paths.state_root())
+                .expect("state")
+                .filter(|entry| entry
+                    .as_ref()
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("environment-new-"))
+                .take(2)
+                .count(),
+            1
+        );
+        std::fs::remove_file(proof).expect("lost witness");
+        assert_eq!(paths.open_environment_id().expect("read"), id);
+        assert!(!allocation_path(paths.state_root(), id).exists());
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

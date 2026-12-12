@@ -44,6 +44,8 @@ enum Why {
     /// It records a version the target does not read.
     Version {
         found: u32,
+        /// The reader version required by catalogue setup records after a downgrade.
+        setup: Option<u32>,
         /// What an update would bring it to before the switch, where that differs.
         brought_to: Option<u32>,
         lowest: u32,
@@ -148,15 +150,19 @@ impl Refusal {
         match &self.why {
             Why::Version {
                 found,
+                setup,
                 brought_to,
                 lowest,
                 highest,
                 schema,
             } => {
                 let recorded = if *schema { "schema version" } else { "version" };
-                let brought = match brought_to {
-                    Some(to) => shown!(", which this command would first bring to {}", *to),
-                    None => shown!(""),
+                let brought = match (brought_to, setup) {
+                    (Some(to), _) => shown!(", which this command would first bring to {}", *to),
+                    (_, Some(required)) => {
+                        shown!(", but package setup requires schema version {}", *required)
+                    }
+                    _ => shown!(""),
                 };
                 shown!(
                     "{} at {} records {} {}{}, and {} reads versions {} to {}",
@@ -916,9 +922,15 @@ fn files(directory: &Path, listed: &ReleaseStore) -> Result<Vec<PathBuf>, Shown>
 
 /// Reads the version one file records and says why the target does not read it, when it does not.
 fn look(listed: &ReleaseStore, file: &Path, carries: bool) -> Option<Why> {
-    let found = match read(listed, file) {
+    let versions =
+        if listed.store == "catalogue" && listed.recording == Recording::SqliteUserVersion {
+            kr_controller::registry::catalogue_versions(file).map_err(refused)
+        } else {
+            read(listed, file).map(|version| version.map(|number| (number, number)))
+        };
+    let (found, required) = match versions {
         Ok(None) => return None,
-        Ok(Some(found)) => found,
+        Ok(Some(pair)) => pair,
         Err(reason) => return Some(Why::Unreadable(reason)),
     };
     // The one store an update itself migrates: it brings a registry that is behind forward to the
@@ -936,11 +948,12 @@ fn look(listed: &ReleaseStore, file: &Path, carries: bool) -> Option<Why> {
     // it writes. A journal that a rollback has already brought back is read here at the version it
     // was brought to.
     let highest = listed.reads_through.unwrap_or(listed.version);
-    if (listed.migrates_from..=highest).contains(&met) {
+    if (listed.migrates_from..=highest).contains(&met) && required <= highest {
         None
     } else {
         Some(Why::Version {
             found,
+            setup: (required > found).then_some(required),
             brought_to,
             lowest: listed.migrates_from,
             highest,

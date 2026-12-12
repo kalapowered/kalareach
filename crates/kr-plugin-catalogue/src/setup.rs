@@ -481,7 +481,7 @@ impl SetupSource<'_> {
     }
 }
 
-use crate::{CatalogueError, Change, Effect, InstallationView, PackageCheck, Transition};
+use crate::{CatalogueError, Change, InstallationView, PackageCheck, Transition};
 use kr_protocol::catalogue::PluginSetupParams;
 use kr_protocol::confirmation::PluginSetupPlan;
 use kr_protocol::ids::{ActorId, DeviceId};
@@ -754,7 +754,7 @@ impl Catalogue {
                     enrolled.enrolment.ceiling,
                 );
                 installation.enabled = true;
-                changes.install(&installation)?;
+                changes.install_setup(&installation)?;
                 let view = crate::installation_view(source.root, changes, installation)?;
                 Ok((view.clone(), Transition::Installed(view)))
             })
@@ -767,8 +767,6 @@ impl Catalogue {
         ) {
             return Err(changed());
         }
-        crate::committed(authority, &Effect::Records, move |permit| {
-            pending.run(permit, |_| Ok(view))
-        })
+        pending.publish_setup(authority, view)
     }
 }

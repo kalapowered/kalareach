@@ -215,13 +215,16 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
     // The owner removes the seeded repository while the daemon is stopped, as `catalogue.remove`
     // does: what was installed from it stays installed.
     {
-        let mut catalogue = kr_plugin_catalogue::Catalogue::open(
+        let mut catalogue = kr_plugin_catalogue::Catalogue::open_environment(
             &host.environment().state_dir().join("catalogue"),
+            std::sync::Arc::new(kr_plugin_catalogue::UnboundBroker),
             std::sync::Arc::new(
                 kr_plugin_catalogue::transport::RepositoryTransport::local_only(
                     "this test reads nothing",
                 ),
             ),
+            host.environment().environment_id(),
+            host.environment().state_root(),
         )
         .expect("the catalogue the daemon made");
         catalogue
@@ -257,6 +260,11 @@ async fn only_the_first_controller_can_start_package_history() {
     );
     let directory = host.environment().state_dir().join("catalogue");
     let file = directory.join(kr_plugin_catalogue::db::DATABASE_FILE);
+    // The CLI has allocated the identity. Stop after the controller opens the store,
+    // before the first trusted seed.
+    let unseeded = Daemon::start(&program, &host, false);
+    assert!(answers(&host).await.1.plugins.is_empty());
+    drop(unseeded);
     for _ in 0..2 {
         let daemon = Daemon::start(&program, &host, true);
         let (_, plugins) = answers(&host).await;
@@ -278,6 +286,67 @@ async fn only_the_first_controller_can_start_package_history() {
         assert_eq!(usize::try_from(count), Ok(plugins.plugins.len()));
         drop(db);
         drop(daemon);
+        let catalogue = kr_plugin_catalogue::Catalogue::open_environment(
+            &directory,
+            std::sync::Arc::new(kr_plugin_catalogue::UnboundBroker),
+            std::sync::Arc::new(
+                kr_plugin_catalogue::transport::RepositoryTransport::local_only("offline"),
+            ),
+            host.environment_id(),
+            host.paths().state_root(),
+        )
+        .expect("reopen");
+        let installations = catalogue.installations().expect("packages");
+        assert_eq!(installations.len(), plugins.plugins.len());
+        for installation in installations {
+            assert_eq!(
+                catalogue
+                    .setup_history(
+                        host.environment_id(),
+                        &installation.plugin_id,
+                        &installation.enrolment,
+                        installation.package_digest
+                    )
+                    .expect("proof"),
+                Some(kr_plugin_catalogue::db::SetupHistory::UntouchedSeed)
+            );
+        }
+    }
+    // Start with no seed. Admission must settle even when the bundle never runs.
+    if kr_plugin_catalogue::SeedTrust::compiled()
+        .tester()
+        .is_some()
+    {
+        let writer = rusqlite::Connection::open(&file).expect("catalogue");
+        assert_eq!(
+            writer
+                .execute(
+                    "DELETE FROM settings WHERE name GLOB 'seeded:*' AND value='tester'",
+                    []
+                )
+                .expect("remove tester mark"),
+            1
+        );
+        writer
+            .execute_batch("DROP TABLE setup_history")
+            .expect("lose history");
+        drop(writer);
+        let daemon = Daemon::start(&program, &host, false);
+        let (_, plugins) = answers(&host).await;
+        assert!(!plugins.plugins.is_empty());
+        for plugin in plugins.plugins {
+            assert!(
+                matches!(
+                    plugin.admission.0,
+                    Some(kr_protocol::catalogue::PluginAdmission::LeftOut {
+                        reason: kr_protocol::catalogue::PluginLeftOutReason::NotAllowed,
+                        ..
+                    })
+                ),
+                "{plugin:?}"
+            );
+        }
+        drop(daemon);
     }
     std::fs::rename(&directory, host.root().join("previous-catalogue"))
         .expect("save the first catalogue");
@@ -293,4 +362,38 @@ async fn only_the_first_controller_can_start_package_history() {
         )
         .expect("schema");
     assert_eq!(count, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemon_seeds_when_the_pending_witness_becomes_unreadable() {
+    let host = kr_ipc::testing::TempHost::create();
+    let program = host.root().join("kr-controller");
+    kr_ipc::testing::place_program(
+        std::path::Path::new(env!("CARGO_BIN_EXE_kr-controller")),
+        &program,
+    );
+    let first = Daemon::start(&program, &host, false);
+    assert!(answers(&host).await.1.plugins.is_empty());
+    drop(first);
+    let witness = kr_ipc::paths::allocation_path(host.paths().state_root(), host.environment_id());
+    std::fs::rename(&witness, host.root().join("previous-witness")).expect("hold witness");
+    std::fs::create_dir(&witness).expect("unreadable witness");
+    let _second = Daemon::start(&program, &host, true);
+    assert!(!answers(&host).await.1.plugins.is_empty());
+    assert!(witness.is_dir());
+    let file = host
+        .environment()
+        .state_dir()
+        .join("catalogue")
+        .join(kr_plugin_catalogue::db::DATABASE_FILE);
+    let db = rusqlite::Connection::open(file).expect("catalogue");
+    let empty: bool = db
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM settings WHERE name='setup:checkpoint')
+         AND NOT EXISTS(SELECT 1 FROM installations WHERE granted <> '[]')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("empty grants and retired claim");
+    assert!(empty);
 }

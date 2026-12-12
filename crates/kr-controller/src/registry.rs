@@ -316,6 +316,49 @@ pub enum VersionRefusal {
     Unread,
 }
 
+fn open_for_version(
+    path: &std::path::Path,
+) -> std::result::Result<Option<Connection>, VersionRefusal> {
+    if !is_there_to_read(path)? {
+        return Ok(None);
+    }
+    Registry::take_in_its_log(path).map_err(|_| VersionRefusal::LogNotTaken)?;
+    open_immutable(path)
+        .map(Some)
+        .map_err(|_| VersionRefusal::Unopened)
+}
+
+/// Returns the catalogue's recorded version and the minimum reader version its contents require.
+/// An older writer can lower the number while the setup objects remain. Check both after log
+/// recovery under the environment lock, without opening the catalogue for migration.
+///
+/// # Errors
+///
+/// Returns the same refusals as [`recorded_version`] if the file or its settings cannot be read.
+pub fn catalogue_versions(
+    path: &std::path::Path,
+) -> std::result::Result<Option<(u32, u32)>, VersionRefusal> {
+    use kr_plugin_catalogue::db::{SETUP_SCHEMA_VERSION, has_setup_state};
+
+    let Some(connection) = open_for_version(path)? else {
+        return Ok(None);
+    };
+    let recorded: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|_| VersionRefusal::Unread)?;
+    let required = if recorded < SETUP_SCHEMA_VERSION
+        && has_setup_state(&connection).map_err(|_| VersionRefusal::Unread)?
+    {
+        SETUP_SCHEMA_VERSION
+    } else {
+        recorded
+    };
+    Ok(Some((
+        u32::try_from(recorded).map_err(|_| VersionRefusal::NotAVersion)?,
+        u32::try_from(required).map_err(|_| VersionRefusal::NotAVersion)?,
+    )))
+}
+
 /// The version a database file records, where the file is there, read as the file alone.
 ///
 /// For an update that checks what a release reads. A file that is not a regular file, a link and
@@ -331,11 +374,9 @@ pub fn recorded_version(
     path: &std::path::Path,
     recorded: RecordedIn<'_>,
 ) -> std::result::Result<Option<i64>, VersionRefusal> {
-    if !is_there_to_read(path)? {
+    let Some(connection) = open_for_version(path)? else {
         return Ok(None);
-    }
-    Registry::take_in_its_log(path).map_err(|_| VersionRefusal::LogNotTaken)?;
-    let connection = open_immutable(path).map_err(|_| VersionRefusal::Unopened)?;
+    };
     match recorded {
         RecordedIn::Table(table) => {
             if table.is_empty()

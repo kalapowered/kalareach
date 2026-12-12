@@ -1041,10 +1041,30 @@ pub fn table() -> Vec<Store> {
                 protocol::<catalogue::PluginGrantResult>("PluginGrantResult"),
                 protocol::<kr_protocol::error::ProtocolError>("ProtocolError"),
                 protocol::<kr_plugin_sdk::capability::CapabilityRequest>("CapabilityRequest"),
+                protocol::<kr_protocol::ids::EnvironmentId>("EnvironmentId"),
+                protocol::<kr_protocol::ids::PluginId>("PluginId"),
+                protocol::<kr_protocol::scalars::Uuid>("Uuid"),
                 Kept::Source("crates/kr-plugin-catalogue/src/db.rs", &["SetupHistory"]),
+                Kept::Source("crates/kr-plugin-sdk/src/digest.rs", &["PayloadDigest"]),
+                Kept::Words(
+                    "setup records",
+                    [
+                        "environment-new-<EnvironmentId>",
+                        "1 <EnvironmentId> allocated\n",
+                        "1 <EnvironmentId> <Uuid>\n",
+                        "setup:pending=<EnvironmentId>",
+                        "setup:checkpoint=<Uuid>",
+                        "setup:origin=<EnvironmentId>|retired",
+                        "setup:key=<EnrolmentKey>",
+                        "setup:lineage=1|tester",
+                        "setup:decision:<EnvironmentId>:<PluginId>=0:<PayloadDigest>|1:<PayloadDigest>|changed",
+                    ]
+                    .map(str::to_owned)
+                    .to_vec(),
+                ),
                 Kept::Source(
                     "crates/kr-plugin-catalogue/src/repository.rs",
-                    &["RepositoryKind"],
+                    &["EnrolmentKey", "RepositoryKind"],
                 ),
                 Kept::Words("repository kinds", {
                     use kr_plugin_catalogue::RepositoryKind::{
@@ -1627,6 +1647,11 @@ pub fn named() -> Vec<Named> {
             StoreScope::StateRoot,
             "environment-id",
             "written once, as text, and never changed: a build reads no other form",
+        ),
+        leaf(
+            StoreScope::StateRoot,
+            "environment-new-*",
+            "the optional allocation record belongs to catalogue format 4. A missing or unknown record cannot establish setup eligibility",
         ),
         content(
             StoreScope::StateRoot,

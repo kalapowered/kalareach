@@ -725,8 +725,15 @@ impl CatalogueModule {
             detail: error.to_string(),
         };
         let transport = Arc::new(repository_transport(outbound));
-        let mut catalogue = Catalogue::with_broker(&root, broker, transport.clone() as Arc<_>)
-            .map_err(unavailable)?;
+        let environment_id = paths.environment_id();
+        let mut catalogue = Catalogue::open_environment(
+            &root,
+            broker,
+            transport.clone() as Arc<_>,
+            environment_id,
+            paths.state_root(),
+        )
+        .map_err(unavailable)?;
         catalogue
             .recover_interrupted(kr_ipc::now_ms().get())
             .map_err(unavailable)?;
@@ -752,7 +759,6 @@ impl CatalogueModule {
         limits.put(limits_of(&budgets));
         catalogue.read_limits_from(limits.clone());
         let bridges = Arc::new(native_bridge::NativeBridges::new(bridges));
-        let environment_id = paths.environment_id();
         for plugin_id in bridge_subjects(&catalogue, &bridges, environment_id) {
             follow_bridge(&catalogue, &bridges, environment_id, &plugin_id);
         }
@@ -1629,16 +1635,6 @@ impl CatalogueModule {
             ));
         }
         Ok(())
-    }
-
-    pub(crate) async fn record_creation(&self) -> crate::Result<()> {
-        self.catalogue
-            .lock()
-            .await
-            .record_creation(self.environment_id)
-            .map_err(|error| crate::ControllerError::RegistryUnavailable {
-                detail: error.to_string(),
-            })
     }
 
     /// Returns the catalogue itself, for a caller that already holds the daemon.

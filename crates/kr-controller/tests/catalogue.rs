@@ -223,7 +223,21 @@ impl OwnerConfirmations for Ceremony {
 /// The generation is copied onto the internal disk before anything opens it, so nothing this test
 /// starts reads a path on the workspace volume.
 fn host() -> Host {
+    host_with_temp(kr_ipc::testing::TempHost::create())
+}
+
+fn legacy_temp() -> kr_ipc::testing::TempHost {
     let temp = kr_ipc::testing::TempHost::create();
+    let directory = temp.environment().state_dir().join("catalogue");
+    std::fs::create_dir_all(&directory).expect("catalogue directory");
+    drop(
+        kr_plugin_catalogue::db::Db::open_as_an_older_release(&directory, 2)
+            .expect("legacy catalogue"),
+    );
+    temp
+}
+
+fn host_with_temp(temp: kr_ipc::testing::TempHost) -> Host {
     let environment = temp.environment();
     let environment_id = temp.environment_id();
     let module = CatalogueModule::open(
@@ -2709,6 +2723,248 @@ async fn installed(host: &Host) -> String {
     digest
 }
 
+/// A release that collected the retired package kept the controller's applied receipt.
+/// Only a recognised principal and an unambiguous result can establish a removal.
+#[tokio::test]
+async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
+    let generation_home = tempfile::tempdir().expect("a directory");
+    let generation = generations::Generation::build(
+        generation_home.path(),
+        generations::GenerationSpec::default(),
+    )
+    .await;
+    let trust = generations::tester_trust_of(&generation);
+    let bundle = generations::seed_bundle_trusting(&generation, trust.clone());
+    for mode in [
+        "local",
+        "device",
+        "uncertain",
+        "reinstalled",
+        "fault",
+        "setup",
+    ] {
+        let mut host = if mode == "setup" {
+            host()
+        } else {
+            host_with_temp(legacy_temp())
+        };
+        let digest = installed(&host).await;
+        let actor = if mode == "device" {
+            kr_transport::listener::device_principal(&host.ceremony.device_id)
+        } else {
+            kr_protocol::sharing::local_actor(501)
+        };
+        let request = mutation(
+            Method::PluginRemove,
+            host.environment_id,
+            &wire::PluginRemoveParams {
+                environment_id: host.environment_id,
+                plugin_id: plugin(),
+            },
+        );
+        let removed: wire::PluginRemoveResult = ok(host
+            .module
+            .write_frame(
+                &actor,
+                &request,
+                Method::PluginRemove,
+                Some(host.confirmations()),
+                Arc::new(Owner::acting()),
+                None,
+            )
+            .await);
+        assert_eq!(removed.plugin_id, plugin());
+        let database = database_of(&host).await;
+        let db = rusqlite::Connection::open(&database).expect("opens");
+        let name = format!("seed_installed:{}", plugin());
+        let setting = || {
+            db.query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [&name],
+                |row| row.get::<_, String>(0),
+            )
+            .expect("the removal decision")
+        };
+        assert_eq!(setting(), "left", "the controller records the removal");
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM retired_releases", [], |row| row
+                .get::<_, i64>(0))
+                .expect("count"),
+            0
+        );
+        drop(
+            kr_plugin_catalogue::db::Db::open_as_an_older_release(
+                database.parent().expect("a directory"),
+                if mode == "setup" { 4 } else { 2 },
+            )
+            .expect("the old writer understands the decision"),
+        );
+        assert_eq!(setting(), "left");
+        assert_eq!(
+            db.execute("DELETE FROM settings WHERE name = ?1", [&name])
+                .expect("the earlier store"),
+            1
+        );
+        if mode == "uncertain" {
+            // Keep each other field of a real receipt intact while varying just one.
+            for field in [
+                "state = 'unknown'",
+                "method = 'plugin.pin'",
+                "method_version = 2",
+                "actor = 'other:501'",
+                "result = x'ff'",
+                "revision = 1",
+                "error = 'unknown'",
+                "digest = x'01'",
+            ] {
+                let action = kr_ipc::new_uuid().to_string();
+                let copied = db
+                    .execute(
+                        "INSERT INTO receipts SELECT actor, ?1, digest, method, method_version,
+                         deadline_ms, state, revision, result, error, updated_at_ms
+                     FROM receipts WHERE action = ?2",
+                        rusqlite::params![action, request.action_id.to_string()],
+                    )
+                    .expect("copy");
+                assert_eq!(copied, 1);
+                db.execute(
+                    &format!("UPDATE receipts SET {field} WHERE action = ?1"),
+                    [&action],
+                )
+                .expect("an uncertain receipt");
+            }
+            db.execute(
+                "DELETE FROM receipts WHERE action = ?1",
+                [request.action_id.to_string()],
+            )
+            .expect("only uncertain evidence");
+        }
+        if mode == "reinstalled" {
+            let _: wire::PluginInstallResult = ok(host
+                .module
+                .write_frame_admitted(
+                    &mutation(
+                        Method::PluginInstall,
+                        host.environment_id,
+                        &install_params(&host, &digest),
+                    ),
+                    Method::PluginInstall,
+                    Some(host.confirmations()),
+                )
+                .await);
+        }
+        drop(host.module);
+        host.module = CatalogueModule::open(
+            &host._temp.environment(),
+            &kr_controller::config::Outbound::Direct,
+            Arc::new(kr_plugin_catalogue::UnboundBroker),
+            kr_protocol::hostinfo::configuration::EnrolmentBudgets::default(),
+            None,
+            None,
+        )
+        .expect("the controller restarts");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue lock")
+        .trust_as(trust.clone());
+        let format = || {
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .expect("format")
+        };
+        if mode == "fault" {
+            db.execute_batch(
+                "CREATE TRIGGER refuse_recovery AFTER INSERT ON settings
+                 WHEN NEW.name GLOB 'seed_installed:*' AND NEW.value = 'left'
+                 BEGIN SELECT RAISE(ABORT, 'decision refused'); END;",
+            )
+            .expect("a failed recovery write");
+            let failed = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                host.module.seed(&bundle),
+            )
+            .await
+            .expect("seed finishes");
+            assert!(
+                matches!(
+                    failed.failure,
+                    Some(CatalogueError::StorageUnavailable { .. })
+                ),
+                "the receipt write failure stops enrolment"
+            );
+            assert!(!failed.enrolled && failed.installed.is_empty());
+            assert_eq!(format(), 2);
+            let changed: i64 = db
+                .query_row(
+                    "SELECT (SELECT count(*) FROM enrolments WHERE repository_id = 'official')
+                      + (SELECT count(*) FROM settings WHERE name GLOB 'seeded:*' OR name = ?1)
+                      + (SELECT count(*) FROM installations)",
+                    [&name],
+                    |row| row.get(0),
+                )
+                .expect("the state after the failure");
+            assert_eq!(
+                changed, 0,
+                "the failed recovery leaves no enrolment or decision"
+            );
+            db.execute_batch("DROP TRIGGER refuse_recovery")
+                .expect("writes work again");
+        }
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            host.module.seed(&bundle),
+        )
+        .await
+        .expect("seed finishes");
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
+        assert!(outcome.enrolled);
+        if mode == "setup" {
+            assert_eq!(
+                format(),
+                4,
+                "the tester enrolment preserves package history"
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM setup_history", [], |row| row
+                    .get::<_, i64>(0))
+                    .expect("the setup history"),
+                0,
+                "a prior owner installation rules out a setup offer"
+            );
+        } else {
+            assert_eq!(format(), 3, "the tester enrolment raises the format");
+        }
+        let mark: String = db.query_row(
+            "SELECT s.value FROM enrolments e JOIN settings s ON s.name = 'seeded:' || e.enrolment_key
+             WHERE e.repository_id = 'official' AND e.active_generation IS NOT NULL",
+            [], |row| row.get(0),
+        ).expect("the active enrolment's mark");
+        assert_eq!(mark, "tester");
+        assert_eq!(outcome.activated, Some(bundle.generation()));
+        assert!(outcome.skipped.is_empty(), "{}", outcome.report());
+        if mode == "uncertain" {
+            assert_eq!(
+                outcome.installed.len(),
+                1,
+                "uncertain receipts cannot block the seed"
+            );
+        } else {
+            assert!(
+                outcome.installed.is_empty(),
+                "the applied removal survives collection"
+            );
+            assert_eq!(
+                outcome.left.len(),
+                usize::from(mode == "reinstalled"),
+                "a current installation takes precedence"
+            );
+            assert_eq!(setting(), "left");
+        }
+    }
+}
+
 /// The parameters that install the example package at `digest`, with no grant.
 fn install_params(host: &Host, digest: &str) -> wire::PluginInstallParams {
     wire::PluginInstallParams {
@@ -2995,14 +3251,18 @@ async fn kr_req_10_05_and_11_11_a_ceiling_widened_after_the_confirmation_refuses
     let digest = synchronised(&host).await;
     let ceiling = listed_ceiling(&host, "development").await;
     let root = host.module.catalogue().lock().await.root().to_path_buf();
+    let environment = host._temp.environment();
     *host.ceremony.after_accept.lock().expect("the step") = Some(Box::new(move || {
-        let mut other = kr_plugin_catalogue::Catalogue::open(
+        let mut other = kr_plugin_catalogue::Catalogue::open_environment(
             &root,
+            std::sync::Arc::new(kr_plugin_catalogue::UnboundBroker),
             std::sync::Arc::new(
                 kr_plugin_catalogue::transport::RepositoryTransport::local_only(
                     "a test reads its repositories from disk",
                 ),
             ),
+            environment.environment_id(),
+            environment.state_root(),
         )
         .expect("a second catalogue");
         let id = RepositoryId::new("development").expect("a valid identifier");
@@ -3719,7 +3979,15 @@ mod native_bridges {
     /// A daemon-hosted catalogue over a copy of the bridge generation, applying bridges in the
     /// site.
     fn host(site: &Site) -> Host {
-        let temp = kr_ipc::testing::TempHost::create();
+        host_with(site, kr_ipc::testing::TempHost::create())
+    }
+
+    #[cfg(unix)]
+    fn legacy_host(site: &Site) -> Host {
+        host_with(site, super::legacy_temp())
+    }
+
+    fn host_with(site: &Site, temp: kr_ipc::testing::TempHost) -> Host {
         let environment = temp.environment();
         let environment_id = temp.environment_id();
         let module = CatalogueModule::open_with(
@@ -3762,6 +4030,142 @@ mod native_bridges {
     /// The daemon started again over the same environment and site.
     fn restarted(host: &mut Host, site: &Site) {
         host.module = reopened(host, site).expect("an openable catalogue");
+    }
+
+    /// The controller keeps the applied removal receipt after collection. A resumed seed
+    /// can recover the missing decision without changing the other agent or applying a bridge.
+    #[tokio::test]
+    async fn a_resumed_seed_honours_the_receipt_when_the_removal_decision_is_missing() {
+        use kr_plugin_catalogue::SeedBundle;
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let site = Site::new();
+        let before = site.tree();
+        let mut host = host(&site);
+        let agents = ["kalareach/claude-code", "kalareach/codex"];
+        let (lock, files) = super::generations::committed_bundle_cut_to(&agents[..1]);
+        let trust = super::generations::tester_trust_of_files(&files, &agents);
+        let original = SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
+            .expect("the first bundle");
+        let (lock, files) = super::generations::committed_bundle_cut_to(&agents[1..]);
+        let other = SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
+            .expect("the second bundle");
+        let limit = Duration::from_secs(60);
+        timeout(limit, host.module.catalogue().lock())
+            .await
+            .expect("lock")
+            .trust_as(trust.clone());
+        let first = timeout(limit, host.module.seed(&original))
+            .await
+            .expect("first seed");
+        assert!(
+            first.enrolled && first.failure.is_none(),
+            "{}",
+            first.report()
+        );
+        assert_eq!(first.installed, [original.packages()[0].plugin_id.clone()]);
+        let request = mutation(
+            Method::PluginRemove,
+            host.environment_id,
+            &wire::PluginRemoveParams {
+                environment_id: host.environment_id,
+                plugin_id: claude_code(),
+            },
+        );
+        let actor = kr_protocol::sharing::local_actor(501);
+        let removed: wire::PluginRemoveResult = ok(timeout(
+            limit,
+            host.module.write_frame(
+                &actor,
+                &request,
+                Method::PluginRemove,
+                Some(host.confirmations()),
+                Arc::new(Owner::acting()),
+                None,
+            ),
+        )
+        .await
+        .expect("the removal finishes"));
+        assert_eq!(removed.plugin_id, claude_code());
+        let database = database_of(&host).await;
+        drop(host.module);
+        let db = rusqlite::Connection::open(database).expect("opens");
+        let name = format!("seed_installed:{}", claude_code());
+        assert_eq!(
+            db.execute(
+                "DELETE FROM settings WHERE name = ?1 AND value = 'left'",
+                [&name]
+            )
+            .expect("remove only the decision"),
+            1
+        );
+        let decisions = || {
+            db.query_row(
+                "SELECT count(*) FROM settings WHERE name = ?1 AND value = 'left'",
+                [&name],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("decisions")
+        };
+        let retired: i64 = db
+            .query_row("SELECT count(*) FROM retired_releases", [], |row| {
+                row.get(0)
+            })
+            .expect("retirements");
+        assert_eq!(retired, 0);
+        host.module = CatalogueModule::open_with(
+            &host._temp.environment(),
+            &kr_controller::config::Outbound::Direct,
+            site.bridges(&host._temp.environment()),
+            Arc::new(kr_plugin_catalogue::UnboundBroker),
+            kr_protocol::hostinfo::configuration::EnrolmentBudgets::default(),
+            None,
+            None,
+        )
+        .expect("the controller restarts");
+        timeout(limit, host.module.catalogue().lock())
+            .await
+            .expect("lock")
+            .trust_as(trust);
+        let control = timeout(limit, host.module.seed(&other))
+            .await
+            .expect("second seed");
+        assert!(
+            !control.enrolled && control.failure.is_none(),
+            "{}",
+            control.report()
+        );
+        assert_eq!(
+            control.installed,
+            [other.packages()[0].plugin_id.clone()],
+            "another agent still installs"
+        );
+        assert_eq!(decisions(), 0, "only the candidate is checked");
+
+        let resumed = timeout(limit, host.module.seed(&original))
+            .await
+            .expect("resumed seed");
+        assert!(
+            !resumed.enrolled && resumed.failure.is_none() && resumed.skipped.is_empty(),
+            "{}",
+            resumed.report()
+        );
+        assert!(
+            resumed.installed.is_empty(),
+            "the applied receipt prevents reinstallation on resume"
+        );
+        assert!(resumed.committed);
+        assert_eq!(decisions(), 1, "the resumed seed records the removal");
+        let installed = timeout(limit, host.module.catalogue().lock())
+            .await
+            .expect("lock")
+            .installations()
+            .expect("installations");
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].plugin_id, other.packages()[0].plugin_id);
+        assert!(installed[0].enabled && installed[0].grant.capabilities().is_empty());
+        assert_eq!(site.tree(), before);
     }
 
     /// Enrols and synchronises the bridge generation, and returns release 0.3.0's hash.
@@ -4096,6 +4500,20 @@ mod native_bridges {
             assert_ne!(site.tree(), before);
         }
 
+        let db = host
+            ._temp
+            .environment()
+            .state_dir()
+            .join("catalogue")
+            .join(kr_plugin_catalogue::db::DATABASE_FILE);
+        let saved = host._temp.root().join("granted.sqlite");
+        let witness =
+            kr_ipc::paths::allocation_path(host._temp.paths().state_root(), host.environment_id);
+        let checkpoint = std::fs::read(&witness).expect("checkpoint before withdrawal");
+        drop(host.module);
+        std::fs::copy(&db, &saved).expect("closed catalogue snapshot");
+        let host = host_with(&site, host._temp);
+
         let narrower: Vec<String> = GRANT
             .iter()
             .filter(|name| **name != "native_bridge.install")
@@ -4137,6 +4555,43 @@ mod native_bridges {
                 .is_some(),
             "the installation stays"
         );
+
+        drop(catalogue);
+        drop(host.module);
+        assert_ne!(
+            std::fs::read(&witness).expect("withdrawal checkpoint"),
+            checkpoint
+        );
+        // Direct file replacement can restore grants and bridges. The independent
+        // checkpoint protects only automatic setup.
+        std::fs::copy(saved, db).expect("replace just the closed catalogue");
+        let restored = host_with(&site, host._temp);
+        assert!(!witness.exists(), "retire the mismatched checkpoint");
+        let grants = restored
+            .module
+            .catalogue()
+            .lock()
+            .await
+            .effective_capabilities(restored.environment_id, &plan.plugin_id)
+            .expect("restored grant");
+        assert!(grants.contains(&kr_plugin_sdk::capability::PluginCapability::NativeBridgeInstall));
+        if cfg!(windows) {
+            refused_on_windows(&restored, &digest);
+        } else {
+            assert_ne!(site.tree(), before);
+            assert!(bridge_facts(&restored, &digest).is_some());
+        }
+        #[cfg(unix)]
+        assert!(bridged(
+            &restored
+                .module
+                .snapshot_within(
+                    &[],
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(30)
+                )
+                .await
+                .expect("admission after file replacement")
+        ));
     }
 
     /// KR-REQ-11.42: a restarted daemon reads the record back, and changes nothing that is already
@@ -5824,6 +6279,24 @@ mod native_bridges {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_restarted_daemon_computes_an_empty_cap_and_an_end_for_an_untrusted_catalogue() {
+        check_restart_standing(None).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restart_refuses_a_tester_release_even_if_its_mark_is_lost_or_damaged() {
+        for damage in [
+            "DELETE FROM settings WHERE name GLOB 'seeded:*'",
+            "UPDATE settings SET value='1' WHERE name GLOB 'seeded:*'",
+            "UPDATE settings SET value='unknown' WHERE name GLOB 'seeded:*'",
+            "UPDATE settings SET value=X'ff' WHERE name GLOB 'seeded:*'",
+        ] {
+            check_restart_standing(Some(damage)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn check_restart_standing(damage: Option<&str>) {
         let site = Site::new();
         let home = tempfile::tempdir().expect("a temporary directory");
         let mut host = tester_seeded(&site, home.path()).await;
@@ -5855,6 +6328,19 @@ mod native_bridges {
             "new bindings find the package"
         );
 
+        if let Some(sql) = damage {
+            let file = host
+                ._temp
+                .environment()
+                .state_dir()
+                .join("catalogue")
+                .join(kr_plugin_catalogue::db::DATABASE_FILE);
+            let writer = rusqlite::Connection::open(file).expect("catalogue");
+            writer
+                .execute_batch("DROP TABLE setup_history")
+                .expect("lose optional history");
+            assert_eq!(writer.execute(sql, []).expect("damage mark"), 1);
+        }
         restarted(&mut host, &site);
         let after = host
             .module
@@ -5889,7 +6375,7 @@ mod native_bridges {
     async fn a_start_over_a_store_with_no_tester_mark_goes_on_where_a_seed_setting_does_not_parse()
     {
         let site = Site::new();
-        let host = host(&site);
+        let host = legacy_host(&site);
         let store = host
             ._temp
             .environment()
@@ -5917,9 +6403,12 @@ mod native_bridges {
             .expect("a setting this build cannot parse");
         drop(connection);
         let started = reopened(&host, &site);
-        assert!(
+        assert_eq!(
             started.is_ok(),
-            "the start goes on over a seed setting it cannot parse: {:?}",
+            kr_plugin_catalogue::SeedTrust::compiled()
+                .tester()
+                .is_none(),
+            "only a build without tester trust can ignore the damaged legacy setting: {:?}",
             started.as_ref().err().map(ToString::to_string)
         );
     }
@@ -5933,7 +6422,7 @@ mod native_bridges {
     #[tokio::test]
     async fn a_start_over_a_marked_store_stops_where_a_seed_setting_does_not_parse() {
         let site = Site::new();
-        let host = host(&site);
+        let host = legacy_host(&site);
         let store = host
             ._temp
             .environment()

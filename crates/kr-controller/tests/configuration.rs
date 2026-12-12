@@ -2384,13 +2384,16 @@ async fn a_catalogue_whose_record_differs_from_the_accepted_document_takes_its_p
     // While no daemon runs, the catalogue's record goes back to warning only.
     let environment = stopped.tree().environment();
     {
-        let mut catalogue = kr_plugin_catalogue::Catalogue::open(
+        let mut catalogue = kr_plugin_catalogue::Catalogue::open_environment(
             &environment.state_dir().join("catalogue"),
+            std::sync::Arc::new(kr_plugin_catalogue::UnboundBroker),
             std::sync::Arc::new(
                 kr_plugin_catalogue::transport::RepositoryTransport::local_only(
                     "this test reaches no repository",
                 ),
             ),
+            environment.environment_id(),
+            environment.state_root(),
         )
         .expect("the catalogue's records");
         catalogue
@@ -2414,13 +2417,16 @@ async fn a_catalogue_whose_record_differs_from_the_accepted_document_takes_its_p
     let stopped = host.shut_down().await;
     let environment = stopped.tree().environment();
     {
-        let mut catalogue = kr_plugin_catalogue::Catalogue::open(
+        let mut catalogue = kr_plugin_catalogue::Catalogue::open_environment(
             &environment.state_dir().join("catalogue"),
+            std::sync::Arc::new(kr_plugin_catalogue::UnboundBroker),
             std::sync::Arc::new(
                 kr_plugin_catalogue::transport::RepositoryTransport::local_only(
                     "this test reaches no repository",
                 ),
             ),
+            environment.environment_id(),
+            environment.state_root(),
         )
         .expect("the catalogue's records");
         catalogue

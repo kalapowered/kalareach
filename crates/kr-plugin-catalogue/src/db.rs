@@ -57,11 +57,13 @@ pub const DATABASE_FILE: &str = "catalogue.sqlite3";
 /// Only the first seed of a new catalogue can record package history.
 pub const SCHEMA_VERSION: i64 = 4;
 
+/// The first format with an allocation claim and package history.
+pub const SETUP_SCHEMA_VERSION: i64 = 4;
+
 /// The base format before a tester mark or package history.
 pub const UNMARKED_SCHEMA_VERSION: i64 = 2;
 
-/// The first format that holds a tester mark: a value a release from before it does not
-/// read, so that release does not open the database.
+/// The first format that can hold a tester mark or an environment-specific removal.
 pub const MARKED_SCHEMA_VERSION: i64 = 3;
 
 /// The oldest format this build opens. A database that records none, as every one written before
@@ -180,6 +182,7 @@ pub struct Durability {
 /// The catalogue's database, and the only thing that holds a connection to it.
 #[derive(Debug)]
 pub struct Db {
+    allocation: Option<history::Allocation>,
     connection: Connection,
     path: PathBuf,
 }
@@ -200,8 +203,9 @@ impl Db {
     ///
     /// Returns [`CatalogueError::StorageUnavailable`] when the database or a file beside it is a
     /// link or not a file, or when it cannot be opened or its tables cannot be created.
+    #[cfg(test)]
     pub(crate) fn open(root: &Path) -> CatalogueResult<Self> {
-        Self::open_reading_through(root, SCHEMA_VERSION)
+        Self::open_reading_through(root, SCHEMA_VERSION, None)
     }
 
     /// Opens the database as a release that reads formats up to `newest` does, so that a case can
@@ -209,14 +213,18 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// Returns what [`Db::open`] returns, and [`CatalogueError::StorageUnavailable`] when the
+    /// Returns what opening the catalogue returns, and [`CatalogueError::StorageUnavailable`] when the
     /// database records a format above `newest`; the database is left as it was.
     #[cfg(feature = "testing")]
     pub fn open_as_an_older_release(root: &Path, newest: i64) -> CatalogueResult<Self> {
-        Self::open_reading_through(root, newest)
+        Self::open_reading_through(root, newest, None)
     }
 
-    fn open_reading_through(root: &Path, newest: i64) -> CatalogueResult<Self> {
+    pub(crate) fn open_reading_through(
+        root: &Path,
+        newest: i64,
+        allocation: Option<(EnvironmentId, &Path)>,
+    ) -> CatalogueResult<Self> {
         let path = canonical(root)?.join(DATABASE_FILE);
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut name = path.clone().into_os_string();
@@ -233,7 +241,11 @@ impl Db {
             ),
         )
         .map_err(|source| failed(&path, &source))?;
-        let mut db = Self { connection, path };
+        let mut db = Self {
+            connection,
+            path,
+            allocation: allocation.map(|(id, root)| history::Allocation::new(id, root)),
+        };
         db.connection
             .busy_timeout(BUSY_TIMEOUT)
             .map_err(|source| db.failure(&source))?;
@@ -277,34 +289,56 @@ impl Db {
             tx.pragma_update(None, "user_version", UNMARKED_SCHEMA_VERSION)
                 .map_err(error)?;
         }
-        // Only the creator can attest to an empty history. A local enrolment consumes the
-        // witness. A commit from any other connection changes data_version.
-        tx.execute_batch("CREATE TEMP TABLE creation (revision INTEGER, environment TEXT)")
-            .map_err(error)?;
-        if fresh {
-            tx.execute_batch(
-                "INSERT INTO creation(revision) SELECT data_version FROM pragma_data_version;
-                CREATE TEMP TRIGGER prior_install AFTER INSERT ON main.installations
-                BEGIN DELETE FROM creation; END;
-                CREATE TEMP TRIGGER prior_enrolment AFTER INSERT ON main.enrolments
-                BEGIN DELETE FROM creation; END;",
-            )
-            .map_err(error)?;
-        }
         if newest == SCHEMA_VERSION {
-            history::reconcile(&tx).map_err(error)?;
+            history::reconcile(&tx, db.allocation.as_ref()).map_err(error)?;
+            history::prepare(&tx, db.allocation.as_ref(), fresh).map_err(error)?;
         }
         tx.commit().map_err(error)?;
         Ok(db)
     }
 
-    pub(crate) fn record_creation(&mut self, environment: EnvironmentId) -> CatalogueResult<()> {
-        self.connection
-            .execute(
-                "UPDATE temp.creation SET environment = ?1 WHERE environment IS NULL",
-                [environment.to_string()],
-            )
+    // A retired release can be the only evidence of an uninstall before the first seed.
+    // Recover it before any commit can collect it. A replacement leaves an installation.
+    // Drop this check when no supported upgrade can bring such a catalogue.
+    pub(crate) fn recover_uninstalls(
+        &mut self,
+        environment: Option<EnvironmentId>,
+    ) -> CatalogueResult<()> {
+        use crate::authority::{Effect, committed};
+        use crate::seed::SeedAuthority;
+
+        let missing = "SELECT decision, 'left' FROM (
+                           SELECT ?1 || CASE WHEN ?2 IS NULL THEN r.environment_id || ':' ELSE '' END
+                                     || r.plugin_id AS decision
+                           FROM retired_releases r
+                           WHERE (?2 IS NULL OR r.environment_id = ?2)
+                             AND NOT EXISTS (SELECT 1 FROM installations i
+                                             WHERE i.environment_id = r.environment_id
+                                               AND i.plugin_id = r.plugin_id)
+                       ) WHERE NOT EXISTS (SELECT 1 FROM settings WHERE name = decision)";
+        let owner = environment.map(|id| id.to_string());
+        let values = params![crate::seed::SEED_INSTALLED, owner];
+        let needed: bool = self
+            .connection
+            .query_row(&format!("SELECT EXISTS ({missing})"), values, |row| {
+                row.get(0)
+            })
             .map_err(|source| self.failure(&source))?;
+        if needed {
+            let pending = self.begin()?;
+            committed(&SeedAuthority, &Effect::Records, |permit| {
+                pending.run(permit, |changes| {
+                    let recovered = changes.execute(
+                        &format!("INSERT OR IGNORE INTO settings (name, value) {missing}"),
+                        values,
+                    )?;
+                    if recovered != 0 && environment.is_none() {
+                        changes.require_current_format()?;
+                    }
+                    Ok(())
+                })
+            })?;
+        }
         Ok(())
     }
 
@@ -344,6 +378,7 @@ impl Db {
             .map_err(|source| self.failure(&source))?;
         let value = read(&Records {
             transaction: &transaction,
+            allocation: self.allocation.as_ref(),
             path: &self.path,
         })?;
         transaction
@@ -364,12 +399,9 @@ impl Db {
     ///
     /// Returns [`CatalogueError::StorageUnavailable`] when the write lock cannot be taken.
     pub(crate) fn begin(&mut self) -> CatalogueResult<Pending<'_>> {
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|source| failed(&self.path, &source))?;
-        history::reconcile(&transaction).map_err(|source| failed(&self.path, &source))?;
+        let transaction = self.locked_history()?;
         Ok(Pending {
+            allocation: self.allocation.as_ref(),
             transaction,
             path: &self.path,
         })
@@ -390,12 +422,10 @@ impl Db {
         record: impl FnOnce(&ReceiptChanges<'_>) -> CatalogueResult<T>,
     ) -> CatalogueResult<T> {
         let path = self.path.clone();
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|source| failed(&path, &source))?;
+        let transaction = self.locked_history()?;
         let value = record(&ReceiptChanges(Records {
             transaction: &transaction,
+            allocation: self.allocation.as_ref(),
             path: &path,
         }))?;
         transaction
@@ -412,6 +442,7 @@ impl Db {
 /// One change to the catalogue's state, holding the write lock, not yet made.
 pub(crate) struct Pending<'a> {
     transaction: rusqlite::Transaction<'a>,
+    allocation: Option<&'a history::Allocation>,
     path: &'a Path,
 }
 
@@ -431,6 +462,7 @@ impl Pending<'_> {
     ) -> CatalogueResult<T> {
         read(&Records {
             transaction: &self.transaction,
+            allocation: self.allocation,
             path: self.path,
         })
     }
@@ -442,6 +474,7 @@ impl Pending<'_> {
     ) -> CatalogueResult<T> {
         change(&Changes(Records {
             transaction: &self.transaction,
+            allocation: self.allocation,
             path: self.path,
         }))
     }
@@ -462,6 +495,21 @@ impl Pending<'_> {
         change: impl FnOnce(&Changes<'_>) -> CatalogueResult<T>,
     ) -> CatalogueResult<T> {
         let value = self.prepare(change)?;
+        if !matches!(self.advance()?, history::Publication::Ordinary) {
+            return Err(CatalogueError::StorageUnavailable {
+                detail: "a setup change requires its own publication check".to_owned(),
+            });
+        }
+        self.commit()?;
+        Ok(value)
+    }
+
+    fn advance(&self) -> CatalogueResult<history::Publication> {
+        history::advance(&self.transaction, self.allocation)
+            .map_err(|source| failed(self.path, &source))
+    }
+
+    fn commit(self) -> CatalogueResult<()> {
         let path = self.path;
         self.transaction
             .commit()
@@ -470,8 +518,43 @@ impl Pending<'_> {
                     "{} did not confirm the change it was given: {source}",
                     path.display()
                 ),
-            })?;
-        Ok(value)
+            })
+    }
+
+    // Only the final SQLite commit may follow the authority's last check. A
+    // refusal before that callback leaves us holding the original write lock.
+    pub(crate) fn publish_setup<T>(
+        self,
+        authority: &dyn crate::Authority,
+        value: T,
+    ) -> CatalogueResult<T> {
+        match self.advance()? {
+            history::Publication::Setup => {}
+            history::Publication::Retired => {
+                self.commit()?;
+                return Err(CatalogueError::Unreconciled {
+                    detail: "automatic setup is unavailable because the environment checkpoint could not be confirmed".to_owned(),
+                });
+            }
+            history::Publication::Ordinary => {
+                return Err(CatalogueError::StorageUnavailable {
+                    detail: "the setup change has no checkpoint".to_owned(),
+                });
+            }
+        }
+        let mut pending = Some(self);
+        let result = crate::committed(authority, &crate::Effect::Records, |_permit| {
+            pending.take().expect("one commit callback").commit()?;
+            Ok(value)
+        });
+        if let (Some(pending), Err(error)) = (pending, &result)
+            && error.code() != kr_protocol::error::ErrorCode::OutcomeUnknown
+        {
+            history::abandon_setup(&pending.transaction, pending.allocation)
+                .map_err(|source| failed(pending.path, &source))?;
+            pending.commit()?;
+        }
+        result
     }
 }
 
@@ -567,6 +650,7 @@ pub enum SetupHistory {
 }
 
 mod history;
+pub use history::has_setup_state;
 
 /// A release an installation left, with the most a binding still holding it may use.
 ///
@@ -614,6 +698,7 @@ pub struct KeptGeneration {
 /// The records, read inside one transaction.
 pub struct Records<'a> {
     transaction: &'a rusqlite::Transaction<'a>,
+    allocation: Option<&'a history::Allocation>,
     path: &'a Path,
 }
 
@@ -868,6 +953,19 @@ impl Records<'_> {
             .transpose()
     }
 
+    // A damaged seed mark or decision still occupies its key. Keep it distinct from
+    // absence and from every recognised value, even when SQLite stored binary data.
+    fn setting_value(
+        name: &str,
+        row: &rusqlite::Row<'_>,
+        column: usize,
+    ) -> rusqlite::Result<String> {
+        if name.starts_with(crate::seed::SEEDED) || name.starts_with("setup:decision:") {
+            return Ok(row.get_ref(column)?.as_str().unwrap_or_default().to_owned());
+        }
+        row.get(column)
+    }
+
     /// Returns one named setting, where it is set.
     ///
     /// # Errors
@@ -878,7 +976,7 @@ impl Records<'_> {
             .query_row(
                 "SELECT value FROM settings WHERE name = ?1",
                 params![name],
-                |row| row.get(0),
+                |row| Self::setting_value(name, row, 0),
             )
             .optional()
             .map_err(|source| self.failure(&source))
@@ -922,7 +1020,9 @@ impl Records<'_> {
             .map_err(|source| self.failure(&source))?;
         let rows = statement
             .query_map(params![prefix, number(prefix.len() as u64)?], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                let name = row.get::<_, String>(0)?;
+                let value = Self::setting_value(&name, row, 1)?;
+                Ok((name, value))
             })
             .map_err(|source| self.failure(&source))?;
         let mut found = Vec::new();
@@ -1543,6 +1643,97 @@ impl Changes<'_> {
         Ok(())
     }
 
+    pub(crate) fn record_uninstall(
+        &self,
+        owner: Option<EnvironmentId>,
+        environment: EnvironmentId,
+        plugin: &PluginId,
+    ) -> CatalogueResult<()> {
+        match owner {
+            Some(id) if id != environment => Err(CatalogueError::InvalidArgument {
+                detail: "the catalogue belongs to another environment".to_owned(),
+            }),
+            Some(_) => {
+                self.put_setting(&format!("{}{plugin}", crate::seed::SEED_INSTALLED), "left")
+            }
+            None => {
+                self.put_setting(&crate::seed::uninstalled(environment, plugin), "left")?;
+                self.require_current_format()
+            }
+        }
+    }
+
+    // A controller knows the environment of its receipts. At enrolment recover all removals
+    // from hosts that omitted the decision. On resume check only the candidate for installation.
+    // Retire the enrolment scan when upgrades from those hosts end.
+    pub(crate) fn recover_removal_receipts(
+        &self,
+        environment: EnvironmentId,
+        candidate: Option<&PluginId>,
+    ) -> CatalogueResult<()> {
+        use kr_protocol::catalogue::PluginRemoveResult;
+        use kr_protocol::frame::StreamKind;
+        use kr_protocol::ids::ActionId;
+        use kr_protocol::method::{Method, MethodVersion};
+
+        let mut statement = self
+            .transaction
+            .prepare(
+                "SELECT actor, action, result FROM receipts
+                 WHERE state = ?1 AND method = ?2 AND method_version = ?3 AND revision = 2
+                   AND error IS NULL AND typeof(result) = 'blob' AND length(result) <= ?4
+                   AND length(actor) <= 256 AND length(action) = 36
+                   AND updated_at_ms >= 0 AND (deadline_ms IS NULL OR deadline_ms >= 0)
+                   AND typeof(digest) = 'blob' AND length(digest) = 32",
+            )
+            .map_err(|source| self.failure(&source))?;
+        let mut rows = statement
+            .query(params![
+                ReceiptState::Applied.as_str(),
+                Method::PluginRemove.as_str(),
+                MethodVersion::V1.0,
+                number(StreamKind::Control.max_payload_len() as u64)?
+            ])
+            .map_err(|source| self.failure(&source))?;
+        while let Some(row) = rows.next().map_err(|source| self.failure(&source))? {
+            let (Ok(actor), Ok(action), Ok(bytes)) = (
+                row.get::<_, String>(0),
+                row.get::<_, String>(1),
+                row.get::<_, Vec<u8>>(2),
+            ) else {
+                continue;
+            };
+            if !removal_actor(&actor)
+                || !action
+                    .parse::<ActionId>()
+                    .is_ok_and(|id| id.to_string() == action)
+            {
+                continue;
+            }
+            let Ok(result) = kr_protocol::wire::decode::<PluginRemoveResult>(
+                &bytes,
+                &StreamKind::Control.cbor_limits(),
+            ) else {
+                continue;
+            };
+            let Ok(plugin) = PluginId::new(result.plugin_id.as_str()) else {
+                continue;
+            };
+            if candidate.is_some_and(|wanted| wanted != &plugin) {
+                continue;
+            }
+            let name = format!("{}{plugin}", crate::seed::SEED_INSTALLED);
+            if self.setting(&name)?.is_none() && self.installation(environment, &plugin)?.is_none()
+            {
+                self.put_setting(&name, "left")?;
+                if candidate.is_some() {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Writes the tester mark without lowering a newer format.
     ///
     /// # Errors
@@ -1550,6 +1741,10 @@ impl Changes<'_> {
     /// Returns [`CatalogueError::StorageUnavailable`] when it cannot be written.
     pub fn put_tester_mark(&self, name: &str) -> CatalogueResult<()> {
         self.put_setting(name, crate::tester::MARK)?;
+        self.require_current_format()
+    }
+
+    fn require_current_format(&self) -> CatalogueResult<()> {
         if self.format()? >= MARKED_SCHEMA_VERSION {
             return Ok(());
         }
@@ -1945,6 +2140,20 @@ impl InstallationRow {
     }
 }
 
+fn removal_actor(actor: &str) -> bool {
+    use kr_protocol::scalars::from_base64url;
+    use kr_protocol::sharing::{LOCAL_PRINCIPAL_PREFIX, local_actor};
+
+    if let Some(uid) = actor.strip_prefix(LOCAL_PRINCIPAL_PREFIX) {
+        return uid
+            .parse::<u64>()
+            .is_ok_and(|id| local_actor(id).as_str() == actor);
+    }
+    actor
+        .strip_prefix("device:")
+        .is_some_and(|id| id.len() == 22 && from_base64url(id).is_ok_and(|bytes| bytes.len() == 16))
+}
+
 /// One receipt row as SQLite returns it.
 struct ReceiptRow {
     actor: String,
@@ -2128,24 +2337,114 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_checkpoint_sql_error_aborts_the_decision_and_leaves_no_fresh_claim() {
+        let root = tempfile::tempdir().expect("directory");
+        let host =
+            kr_ipc::paths::HostPaths::new(root.path().join("run"), root.path().join("state"))
+                .expect("paths");
+        let id = host.open_environment_id().expect("identity");
+        let open = || {
+            Db::open_reading_through(root.path(), SCHEMA_VERSION, Some((id, host.state_root())))
+                .expect("catalogue")
+        };
+        let mut db = open();
+        let witness = kr_ipc::paths::allocation_path(host.state_root(), id);
+        let before = std::fs::read(&witness).expect("original witness");
+        db.connection.execute_batch("CREATE TEMP TRIGGER refuse_checkpoint BEFORE UPDATE ON main.settings
+          WHEN NEW.name='setup:checkpoint' BEGIN SELECT RAISE(ABORT,'checkpoint write failed'); END;").expect("write fault");
+        let pending = db.begin().expect("writer");
+        let result = crate::authority::committed(
+            &crate::seed::SeedAuthority,
+            &crate::authority::Effect::Records,
+            |permit| {
+                pending.run(permit, |changes| {
+                    changes.put_setting("setup:origin", "retired")
+                })
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(CatalogueError::StorageUnavailable { .. })
+        ));
+        assert_eq!(
+            db.read(|rows| rows.setting("setup:origin"))
+                .expect("rolled back"),
+            None
+        );
+        assert_ne!(std::fs::read(&witness).expect("published witness"), before);
+        drop(db);
+        let restarted = open();
+        assert!(!witness.exists());
+        assert_eq!(
+            restarted
+                .read(|rows| rows.setting("setup:checkpoint"))
+                .expect("retirement"),
+            None
+        );
+    }
+
+    #[test]
     fn each_local_write_consumes_the_creation_witness() {
         for sql in [
             "INSERT INTO installations VALUES ('env','plugin','key','repo','publisher','name','version','digest',1,0,'[]','[]','[]','[]')",
             "INSERT INTO enrolments VALUES ('key','repo','local','metadata','targets',X'00','{}','[]',NULL,NULL,0)",
         ] {
             let root = tempfile::tempdir().expect("directory");
-            let db = Db::open(root.path()).expect("catalogue");
+            let host =
+                kr_ipc::paths::HostPaths::new(root.path().join("run"), root.path().join("state"))
+                    .expect("paths");
+            let id = host.open_environment_id().expect("identity");
+            let db = Db::open_reading_through(
+                root.path(),
+                SCHEMA_VERSION,
+                Some((id, host.state_root())),
+            )
+            .expect("catalogue");
             let count = || {
                 db.connection
-                    .query_row("SELECT count(*) FROM temp.creation", [], |row| {
-                        row.get::<_, i64>(0)
-                    })
+                    .query_row(
+                        "SELECT count(*) FROM settings WHERE name='setup:pending'",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
                     .expect("creation")
             };
             assert_eq!(count(), 1);
             db.connection.execute(sql, []).expect("prior write");
             assert_eq!(count(), 0);
         }
+    }
+
+    #[test]
+    fn an_abandoned_change_cannot_undo_the_format_floor() {
+        let root = tempfile::tempdir().expect("root");
+        let host =
+            kr_ipc::paths::HostPaths::new(root.path().join("run"), root.path().join("state"))
+                .expect("paths");
+        let id = host.open_environment_id().expect("identity");
+        let mut db =
+            Db::open_reading_through(root.path(), SCHEMA_VERSION, Some((id, host.state_root())))
+                .expect("open");
+        let writer = Connection::open(&db.path).expect("second connection");
+        assert!(has_setup_state(&writer).expect("state"));
+        assert_eq!(recorded(&db.path), SETUP_SCHEMA_VERSION);
+        writer
+            .pragma_update(None, "user_version", MARKED_SCHEMA_VERSION)
+            .expect("downgrade");
+        drop(db.begin().expect("take the lock"));
+        assert_eq!(recorded(&db.path), SETUP_SCHEMA_VERSION);
+        assert_eq!(
+            db.read(|records| records.setting("setup:origin"))
+                .expect("origin")
+                .as_deref(),
+            Some("retired")
+        );
+        writer
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .expect("newer build");
+        assert!(db.begin().is_err());
+        assert!(db.receipts(|_| Ok(())).is_err());
+        assert_eq!(recorded(&db.path), SCHEMA_VERSION + 1);
     }
 
     fn recorded(path: &Path) -> i64 {

@@ -133,7 +133,7 @@
         "version": 4,
         "migrates_from": 0
       },
-      "digest": "bd5eb97b74cb6702ca87f1f600b784cfcda788ab97341c5e1ad44cce4722e4d2",
+      "digest": "d3c537a5934a2851ebb605b1b34e21fe1fc8dcbf03cff2082796a8d57cd507e0",
       "kept": [
         "EnrolmentBudgets",
         "CatalogueAddResult",
@@ -147,8 +147,13 @@
         "PluginGrantResult",
         "ProtocolError",
         "CapabilityRequest",
+        "EnvironmentId",
+        "PluginId",
+        "Uuid",
         "SetupHistory (crates/kr-plugin-catalogue/src/db.rs)",
-        "RepositoryKind (crates/kr-plugin-catalogue/src/repository.rs)",
+        "PayloadDigest (crates/kr-plugin-sdk/src/digest.rs)",
+        "words of setup records",
+        "EnrolmentKey, RepositoryKind (crates/kr-plugin-catalogue/src/repository.rs)",
         "words of repository kinds",
         "MetadataVersions (crates/kr-plugin-catalogue/src/trust.rs)",
         "words of capability names"
@@ -1305,6 +1310,14 @@
       "scope": "state_root",
       "path": "environment-id",
       "reason": "written once, as text, and never changed: a build reads no other form",
+      "children": [],
+      "opaque": false,
+      "databases": false
+    },
+    {
+      "scope": "state_root",
+      "path": "environment-new-*",
+      "reason": "the optional allocation record belongs to catalogue format 4. A missing or unknown record cannot establish setup eligibility",
       "children": [],
       "opaque": false,
       "databases": false

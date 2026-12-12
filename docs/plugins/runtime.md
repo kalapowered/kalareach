@@ -1134,10 +1134,11 @@ permission-required, and no native bridge is applied for a package whose grant l
 What the seed leaves alone is as much of its work. A store that holds the bundle's generation number
 with another index keeps the index it holds, pinned or not, and the seed's outcome says so with the
 number and both digests. It never replaces an installation that is already
-there, whatever repository it came from and in whatever state, and it records that it left it. An
-owner's uninstall or disable is never undone: once the seed has made its enrolment, an uninstall
-settles that plugin in its own commit, so a seed that stopped part way cannot bring back what the
-owner took out. Removing the repository the seed made keeps the record that it made it, so the seed
+there, whatever repository it came from and in whatever state, and it records that it left it.
+An uninstall records the decision atomically, even before seeding. Upgrades can recover
+removals from retired releases. If a decision is missing, the controller checks applied
+removal receipts. Without evidence, the seed can reinstall with an empty grant.
+Removing the repository the seed made keeps the record that it made it, so the seed
 never enrols again. A pin on the repository stops the sync and not the installs. A store a network
 sync has moved past the bundle gets any package it lacks from the active index and the bundle's
 bytes; where that index no longer lists the package at the bundle's digest, or lists it revoked, the
@@ -1162,23 +1163,32 @@ from. A production build never trusts the tester root automatically. An owner's 
 repository stays the owner's act: the host does not read an enrolment's name, kind or address to
 decide that it belongs to the tester catalogue.
 
-**The mark.** A seed will record a `tester` mark on the enrolment record in the transaction that
-enrols a bundle with a trusted tester root. This will increase the format from 2 to 3 unless the
-same transaction records package history. If a new catalogue is made, with or without the tester
-mark, and it records package history when enrolling then the format will be increased to 4. The
-seed records an untouched installation in the transaction that installs it. A later change or
-removal cancels this proof. If a grant is withdrawn this proof is cancelled. All current builds
-will read this mark but older releases will refuse formats they cannot read, leaving the
-catalogue, sessions and pairings intact.
+**The mark.** The first time a seed enrols a trusted tester root the enrolment transaction marks the
+enrolment with `tester`, increasing the format from 2 to 3 if it was 2. When the host
+creates a new catalogue with proof of environment allocation, it records the pending claim at format
+4, even before the enrolment takes place. An older release that cannot understand the new catalogue
+format will refuse the new format, leaving the catalogue, sessions and pairings unchanged.
+A shared catalogue needs at least format 3 to record a removal for one environment.
 The tester mark stays when its enrolment is removed, so what came
 through that enrolment stays left out; only a change of root deletes it.
+If the catalogue records tester lineage for an enrolment but its mark is missing or damaged,
+the host refuses its packages even on a tester build. The owner can still disable or remove them.
 
-Any of the following events will lead to a proof being canceled for this enrolment, while a normal
-synchronisation of the repository will leave it in place: the repository pin changes; the ceiling
-or budget for the repository changes; the root changes. A later addition to the bundle can be
-tracked on the host if the full history is present. If the release is new, it will not replace any
-earlier decision. If the seed marker is missing, it is allowed for the normal seed to install the
-package, even though there will be no proof for the offer to be setup.
+Only the first bundle enrolment can initiate package history for a seed. The seed records each
+untouched installation when it installs the package. If the owner subsequently changes or removes
+the package then the proof that the package is untouched expires, even if the owner later reverses
+the decision. Similarly if the repository pin, ceiling, budget or root changes then the seed will
+stop tracking all packages for the enrolment. However if the seed syncs with the repository without
+changing any of those settings then it will retain the proof. Subsequent bundles can add further
+packages to the same enrolment while the history remains intact.
+
+Before offering to perform a setup, the host will check that the checkpoint recorded in the
+catalogue is consistent with the record kept in the state root. If these records do not match, the
+host will not offer to perform a setup. Restoring both records to an earlier value can restore the
+offer to perform an earlier setup. The host cannot detect every direct edit to the database. Being
+offered a setup does not grant any permissions.
+A recorded removal blocks setup and automatic reinstallation in that environment, even if the
+seed marker disappears.
 
 **What a build leaves out.** A build does not honour the mark where it knows no tester set, where
 its set does not permit the enrolment's root, and, in a build that has a tester set, for an
