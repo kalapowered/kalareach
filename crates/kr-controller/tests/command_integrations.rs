@@ -279,9 +279,15 @@ async fn daemon_of(
     let package_digest = if let Some(digest) = granted_digest {
         digest.to_string()
     } else {
-        let outcome = controller
-            .seed_catalogue(&generations::seed_bundle(&generation))
-            .await;
+        let bundle = generations::seed_bundle(&generation);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            controller.catalogue().catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue lock")
+        .trust_as(bundle.trust().clone());
+        let outcome = controller.seed_catalogue(&bundle).await;
         assert!(
             outcome.failure.is_none() && outcome.installed.contains(plugin),
             "{}",
@@ -828,6 +834,19 @@ const INTEGRATION_GRANT: &[PluginCapability] = &[
     PluginCapability::CommandIntegrationLaunch,
 ];
 
+fn discovery_packages() -> Vec<(fixture::Shape, PluginId)> {
+    let mut packages = vec![(fixture::Shape::codex_backend_answering(), codex())];
+    let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("the bundled generation");
+    if bundle
+        .packages()
+        .iter()
+        .any(|held| held.plugin_id == gemini())
+    {
+        packages.push((fixture::Shape::gemini_cli(&[]), gemini()));
+    }
+    packages
+}
+
 /// KR-REQ-07.45: the list of agent programs says each thing that stands of an installed package in a
 /// member of its own: that it is installed and enabled, what the admissions say of it, whether the
 /// grant its command integration needs is held, and what the integration comes to. A package the
@@ -840,104 +859,108 @@ async fn kr_req_07_45_the_list_of_agent_programs_says_the_grant_and_the_integrat
     use kr_protocol::agent_programs::{AgentAdmission, ProgramLookup};
     use kr_protocol::hostinfo::CommandIntegrationState;
 
-    for (what, how, enabled, grant_held, state) in [
-        (
-            "seeded with no grant",
-            Install::Seeded,
-            Some(&["kalareach/gemini-cli"][..]),
-            false,
-            CommandIntegrationState::NotGranted,
-        ),
-        (
-            "granted and left off by the configuration",
-            Install::Granted(INTEGRATION_GRANT),
-            None,
-            true,
-            CommandIntegrationState::Off,
-        ),
-        (
-            "granted and turned on by the configuration",
-            Install::Granted(INTEGRATION_GRANT),
-            Some(&["kalareach/gemini-cli"][..]),
-            true,
-            CommandIntegrationState::On,
-        ),
-    ] {
-        let daemon = daemon_of(&fixture::Shape::gemini_cli(&[]), &gemini(), how, enabled).await;
-        let answer = agent_programs(&daemon).await;
-        let package = answer
-            .packages
-            .iter()
-            .find(|package| package.plugin_id == gemini())
-            .unwrap_or_else(|| panic!("{what}: the package is listed: {answer:?}"));
-        assert!(package.installed && package.enabled, "{what}: {package:?}");
-        assert_eq!(
-            package.admission.0,
-            Some(AgentAdmission::Admitted),
-            "{what}: {package:?}"
-        );
-        assert_eq!(
-            package.integration_grant_held, grant_held,
-            "{what}: {package:?}"
-        );
-        assert_eq!(package.integration, state, "{what}: {package:?}");
-        assert_eq!(
-            answer.search_path.0, None,
-            "{what}: no search path was reported: {answer:?}"
-        );
-        // With none reported the host cannot say a program is not there: the daemon's own search
-        // path may find one, and otherwise the look is unknown.
-        assert_ne!(
-            package.program,
-            ProgramLookup::NotFound,
-            "{what}: {package:?}"
-        );
+    for (shape, id) in discovery_packages() {
+        let configured = [id.as_str()];
+        for (what, how, enabled, grant_held, state) in [
+            (
+                "seeded with no grant",
+                Install::Seeded,
+                Some(&configured[..]),
+                false,
+                CommandIntegrationState::NotGranted,
+            ),
+            (
+                "granted and left off by the configuration",
+                Install::Granted(INTEGRATION_GRANT),
+                None,
+                true,
+                CommandIntegrationState::Off,
+            ),
+            (
+                "granted and turned on by the configuration",
+                Install::Granted(INTEGRATION_GRANT),
+                Some(&configured[..]),
+                true,
+                CommandIntegrationState::On,
+            ),
+        ] {
+            let daemon = daemon_of(&shape, &id, how, enabled).await;
+            let answer = agent_programs(&daemon).await;
+            let package = answer
+                .packages
+                .iter()
+                .find(|package| package.plugin_id == id)
+                .unwrap_or_else(|| panic!("{what}: the package is listed: {answer:?}"));
+            assert!(package.installed && package.enabled, "{what}: {package:?}");
+            assert_eq!(
+                package.admission.0,
+                Some(AgentAdmission::Admitted),
+                "{what}: {package:?}"
+            );
+            assert_eq!(
+                package.integration_grant_held, grant_held,
+                "{what}: {package:?}"
+            );
+            assert_eq!(package.integration, state, "{what}: {package:?}");
+            assert_eq!(
+                answer.search_path.0, None,
+                "{what}: no search path was reported: {answer:?}"
+            );
+            // With none reported the host cannot say a program is not there: the daemon's own search
+            // path may find one, and otherwise the look is unknown.
+            assert_ne!(
+                package.program,
+                ProgramLookup::NotFound,
+                "{what}: {package:?}"
+            );
 
-        // The release this build carries of the package, which is not the installed one.
-        let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("the bundled generation");
-        let held = bundle
-            .packages()
-            .iter()
-            .find(|held| held.plugin_id == gemini())
-            .expect("the bundled generation holds the package");
-        assert!(package.in_this_build, "{what}: {package:?}");
-        assert_eq!(
-            package.build_catalogue_id.0.as_deref(),
-            Some(kr_plugin_catalogue::seed::OFFICIAL),
-            "{what}: {package:?}"
-        );
-        assert_eq!(
-            package.build_version.0,
-            Some(held.version.to_string()),
-            "{what}: {package:?}"
-        );
-        assert_eq!(
-            package.build_package_digest.0,
-            Some(held.manifest.digest.to_string()),
-            "{what}: {package:?}"
-        );
+            // The release this build carries of the package, which is not the installed one.
+            let bundle =
+                kr_plugin_catalogue::SeedBundle::embedded().expect("the bundled generation");
+            let held = bundle
+                .packages()
+                .iter()
+                .find(|held| held.plugin_id == id)
+                .expect("the bundled generation holds the package");
+            assert!(package.in_this_build, "{what}: {package:?}");
+            assert_eq!(
+                package.build_catalogue_id.0.as_deref(),
+                Some(kr_plugin_catalogue::seed::OFFICIAL),
+                "{what}: {package:?}"
+            );
+            assert_eq!(
+                package.build_version.0,
+                Some(held.version.to_string()),
+                "{what}: {package:?}"
+            );
+            assert_eq!(
+                package.build_package_digest.0,
+                Some(held.manifest.digest.to_string()),
+                "{what}: {package:?}"
+            );
 
-        // A search path that names a folder with no program in it: now the package is not found.
-        let empty = daemon._temp.root().join("no-agent-programs-here");
-        std::fs::create_dir_all(&empty).expect("a directory");
-        daemon
-            .controller
-            .catalogue()
-            .search_path()
-            .report_at(&[empty.display().to_string()], std::time::Instant::now())
-            .expect("a report within the bounds is kept");
-        let reported = agent_programs(&daemon).await;
-        let package = reported
-            .packages
-            .iter()
-            .find(|package| package.plugin_id == gemini())
-            .unwrap_or_else(|| panic!("{what}: the package is listed: {reported:?}"));
-        assert!(reported.search_path.0.is_some(), "{what}: {reported:?}");
-        assert_eq!(
-            package.program,
-            ProgramLookup::NotFound,
-            "{what}: {package:?}"
-        );
+            // A search path that names a folder with no program in it: now the package is not found.
+            let empty = daemon._temp.root().join("no-agent-programs-here");
+            std::fs::create_dir_all(&empty).expect("a directory");
+            daemon
+                .controller
+                .catalogue()
+                .search_path()
+                .report_at(&[empty.display().to_string()], std::time::Instant::now())
+                .expect("a report within the bounds is kept");
+            let reported = agent_programs(&daemon).await;
+            let package = reported
+                .packages
+                .iter()
+                .find(|package| package.plugin_id == id)
+                .unwrap_or_else(|| panic!("{what}: the package is listed: {reported:?}"));
+            assert!(reported.search_path.0.is_some(), "{what}: {reported:?}");
+            assert_eq!(
+                package.program,
+                ProgramLookup::NotFound,
+                "{what}: {package:?}"
+            );
+        }
     }
 }
 
@@ -949,29 +972,32 @@ async fn kr_req_07_45_the_list_of_agent_programs_holds_only_the_installations_of
 {
     use kr_protocol::hostinfo::CommandIntegrationState;
 
-    let daemon = daemon_of(
-        &fixture::Shape::gemini_cli(&[]),
-        &gemini(),
-        Install::GrantedElsewhere(INTEGRATION_GRANT),
-        Some(&["kalareach/gemini-cli"][..]),
-    )
-    .await;
-    let answer = agent_programs(&daemon).await;
-    let package = answer
-        .packages
-        .iter()
-        .find(|package| package.plugin_id == gemini())
-        .unwrap_or_else(|| panic!("the package is listed: {answer:?}"));
-    assert!(
-        !package.installed && !package.enabled && package.in_this_build,
-        "an installation of another environment is listed as this one's: {package:?}"
-    );
-    assert!(!package.integration_grant_held, "{package:?}");
-    assert_eq!(
-        package.integration,
-        CommandIntegrationState::NotInstalled,
-        "{package:?}"
-    );
+    for (shape, id) in discovery_packages() {
+        let configured = [id.as_str()];
+        let daemon = daemon_of(
+            &shape,
+            &id,
+            Install::GrantedElsewhere(INTEGRATION_GRANT),
+            Some(&configured[..]),
+        )
+        .await;
+        let answer = agent_programs(&daemon).await;
+        let package = answer
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == id)
+            .unwrap_or_else(|| panic!("the package is listed: {answer:?}"));
+        assert!(
+            !package.installed && !package.enabled && package.in_this_build,
+            "an installation of another environment is listed as this one's: {package:?}"
+        );
+        assert!(!package.integration_grant_held, "{package:?}");
+        assert_eq!(
+            package.integration,
+            CommandIntegrationState::NotInstalled,
+            "{package:?}"
+        );
+    }
 }
 
 /// The revision of the configuration document that this daemon's registry records as accepted.

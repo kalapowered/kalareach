@@ -1,8 +1,8 @@
-//! What a host seeded from the bundled catalogue does with the six bundled agents until its owner
+//! What a host seeded from the bundled catalogue does with the bundled agents until its owner
 //! says otherwise.
 //!
-//! Section 12 ships the native terminal route for every bundled agent: Codex, Claude Code,
-//! OpenCode, Gemini CLI, Kimi Code CLI and Qoder CLI each have an adapter installed, and an
+//! The ordinary bundle includes Codex, Claude Code,
+//! OpenCode, Gemini CLI, Kimi Code CLI and Qoder CLI. The tester bundle includes the first two. An
 //! agent's command integration, the opt-in that puts a worker-owned backend in front of the native
 //! program, applies only where the owner turned it on and confirmed what it does. The real daemon
 //! binary runs here, started with `--seed` on a tree of its own, and is asked what it reports.
@@ -16,7 +16,7 @@ use kr_protocol::catalogue::{PluginAdmission, PluginListParams, PluginListResult
 use kr_protocol::hostinfo::{CommandIntegrationState, HostDoctorResult};
 use kr_protocol::method::Method;
 
-/// The packages the six bundled agents are shipped as.
+/// The packages the bundled agents are shipped as.
 const BUNDLED_AGENTS: [&str; 6] = [
     "kalareach/codex",
     "kalareach/claude-code",
@@ -99,7 +99,7 @@ async fn connected(host: &kr_ipc::testing::TempHost) -> kr_ipc::client::LocalCli
 }
 
 /// KR-REQ-12.23: a host seeded from the bundled catalogue has an adapter installed and admitted for
-/// each of the six bundled agents, and no agent's command integration is on: every integration the
+/// each of the bundled agents, and no agent's command integration is on: every integration the
 /// admitted releases declare reports that an invocation runs in the native terminal's mode, and the
 /// owner has not been asked for, or given, the grant that would change it.
 ///
@@ -130,7 +130,22 @@ async fn a_seeded_host_ships_every_bundled_agents_adapter_and_leaves_every_comma
         .expect("plugin.list is served on the local socket")
         .to_typed()
         .expect("a plugin list");
-    for agent in BUNDLED_AGENTS {
+    let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("the bundled generation");
+    let tester_lock = kr_plugin_sdk::bundle::BundleLock::from_slice(
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bundled-plugins-tester.lock"
+        )),
+        "tester lock",
+    )
+    .expect("the tester lock");
+    let agents = if bundle.lock() == &tester_lock {
+        assert_eq!(plugins.plugins.len(), 2);
+        &BUNDLED_AGENTS[..2]
+    } else {
+        &BUNDLED_AGENTS[..]
+    };
+    for &agent in agents {
         let installed = plugins
             .plugins
             .iter()
