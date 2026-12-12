@@ -952,7 +952,10 @@ impl Controller {
         mutation: &MutationRequest,
         method: Method,
     ) -> Option<Recorded<ControlFrame>> {
-        if matches!(method, Method::AgentToolsInstall | Method::AgentToolsRemove) {
+        if matches!(
+            method,
+            Method::AgentToolsInstall | Method::AgentToolsInstallUser | Method::AgentToolsRemove
+        ) {
             return self.retained_installation(actor_id, mutation).await;
         }
         self.retained_by_store(actor_id, mutation, method).await

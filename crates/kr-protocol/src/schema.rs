@@ -264,8 +264,9 @@ use crate::signal::{
     AgentSignalSetResult, AgentSignalState, SignalAgent,
 };
 use crate::skill::{
-    AgentToolsInstallResult, AgentToolsParams, AgentToolsRemoveResult, AgentToolsStatusResult,
-    ChangeManifest, ChangeOperation, InstalledFile,
+    AgentToolsInstallResult, AgentToolsInstallUserParams, AgentToolsInstallUserResult,
+    AgentToolsParams, AgentToolsRemoveResult, AgentToolsStatusResult, ChangeManifest,
+    ChangeOperation, InstalledFile,
 };
 use crate::sync::{SealedRecoveryBundle, SyncConflictCopy, SyncObjectRecord};
 use crate::test_report::{TestReport, TestReportsParams, TestReportsResult};
@@ -1065,6 +1066,8 @@ pub fn protocol_schema() -> Value {
         "session_images_params" => SessionImagesParams,
         "session_images_cursor" => SessionImagesCursor,
         "session_images_result" => SessionImagesResult,
+        "agent_tools_install_user_params" => AgentToolsInstallUserParams,
+        "agent_tools_install_user_result" => AgentToolsInstallUserResult,
     }
     properties.insert(
         "identifiers".to_owned(),
