@@ -3015,6 +3015,10 @@ fn an_end_without_the_index_does_not_clear_and_repeat_a_revocation_notice() {
         ..state
     };
     apply(3, end.clone());
+    let ending = acting
+        .broker()
+        .binding_record(binding(1))
+        .expect("open action");
     let mut repeated = acting.broker().take_notices();
     apply(4, revoked(end));
     repeated.extend(acting.broker().take_notices());
@@ -3027,7 +3031,13 @@ fn an_end_without_the_index_does_not_clear_and_repeat_a_revocation_notice() {
         repeated.is_empty(),
         "an end cannot clear or repeat a revocation: {repeated:?}"
     );
+    assert!(ending.revoked && ending.ending);
     acting.broker().abandon(&open);
+    apply(5, revoked(testing::release_of(&acting.package)));
+    assert!(acting.broker().binding_record(binding(1)).is_none());
+    let notices = acting.broker().take_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].transition, AdapterTransition::Cleared);
 }
 
 /// A cap without an admitted package only removes authority. A healthy neighbour keeps serving.

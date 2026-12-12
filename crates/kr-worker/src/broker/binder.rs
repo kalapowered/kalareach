@@ -964,7 +964,11 @@ impl BrokerState {
             .as_ref()
             .map_or_else(String::new, |release| release.version.clone());
         let Some(revocation) = state.revocation.0.as_ref() else {
-            // A revocation that no longer stands lifts what it did, and nothing a fault did.
+            // The host can end a binding without reading the index. Preserve the restriction
+            // and the notice until the binding closes.
+            if binding.ending || state.ends_at_next_boundary {
+                return;
+            }
             self.lift_revocation(binding_id);
             self.revoked_settled(&plugin_id, binding_id);
             return;

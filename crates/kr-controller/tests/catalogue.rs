@@ -7448,14 +7448,8 @@ mod native_bridges {
 
     /// A binding that its repository's revocation has refused, on a release whose index then cannot
     /// be read, still ends when a person disables the package. The state the host makes from its
-    /// own records carries the empty cap and the end and no revocation; the worker, here the
-    /// worker's own broker and admissions in this process, reads the absent revocation as cleared
-    /// and applies the end in the same step. No rich work is served after that state: the binding
-    /// is gone and nothing binds the release again. The control: after the revocation the binding
-    /// is held, refused and not ending. The binding here has no open work, so it closes at the
-    /// boundary and no refusal on a binding that is still held with open work is asserted. The
-    /// worker's notices are printed: the one after the end says that the revocation was cleared,
-    /// which is the limit the documents name.
+    /// own records carries an empty cap and no revocation. The binding has no open work, so
+    /// it closes at the boundary and only then does the session stop holding a revoked release.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_revoked_binding_that_gets_the_end_while_an_index_cannot_be_read_ends_and_nothing_binds_the_release_again()
@@ -7627,12 +7621,10 @@ mod native_bridges {
             format!("{again:?}").contains("do not admit"),
             "refused because the package is no longer admitted: {again:?}"
         );
-        for notice in broker.take_notices() {
-            println!(
-                "the worker's notice after the end: {:?} {}: {}",
-                notice.transition, notice.plugin_id, notice.text
-            );
-        }
+        let notices = broker.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].plugin_id, claude_code());
+        assert_eq!(notices[0].transition, AdapterTransition::Cleared);
     }
 
     /// `plugin.list`, answered with `view` as what the workers reported and the admissions in
