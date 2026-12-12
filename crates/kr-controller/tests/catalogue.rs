@@ -4028,6 +4028,142 @@ mod native_bridges {
         host.module = reopened(host, site).expect("an openable catalogue");
     }
 
+    /// The controller keeps the applied removal receipt after collection. A resumed seed
+    /// can recover the missing decision without changing the other agent or applying a bridge.
+    #[tokio::test]
+    async fn a_resumed_seed_honours_the_receipt_when_the_removal_decision_is_missing() {
+        use kr_plugin_catalogue::SeedBundle;
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let site = Site::new();
+        let before = site.tree();
+        let mut host = host(&site);
+        let agents = ["kalareach/claude-code", "kalareach/codex"];
+        let (lock, files) = super::generations::committed_bundle_cut_to(&agents[..1]);
+        let trust = super::generations::tester_trust_of_files(&files, &agents);
+        let original = SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
+            .expect("the first bundle");
+        let (lock, files) = super::generations::committed_bundle_cut_to(&agents[1..]);
+        let other = SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
+            .expect("the second bundle");
+        let limit = Duration::from_secs(60);
+        timeout(limit, host.module.catalogue().lock())
+            .await
+            .expect("lock")
+            .trust_as(trust.clone());
+        let first = timeout(limit, host.module.seed(&original))
+            .await
+            .expect("first seed");
+        assert!(
+            first.enrolled && first.failure.is_none(),
+            "{}",
+            first.report()
+        );
+        assert_eq!(first.installed, [original.packages()[0].plugin_id.clone()]);
+        let request = mutation(
+            Method::PluginRemove,
+            host.environment_id,
+            &wire::PluginRemoveParams {
+                environment_id: host.environment_id,
+                plugin_id: claude_code(),
+            },
+        );
+        let actor = kr_protocol::sharing::local_actor(501);
+        let removed: wire::PluginRemoveResult = ok(timeout(
+            limit,
+            host.module.write_frame(
+                &actor,
+                &request,
+                Method::PluginRemove,
+                Some(host.confirmations()),
+                Arc::new(Owner::acting()),
+                None,
+            ),
+        )
+        .await
+        .expect("the removal finishes"));
+        assert_eq!(removed.plugin_id, claude_code());
+        let database = database_of(&host).await;
+        drop(host.module);
+        let db = rusqlite::Connection::open(database).expect("opens");
+        let name = format!("seed_installed:{}", claude_code());
+        assert_eq!(
+            db.execute(
+                "DELETE FROM settings WHERE name = ?1 AND value = 'left'",
+                [&name]
+            )
+            .expect("remove only the decision"),
+            1
+        );
+        let decisions = || {
+            db.query_row(
+                "SELECT count(*) FROM settings WHERE name = ?1 AND value = 'left'",
+                [&name],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("decisions")
+        };
+        let retired: i64 = db
+            .query_row("SELECT count(*) FROM retired_releases", [], |row| {
+                row.get(0)
+            })
+            .expect("retirements");
+        assert_eq!(retired, 0);
+        host.module = CatalogueModule::open_with(
+            &host._temp.environment(),
+            &kr_controller::config::Outbound::Direct,
+            site.bridges(&host._temp.environment()),
+            Arc::new(kr_plugin_catalogue::UnboundBroker),
+            kr_protocol::hostinfo::configuration::EnrolmentBudgets::default(),
+            None,
+            None,
+        )
+        .expect("the controller restarts");
+        timeout(limit, host.module.catalogue().lock())
+            .await
+            .expect("lock")
+            .trust_as(trust);
+        let control = timeout(limit, host.module.seed(&other))
+            .await
+            .expect("second seed");
+        assert!(
+            !control.enrolled && control.failure.is_none(),
+            "{}",
+            control.report()
+        );
+        assert_eq!(
+            control.installed,
+            [other.packages()[0].plugin_id.clone()],
+            "another agent still installs"
+        );
+        assert_eq!(decisions(), 0, "only the candidate is checked");
+
+        let resumed = timeout(limit, host.module.seed(&original))
+            .await
+            .expect("resumed seed");
+        assert!(
+            !resumed.enrolled && resumed.failure.is_none() && resumed.skipped.is_empty(),
+            "{}",
+            resumed.report()
+        );
+        assert!(
+            resumed.installed.is_empty(),
+            "the applied receipt prevents reinstallation on resume"
+        );
+        assert!(resumed.committed);
+        assert_eq!(decisions(), 1, "the resumed seed records the removal");
+        let installed = timeout(limit, host.module.catalogue().lock())
+            .await
+            .expect("lock")
+            .installations()
+            .expect("installations");
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].plugin_id, other.packages()[0].plugin_id);
+        assert!(installed[0].enabled && installed[0].grant.capabilities().is_empty());
+        assert_eq!(site.tree(), before);
+    }
+
     /// Enrols and synchronises the bridge generation, and returns release 0.3.0's hash.
     async fn synchronised(host: &Host) -> String {
         enrolled_and_synchronised(host).await;
