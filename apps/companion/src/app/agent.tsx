@@ -16,11 +16,18 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import type { AgentCapabilitiesResult, AgentSnapshotResult } from '@kalareach/protocol'
+import type { AgentCapabilitiesResult, AgentSnapshotResult, AgentSubject } from '@kalareach/protocol'
 
 import { readOnCadence } from './cadence'
 import { useApp, useSession } from './state'
-import { failureMessage, watch, type SessionAgents, type Watch } from '../host/port'
+import {
+  failureCode,
+  failureMessage,
+  watch,
+  type HostPort,
+  type SessionAgents,
+  type Watch
+} from '../host/port'
 import { ask } from '../mobile/model/call'
 import {
   agentEntry,
@@ -30,6 +37,7 @@ import {
   subjectOf
 } from '../model/agent'
 import { applyNodes, type ConversationItem } from '../model/conversation'
+import { readTerminalCommands, type TerminalCommandsRead } from '../model/terminal-commands'
 
 /**
  * How long after one read of the agent the next one starts while a view of it is shown.
@@ -40,6 +48,28 @@ export const AGENT_READ_CADENCE_MS = 1_500
 
 /** The most parts of the history one read follows; the next read continues from where it stopped. */
 const MAX_PARTS_PER_READ = 16
+
+/**
+ * Reads what the instance's agent says of its own terminal commands. A host that does not serve the read
+ * (a worker of an earlier release) or does not allow this device it lists nothing; any other failure is
+ * the read's failure, as for the reads beside it.
+ */
+async function terminalCommandsOf(
+  port: HostPort,
+  subject: AgentSubject,
+  token: string | undefined,
+  instance: string,
+  revision: string
+): Promise<TerminalCommandsRead> {
+  try {
+    const document = await port.agentTerminalCommands({ subject }, token)
+    return { instance, revision, reading: readTerminalCommands(document) }
+  } catch (failure) {
+    const code = failureCode(failure)
+    if (code === 'UNKNOWN_METHOD' || code === 'PERMISSION_DENIED') return { instance, revision, reading: null }
+    throw failure
+  }
+}
 
 /** What a view of the agent is told beyond what the session's store holds. */
 export interface SessionAgentView {
@@ -56,6 +86,8 @@ interface Read {
   readonly agents: SessionAgents
   readonly instance: string | null
   readonly facts: AgentCapabilitiesResult | null
+  /** What this read found of the instance's terminal commands, or null where the held read still stands. */
+  readonly terminal: TerminalCommandsRead | null
   /** Where the first part started. */
   readonly start: string | null
   readonly parts: readonly AgentSnapshotResult[]
@@ -112,6 +144,7 @@ export function useSessionAgent(
           agents,
           instance: null,
           facts: null,
+          terminal: null,
           start: null,
           parts: [],
           from: null
@@ -121,6 +154,14 @@ export function useSessionAgent(
       const subject = subjectOf(sessionId, instance)
       const facts = await port.agentCapabilities({ subject }, token)
       const known = sessions.get(sessionId).agent
+      // The agent's own terminal commands are read again only where the binding moved: the host derives
+      // them from the binding's current build.
+      const revision = facts.binding.binding_revision
+      const held = known.terminalCommands
+      const terminal =
+        held?.instance === instance && held.revision === revision
+          ? null
+          : await terminalCommandsOf(port, subject, token, instance, revision)
       const start = known.nextNode.get(instance) ?? null
       let from = start
       const parts: AgentSnapshotResult[] = []
@@ -137,12 +178,12 @@ export function useSessionAgent(
         // counted as withheld beyond them is counted apart from what it withheld before them.
         from = String(BigInt(last.node) + 1n)
       }
-      return { agents, instance, facts, start, parts, from }
+      return { agents, instance, facts, terminal, start, parts, from }
     }
 
     const fold = (found: Read) => {
       update((state) => {
-        const { agents, instance, facts, start, parts, from } = found
+        const { agents, instance, facts, terminal, start, parts, from } = found
         // An instance this view was reading that is no longer the one it reads has taken what it
         // wrote since the last read with it.
         const previous = state.agent.instance
@@ -161,6 +202,7 @@ export function useSessionAgent(
               instance: null,
               binding: null,
               capabilities: null,
+              terminalCommands: null,
               unfinished
             }
           }
@@ -183,6 +225,7 @@ export function useSessionAgent(
             // The newest read's: the snapshot is read after the capabilities.
             binding: parts.at(-1)?.binding ?? facts.binding,
             capabilities: capabilityRecords(facts.capabilities.records),
+            terminalCommands: terminal ?? state.agent.terminalCommands,
             nextNode,
             withheld,
             gap: state.agent.gap || parts.some((part) => part.history_gap),

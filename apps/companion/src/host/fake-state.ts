@@ -85,6 +85,9 @@ import {
 import { fakeRetryOf } from './fake-retry'
 import { receivedFailure } from './tauri'
 import type { GrantNotices, SessionAgents, Settled } from './port'
+import buildNotQualified from '../../../../fixtures/agent-terminal-commands/build_not_qualified.json'
+import listed from '../../../../fixtures/agent-terminal-commands/listed.json'
+import noneDeclared from '../../../../fixtures/agent-terminal-commands/none_declared.json'
 
 /** A refusal in the form a command's refusal arrives: data rather than an Error. */
 function refuse(code: string, message: string): never {
@@ -336,10 +339,32 @@ interface RetainedOutput {
  */
 export type ConversationAnswer = 'served' | 'absent' | 'refused' | 'older-worker' | 'silent'
 
+/**
+ * How the scripted host answers the read of an agent's terminal commands: with the document of one of
+ * the three states (the fixtures folder holds one of each, as the host makes them), with a refusal, as a
+ * worker of an earlier release does, or with `raw`, a document of the case's own, to read what the page
+ * does with one outside the shape. A session with no answer set says `none_declared`.
+ */
+export type TerminalCommandsAnswer =
+  | 'listed'
+  | 'build_not_qualified'
+  | 'none_declared'
+  | 'refused'
+  | 'older-worker'
+  | { readonly raw: unknown }
+
+const TERMINAL_COMMANDS_DOCUMENTS = {
+  listed,
+  build_not_qualified: buildNotQualified,
+  none_declared: noneDeclared
+} as const
+
 /** The scripted host's records, and the host methods that read and change them. */
 export class ScriptedRecords {
   readonly #ids: ScriptedIds
   readonly #agents = new Map<string, ScriptedAgent>()
+  /** What a session's read of its agent's terminal commands answers, where a case has set it. */
+  readonly #terminalCommands = new Map<string, TerminalCommandsAnswer>()
   /** What a session's read of its conversation answers, where a case has set it. */
   readonly #conversations = new Map<string, ConversationAnswer>()
   /** The sessions created here, each running a shell with no agent in it yet. */
@@ -840,6 +865,33 @@ export class ScriptedRecords {
     if (set === 'older-worker') refuse('UNKNOWN_METHOD', 'This worker does not serve that method.')
     if (set === 'served' || set === 'absent') return { state: set }
     return { state: this.#agentOf(sessionId).instances.length > 0 ? 'served' : 'absent' }
+  }
+
+  /** Sets what the session's read of its agent's terminal commands answers; null takes the answer away. */
+  setTerminalCommands(sessionId: string, answer: TerminalCommandsAnswer | null): void {
+    if (answer === null) this.#terminalCommands.delete(sessionId)
+    else this.#terminalCommands.set(sessionId, answer)
+  }
+
+  /** Makes the plugin that recognised the session's live instance `pluginId`. */
+  bindPlugin(sessionId: string, pluginId: string): void {
+    const agent = this.#agentOf(sessionId)
+    agent.instances = agent.instances.map((each) => ({ ...each, plugin_id: pluginId }))
+  }
+
+  /** What the session's read of its agent's terminal commands answers, or the refusal it gives. */
+  terminalCommands(params: unknown): unknown {
+    const read = decodeParams<AgentCapabilitiesParams>(params, AGENT_SUBJECT_PARAMS)
+    const agent = this.#subjectAgent(read.subject)
+    const set = this.#terminalCommands.get(read.subject.session_id) ?? 'none_declared'
+    if (set === 'refused') refuse('PERMISSION_DENIED', 'This device may not view this session.')
+    if (set === 'older-worker') refuse('UNKNOWN_METHOD', 'This worker does not serve that method.')
+    if (typeof set === 'object') return set.raw
+    // The binding is the instance's own, as the host answers it; the state and the commands are the fixture's.
+    const { state } = TERMINAL_COMMANDS_DOCUMENTS[set]
+    const commands: readonly { readonly name: string; readonly summary: string }[] =
+      TERMINAL_COMMANDS_DOCUMENTS[set].commands
+    return { binding: { ...agent.binding }, state, commands: commands.map((each) => ({ ...each })) }
   }
 
   capabilities(params: unknown): AgentCapabilitiesResult {

@@ -2507,6 +2507,13 @@ export interface HostPort {
    */
   agentSnapshot(params: AgentSnapshotParams, opening?: string): Promise<AgentSnapshotResult>
   /**
+   * What an agent instance says of its own terminal commands: the commands that a person types at the
+   * agent's input line, listed for a build that the agent's package is qualified for. The answer is the
+   * host's document, which the page reads with `readTerminalCommands` and takes nothing from where it is
+   * outside the shape. It is the same right and the same link as the capabilities read.
+   */
+  agentTerminalCommands(params: AgentCapabilitiesParams, opening?: string): Promise<unknown>
+  /**
    * What an installed decoder read of one approval request and the decisions it offered, with the
    * request's original bytes.
    */

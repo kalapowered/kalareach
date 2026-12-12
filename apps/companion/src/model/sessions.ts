@@ -22,6 +22,7 @@ import type { WithheldCount } from './agent'
 import { emptyConversation, type ConversationState } from './conversation'
 import { emptyOutput, type OutputWindow } from './output'
 import { emptyRecording, type Recording } from './recording'
+import type { TerminalCommandsRead } from './terminal-commands'
 import { unresolved, type Submission } from './receipts'
 
 /**
@@ -41,6 +42,8 @@ export interface AgentReading {
   readonly binding: AgentBindingState | null
   /** That instance's capability records, or null before they have been read. */
   readonly capabilities: ReadonlyMap<string, InstanceCapabilityRecord> | null
+  /** What that instance's agent says of its own terminal commands, or null before it was read. */
+  readonly terminalCommands: TerminalCommandsRead | null
   /** Where each instance's history continues: the next entry to read. */
   readonly nextNode: ReadonlyMap<string, string>
   /** How many entries the host's filter withheld from this device, instance by instance. */
@@ -64,6 +67,7 @@ export function unreadAgent(): AgentReading {
     instance: null,
     binding: null,
     capabilities: null,
+    terminalCommands: null,
     nextNode: new Map(),
     withheld: new Map(),
     gap: false,
