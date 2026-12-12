@@ -738,7 +738,7 @@ Without proof, the result stays unknown. Availability can change after setup.
 ```text
 setup_list -> setup_ask -> owner_confirmation_review -> setup_finish
 setup_cancel
-kept-attempts/<environment>/plugin-setup   CBOR v1   128 records   256 KiB
+kept-attempts/<environment>/plugin-setup   CBOR v1   256 records   128 pending   256 KiB
 ```
 
 ## An owner's confirmations

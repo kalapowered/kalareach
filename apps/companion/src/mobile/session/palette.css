@@ -112,7 +112,7 @@
   gap: var(--gap-2);
 }
 
-.m-setup-row > .btn:first-child {
+.m-setup-row > .btn:first-of-type {
   flex: 1 1 auto;
   justify-content: flex-start;
   text-align: start;

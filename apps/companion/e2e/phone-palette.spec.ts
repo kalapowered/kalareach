@@ -523,7 +523,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
           host.offerAgents(mixed ? 2 : 0)
           host.setSetup({
             visit: 'visit', host_device_id: 'studio', environment_id: 'local',
-            rows: [{ plugin_id: 'agent', previous: null, label: 'OpenCode', status: 'available', reference: 'offer' }]
+            rows: [{ plugin_id: 'agent', earlier_unknown: true, previous: null, label: 'OpenCode', status: 'available', reference: 'offer' }]
           }, {
             ceremony: 'passcode',
             requests: [{
@@ -552,6 +552,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
         for (const [button, state] of [[setup, 'setup'], [confirm, 'review']] as const) {
           await expect(button).toBeEnabled()
           if (state === 'setup') {
+            await expect(page.getByText('The result of an earlier setup request is unknown.')).toBeVisible()
             const reason = page.getByTestId('attach-reason')
             await expect(reason).toHaveCount(1)
             await expect(reason).toContainText('This device may not send files to this host')
@@ -568,6 +569,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
             await expect(setup).toBeFocused()
           } else {
             const review = page.getByRole('region', { name: 'Review setup on Studio' })
+            await expect(review).toContainText('The result of an earlier setup request is unknown. This is a new request.')
             const heading = review.getByRole('heading')
             await expect(heading).toBeFocused()
             await expect(heading).toBeInViewport()

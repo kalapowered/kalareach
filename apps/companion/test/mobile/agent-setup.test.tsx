@@ -10,7 +10,7 @@ import type { ConfirmationRequest, OwnerView, SetupList } from '../../src/host/p
 import { AgentSetup } from '../../src/mobile/session/AgentSetup'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 
-const offer = { plugin_id: 'agent', previous: null, label: 'OpenCode', reference: 'offer', status: 'available' } as const
+const offer = { plugin_id: 'agent', earlier_unknown: false, previous: null, label: 'OpenCode', reference: 'offer', status: 'available' } as const
 const list: SetupList = { visit: 'visit', host_device_id: 'studio', environment_id: 'local', rows: [offer] }
 function owner(changes: Partial<ConfirmationRequest> = {}): OwnerView {
   return {
@@ -53,6 +53,22 @@ function setup(review = owner(), offers = list) {
   const open = () => render(<AgentSetup prompt="free" port={port} session="shell" opening="opening" openings={openings} />)
   return { port, controls, open }
 }
+
+it('distinguishes an earlier unknown result from the new offer and review', async () => {
+  const { controls, open } = setup(owner(), {
+    ...list, rows: [{ ...offer, earlier_unknown: true, reference: 'fresh' }]
+  })
+  open()
+  expect(await screen.findByText(/earlier setup request is unknown/)).toBeVisible()
+  await press('Set up OpenCode', true)
+  expect(screen.getByRole('region', { name: /Review setup/ })).toHaveTextContent(
+    'The result of an earlier setup request is unknown. This is a new request.'
+  )
+  expect(controls.reviewed).toEqual([])
+  await press('Cancel')
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'ask:fresh', 'cancel:visit'])
+  expect(controls.launches).toEqual([])
+})
 
 it('asks once, shows the exact review and finishes the original offer only after confirmation', async () => {
   const { controls, open } = setup()

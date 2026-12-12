@@ -37,6 +37,7 @@ interface Visit {
 }
 
 interface Review {
+  readonly earlierUnknown: boolean
   readonly expiry: number
   readonly request: ConfirmationRequest
   readonly label: string
@@ -48,6 +49,8 @@ interface Attempt {
   readonly row: SetupRow
   readonly outcome: Outcome
 }
+
+const earlierResult = 'The result of an earlier setup request is unknown.'
 
 function receipt(label: string, outcome: Outcome): string {
   const past = outcome === 'completed' || outcome === 'refused'
@@ -214,6 +217,7 @@ function enter(
       }
       show({
         review: {
+          earlierUnknown: row.earlier_unknown,
           expiry,
           request,
           label,
@@ -334,6 +338,7 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
           {review ? (
             <section className="m-setup-review" aria-labelledby={title}>
               <h3 id={title} ref={heading} tabIndex={-1}>Review setup on {review.request.host_name}</h3>
+              {review.earlierUnknown ? <p role="status">{earlierResult} This is a new request.</p> : null}
               <TimeLeft expiry={review.expiry} />
               <ConfirmationDetails request={review.request} />
               <CommitButton
@@ -366,10 +371,13 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
             row.status !== 'available' ? (
               <p key={row.plugin_id} role="status">
                 {receipt(row.label, row.status)}
+                {row.status === 'pending' ? <> Refresh after two minutes.</> : null}
+                {row.earlier_unknown ? <><br />{earlierResult}</> : null}
                 {row.previous && row.previous !== row.status ? <><br />{receipt(row.label, row.previous)}</> : null}
               </p>
             ) : (
               <div className="m-setup-row" key={row.plugin_id}>
+                {row.earlier_unknown ? <p role="status">{earlierResult}</p> : null}
                 {row.previous ? <p role="status">{receipt(row.label, row.previous)}</p> : null}
                 <CommitButton
                   guard={guard}

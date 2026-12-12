@@ -18,8 +18,8 @@ use kr_protocol::agent_programs::{
 };
 use kr_protocol::catalogue::{PluginInstallResult, PluginSetupParams};
 use kr_protocol::confirmation::{
-    ConfirmationSubject, OwnerConfirmationPendingParams, OwnerConfirmationPendingResult,
-    OwnerConfirmationRequestParams, OwnerConfirmationRequestResult,
+    ConfirmationDisplay, ConfirmationSubject, OwnerConfirmationPendingParams,
+    OwnerConfirmationPendingResult, OwnerConfirmationRequestParams, OwnerConfirmationRequestResult,
 };
 use kr_protocol::error::RetryCategory;
 use kr_protocol::grant::GrantExpiry;
@@ -40,6 +40,8 @@ use crate::state::AppState;
 
 const LIFE: Duration = Duration::from_secs(120);
 const LIMIT: usize = 128;
+const JOURNAL_LIMIT: usize = 2 * LIMIT;
+const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 type Clock = dyn PairingClock + Send + Sync;
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,6 +109,7 @@ struct Row {
     label: String,
     status: Status,
     previous: Option<Previous>,
+    earlier_unknown: bool,
     reference: Option<String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -503,8 +506,7 @@ impl Attempt {
         self.same_key(next)
             && match self.status {
                 Phase::Pending => self.born.live(next.born),
-                Phase::Refused => false,
-                Phase::Unknown => true,
+                Phase::Refused | Phase::Unknown => false,
                 Phase::Completed => self.release == next.release && self.offer == next.offer,
             }
     }
@@ -583,19 +585,21 @@ impl Journal {
         let mut keys = std::collections::BTreeSet::new();
         require(
             self.version == 1
-                && self.records.len() <= LIMIT
+                && self.records.len() <= JOURNAL_LIMIT
                 && self.checksum == hash(&(self.version, &self.records))?
                 && self.records.iter().all(|r| {
                     r.environment == environment
                         && actions.insert(r.ask)
                         && actions.insert(r.spend)
-                        && keys.insert((r.host, r.endpoint, r.device, &r.plugin))
+                        && (r.status != Phase::Pending
+                            || keys.insert((r.host, r.endpoint, r.device, &r.plugin)))
                         && (!matches!(r.status, Phase::Unknown | Phase::Completed)
                             || r.decisions.is_some_and(|digest| digest != [0; 32]))
                         && r.digest != Digest256::from_bytes([0; 32])
                         && r.release != [0; 32]
                         && r.offer != [0; 32]
-                }),
+                })
+                && keys.len() <= LIMIT,
         )
     }
 }
@@ -669,18 +673,25 @@ impl Book {
     }
     fn begin(&mut self, attempt: &Attempt) -> Result<()> {
         require(!self.journal.records.iter().any(|old| old.blocks(attempt)))?;
-        self.journal.records.retain(|old| {
-            !old.same_key(attempt)
-                && !(old.status == Phase::Pending && !old.born.live(attempt.born))
-        });
-        if self.journal.records.len() >= LIMIT {
-            let closed = self
-                .journal
-                .records
+        let records = &mut self.journal.records;
+        require(!records.iter().any(|old| {
+            [old.ask, old.spend]
+                .iter()
+                .any(|id| *id == attempt.ask || *id == attempt.spend)
+        }))?;
+        records.retain(|old| old.status != Phase::Pending || old.born.live(attempt.born));
+        if records.len() >= JOURNAL_LIMIT {
+            let removable = records
                 .iter()
                 .position(|r| matches!(r.status, Phase::Completed | Phase::Refused))
+                .or_else(|| {
+                    records.iter().position(|r| {
+                        r.status == Phase::Unknown
+                            && attempt.born.wall.saturating_sub(r.born.wall) >= RETENTION_MS
+                    })
+                })
                 .ok_or_else(refused)?;
-            self.journal.records.remove(closed);
+            records.remove(removable);
         }
         self.journal.records.push(attempt.clone());
         self.save()
@@ -801,29 +812,65 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
     if changed {
         book.save()?;
     }
+    // A visible challenge delays the offer. Only the host can exclude hidden challenges.
+    scope.live(state)?;
+    let outstanding: OwnerConfirmationPendingResult = session
+        .read(
+            Method::OwnerConfirmationPending,
+            &OwnerConfirmationPendingParams { setup: true },
+        )
+        .await
+        .map_err(|_| refused())?;
     let facts = scope.read(state).await?;
     let mut rows = Vec::new();
     let mut available = Vec::new();
     for offer in offers(&facts, &scope.host, environment) {
         let next = Attempt::new(&scope.host, &offer, Stamp::read(&*clock))?;
         if !book.journal.records.iter().any(|old| old.blocks(&next)) {
-            let reference = token();
+            let challenge = outstanding
+                .pending
+                .iter()
+                .find_map(|entry| match &entry.display {
+                    ConfirmationDisplay::PluginSetup(plan)
+                        if plan.params.environment_id == environment
+                            && plan.params.plugin_id == next.plugin =>
+                    {
+                        Some(plan.params.action_id)
+                    }
+                    _ => None,
+                });
+            let live = challenge.is_some();
+            let mut history = book
+                .journal
+                .records
+                .iter()
+                .rev()
+                .filter(|r| r.same_key(&next) && r.status != Phase::Pending);
+            let latest = history.next();
+            let unresolved =
+                latest.is_some_and(|r| r.status == Phase::Unknown && Some(r.spend) == challenge);
+            let reference = (!live).then(token);
             rows.push(Row {
-                previous: book
-                    .journal
-                    .records
-                    .iter()
-                    .find(|r| r.same_key(&next))
-                    .and_then(Attempt::previous),
+                previous: latest.and_then(Attempt::previous),
+                earlier_unknown: history.any(|r| r.status == Phase::Unknown)
+                    || (!unresolved && latest.is_some_and(|r| r.status == Phase::Unknown)),
                 plugin_id: next.plugin,
                 label: offer.label.clone(),
-                status: Status::Available,
-                reference: Some(reference.clone()),
+                status: if unresolved {
+                    Status::Unknown
+                } else if live {
+                    Status::Pending
+                } else {
+                    Status::Available
+                },
+                reference: reference.clone(),
             });
-            available.push((reference, offer));
+            if let Some(reference) = reference {
+                available.push((reference, offer));
+            }
         }
     }
-    for record in book.journal.records.iter().filter(|r| r.here(&scope)) {
+    for record in book.journal.records.iter().rev().filter(|r| r.here(&scope)) {
         if rows.iter().any(|row| row.plugin_id == record.plugin)
             || (record.status == Phase::Pending && !record.born.live(Stamp::read(&*clock)))
         {
@@ -846,6 +893,11 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
         }
         rows.push(Row {
             previous: record.previous(),
+            earlier_unknown: book.journal.records.iter().any(|other| {
+                other.same_key(record)
+                    && other.spend != record.spend
+                    && other.status == Phase::Unknown
+            }),
             plugin_id: record.plugin.clone(),
             label: package.label.clone(),
             status,

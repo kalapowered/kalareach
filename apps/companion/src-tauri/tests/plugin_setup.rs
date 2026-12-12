@@ -31,6 +31,7 @@ enum Scenario {
     LostSpend,
     CancelAsk,
     ReplaceSpend,
+    InterruptedSpend,
     ReplacePrompt,
     ForgetPrompt,
     ChangedAsk,
@@ -86,6 +87,15 @@ async fn paired(scenario: Scenario) {
         &programs.path().join("codex"),
         "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n",
     );
+    let check = || {
+        kr_client::writers::check(
+            &programs.path().join("codex"),
+            std::path::Path::new(kr_client::writers::ROOT),
+            kr_ipc::paths::current_uid(),
+            cfg!(target_os = "macos").then_some(kr_client::writers::ADMIN_GROUP),
+        )
+    };
+    check().expect("the executable and every ancestor must pass the host writer check");
     host.controller()
         .catalogue()
         .search_path()
@@ -161,8 +171,10 @@ async fn paired(scenario: Scenario) {
                     .expect("ancestor permissions")
             };
             permissions(0o702);
+            assert!(check().is_err());
             assert_eq!(list().expect("untrusted path")["rows"], json!([]));
             permissions(0o700);
+            check().expect("trusted again");
             assert_eq!(
                 list().expect("private path")["rows"][0]["status"],
                 "available"
@@ -340,7 +352,10 @@ async fn paired(scenario: Scenario) {
             .call("owner_confirmation_review", review.clone())
             .expect("review");
         assert_eq!(ceremony.asked().len(), 1);
-        assert!(page.call("owner_confirmation_review", review).is_err());
+        assert!(
+            page.call("owner_confirmation_review", review.clone())
+                .is_err()
+        );
         if scenario == Scenario::LostCompletion {
             control
                 .until_the_host_answers(1, Method::OwnerConfirmationComplete)
@@ -427,6 +442,123 @@ async fn paired(scenario: Scenario) {
                     )
                     .expect("preview revision");
             }
+            if scenario == Scenario::InterruptedSpend {
+                // Capture exactly the bytes a process crash at the writer leaves behind.
+                control.hold_next_request(Method::PluginSetup);
+                let queued = page.start_call("setup_finish", ask.clone());
+                control.until_request_held().await;
+                let store = kr_client::attempt::AttemptStore::open(
+                    phone
+                        .data
+                        .path()
+                        .join("kept-attempts")
+                        .join(host.environment_id.to_string()),
+                )
+                .expect("store");
+                let interrupted = store.setup_journal(None).expect("dispatch record");
+                page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
+                    .expect("stop");
+                control.release_request();
+                assert_eq!(queued.await.expect("writer").expect("withheld"), "not_sent");
+                assert_eq!(control.sent(Method::PluginSetup), 0);
+                use tauri::Manager;
+                let first_actions = control.sent_actions(Method::OwnerConfirmationRequest);
+                assert_eq!(first_actions.len(), 1);
+                control.unreachable(true);
+                page.call(
+                    "session_leave",
+                    json!({"sessionId":session,"opening":opening}),
+                )
+                .expect("leave original session");
+                let (_, _, link, _) = page
+                    .app
+                    .state::<companion_tauri::AppState>()
+                    .paired_snapshot()
+                    .expect("original connection");
+                link.close();
+                drop(phone.companion);
+                let control = std::sync::Arc::new(support::LinkControl::default());
+                let clean = store.setup_journal(None).expect("after cancellation");
+                assert_ne!(interrupted, clean);
+                store
+                    .setup_journal(Some((&clean, &interrupted)))
+                    .expect("restore crash image");
+                let mut parts = support::parts(phone.secrets.clone(), phone.room.clone());
+                support::govern(&mut parts, &control);
+                let restarted = support::Companion::start(
+                    phone.data.path(),
+                    parts,
+                    ceremony.clone(),
+                    phone.paste.clone(),
+                );
+                companion_tauri::hosts::resume(restarted.app.handle());
+                support::connected(&restarted).await;
+                restarted
+                    .call(
+                        "session_open",
+                        json!({"sessionId":session,"opening":opening,"grantId":null}),
+                    )
+                    .expect("open again");
+                let read = || {
+                    restarted
+                        .call(
+                            "setup_list",
+                            json!({"request":{"session_id":session,"opening":opening}}),
+                        )
+                        .expect("reconcile")
+                };
+                let held = read();
+                assert_eq!(held["rows"][0]["status"], "unknown");
+                assert!(held["rows"][0]["reference"].is_null());
+                assert!(restarted.call("setup_finish", ask).is_err());
+                assert_eq!(control.sent(Method::PluginSetup), 0);
+                host.controller()
+                    .owner_authority()
+                    .pass(Duration::from_secs(121));
+                let fresh = read();
+                let row = &fresh["rows"][0];
+                assert_eq!(row["status"], "available", "{fresh}");
+                assert_eq!(row["earlier_unknown"], true);
+                assert!(row["previous"].is_null());
+                assert_ne!(row["reference"], *reference);
+                let next = json!({"request":{"reference":row["reference"]}});
+                let view = restarted
+                    .call("setup_ask", next.clone())
+                    .expect("fresh challenge");
+                let second = &view["requests"][0]["reference"];
+                assert_ne!(*second, review["request"]["reference"]);
+                assert!(restarted.call("setup_finish", next.clone()).is_err());
+                assert_eq!(
+                    restarted
+                        .call(
+                            "owner_confirmation_review",
+                            json!({"request":{"reference":second}})
+                        )
+                        .expect("new consent"),
+                    "confirmed"
+                );
+                assert_eq!(
+                    restarted
+                        .call("setup_finish", next.clone())
+                        .expect("fresh spend"),
+                    "completed"
+                );
+                assert!(restarted.call("setup_finish", next).is_err());
+                let finished = read();
+                assert_eq!(finished["rows"][0]["status"], "completed");
+                assert_eq!(finished["rows"][0]["earlier_unknown"], true);
+                assert_eq!(ceremony.asked().len(), 2);
+                let requests = control.sent_actions(Method::OwnerConfirmationRequest);
+                assert_eq!(requests.len(), 1);
+                assert_ne!(requests[0], first_actions[0]);
+                assert_eq!(control.sent(Method::PluginSetup), 1);
+                assert_eq!(control.last_grant(Method::PluginSetup), Some(grant));
+                assert_eq!(control.sent(Method::OwnerConfirmationComplete), 1);
+                assert!(!marker.exists());
+                drop(restarted);
+                adopted.stop().await;
+                return;
+            }
             if matches!(scenario, Scenario::ReplaceSpend | Scenario::RefusedSpend) {
                 control.hold_next_request(Method::PluginSetup);
                 let queued = page.start_call("setup_finish", ask);
@@ -450,6 +582,12 @@ async fn paired(scenario: Scenario) {
                         .report_at(&[programs.path().display().to_string()], Instant::now())
                         .expect("restore offer");
                 }
+                let pending = list().expect("old challenge");
+                assert_eq!(pending["rows"][0]["status"], "pending");
+                assert!(pending["rows"][0]["reference"].is_null());
+                host.controller()
+                    .owner_authority()
+                    .pass(Duration::from_secs(121));
                 let next = list().expect("new decision");
                 assert_eq!(next["rows"][0]["status"], "available");
                 assert_eq!(
@@ -522,6 +660,12 @@ async fn paired(scenario: Scenario) {
                     .expect("general")["requests"],
                 json!([])
             );
+            let waiting = list().expect("unanswered challenge");
+            assert_eq!(waiting["rows"][0]["status"], "pending");
+            assert!(waiting["rows"][0]["reference"].is_null());
+            host.controller()
+                .owner_authority()
+                .pass(Duration::from_secs(121));
             assert_eq!(
                 list().expect("new decision")["rows"][0]["status"],
                 "available"
@@ -692,4 +836,11 @@ async fn a_preview_key_revision_preserves_the_reviewed_authority() {
     tokio::time::timeout(Duration::from_secs(180), paired(Scenario::PreviewRevision))
         .await
         .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn interrupted_setup_needs_a_fresh_challenge_after_restart() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::InterruptedSpend))
+        .await
+        .expect("bounded restart");
 }

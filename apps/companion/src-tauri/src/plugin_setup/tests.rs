@@ -214,7 +214,7 @@ fn a_restart_keeps_one_reservation_and_never_replays_a_spend() {
     fresh.ask = action();
     fresh.spend = action();
     closed.begin(&fresh).expect("new decision after refusal");
-    assert_eq!(closed.journal.records.len(), 1);
+    assert_eq!(closed.journal.records.len(), 2);
     let earlier = open().expect("first window");
     let mut unrelated = fresh.clone();
     unrelated.ask = action();
@@ -226,7 +226,8 @@ fn a_restart_keeps_one_reservation_and_never_replays_a_spend() {
         .expect("close across an unrelated write");
     let closed = open().expect("two windows");
     assert_eq!(closed.journal.records[0].status, Phase::Refused);
-    assert!(closed.journal.records[1] == unrelated);
+    assert_eq!(closed.journal.records[1].status, Phase::Refused);
+    assert!(closed.journal.records[2] == unrelated);
     let mut future = closed.journal;
     future.version = 2;
     future.checksum = hash(&(future.version, &future.records)).expect("checksum");
@@ -257,7 +258,7 @@ fn only_the_same_host_environment_and_plugin_conflict() {
     next.born.elapsed += 120_000;
     assert!(!old.blocks(&next));
     old.status = Phase::Unknown;
-    assert!(old.blocks(&next));
+    assert!(!old.blocks(&next));
     old.status = Phase::Refused;
     next.born = old.born;
     assert!(!old.blocks(&next));
@@ -649,24 +650,38 @@ fn capacity_never_evicts_an_uncertain_spend() {
         book.journal.records.push(old);
     }
     book.save().expect("128 fit");
-    assert!(book.begin(&next).is_err());
-    let mut full = open().expect("unchanged");
-    assert_eq!(full.journal.records.len(), 128);
-    full.journal.records.push(next.clone());
-    assert!(full.save().is_err());
-    full.journal.records.pop();
-    full.journal.records[0].status = Phase::Refused;
-    full.begin(&next).expect("replace a closed record");
+    book.begin(&next).expect("independent reservation");
+    let mut full = open().expect("restart");
+    assert_eq!(full.journal.records.len(), LIMIT + 1);
+    let mut other = next.clone();
+    other.host = DeviceId::new(kr_ipc::new_uuid());
+    other.ask = action();
+    other.spend = action();
+    for _ in LIMIT + 1..=JOURNAL_LIMIT {
+        let mut old = next.clone();
+        old.ask = action();
+        old.spend = action();
+        old.status = Phase::Unknown;
+        full.journal.records.push(old);
+    }
+    full.journal.records.remove(LIMIT);
+    full.save().expect("full history");
+    assert!(full.begin(&other).is_err());
+    other.born.wall += RETENTION_MS - 1;
+    assert!(full.begin(&other).is_err());
+    other.born.wall += 1;
+    full.begin(&other).expect("outside the retention period");
     let kept = open().expect("restart");
+    assert_eq!(kept.journal.records.len(), JOURNAL_LIMIT);
     assert_eq!(
         kept.journal
             .records
             .iter()
             .filter(|r| r.status == Phase::Unknown)
             .count(),
-        127
+        JOURNAL_LIMIT - 1
     );
-    assert_eq!(kept.journal.records.last().expect("new").ask, next.ask);
+    assert_eq!(kept.journal.records.last().expect("new").ask, other.ask);
 }
 
 #[tokio::test]

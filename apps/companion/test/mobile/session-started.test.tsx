@@ -900,7 +900,7 @@ describe('agent setup eligibility', () => {
     controls.offerAgents(2)
     controls.setSetup({
       host_device_id: 'studio', environment_id: 'local', visit: 'one',
-      rows: [{ label: 'OpenCode', plugin_id: 'agent', previous: null, status: 'available', reference: 'offer' }]
+      rows: [{ label: 'OpenCode', plugin_id: 'agent', earlier_unknown: false, previous: null, status: 'available', reference: 'offer' }]
     }, { requests: [], ceremony: 'none' }, 'refused')
     const session = controls.addWorkingSession()
     if (kind === 'share' || kind === 'owner') {
@@ -936,7 +936,7 @@ it('keeps the setup sheet when a palette read fails and closes it when another d
   controls.offerAgents(0)
   controls.setSetup({
     host_device_id: 'studio', environment_id: 'local', visit: 'one',
-    rows: [{ label: 'OpenCode', plugin_id: 'agent', previous: null, status: 'available', reference: 'offer' }]
+    rows: [{ label: 'OpenCode', plugin_id: 'agent', earlier_unknown: false, previous: null, status: 'available', reference: 'offer' }]
   }, {
     ceremony: 'face_id',
     requests: [{
