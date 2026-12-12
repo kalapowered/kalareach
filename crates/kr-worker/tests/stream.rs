@@ -5751,6 +5751,79 @@ fn fresh_handle() -> Option<kr_protocol::ids::SourceEventHandle> {
     kr_protocol::ids::SourceEventHandle::new(format!("src-{number}")).ok()
 }
 
+#[tokio::test]
+async fn a_private_start_forwarded_late_leaves_only_a_hole_in_replay() {
+    let mut world = World::routing_words(1 << 20);
+    world.terminal_selects("thread-1").await;
+    let lane = world.broker.observation();
+    lane.set_wanted(true, false);
+    lane.set_writer_open_for_tests(Some(true));
+    lane.session_changed(true);
+    lane.set_private(true);
+    let change = Arc::clone(&lane);
+    world.owner.on_frame(move || change.set_private(false));
+    let start = turn_event("turn/started", "thread-1", "private");
+    let line = format!("{start}\n");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        world.owner.serve(line.as_bytes(), true),
+    )
+    .await
+    .expect("the reader finished");
+    assert_eq!(world.turn().as_deref(), Some("private"));
+    let entry = lane.take().entry.expect("the start was offered live");
+    assert!(lane.capture(binding_id(), &entry, fresh_handle).is_some());
+    lane.finish(&entry);
+    let window = lane.window_of(binding_id()).expect("window");
+    assert!(
+        window.kept.is_empty(),
+        "delayed private start entered replay"
+    );
+    assert_eq!(window.holes.len(), 1);
+    assert_eq!(window.holes[0].first_seq, entry.seq());
+    assert!(entry.private);
+}
+
+#[tokio::test]
+async fn delayed_requests_keep_the_generation_from_before_the_offer() {
+    let world = World::new(1 << 20);
+    let lane = world.broker.observation();
+    lane.set_wanted(true, false);
+    lane.set_writer_open_for_tests(Some(true));
+    lane.session_changed(true);
+    let held = lane.hold_pushes();
+    world
+        .broker
+        .forward_native(world.connection, ASK.as_bytes(), NOW)
+        .expect("first request");
+    lane.set_private(true);
+    world
+        .server_says(&ASK.replace("approval-1", "approval-2"))
+        .await;
+    assert_eq!(held.held(), 2);
+    lane.set_private(false);
+    held.release();
+    assert_eq!(world.broker.pending_resources().len(), 2);
+    for _ in 0..2 {
+        let entry = lane.take().entry.expect("live request");
+        assert!(entry.is_authoritative());
+        assert!(lane.capture(binding_id(), &entry, fresh_handle).is_some());
+        lane.finish(&entry);
+    }
+    let window = lane.window_of(binding_id()).expect("window");
+    assert!(window.kept.is_empty(), "delayed requests entered replay");
+    assert_eq!(window.holes.iter().map(|hole| hole.events).sum::<u64>(), 2);
+    world
+        .server_says(&ASK.replace("approval-1", "approval-3"))
+        .await;
+    let current = lane.take().entry.expect("new request");
+    assert!(lane.capture(binding_id(), &current, fresh_handle).is_some());
+    lane.finish(&current);
+    let window = lane.window_of(binding_id()).expect("window");
+    assert_eq!(window.kept.len(), 1);
+    assert_eq!(window.kept[0].0, current.seq());
+}
+
 /// The frame of the words' route of a turn that crossed a change of privacy mode is offered as it
 /// was, and is no part of what a replay keeps: its entry is a hole in the window of a binding, as
 /// an entry made in privacy mode is. Another frame of the same turn, and the words' frame of a

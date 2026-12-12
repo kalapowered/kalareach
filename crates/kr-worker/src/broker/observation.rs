@@ -825,6 +825,8 @@ pub struct ObservationLane {
     capturing: AtomicBool,
     /// The window of each binding that would be offered an entry, and the batches in flight.
     windows: Mutex<Windows>,
+    #[cfg(test)]
+    before_window_lock: Option<fn(&Self)>,
     /// What a test says the host's writer gate is, in place of the shipped constant: nought for the
     /// constant, one for closed, two for open. For this host's own tests.
     #[cfg(feature = "testing")]
@@ -1005,6 +1007,8 @@ impl ObservationLane {
             privacy_epoch: AtomicU64::new(0),
             capturing: AtomicBool::new(false),
             windows: Mutex::new(Windows::default()),
+            #[cfg(test)]
+            before_window_lock: None,
             #[cfg(feature = "testing")]
             writer_gate: std::sync::atomic::AtomicU8::new(0),
             #[cfg(feature = "testing")]
@@ -1818,6 +1822,10 @@ impl ObservationLane {
     // -- the windows --------------------------------------------------------------------------
 
     fn window_table(&self) -> std::sync::MutexGuard<'_, Windows> {
+        #[cfg(test)]
+        if let Some(change) = self.before_window_lock {
+            change(self);
+        }
         self.windows
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2768,5 +2776,33 @@ impl super::BrokerState {
                         && package.is_none_or(|package| binding.package() == *package)
                 }
             }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_cannot_cross_a_privacy_cycle_while_waiting_for_the_window() {
+        let mut lane = ObservationLane::new();
+        lane.set_wanted(false, true);
+        lane.set_writer_open_for_tests(Some(true));
+        lane.session_changed(true);
+        let binding = BrokerBindingId::new(kr_ipc::new_uuid());
+        lane.push_terminal(&Arc::new(b"earlier".to_vec()), 1);
+        let entry = lane.take().entry.expect("live output");
+        lane.before_window_lock = Some(|lane| {
+            lane.set_private(true);
+            lane.set_private(false);
+        });
+        let handles = lane.capture(binding, &entry, || SourceEventHandle::new("src-a").ok());
+        lane.before_window_lock = None;
+        lane.finish(&entry);
+        assert_eq!(handles.expect("live handle").len(), 1);
+        let window = lane.window_of(binding).expect("window");
+        assert!(window.kept.is_empty(), "stale entry passed the window lock");
+        assert_eq!(window.holes.len(), 1);
+        assert_eq!(window.holes[0].first_seq, entry.seq());
     }
 }
