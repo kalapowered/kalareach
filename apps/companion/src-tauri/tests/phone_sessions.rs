@@ -2435,6 +2435,11 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
     )
     .expect("the commands are read");
     about(
+        "agent_terminal_commands",
+        json!({ "subject": subject(shared.session_id, instance) }),
+    )
+    .expect("the terminal commands are read");
+    about(
         "agent_snapshot",
         json!({ "subject": subject(shared.session_id, instance), "from_node": null }),
     )

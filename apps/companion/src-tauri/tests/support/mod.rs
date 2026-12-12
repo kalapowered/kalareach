@@ -1082,6 +1082,7 @@ impl Companion {
                 companion_tauri::commands::agent_capabilities,
                 companion_tauri::commands::agent_snapshot,
                 companion_tauri::commands::agent_commands,
+                companion_tauri::commands::agent_terminal_commands,
                 companion_tauri::commands::agent_approval_inspect,
                 companion_tauri::commands::agent_prompt_submit,
                 companion_tauri::commands::agent_prompt_queue,

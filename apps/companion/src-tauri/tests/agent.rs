@@ -17,7 +17,9 @@ use kr_protocol::agent::{
     AgentApprovalInspectParams, AgentApprovalRespondParams, AgentBindingState, AgentCancelParams,
     AgentCapabilitiesParams, AgentCommand, AgentCommandsParams, AgentCommandsResult,
     AgentMutationResult, AgentPromptParams, AgentSnapshotEntry, AgentSnapshotParams,
-    AgentSnapshotResult, AgentSteerParams, PluginActionInvokeParams, PluginActionInvokeResult,
+    AgentSnapshotResult, AgentSteerParams, AgentTerminalCommand, AgentTerminalCommandsParams,
+    AgentTerminalCommandsResult, AgentTerminalCommandsState, PluginActionInvokeParams,
+    PluginActionInvokeResult,
 };
 use kr_protocol::attachment::GeometryState;
 use kr_protocol::broker::{ActionName, ActionProvenance, IntegrationMode};
@@ -72,6 +74,7 @@ impl Page {
                 companion_tauri::commands::agent_capabilities,
                 companion_tauri::commands::agent_snapshot,
                 companion_tauri::commands::agent_commands,
+                companion_tauri::commands::agent_terminal_commands,
                 companion_tauri::commands::agent_approval_inspect,
                 companion_tauri::commands::agent_prompt_submit,
                 companion_tauri::commands::agent_prompt_queue,
@@ -294,6 +297,27 @@ async fn every_agent_read_goes_to_the_sessions_worker_on_one_link() {
     assert_eq!(
         answered(asked).await.expect("the commands"),
         serde_json::to_value(&commands).expect("JSON")
+    );
+
+    let asked = page.call(
+        "agent_terminal_commands",
+        json!({ "params": { "subject": subject(&worker) } }),
+    );
+    let call = link.expect(Method::AgentTerminalCommands).await;
+    assert_eq!(call.kind, CallKind::Request);
+    let _: AgentTerminalCommandsParams = call.params();
+    let terminal = AgentTerminalCommandsResult {
+        binding: binding(),
+        state: AgentTerminalCommandsState::Listed,
+        commands: vec![AgentTerminalCommand {
+            name: "compact".to_owned(),
+            summary: "Shorten the conversation so far".to_owned(),
+        }],
+    };
+    link.answer(&call, &terminal).await;
+    assert_eq!(
+        answered(asked).await.expect("the terminal commands"),
+        serde_json::to_value(&terminal).expect("JSON")
     );
 
     let asked = page.call(
