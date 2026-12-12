@@ -6875,13 +6875,16 @@ async fn a_withdrawal_is_not_held_for_a_left_release_whose_cap_it_does_not_narro
         "the control: the words name the left release: {detail}"
     );
 
-    let changed = catalogue
-        .set_grant(
-            environment(),
-            &plugin(),
-            grant_of(&[PluginCapability::UpstreamAction]),
-        )
-        .expect("a withdrawal of what the left release never held is not held for its index");
+    let changed = catalogue.set_grant(
+        environment(),
+        &plugin(),
+        grant_of(&[PluginCapability::UpstreamAction]),
+    );
+    assert!(
+        changed.is_ok(),
+        "a withdrawal of what the left release never held is not held for its index: {changed:?}"
+    );
+    let changed = changed.expect("the withdrawal committed");
     assert_eq!(changed.package_digest, second.manifest_digest());
     assert!(
         !changed
@@ -7004,13 +7007,16 @@ async fn a_withdrawal_is_not_held_for_the_index_of_another_packages_left_release
         spoil_the_index_of(&catalogue, &vendor) > 0,
         "the second repository's store holds an index document"
     );
-    let changed = catalogue
-        .set_grant(
-            environment(),
-            &plugin(),
-            grant_of(&[PluginCapability::TerminalStream]),
-        )
-        .expect("a withdrawal from one package is not held for another package's left release");
+    let changed = catalogue.set_grant(
+        environment(),
+        &plugin(),
+        grant_of(&[PluginCapability::TerminalStream]),
+    );
+    assert!(
+        changed.is_ok(),
+        "a withdrawal from one package is not held for another package's left release: {changed:?}"
+    );
+    let changed = changed.expect("the withdrawal committed");
     assert!(
         !changed
             .grant
