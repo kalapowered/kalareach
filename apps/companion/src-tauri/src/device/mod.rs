@@ -439,8 +439,10 @@ pub struct Device {
     /// none, that a read of the file and the list said together, and a read that failed says that
     /// nothing is known. Until the first settle, it is unknown, which is not none.
     in_use: Mutex<InUse>,
-    /// The two 'known' members of the pairing view that was built last, none before the first. The
-    /// settle step compares what it reads with them, and tells the page where they differ.
+    /// The two 'known' members of the pairing view that the page was last sent, none before the
+    /// first. [`Self::publish_view`] is the only writer: it builds the view, writes them and sends the
+    /// view under this lock. The settle step and the read command compare what they find with them,
+    /// and tell the page where they differ.
     shown: Mutex<Option<Known>>,
     use_file: PathBuf,
     /// Why the file that keeps the host in use could not be brought to the shape this build reads,
@@ -1129,19 +1131,45 @@ impl Device {
         }
     }
 
-    /// The view as the page is sent it, whether as an event or as the answer to a read. It is
-    /// [`Self::view`], and the device keeps the view's two 'known' members as what the page was last
-    /// given, for the settle step to compare its own read with. What it keeps is the view built
-    /// last, not the order the page took views in: two sends at one moment can leave the page an
-    /// older 'known' member until the next send.
-    #[must_use]
-    pub fn sent_view(&self) -> PairingView {
+    /// Publishes the pairing view: builds it, writes its two 'known' members as what the page was
+    /// last sent, and hands it to `send`, all before the lock that keeps those members is let go.
+    /// Two publications therefore send in the order they built in, and the members kept are those of
+    /// the view sent last. This is the one writer of them, and `send` must not wait: it tells the
+    /// page and returns.
+    pub fn publish_view(&self, send: impl FnOnce(PairingView)) {
+        let mut shown = lock(&self.shown);
         let view = self.view();
-        *lock(&self.shown) = Some(Known {
+        *shown = Some(Known {
             hosts: view.hosts_known,
             in_use: view.in_use_known,
         });
+        send(view);
+    }
+
+    /// The view as the answer to a read. The answer is not recorded: only a publication is, so a
+    /// reader cannot move the record away from what the page was sent. Where the answer differs
+    /// from the record in a 'known' member, the page may hold a view that this one outdates, so the
+    /// change hook is called and the publication that follows sends the page a view.
+    #[must_use]
+    pub fn read_view(&self) -> PairingView {
+        let view = self.view();
+        let known = Known {
+            hosts: view.hosts_known,
+            in_use: view.in_use_known,
+        };
+        let shown = *lock(&self.shown);
+        if shown != Some(known) {
+            (self.changed)();
+        }
         view
+    }
+
+    /// The two 'known' members that the page was last sent, as the hosts' and then the choice's;
+    /// none before the first publication.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn published_known(&self) -> Option<(bool, bool)> {
+        (*lock(&self.shown)).map(|known| (known.hosts, known.in_use))
     }
 
     /// The paired host the page named by `reference`: none when the list was read and holds no
@@ -1266,16 +1294,17 @@ impl Device {
         before
     }
 
-    /// Tells the page where the two 'known' members that a settle step read differ from those of the
-    /// view last built. A choice file whose own words stand leaves the memory as it is while the
-    /// list is read again, or can no longer be, so [`Self::publish`] tells nothing then.
+    /// Tells the page where the two 'known' members that a settle step read differ from those the
+    /// page was last sent, or where it was sent none. A choice file whose own words stand leaves
+    /// the memory as it is while the list is read again, or can no longer be, so
+    /// [`Self::publish`] tells nothing then.
     fn tell_a_change_of_what_is_known(&self, memory: &InUse, hosts_known: bool) {
         let known = Known {
             hosts: hosts_known,
             in_use: !matches!(memory, InUse::Unknown(_)),
         };
         let shown = *lock(&self.shown);
-        if shown.is_some_and(|shown| shown != known) {
+        if shown != Some(known) {
             (self.changed)();
         }
     }

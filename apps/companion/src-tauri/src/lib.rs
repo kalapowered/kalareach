@@ -648,7 +648,7 @@ fn tell_the_page_the_records_are_open(app: &tauri::AppHandle) {
 
     let state = app.state::<AppState>();
     if let Ok(device) = state.device() {
-        let _ = app.emit(pairing::PAIRING_EVENT, device.sent_view());
+        publish_the_pairing_view(app, &device);
     }
     if let Ok(owner) = state.owner() {
         let _ = app.emit(pairing::CONFIRMATIONS_EVENT, owner.view());
@@ -1176,6 +1176,19 @@ pub fn start_mailbox<R: tauri::Runtime>(
     Ok(())
 }
 
+/// Tells the page the pairing view on [`pairing::PAIRING_EVENT`]. This is the one place that sends
+/// it: the device builds the view, records what it says is known, and the event goes out before the
+/// device lets go of that record, so the last event the page got is the view the record names.
+fn publish_the_pairing_view<R: tauri::Runtime>(app: &tauri::AppHandle<R>, device: &device::Device) {
+    use tauri::Emitter as _;
+
+    device.publish_view(|view| {
+        #[cfg(feature = "testing")]
+        told::tap(app, pairing::PAIRING_EVENT, &view);
+        let _ = app.emit(pairing::PAIRING_EVENT, view);
+    });
+}
+
 /// Opens this computer as a device that pairs, made of `parts` with its records under `data`, and
 /// as an owner device whose confirmations `ceremony` answers (a revocation is answered by
 /// `revocation_ceremony`, which a phone leaves without one), taking invitations in through `intake`;
@@ -1201,10 +1214,7 @@ pub fn start_pairing<R: tauri::Runtime>(
     let emitter = app.clone();
     let device = device::Device::with(data, parts, move || {
         if let Ok(device) = emitter.state::<AppState>().device() {
-            let view = device.sent_view();
-            #[cfg(feature = "testing")]
-            told::tap(&emitter, pairing::PAIRING_EVENT, &view);
-            let _ = emitter.emit(pairing::PAIRING_EVENT, view);
+            publish_the_pairing_view(&emitter, &device);
         }
         // Every change of the pairing may owe a take-up: a computer that reaches no host takes the
         // first one it pairs with as the one its commands go to, so a phone that has just paired

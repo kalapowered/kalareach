@@ -3706,7 +3706,7 @@ pub fn pairing_set_origin(
 /// got to, a pasted invitation's summary and the paired hosts. None of it is a secret.
 #[tauri::command]
 pub fn pairing_view(state: State<'_, AppState>) -> Result<crate::device::PairingView> {
-    Ok(state.device()?.sent_view())
+    Ok(state.device()?.read_view())
 }
 
 /// Starts pairing with a code the person typed. The code is the one secret the page ever holds, in
