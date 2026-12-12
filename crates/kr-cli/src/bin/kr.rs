@@ -2821,11 +2821,31 @@ async fn skill(
                                     .with("left_off", agent.as_str()),
                             );
                         } else {
-                            output::say(&shown!("{} stays off.", agent.as_str()));
+                            output::say(&shown!(
+                                "Setup left {} unchanged. Hooks may still be active.",
+                                agent.as_str()
+                            ));
                         }
                         return Ok(Completion::Done);
                     }
-                    AgentToolsInstallUserResult::LeftOff { .. } => {
+                    AgentToolsInstallUserResult::Unfinished { agent, change }
+                        if from_setup && agent == params.agent =>
+                    {
+                        let recovery = skill::recovery(agent, change);
+                        if json {
+                            output::document(
+                                &Document::new()
+                                    .with("ok", false)
+                                    .with("unfinished", agent.as_str())
+                                    .with("change", recovery.change),
+                            );
+                        } else {
+                            output::say(&recovery.message);
+                        }
+                        return Ok(Completion::Done);
+                    }
+                    AgentToolsInstallUserResult::LeftOff { .. }
+                    | AgentToolsInstallUserResult::Unfinished { .. } => {
                         return Err(CliError::Other(Shown::said(
                             "the host did not install the requested agent",
                         )));

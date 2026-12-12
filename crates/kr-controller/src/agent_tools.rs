@@ -25,18 +25,20 @@
 use std::path::{Path, PathBuf};
 
 use kr_flush::NameKind;
+use kr_protocol::envelope::ParamsValue;
+use kr_protocol::ids::{ActionId, ActorId};
 use kr_protocol::scalars::{Digest256, Nullable};
 use kr_protocol::skill::{
     AgentTarget, AgentToolsInstallResult, AgentToolsInstallUserResult, AgentToolsParams,
     AgentToolsRemoveResult, AgentToolsStatusResult, ChangeManifest, ChangeOperation, InstallIntent,
-    InstallScope, InstalledFile, SERVER_NAME, SKILL_NAME,
+    InstallScope, InstalledFile, SERVER_NAME, SKILL_NAME, UnfinishedInstallation,
 };
 use serde_json::{Value, json};
 
 use crate::catalogue::files::{
-    PRIVATE, READABLE, create_directory_durably, create_private_directory_durably, digest_of,
-    display, guard_access_controls, hex, home_directory, missing_ancestors, read_digest, storage,
-    sync_directory, write_atomically,
+    PRIVATE, READABLE, WriteFailure, create_directory_durably, create_private_directory_durably,
+    digest_of, display, guard_access_controls, hex, home_directory, missing_ancestors, storage,
+    sync_directory, write_atomically, write_atomically_reporting,
 };
 use crate::catalogue::native_bridge::json;
 use crate::error::{ControllerError, Result};
@@ -119,6 +121,41 @@ impl Format {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteStage {
+    Manifest,
+    Receipt,
+    Promotion,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+enum WriteFault {
+    Before(WriteStage),
+    Flush(WriteStage),
+}
+
+#[cfg(test)]
+impl Installer {
+    fn before_write(&self, stage: WriteStage) -> Result<Option<kr_flush::testing::RefusedFlushes>> {
+        match self.fault {
+            Some(WriteFault::Before(fail)) if stage == fail => {
+                Err(storage(std::io::Error::other("refused write")))
+            }
+            Some(WriteFault::Flush(fail)) if stage == fail => {
+                let directory = if stage == WriteStage::Receipt {
+                    self.records.join("actions")
+                } else {
+                    self.records.clone()
+                };
+                Ok(Some(kr_flush::testing::refuse_flushes_of(directory)))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
 /// Installs, inspects and removes the contact skill for one agent.
 #[derive(Clone, Debug)]
 pub struct Installer {
@@ -128,6 +165,10 @@ pub struct Installer {
     records: PathBuf,
     /// The command an agent runs to reach the tools.
     executable: String,
+    #[cfg(test)]
+    before_skill_write: Option<fn(&Path)>,
+    #[cfg(test)]
+    fault: Option<WriteFault>,
 }
 
 impl Installer {
@@ -138,6 +179,10 @@ impl Installer {
             home,
             records,
             executable,
+            #[cfg(test)]
+            before_skill_write: None,
+            #[cfg(test)]
+            fault: None,
         }
     }
 
@@ -170,7 +215,7 @@ impl Installer {
     /// name exists and was not written by this host.
     pub fn install(&self, params: &AgentToolsParams) -> Result<AgentToolsInstallResult> {
         let layout = self.layout(params)?;
-        self.check(params)?;
+        let documents = self.check_before_writing(&layout, self.recorded(params)?.as_ref())?;
         // A record an earlier build named differently is carried onto the name this one gives it,
         // here rather than in a read, so it happens once and under this mutation's own lock.
         self.migrate_records(params)?;
@@ -187,6 +232,9 @@ impl Installer {
             });
         }
         let protected = existing.as_ref().is_some_and(InstallationRecord::protected);
+        let version = existing
+            .as_ref()
+            .map_or(InstallationRecord::WITH_HOOKS, |prior| prior.version);
         let root = layout.skills.clone();
         // What this host already did keeps its place. An installation that repairs one file must
         // not drop the claim it holds on the others or on its configuration entry, because a claim
@@ -211,11 +259,7 @@ impl Installer {
             |existing| (existing.manifest, existing.pending),
         );
         let mut record = InstallationRecord {
-            version: if protected {
-                InstallationRecord::VERSION
-            } else {
-                InstallationRecord::WITH_HOOKS
-            },
+            version,
             state: if protected {
                 InstallationState::Reinstalling
             } else {
@@ -238,17 +282,8 @@ impl Installer {
             self.begin(params, &mut record, operation.clone())?;
             self.settle_directory(params, &mut record, &directory, operation)?;
         }
-        for (name, contents) in files() {
-            let path = root.join(name);
-            let operation = ChangeOperation::WriteFile {
-                path: display(&path),
-                digest: digest_of(contents.as_bytes()),
-                replaced_digest: Nullable(read_digest(&path)?),
-            };
-            self.confirm_existing(params, &mut record, &operation)?;
-            self.begin(params, &mut record, operation.clone())?;
-            write_atomically(&path, contents.as_bytes(), READABLE)?;
-            self.finish(params, &mut record, operation)?;
+        for document in documents {
+            self.write_skill(params, &mut record, document)?;
         }
         // A note about a directory this run did not create resolves to nothing: the directory is
         // either there, in which case something else made it and this host does not claim it, or
@@ -309,20 +344,87 @@ impl Installer {
                 )
             })
             .collect();
-        // The owner must finish a reinstall explicitly, even if only the hooks failed.
-        if unresolved.is_empty() && (!protected || hook_notes.unresolved.is_empty()) {
+        // A protected reinstall stays protected until the explicit action has settled.
+        if !protected && unresolved.is_empty() {
             record.state = InstallationState::Installed;
         }
+        #[cfg(test)]
+        let _fault = self.before_write(WriteStage::Manifest)?;
         self.write(params, &record)?;
-        // What the hooks need from the person does not hold the record open: the skill and the
-        // server entry are installed. It is the install's word that the hooks are not all there.
         unresolved.extend(hook_notes.unresolved);
+        if protected && unresolved.is_empty() {
+            unresolved.extend(self.drift(&record)?);
+        }
         Ok(AgentToolsInstallResult {
             manifest: record.manifest,
             already_installed: false,
             unresolved,
             next_steps: hook_notes.next_steps,
         })
+    }
+
+    fn write_skill(
+        &self,
+        params: &AgentToolsParams,
+        record: &mut InstallationRecord,
+        document: SkillWrite,
+    ) -> Result<()> {
+        let SkillWrite {
+            path,
+            contents,
+            before,
+        } = document;
+        let operation = ChangeOperation::WriteFile {
+            path: display(&path),
+            digest: digest_of(contents.as_bytes()),
+            replaced_digest: Nullable(before.digest()),
+        };
+        // Only the file seen at preflight can confirm an earlier note. A missing file ends
+        // the earlier claim, even if a new file later appears with the same bytes.
+        if before == SkillFile::Missing {
+            record
+                .manifest
+                .operations
+                .retain(|op| !same_target(op, &operation));
+        } else {
+            self.confirm_existing(params, record, &operation)?;
+        }
+        self.begin(params, record, operation.clone())?;
+        #[cfg(test)]
+        if let Some(before_write) = self.before_skill_write {
+            before_write(&path);
+        }
+        // The shared writer repeats this check before each rename, including a retry on Windows.
+        let changed = || {
+            if before != SkillFile::Missing
+                && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            {
+                guard_access_controls(&path, SKILL_ACCESS_REMEDY)?;
+            }
+            Ok(SkillFile::read(&path)? != before)
+        };
+        let error = match write_atomically_reporting(&path, contents.as_bytes(), READABLE, &changed)
+        {
+            Ok(true) => return self.finish(params, record, operation),
+            // The rename happened. Leave the note for recovery even if the flush failed.
+            Err(WriteFailure::Unsynced(error)) => return Err(error),
+            Err(WriteFailure::System(error)) => storage(error),
+            Err(WriteFailure::Checked(error)) => error,
+            Ok(false) => {
+                record
+                    .manifest
+                    .operations
+                    .retain(|op| !same_target(op, &operation));
+                ControllerError::PermissionDenied {
+                    detail: format!("{} changed during installation", display(&path)),
+                }
+            }
+        };
+        // No replacement happened. The next install must never use this attempt's note
+        // to claim a file that appeared while the write was pending.
+        record.pending.retain(|op| !same_target(op, &operation));
+        self.write(params, record)?;
+        Err(error)
     }
 
     /// Records a directory this installation created, or forgets one it did not.
@@ -369,9 +471,11 @@ impl Installer {
             return Ok(());
         };
         let holds = match &noted {
-            ChangeOperation::WriteFile { path, digest, .. } => {
-                read_digest(Path::new(path))? == Some(*digest)
-            }
+            ChangeOperation::WriteFile { digest, .. } => matches!(
+                planned,
+                ChangeOperation::WriteFile { replaced_digest, .. }
+                    if replaced_digest.0 == Some(*digest)
+            ),
             ChangeOperation::AddConfigurationEntry {
                 path,
                 entry,
@@ -520,7 +624,7 @@ impl Installer {
                 files.push(InstalledFile {
                     path: path.clone(),
                     expected_digest: *digest,
-                    actual_digest: Nullable(read_digest(Path::new(path))?),
+                    actual_digest: Nullable(SkillFile::read(Path::new(path))?.digest()),
                 });
             }
         }
@@ -528,6 +632,11 @@ impl Installer {
         if record.state == InstallationState::Removing {
             drift
                 .push("removal stopped before it finished. Run `kr skill remove` again".to_owned());
+        } else if record.state == InstallationState::Reinstalling {
+            drift.push(format!(
+                "reinstallation is unconfirmed. Run `kr skill install --agent {} --scope user` again",
+                params.agent
+            ));
         } else if !record.is_complete() {
             drift.push(format!(
                 "an installation of {} at {} scope was begun and did not finish; `kr skill \
@@ -567,10 +676,10 @@ impl Installer {
         // The record is read, and read as valid, before anything is moved: a record this build
         // does not understand must not change its name on the way to being refused.
         let read = self.removable(params)?;
-        self.migrate_records(params)?;
         let Some(mut record) = read.filter(|record| record.state != InstallationState::Removed)
         else {
             if params.scope == InstallScope::User {
+                self.migrate_records(params)?;
                 self.leave_off(params)?;
             }
             return Ok(AgentToolsRemoveResult {
@@ -587,7 +696,8 @@ impl Installer {
             // Keep all claims for a retry, but block setup before the first undo.
             record.state = InstallationState::Removing;
             record.version = InstallationRecord::VERSION;
-            self.write(params, &record)?;
+            self.write_before_migration(params, &record)?;
+            self.migrate_records(params)?;
         }
         let mut removed = Vec::new();
         let mut retained: Vec<String> = record
@@ -617,15 +727,14 @@ impl Installer {
             }
             match operation {
                 ChangeOperation::WriteFile { path, digest, .. } => {
-                    let present = read_digest(Path::new(path))?;
-                    match present {
-                        None => retained.push(format!("{path} is already gone")),
+                    match SkillFile::read(Path::new(path))? {
+                        SkillFile::Missing => retained.push(format!("{path} is already gone")),
                         // Somebody edited it after this host wrote it. That edit is theirs, and a
                         // removal that deleted it would be deleting their work.
-                        Some(found) if found != *digest => {
+                        found if found.digest() != Some(*digest) => {
                             retained.push(format!("{path} has changed since it was installed"));
                         }
-                        Some(_) => {
+                        _ => {
                             std::fs::remove_file(path).map_err(storage)?;
                             if let Some(parent) = Path::new(path).parent() {
                                 sync_directory(parent, NameKind::File)?;
@@ -685,22 +794,23 @@ impl Installer {
 
     /// A removal never keeps a claim on an agent's files.
     fn leave_off(&self, params: &AgentToolsParams) -> Result<()> {
-        self.write(
-            params,
-            &InstallationRecord {
-                version: InstallationRecord::VERSION,
-                state: InstallationState::Removed,
-                manifest: ChangeManifest {
-                    agent: params.agent,
-                    scope: params.scope,
-                    root: display(&self.layout(params)?.skills),
-                    skill_version: SKILL_VERSION.to_owned(),
-                    entry_point: Vec::new(),
-                    operations: Vec::new(),
-                },
-                pending: Vec::new(),
+        self.write(params, &self.removed_record(params)?)
+    }
+
+    fn removed_record(&self, params: &AgentToolsParams) -> Result<InstallationRecord> {
+        Ok(InstallationRecord {
+            version: InstallationRecord::VERSION,
+            state: InstallationState::Removed,
+            manifest: ChangeManifest {
+                agent: params.agent,
+                scope: params.scope,
+                root: display(&self.layout(params)?.skills),
+                skill_version: SKILL_VERSION.to_owned(),
+                entry_point: Vec::new(),
+                operations: Vec::new(),
             },
-        )
+            pending: Vec::new(),
+        })
     }
 
     /// Returns what no longer matches the record, in the words a person reads.
@@ -710,12 +820,12 @@ impl Installer {
         for operation in &manifest.operations {
             match operation {
                 ChangeOperation::WriteFile { path, digest, .. } => {
-                    match read_digest(Path::new(path))? {
-                        None => drift.push(format!("{path} is missing")),
-                        Some(found) if found != *digest => {
+                    match SkillFile::read(Path::new(path))? {
+                        SkillFile::Missing => drift.push(format!("{path} is missing")),
+                        found if found.digest() != Some(*digest) => {
                             drift.push(format!("{path} has changed since it was installed"));
                         }
-                        Some(_) => {}
+                        _ => {}
                     }
                 }
                 // The hook elements are read together, from one read of their file, below.
@@ -935,6 +1045,7 @@ impl Installer {
         let layout = self.layout(params)?;
         let recorded = self.recorded(params)?;
         self.check_before_writing(&layout, recorded.as_ref())
+            .map(|_| ())
     }
 
     /// What an installation that `recorded` describes would not do to the agent's tree, read
@@ -943,45 +1054,43 @@ impl Installer {
         &self,
         layout: &Layout,
         recorded: Option<&InstallationRecord>,
-    ) -> Result<()> {
-        let root = layout.skills.as_path();
-        for (name, _) in files() {
-            let path = root.join(name);
-            let Some(present) = read_digest(&path)? else {
-                continue;
-            };
-            // A file this host wrote, or one it was in the middle of writing when an installation
-            // stopped, holding exactly the content that record names. The in-flight note counts
-            // because the content is evidence for the note: this host was writing those bytes to
-            // that path, so what is there is its own unfinished work, and refusing here would
-            // leave an interrupted installation unrepairable. The content it names is not always
-            // the content this build would write — an interrupted installation of an earlier
-            // package version says so — and repairing then replaces this host's own file.
-            // Anything else at that path is somebody's own file, and an installation does not
-            // write over one.
-            let ours = recorded.is_some_and(|record| {
-                record
-                    .manifest
-                    .operations
-                    .iter()
-                    .chain(record.pending.iter())
-                    .any(|operation| {
-                        matches!(
-                            operation,
-                            ChangeOperation::WriteFile { path: recorded_path, digest, .. }
-                                if names_path(recorded_path, &path) && *digest == present
-                        )
-                    })
-            });
-            if !ours {
-                return Err(ControllerError::PermissionDenied {
-                    detail: format!(
-                        "{} is already there and this host did not write it; move it aside before \
-                         installing",
-                        display(&path)
-                    ),
+    ) -> Result<Vec<SkillWrite>> {
+        let mut documents = Vec::new();
+        for (name, contents) in files() {
+            let path = layout.skills.join(name);
+            let before = SkillFile::read(&path)?;
+            if before != SkillFile::Missing {
+                // An interrupted write can name the package of an earlier release.
+                let ours = recorded.is_some_and(|record| {
+                    record
+                        .manifest
+                        .operations
+                        .iter()
+                        .chain(&record.pending)
+                        .any(|op| {
+                            matches!(
+                                op,
+                                ChangeOperation::WriteFile { path: written, digest, .. }
+                                    if names_path(written, &path) && Some(*digest) == before.digest()
+                            )
+                        })
                 });
+                if !ours {
+                    return Err(ControllerError::PermissionDenied {
+                        detail: format!(
+                            "{} is already there and this host did not write it; move it aside before \
+                             installing",
+                            display(&path)
+                        ),
+                    });
+                }
+                guard_access_controls(&path, SKILL_ACCESS_REMEDY)?;
             }
+            documents.push(SkillWrite {
+                path,
+                contents,
+                before,
+            });
         }
         if let Some(configuration) = layout.configuration.as_ref() {
             self.guard_existing(&configuration.path, configuration.format)?;
@@ -989,11 +1098,9 @@ impl Installer {
             // container is something other than a table is refused here rather than after the
             // skill files have been written.
             self.check_container(configuration)?;
-            // The document's own protection, before anything is written. This host's own files
-            // carry no such risk: they are its records and the package it wrote.
             guard_access_controls(&configuration.path, CONFIGURATION_BY_HAND)?;
         }
-        Ok(())
+        Ok(documents)
     }
 
     /// Refuses a configuration document this installation could not finish writing.
@@ -1438,9 +1545,10 @@ impl Installer {
             let name = entry.file_name().to_string_lossy().into_owned();
             if is_legacy_user_record(&name, &prefix) {
                 if !entry.file_type().map_err(storage)?.is_file() {
-                    return Err(ControllerError::InvalidArgument(
-                        "invalid legacy installation record".to_owned(),
-                    ));
+                    return Err(ControllerError::InvalidArgument(format!(
+                        "{}: invalid legacy installation record",
+                        display(&entry.path())
+                    )));
                 }
                 found.push(entry.path());
             }
@@ -1456,9 +1564,10 @@ impl Installer {
         match std::fs::symlink_metadata(&path) {
             Ok(info) if info.is_file() => candidates.push(path),
             Ok(_) => {
-                return Err(ControllerError::InvalidArgument(
-                    "invalid installation record".to_owned(),
-                ));
+                return Err(ControllerError::InvalidArgument(format!(
+                    "{}: invalid installation record",
+                    display(&path)
+                )));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(storage(error)),
@@ -1518,30 +1627,45 @@ impl Installer {
     }
 
     fn recorded(&self, params: &AgentToolsParams) -> Result<Option<InstallationRecord>> {
-        let Some(path) = self.record_source(params)? else {
-            return Ok(None);
-        };
-        let text = std::fs::read_to_string(&path).map_err(storage)?;
+        self.record_source(params)?
+            .map(|path| self.read_at(params, &path))
+            .transpose()
+    }
+
+    fn read_at(&self, params: &AgentToolsParams, path: &Path) -> Result<InstallationRecord> {
+        let text = std::fs::read_to_string(path).map_err(storage)?;
         let record = read_record(&text).map_err(|error| {
-            ControllerError::InvalidArgument(format!("{}: {error}", display(&path)))
+            ControllerError::InvalidArgument(format!("{}: {error}", display(path)))
         })?;
         if record.manifest.agent != params.agent || record.manifest.scope != params.scope {
-            return Err(ControllerError::InvalidArgument(
-                "installation record for another agent or scope".to_owned(),
-            ));
+            return Err(ControllerError::InvalidArgument(format!(
+                "{}: installation record for another agent or scope",
+                display(path)
+            )));
         }
-        Ok(Some(record))
+        Ok(record)
     }
 
     fn write(&self, params: &AgentToolsParams, record: &InstallationRecord) -> Result<()> {
+        self.write_at(&self.record_path(params), record)
+    }
+
+    // Protect the original name first. If migration stops after the rename, setup must
+    // still see the protected state at the current name. Retire with legacy_records.
+    fn write_before_migration(
+        &self,
+        params: &AgentToolsParams,
+        record: &InstallationRecord,
+    ) -> Result<()> {
+        let path = self
+            .record_source(params)?
+            .unwrap_or_else(|| self.record_path(params));
+        self.write_at(&path, record)
+    }
+
+    fn write_at(&self, path: &Path, record: &InstallationRecord) -> Result<()> {
         create_private_directory_durably(&self.records)?;
-        let text = serde_json::to_string_pretty(record)
-            .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
-        write_atomically(
-            &self.record_path(params),
-            format!("{text}\n").as_bytes(),
-            PRIVATE,
-        )
+        write_atomically(path, &record.bytes()?, PRIVATE)
     }
 }
 
@@ -1589,14 +1713,13 @@ enum InstallationState {
     Reinstalling,
 }
 
-/// The format of the retained installation actions this build writes, recorded in each as `version`.
+/// Tagged user results and evidence of a protected change use version 3.
 pub const ACTION_RECORD_VERSION: u32 = 3;
 
-/// The existing format still covers dispatch markers and untagged results.
+/// Ordinary dispatch markers and untagged results still use version 2.
 const UNTAGGED_ACTION_VERSION: u32 = 2;
 
-/// The shape of the installation record this build writes, recorded in it as `version`. A record
-/// that states none is one of two earlier shapes, which `read_record` converts.
+/// The newest journal format. Ordinary installations still use version 2.
 pub const INSTALLATION_RECORD_VERSION: u32 = InstallationRecord::VERSION;
 
 impl InstallationRecord {
@@ -1605,13 +1728,28 @@ impl InstallationRecord {
     const WITH_HOOKS: u32 = 2;
     const BEFORE_HOOKS: u32 = 1;
 
+    fn bytes(&self) -> Result<Vec<u8>> {
+        let mut bytes = serde_json::to_vec_pretty(self)
+            .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
+    fn protection(&self) -> Option<Protection> {
+        match self.state {
+            InstallationState::Removing => {
+                Some(Protection::Unfinished(UnfinishedInstallation::Removal))
+            }
+            InstallationState::Reinstalling => Some(Protection::Unfinished(
+                UnfinishedInstallation::Reinstallation,
+            )),
+            InstallationState::Removed => Some(Protection::Removed),
+            InstallationState::Installing | InstallationState::Installed => None,
+        }
+    }
+
     fn protected(&self) -> bool {
-        matches!(
-            self.state,
-            InstallationState::Removing
-                | InstallationState::Removed
-                | InstallationState::Reinstalling
-        )
+        self.protection().is_some()
     }
 
     /// Returns true when the installation finished.
@@ -1646,9 +1784,98 @@ struct ActionRecord {
     state: String,
     /// What the effect produced, once it has: its canonical encoding, in hexadecimal.
     result: Option<String>,
+    /// Present from dispatch through settlement for protected user changes. Earlier
+    /// receipts carry only their result, which cannot distinguish a protected reinstall.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user_protection: Option<UserProtection>,
 }
 
 impl ActionRecord {
+    /// A surviving receipt can block a change. It cannot grant permission to reinstall.
+    fn protection(&self) -> std::result::Result<Option<(AgentTarget, Protection)>, ()> {
+        use ProtectedOperation::{Reinstallation, Removal, Setup};
+        use Protection::{Removed, Unfinished};
+        let operation = self.user_protection.map(|proof| proof.operation);
+        let tagged = self.version == ACTION_RECORD_VERSION;
+        if operation.is_some() && !tagged {
+            return Err(());
+        }
+        let encoded = match (self.state.as_str(), self.result.as_deref()) {
+            ("dispatching", None) => {
+                return match self.user_protection {
+                    Some(proof) => Ok(Some((
+                        proof.agent,
+                        Unfinished(match proof.operation {
+                            Removal => UnfinishedInstallation::Removal,
+                            Reinstallation => UnfinishedInstallation::Reinstallation,
+                            Setup => UnfinishedInstallation::Unconfirmed,
+                        }),
+                    ))),
+                    None if !tagged => Ok(None),
+                    None => Err(()),
+                };
+            }
+            ("applied", Some(encoded)) => encoded,
+            _ => return Err(()),
+        };
+        let result = decode_result(encoded).map_err(|_| ())?;
+        let (agent, protection) = if let Ok(removal) = result.to_typed::<AgentToolsRemoveResult>() {
+            if tagged && (operation != Some(Removal) || removal.scope != InstallScope::User) {
+                return Err(());
+            }
+            if removal.scope == InstallScope::Project {
+                return Ok(None);
+            }
+            (removal.agent, Removed)
+        } else if !tagged {
+            result
+                .to_typed::<AgentToolsInstallResult>()
+                .map_err(|_| ())?;
+            return Ok(None);
+        } else {
+            match result
+                .to_typed::<AgentToolsInstallUserResult>()
+                .map_err(|_| ())?
+            {
+                AgentToolsInstallUserResult::LeftOff { agent } => match operation {
+                    Some(Setup) => (agent, Removed),
+                    // Earlier skips also covered interrupted changes.
+                    None => (agent, Unfinished(UnfinishedInstallation::Unconfirmed)),
+                    _ => return Err(()),
+                },
+                AgentToolsInstallUserResult::Unfinished { agent, change }
+                    if operation == Some(Setup) =>
+                {
+                    (agent, Unfinished(change))
+                }
+                AgentToolsInstallUserResult::Install { install }
+                    if install.manifest.scope == InstallScope::User =>
+                {
+                    match operation {
+                        None => return Ok(None),
+                        Some(Reinstallation) => (
+                            install.manifest.agent,
+                            Unfinished(if install.unresolved.is_empty() {
+                                UnfinishedInstallation::Unconfirmed
+                            } else {
+                                UnfinishedInstallation::Reinstallation
+                            }),
+                        ),
+                        _ => return Err(()),
+                    }
+                }
+                _ => return Err(()),
+            }
+        };
+        if self
+            .user_protection
+            .is_some_and(|proof| proof.agent != agent)
+        {
+            return Err(());
+        }
+        Ok(Some((agent, protection)))
+    }
+
     /// This record in the shape this build writes: its result converted by
     /// [`carry_result_forward`] and re-encoded, and its format stated. `None` when the result
     /// cannot be read, which is left for the answer to refuse.
@@ -1662,6 +1889,7 @@ impl ActionRecord {
         };
         Some(Self {
             version: UNTAGGED_ACTION_VERSION,
+            user_protection: None,
             digest: self.digest.clone(),
             state: self.state.clone(),
             result,
@@ -1682,7 +1910,45 @@ pub(crate) enum Change {
 pub(crate) enum Prepared {
     Install,
     Remove,
-    User { seed: bool, left_off: bool },
+    InstallUser,
+    Reinstall,
+    Skip(Protection),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Protection {
+    Removed,
+    Unfinished(UnfinishedInstallation),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UserProtection {
+    agent: AgentTarget,
+    operation: ProtectedOperation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ProtectedOperation {
+    Removal,
+    Reinstallation,
+    Setup,
+}
+
+impl Prepared {
+    pub(crate) fn evidence(self, params: &AgentToolsParams) -> Option<UserProtection> {
+        let operation = match self {
+            Self::Remove if params.scope == InstallScope::User => ProtectedOperation::Removal,
+            Self::Reinstall => ProtectedOperation::Reinstallation,
+            Self::Skip(_) => ProtectedOperation::Setup,
+            _ => return None,
+        };
+        Some(UserProtection {
+            agent: params.agent,
+            operation,
+        })
+    }
 }
 
 /// Why an installation or a removal is refused before anything is written.
@@ -1734,6 +2000,14 @@ impl Installer {
                 token: action_id.to_string(),
             });
         }
+        if (record.user_protection.is_some() || record.version == ACTION_RECORD_VERSION)
+            && record.protection().is_err()
+        {
+            return Err(ControllerError::InvalidArgument(format!(
+                "{}: invalid installation receipt",
+                display(&self.action_path(actor_id, action_id))
+            )));
+        }
         // A record written before the format was recorded is written again in this build's shape,
         // its result converted and its format stated, so that a stamped record is wholly current.
         // The answer is owed either way: a record that cannot be written stays as it was and is
@@ -1778,70 +2052,192 @@ impl Installer {
     ) -> std::result::Result<Prepared, Declined> {
         let layout = self.layout(params).map_err(Declined::ByTheRequest)?;
         let by_record = |error| Declined::ByARecord(Recorded::read(error));
-        let recorded = self.recorded(params).map_err(by_record)?;
+        let source = self.record_source(params).map_err(by_record)?;
+        let recorded = source
+            .as_ref()
+            .map(|path| self.read_at(params, path))
+            .transpose()
+            .map_err(by_record)?;
         if change == Change::Remove {
             self.removable_from(recorded)
                 .map_err(Declined::ByTheRequest)?;
             return Ok(Prepared::Remove);
         }
-        let seed = params.scope == InstallScope::User
-            && recorded.is_none()
-            && self.removal_receipt(params.agent).map_err(by_record)?;
-        let protected = seed || recorded.as_ref().is_some_and(InstallationRecord::protected);
-        if protected && change == Change::Install {
-            return Err(by_record(ControllerError::InvalidArgument(
-                "use the current kr to reinstall this agent explicitly".to_owned(),
-            )));
+        // Earlier removals deleted the current record, but could leave a legacy copy.
+        // A current installation can be an explicit reinstall. Receipts cannot date it.
+        let mut protection = recorded.as_ref().and_then(InstallationRecord::protection);
+        if params.scope == InstallScope::User
+            && protection.is_none()
+            && source.as_ref() != Some(&self.record_path(params))
+        {
+            protection = self.removal_receipt(params.agent).map_err(by_record)?;
+            if protection.is_some()
+                && let Some(path) = source
+                && change != Change::User(InstallIntent::Explicit)
+            {
+                return Err(by_record(ControllerError::InvalidArgument(format!(
+                    "{} conflicts with a recorded removal. To reinstall, run `kr skill install --agent {} --scope user`",
+                    display(&path),
+                    params.agent
+                ))));
+            }
         }
-        let left_off = protected && change == Change::User(InstallIntent::Setup);
-        if !left_off {
-            self.check_before_writing(&layout, recorded.as_ref())
-                .map_err(Declined::ByTheRequest)?;
+        let decision = match (change, protection) {
+            (Change::Install, Some(_)) => {
+                return Err(by_record(ControllerError::InvalidArgument(
+                    "use the current kr to reinstall this agent explicitly".to_owned(),
+                )));
+            }
+            (Change::User(InstallIntent::Setup), Some(reason)) => {
+                return Ok(Prepared::Skip(reason));
+            }
+            (Change::User(InstallIntent::Explicit), Some(_)) => Prepared::Reinstall,
+            (Change::User(_), None) => Prepared::InstallUser,
+            _ => Prepared::Install,
+        };
+        if recorded
+            .as_ref()
+            .is_some_and(|r| r.version == InstallationRecord::VERSION && r.is_complete())
+        {
+            // A promotion can be visible even if the last directory flush failed.
+            sync_directory(&self.records, NameKind::File).map_err(by_record)?;
         }
-        if matches!(change, Change::User(_)) {
-            Ok(Prepared::User { seed, left_off })
-        } else {
-            Ok(Prepared::Install)
+        self.check_before_writing(&layout, recorded.as_ref())
+            .map_err(Declined::ByTheRequest)?;
+        Ok(decision)
+    }
+
+    /// Apply a dispatched action once, under the installation lock. A successful
+    /// receipt flush commits an explicit reinstall. Replay never promotes a journal.
+    pub(crate) fn apply(
+        &self,
+        params: &AgentToolsParams,
+        prepared: Prepared,
+        actor: &ActorId,
+        action: ActionId,
+        digest: &Digest256,
+    ) -> Result<ParamsValue> {
+        let mut promotion = None;
+        let mut effect = || -> Result<ParamsValue> {
+            let result = match prepared {
+                Prepared::Install => ParamsValue::from_typed(&self.install(params)?),
+                Prepared::Remove => ParamsValue::from_typed(&self.remove(params)?),
+                _ => {
+                    let outcome = self.install_user(params, prepared)?;
+                    if prepared == Prepared::Reinstall
+                        && let AgentToolsInstallUserResult::Install { install } = &outcome
+                        && install.unresolved.is_empty()
+                    {
+                        promotion = Some(install.manifest.clone());
+                    }
+                    ParamsValue::from_typed(&outcome)
+                }
+            }
+            .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
+            self.settle(actor, action, digest, &result, prepared.evidence(params))?;
+            Ok(result)
+        };
+        let result = effect().map_err(|error| ControllerError::Uncertain {
+            detail: format!("installation action {action} did not confirm its outcome. Check the status before trying again. {error}"),
+        })?;
+        if let Some(manifest) = promotion
+            && let Err(error) = self.promote(params, manifest)
+        {
+            eprintln!(
+                "kr-controller: installation action {action} committed, but could not confirm {}: {error}",
+                display(&self.record_path(params))
+            );
+        }
+        Ok(result)
+    }
+
+    fn promote(&self, params: &AgentToolsParams, manifest: ChangeManifest) -> Result<()> {
+        let mut record = InstallationRecord {
+            version: InstallationRecord::VERSION,
+            state: InstallationState::Reinstalling,
+            manifest,
+            pending: Vec::new(),
+        };
+        let path = self.record_path(params);
+        let previous = record.bytes()?;
+        record.state = InstallationState::Installed;
+        #[cfg(test)]
+        let _fault = self.before_write(WriteStage::Promotion)?;
+        let changed = || Ok(std::fs::read(&path).map_err(storage)? != previous);
+        match write_atomically_reporting(&path, &record.bytes()?, PRIVATE, &changed) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ControllerError::InvalidArgument(
+                "installation record changed before confirmation".to_owned(),
+            )),
+            Err(WriteFailure::System(error)) => Err(storage(error)),
+            Err(WriteFailure::Checked(error)) => Err(error),
+            Err(WriteFailure::Unsynced(error)) => Err(ControllerError::Uncertain {
+                detail: format!(
+                    "the installed record is visible but its directory flush failed. {error}"
+                ),
+            }),
         }
     }
 
-    /// The dispatch marker stands before a historical decision becomes a removal record.
-    pub(crate) fn install_user(
+    fn install_user(
         &self,
         params: &AgentToolsParams,
-        seed: bool,
-        left_off: bool,
+        prepared: Prepared,
     ) -> Result<AgentToolsInstallUserResult> {
-        if seed {
-            self.leave_off(params)?;
-        }
-        if left_off {
-            return Ok(AgentToolsInstallUserResult::LeftOff {
-                agent: params.agent,
-            });
+        let agent = params.agent;
+        match prepared {
+            Prepared::Skip(Protection::Removed) => {
+                if self.record_source(params)?.is_none() {
+                    self.leave_off(params)?;
+                }
+                return Ok(AgentToolsInstallUserResult::LeftOff { agent });
+            }
+            Prepared::Skip(Protection::Unfinished(change)) => {
+                return Ok(AgentToolsInstallUserResult::Unfinished { agent, change });
+            }
+            Prepared::Reinstall => {
+                let mut record = match self.recorded(params)? {
+                    Some(record) => record,
+                    None => self.removed_record(params)?,
+                };
+                record.version = InstallationRecord::VERSION;
+                record.state = InstallationState::Reinstalling;
+                self.write_before_migration(params, &record)?;
+            }
+            Prepared::InstallUser => {}
+            _ => unreachable!("only user installations reach this path"),
         }
         Ok(AgentToolsInstallUserResult::Install {
             install: self.install(params)?,
         })
     }
 
-    /// Earlier builds deleted the journal on removal. With neither journal name present, an
-    /// applied user removal is evidence of that choice. Receipts have no chronological order.
-    /// Retire this lookup when no supported upgrade can start with those receipts alone.
-    fn removal_receipt(&self, agent: AgentTarget) -> Result<bool> {
+    /// A removal or a guided skip preserves the owner's choice if the current journal is
+    /// missing. Installation receipts cannot supersede it because receipts have no order.
+    fn removal_receipt(&self, agent: AgentTarget) -> Result<Option<Protection>> {
         use std::io::Read as _;
-        let invalid =
-            || ControllerError::InvalidArgument("invalid installation receipt".to_owned());
         let actions = self.records.join("actions");
         match std::fs::symlink_metadata(&actions) {
             Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Err(invalid()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Ok(_) => {
+                return Err(ControllerError::InvalidArgument(format!(
+                    "{}: invalid installation receipt directory",
+                    display(&actions)
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(storage(error)),
         }
-        let mut found = false;
+        let mut found = None;
         for entry in std::fs::read_dir(actions).map_err(storage)? {
             let entry = entry.map_err(storage)?;
+            let path = entry.path();
+            let invalid = || {
+                ControllerError::InvalidArgument(format!(
+                    "{}: invalid installation receipt",
+                    display(&path)
+                ))
+            };
             let name = entry.file_name();
             let name = name.to_str().ok_or_else(invalid)?;
             // An atomic writer can leave a temporary file. Only a final receipt has this suffix.
@@ -1859,7 +2255,7 @@ impl Installer {
             // A receipt holds one hexadecimal control result and a small JSON envelope.
             let limit = 2 * kr_cbor::Limits::DEFAULT.max_message_len + 1024;
             let mut bytes = Vec::new();
-            std::fs::File::open(entry.path())
+            std::fs::File::open(&path)
                 .map_err(storage)?
                 .take((limit + 1) as u64)
                 .read_to_end(&mut bytes)
@@ -1874,18 +2270,15 @@ impl Installer {
             {
                 return Err(invalid());
             }
-            let result = match (record.state.as_str(), record.result) {
-                ("dispatching", None) => continue,
-                ("applied", Some(encoded)) => decode_result(&encoded)?,
-                _ => return Err(invalid()),
-            };
-            if let Ok(removal) = result.to_typed::<AgentToolsRemoveResult>() {
-                found |= removal.agent == agent && removal.scope == InstallScope::User;
-            } else if result.to_typed::<AgentToolsInstallResult>().is_err()
-                && (record.version < ACTION_RECORD_VERSION
-                    || result.to_typed::<AgentToolsInstallUserResult>().is_err())
+            if let Some((target, choice)) = record.protection().map_err(|()| invalid())?
+                && target == agent
             {
-                return Err(invalid());
+                found = Some(match found {
+                    Some(earlier) if earlier != choice => {
+                        Protection::Unfinished(UnfinishedInstallation::Unconfirmed)
+                    }
+                    _ => choice,
+                });
             }
         }
         Ok(found)
@@ -1896,17 +2289,23 @@ impl Installer {
     /// # Errors
     ///
     /// Returns [`ControllerError::Storage`] when the marker cannot be written.
-    pub fn mark_dispatching(
+    pub(crate) fn mark_dispatching(
         &self,
         actor_id: &kr_protocol::ids::ActorId,
         action_id: kr_protocol::ids::ActionId,
         digest: &Digest256,
+        user_protection: Option<UserProtection>,
     ) -> Result<()> {
         self.write_action(
             actor_id,
             action_id,
             &ActionRecord {
-                version: UNTAGGED_ACTION_VERSION,
+                version: if user_protection.is_some() {
+                    ACTION_RECORD_VERSION
+                } else {
+                    UNTAGGED_ACTION_VERSION
+                },
+                user_protection,
                 digest: hex(digest.as_bytes()),
                 state: "dispatching".to_owned(),
                 result: None,
@@ -1919,18 +2318,22 @@ impl Installer {
     /// # Errors
     ///
     /// Returns [`ControllerError::Storage`] when the record cannot be written.
-    pub fn settle(
+    fn settle(
         &self,
         actor_id: &kr_protocol::ids::ActorId,
         action_id: kr_protocol::ids::ActionId,
         digest: &Digest256,
         result: &kr_protocol::envelope::ParamsValue,
+        user_protection: Option<UserProtection>,
     ) -> Result<()> {
+        #[cfg(test)]
+        let _fault = self.before_write(WriteStage::Receipt)?;
         self.write_action(
             actor_id,
             action_id,
             &ActionRecord {
-                version: if matches!(result.as_value(), kr_cbor::CanonicalValue::Map(map) if map.get("outcome").is_some()) {
+                user_protection,
+                version: if user_protection.is_some() || matches!(result.as_value(), kr_cbor::CanonicalValue::Map(map) if map.get("outcome").is_some()) {
                     ACTION_RECORD_VERSION
                 } else {
                     UNTAGGED_ACTION_VERSION
@@ -2067,7 +2470,7 @@ fn read_record(text: &str) -> std::result::Result<InstallationRecord, String> {
         let manifest: ChangeManifest =
             serde_json::from_value(value).map_err(|error| error.to_string())?;
         return Ok(InstallationRecord {
-            version: InstallationRecord::VERSION,
+            version: InstallationRecord::WITH_HOOKS,
             state: InstallationState::Installing,
             manifest,
             pending: Vec::new(),
@@ -2106,7 +2509,7 @@ fn read_record(text: &str) -> std::result::Result<InstallationRecord, String> {
     {
         return Err("a removed installation cannot own files".to_owned());
     }
-    record.version = InstallationRecord::VERSION;
+    record.version = record.version.max(InstallationRecord::WITH_HOOKS);
     if predicted {
         // A record from the build that wrote its intentions rather than its effects. Those
         // operations may or may not have happened, so they become evidence of uncertainty: a
@@ -2295,6 +2698,83 @@ fn under(base: &Path, names: &[&str]) -> PathBuf {
 /// records it wrote spell some paths with both separators.
 fn names_path(recorded: &str, path: &Path) -> bool {
     Path::new(recorded) == path
+}
+
+const SKILL_ACCESS_REMEDY: &str = "move the file aside before installing";
+
+struct SkillWrite {
+    path: PathBuf,
+    contents: &'static str,
+    before: SkillFile,
+}
+
+#[derive(PartialEq, Eq)]
+enum SkillFile {
+    Missing,
+    Other,
+    Regular {
+        digest: Digest256,
+        identity: (u64, u64, u32),
+    },
+}
+
+impl SkillFile {
+    fn digest(&self) -> Option<Digest256> {
+        match self {
+            Self::Regular { digest, .. } => Some(*digest),
+            Self::Missing | Self::Other => None,
+        }
+    }
+
+    fn identity(metadata: &std::fs::Metadata) -> (u64, u64, u32) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            (metadata.dev(), metadata.ino(), metadata.mode())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            (
+                metadata.creation_time(),
+                metadata.last_write_time(),
+                metadata.file_attributes(),
+            )
+        }
+    }
+
+    // Only an absent directory entry counts as missing. Never follow a link to decide
+    // whether to write, recover or remove a skill document.
+    fn read(path: &Path) -> Result<Self> {
+        use std::io::ErrorKind;
+
+        let metadata = match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Ok(Self::Other),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::Missing),
+            Err(error) => return Err(storage(error)),
+        };
+        let identity = Self::identity(&metadata);
+        // Use the same read bound as the agent's settings. An oversized document
+        // stays in place, like any other file we cannot verify.
+        const DOCUMENT_LIMIT: u64 = 4 * 1024 * 1024;
+        let bytes = match kr_ipc::install::read_regular_file(path, DOCUMENT_LIMIT) {
+            Ok(bytes) => bytes,
+            Err(error) if matches!(error.kind(), ErrorKind::InvalidData | ErrorKind::NotFound) => {
+                return Ok(Self::Other);
+            }
+            Err(error) => return Err(storage(error)),
+        };
+        let digest = digest_of(&bytes);
+        match std::fs::symlink_metadata(path) {
+            Ok(now) if now.is_file() && Self::identity(&now) == identity => {
+                Ok(Self::Regular { digest, identity })
+            }
+            Ok(_) => Ok(Self::Other),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::Other),
+            Err(error) => Err(storage(error)),
+        }
+    }
 }
 
 /// The files an installation writes, in the order it writes them.
@@ -2725,7 +3205,7 @@ mod tests {
             kr_protocol::ids::ActionId::new(kr_protocol::scalars::Uuid::from_bytes([8; 16]));
         other
             .installer()
-            .mark_dispatching(&actor, action, &digest_of(b"the payload"))
+            .mark_dispatching(&actor, action, &digest_of(b"the payload"), None)
             .expect("the marker is written");
         let records = other.root.join("state").join("agent-tools");
         for made in [records.clone(), records.join("actions")] {
@@ -3060,6 +3540,298 @@ mod tests {
             "somebody's own notes"
         );
         assert!(!tree.home().join(".claude.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_skill_link_stops_setup_before_dispatch() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        let root = installer.layout(&params).expect("layout").skills;
+        std::fs::create_dir_all(&root).expect("makes directory");
+        let skill = root.join("SKILL.md");
+        let target = tree.home().join("missing");
+        std::os::unix::fs::symlink(&target, &skill).expect("link");
+
+        assert!(
+            matches!(
+                installer.prepare(&params, Change::User(InstallIntent::Setup)),
+                Err(Declined::ByTheRequest(ControllerError::PermissionDenied { detail }))
+                    if detail.contains("SKILL.md")
+            ),
+            "setup accepted a dangling link"
+        );
+        assert!(installer.install(&params).is_err());
+        assert_eq!(std::fs::read_link(&skill).expect("link"), target);
+        assert!(!target.exists());
+        assert!(!root.join("TOOLS.md").exists());
+        assert!(!installer.record_path(&params).exists());
+    }
+
+    #[test]
+    fn a_directory_in_place_of_a_skill_file_stops_setup() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        let root = installer.layout(&params).expect("layout").skills;
+        std::fs::create_dir_all(root.join("manifest.json")).expect("makes directory");
+        assert!(
+            matches!(
+                installer.check(&params),
+                Err(ControllerError::PermissionDenied { detail }) if detail.contains("manifest.json")
+            ),
+            "expected a refusal that names the directory"
+        );
+        assert!(root.join("manifest.json").is_dir());
+        assert!(!root.join("SKILL.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_installed_bytes_is_never_owned() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.install(&params).expect("installs");
+        let skill = installer
+            .layout(&params)
+            .expect("layout")
+            .skills
+            .join("SKILL.md");
+        let target = tree.home().join("notes");
+        std::fs::rename(&skill, &target).expect("moves skill");
+        std::os::unix::fs::symlink(&target, &skill).expect("link");
+
+        assert!(installer.check(&params).is_err(), "accepted a live link");
+        let removed = installer.remove(&params).expect("removes");
+        assert!(
+            removed
+                .retained
+                .iter()
+                .any(|line| line.contains("SKILL.md"))
+        );
+        assert_eq!(std::fs::read_link(&skill).expect("link"), target);
+        assert_eq!(std::fs::read_to_string(&target).expect("target"), SKILL_MD);
+    }
+
+    #[test]
+    fn an_edit_after_the_write_note_survives_repair_and_removal() {
+        let tree = Tree::create();
+        let mut installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.install(&params).expect("installs");
+        let root = installer.layout(&params).expect("layout").skills;
+        std::fs::remove_file(root.join("manifest.json")).expect("removes manifest");
+        installer.before_skill_write = Some(|path| {
+            if path.ends_with("TOOLS.md") {
+                std::fs::write(path, "my tools").expect("writes");
+            }
+        });
+        let outcome = installer.install(&params);
+        let tools = root.join("TOOLS.md");
+        assert_eq!(
+            std::fs::read_to_string(&tools).expect("tools"),
+            "my tools",
+            "lost the edit"
+        );
+        assert!(matches!(
+            outcome,
+            Err(ControllerError::PermissionDenied { .. })
+        ));
+        assert!(tree.installer().install(&params).is_err());
+        installer.remove(&params).expect("removes");
+        assert_eq!(std::fs::read_to_string(&tools).expect("tools"), "my tools");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_created_after_the_write_note_survives() {
+        let tree = Tree::create();
+        let mut installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.before_skill_write = Some(|path| {
+            if path.ends_with("SKILL.md") {
+                std::os::unix::fs::symlink("missing", path).expect("link");
+            }
+        });
+        let skill = installer
+            .layout(&params)
+            .expect("layout")
+            .skills
+            .join("SKILL.md");
+        assert!(installer.install(&params).is_err(), "replaced the link");
+        assert_eq!(
+            std::fs::read_link(&skill).expect("link"),
+            Path::new("missing")
+        );
+        assert!(tree.installer().install(&params).is_err());
+        installer.remove(&params).expect("removes");
+        assert_eq!(
+            std::fs::read_link(&skill).expect("link"),
+            Path::new("missing")
+        );
+    }
+
+    #[test]
+    fn a_file_created_after_the_write_note_is_not_adopted_on_retry() {
+        let tree = Tree::create();
+        let mut installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.before_skill_write = Some(|path| {
+            if path.ends_with("SKILL.md") {
+                std::fs::write(path, SKILL_MD).expect("writes");
+            }
+        });
+        assert!(installer.install(&params).is_err(), "replaced a new file");
+        let skill = installer
+            .layout(&params)
+            .expect("layout")
+            .skills
+            .join("SKILL.md");
+        let record = installer
+            .recorded(&params)
+            .expect("reads")
+            .expect("a record");
+        assert!(
+            record
+                .manifest
+                .operations
+                .iter()
+                .chain(&record.pending)
+                .all(|op| !names_path(op.path(), &skill)),
+            "the failed write left a claim"
+        );
+        assert!(
+            tree.installer().install(&params).is_err(),
+            "adopted the new file"
+        );
+        installer.remove(&params).expect("removes");
+        assert_eq!(std::fs::read_to_string(&skill).expect("skill"), SKILL_MD);
+    }
+
+    #[test]
+    fn a_missing_interrupted_file_that_appears_during_repair_stays_unclaimed() {
+        let tree = Tree::create();
+        let mut installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.install(&params).expect("installs");
+        let tools = installer
+            .layout(&params)
+            .expect("layout")
+            .skills
+            .join("TOOLS.md");
+        std::fs::remove_file(&tools).expect("removes tools");
+        let mut record = installer
+            .recorded(&params)
+            .expect("reads")
+            .expect("a record");
+        record.state = InstallationState::Installing;
+        record.pending.push(ChangeOperation::WriteFile {
+            path: display(&tools),
+            digest: digest_of(b"other tools"),
+            replaced_digest: Nullable::some(digest_of(TOOLS_MD.as_bytes())),
+        });
+        installer.write(&params, &record).expect("records");
+        installer.before_skill_write = Some(|path| {
+            if path.ends_with("SKILL.md") {
+                std::fs::write(path.with_file_name("TOOLS.md"), "other tools").expect("writes");
+            }
+        });
+        let result = installer.install(&params);
+        assert_eq!(
+            std::fs::read_to_string(&tools).expect("tools"),
+            "other tools",
+            "adopted a late file"
+        );
+        assert!(result.is_err());
+        assert!(tree.installer().install(&params).is_err());
+        installer.remove(&params).expect("removes");
+        assert_eq!(
+            std::fs::read_to_string(&tools).expect("tools"),
+            "other tools"
+        );
+    }
+
+    #[test]
+    fn an_earlier_skill_file_keeps_its_digest_and_private_mode_on_repair() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.install(&params).expect("installs");
+        let skill = installer
+            .layout(&params)
+            .expect("layout")
+            .skills
+            .join("SKILL.md");
+        std::fs::write(&skill, "earlier version").expect("writes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&skill, std::fs::Permissions::from_mode(0o600))
+                .expect("writes");
+        }
+        let earlier = digest_of(b"earlier version");
+        let mut record = installer
+            .recorded(&params)
+            .expect("reads")
+            .expect("a record");
+        record.state = InstallationState::Installing;
+        record
+            .manifest
+            .operations
+            .retain(|op| !names_path(op.path(), &skill));
+        record.pending.push(ChangeOperation::WriteFile {
+            path: display(&skill),
+            digest: earlier,
+            replaced_digest: Nullable::null(),
+        });
+        installer.write(&params, &record).expect("records");
+        let repaired = installer.install(&params).expect("installs");
+        assert!(repaired.manifest.operations.iter().any(|op| matches!(
+            op, ChangeOperation::WriteFile { path, replaced_digest, .. }
+                if names_path(path, &skill) && replaced_digest.0 == Some(earlier)
+        )));
+        assert_eq!(std::fs::read_to_string(&skill).expect("skill"), SKILL_MD);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&skill)
+                    .expect("metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_skill_edit_while_the_rename_waits_survives_the_retry() {
+        use crate::catalogue::files::tests::{at_the_first_refusal, hold};
+
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.install(&params).expect("installs");
+        let root = installer.layout(&params).expect("layout").skills;
+        std::fs::remove_file(root.join("TOOLS.md")).expect("removes tools");
+        let skill = root.join("SKILL.md");
+        let edit = skill.clone();
+        let (refusals, guard) = at_the_first_refusal(hold(&skill), move |held| {
+            drop(held);
+            std::fs::write(edit, "my edit").expect("writes");
+        });
+        let outcome = installer.install(&params);
+        drop(guard);
+        assert_eq!(refusals.get(), 1);
+        assert!(matches!(
+            outcome,
+            Err(ControllerError::PermissionDenied { .. })
+        ));
+        assert_eq!(std::fs::read_to_string(skill).expect("skill"), "my edit");
     }
 
     #[cfg(unix)]
@@ -5271,7 +6043,7 @@ mod tests {
                 .is_none()
         );
         installer
-            .mark_dispatching(&actor, action, &digest)
+            .mark_dispatching(&actor, action, &digest, None)
             .expect("marks");
         // A marker with no outcome is uncertain: the files may have changed, and repeating the
         // change is what section 9 forbids.
@@ -5293,7 +6065,7 @@ mod tests {
         })
         .expect("encodes");
         installer
-            .settle(&actor, action, &digest, &result)
+            .settle(&actor, action, &digest, &result, None)
             .expect("settles");
         assert_eq!(
             installer
@@ -5586,21 +6358,26 @@ mod tests {
         params: &AgentToolsParams,
         intent: InstallIntent,
     ) -> AgentToolsInstallUserResult {
-        let Prepared::User { seed, left_off } = installer
+        let prepared = installer
             .prepare(params, Change::User(intent))
-            .expect("admitted")
-        else {
-            panic!("expected a user installation");
-        };
+            .expect("admitted");
+        let actor = ActorId::new("local:owner").expect("actor");
+        let id = ActionId::new(kr_ipc::new_uuid());
+        let digest = digest_of(b"user action");
         installer
-            .install_user(params, seed, left_off)
+            .mark_dispatching(&actor, id, &digest, prepared.evidence(params))
+            .expect("dispatch");
+        installer
+            .apply(params, prepared, &actor, id, &digest)
             .expect("user install")
+            .to_typed()
+            .expect("user report")
     }
 
     #[cfg(unix)]
     #[test]
     fn removal_survives_an_interrupted_undo_and_an_unfinished_reinstall() {
-        use AgentToolsInstallUserResult::{Install, LeftOff};
+        use AgentToolsInstallUserResult::{Install, LeftOff, Unfinished};
         let tree = Tree::create();
         let installer = tree.installer();
         let params = codex_params();
@@ -5627,7 +6404,13 @@ mod tests {
                 .is_empty()
         );
         assert!(
-            matches!(guided(), LeftOff { .. }),
+            matches!(
+                guided(),
+                Unfinished {
+                    change: UnfinishedInstallation::Removal,
+                    ..
+                }
+            ),
             "retried an interrupted removal"
         );
         assert_eq!(
@@ -5648,7 +6431,13 @@ mod tests {
         assert!(matches!(stopped, Err(ControllerError::Storage { .. })));
         assert_eq!(read()["state"], "reinstalling");
         assert!(
-            matches!(guided(), LeftOff { .. }),
+            matches!(
+                guided(),
+                Unfinished {
+                    change: UnfinishedInstallation::Reinstallation,
+                    ..
+                }
+            ),
             "interrupted reinstall lost the removal"
         );
         assert!(!codex_hooks(&tree).exists());
@@ -5662,7 +6451,13 @@ mod tests {
         );
         put_codex_hooks(&tree, "{}");
         assert!(
-            matches!(guided(), LeftOff { .. }),
+            matches!(
+                guided(),
+                Unfinished {
+                    change: UnfinishedInstallation::Reinstallation,
+                    ..
+                }
+            ),
             "setup repeated an unfinished reinstall"
         );
         assert_eq!(
@@ -5673,6 +6468,317 @@ mod tests {
             matches!(explicit(), Install { install } if install.unresolved.is_empty() && !install.next_steps.is_empty())
         );
         assert!(matches!(guided(), Install { install } if install.already_installed));
+    }
+
+    #[test]
+    fn an_explicit_reinstall_commits_before_promotion() {
+        use WriteFault::{Before, Flush};
+        use WriteStage::{Manifest, Promotion, Receipt};
+        for fault in [
+            Before(Manifest),
+            Flush(Manifest),
+            Before(Receipt),
+            Flush(Receipt),
+            Before(Promotion),
+            Flush(Promotion),
+        ] {
+            let tree = Tree::create();
+            let mut installer = tree.installer();
+            let user = params(AgentTarget::Codex, InstallScope::User);
+            installer.remove(&user).expect("remove");
+            let prepared = installer
+                .prepare(&user, Change::User(InstallIntent::Explicit))
+                .expect("reinstall");
+            let actor = ActorId::new("local:owner").expect("actor");
+            let id = ActionId::new(kr_ipc::new_uuid());
+            let digest = digest_of(b"explicit reinstall");
+            let action = installer.action_path(&actor, id);
+            let journal = installer.record_path(&user);
+            let file = installer
+                .layout(&user)
+                .expect("layout")
+                .skills
+                .join("SKILL.md");
+            installer
+                .mark_dispatching(&actor, id, &digest, prepared.evidence(&user))
+                .expect("marker");
+            let read = |path: &Path| -> Value {
+                serde_json::from_slice(&std::fs::read(path).expect("read")).expect("JSON")
+            };
+            let marker = read(&action);
+            assert_eq!(marker["version"], 3);
+            assert_eq!(marker["user_protection"]["operation"], "reinstallation");
+            assert_eq!(marker["user_protection"]["agent"], "codex");
+            installer.fault = Some(fault);
+            let answer = installer.apply(&user, prepared, &actor, id, &digest);
+            let committed = matches!(fault, Before(Promotion) | Flush(Promotion));
+            let visible = committed || matches!(fault, Flush(Receipt));
+            assert_eq!(answer.is_ok(), committed, "{fault:?}");
+            if !committed {
+                assert!(matches!(answer, Err(ControllerError::Uncertain { .. })));
+            }
+            let receipt = read(&action);
+            assert_eq!(receipt["user_protection"], marker["user_protection"]);
+            assert_eq!(
+                receipt["state"],
+                if visible { "applied" } else { "dispatching" }
+            );
+            let mut saved = read(&journal);
+            assert_eq!(saved["version"], 3);
+            assert_eq!(saved["pending"], json!([]));
+            assert!(file.is_file());
+            let promoted = matches!(fault, Flush(Promotion));
+            assert_eq!(
+                saved["state"],
+                if promoted {
+                    "installed"
+                } else {
+                    "reinstalling"
+                },
+                "{fault:?}"
+            );
+            if promoted {
+                let guard = kr_flush::testing::refuse_flushes_of(installer.records.clone());
+                assert!(
+                    tree.installer()
+                        .prepare(&user, Change::User(InstallIntent::Setup))
+                        .is_err(),
+                    "unflushed promotion allowed repair"
+                );
+                drop(guard);
+                // A crash can leave the last durable journal after an unflushed promotion.
+                saved["state"] = json!("reinstalling");
+                std::fs::write(&journal, saved.to_string()).expect("restore protected journal");
+            }
+            std::fs::remove_file(&file).expect("drift");
+            let restarted = tree.installer();
+            let replay = restarted
+                .retained(&actor, id, &digest)
+                .into_answer_for_test();
+            if visible {
+                let result = replay.expect("retained").expect("outcome");
+                if committed {
+                    assert_eq!(answer.expect("committed report"), result);
+                }
+            } else {
+                assert!(matches!(replay, Err(ControllerError::Uncertain { .. })));
+            }
+            assert!(matches!(
+                restarted
+                    .retained(&actor, id, &digest_of(b"changed"))
+                    .into_answer_for_test(),
+                Err(ControllerError::IdConflict { .. })
+            ));
+            assert_eq!(read(&journal), saved, "replay promoted a journal");
+            assert_eq!(read(&action), receipt);
+            assert!(restarted.prepare(&user, Change::Install).is_err());
+            assert!(matches!(
+                user_change(&restarted, &user, InstallIntent::Setup),
+                AgentToolsInstallUserResult::Unfinished {
+                    change: UnfinishedInstallation::Reinstallation,
+                    ..
+                }
+            ));
+            assert!(!file.exists(), "setup restored a missing file");
+            assert!(
+                matches!(user_change(&restarted, &user, InstallIntent::Explicit), AgentToolsInstallUserResult::Install { install } if install.unresolved.is_empty())
+            );
+            assert_eq!(read(&journal)["state"], "installed");
+            std::fs::remove_file(&file).expect("fresh drift");
+            user_change(&tree.installer(), &user, InstallIntent::Setup);
+            assert!(file.exists());
+            assert_eq!(
+                read(&journal)["version"],
+                3,
+                "ordinary repair downgraded the journal"
+            );
+        }
+    }
+
+    #[test]
+    fn protected_markers_and_results_survive_journal_loss() {
+        use UnfinishedInstallation::{Reinstallation, Removal, Unconfirmed};
+        for (change, interruption) in [
+            (Change::Remove, Removal),
+            (Change::User(InstallIntent::Explicit), Reinstallation),
+        ] {
+            let tree = Tree::create();
+            let installer = tree.installer();
+            let user = params(AgentTarget::Codex, InstallScope::User);
+            installer.remove(&user).expect("removed");
+            let prepared = installer.prepare(&user, change).expect("explicit change");
+            let actor = ActorId::new("local:owner").expect("actor");
+            let id = ActionId::new(kr_ipc::new_uuid());
+            let digest = digest_of(b"change");
+            installer
+                .mark_dispatching(&actor, id, &digest, prepared.evidence(&user))
+                .expect("dispatch");
+            let journal = installer.record_path(&user);
+            let guided = Change::User(InstallIntent::Setup);
+            let saved = std::fs::read(&journal).expect("original");
+            std::fs::remove_file(&journal).expect("lost journal");
+            assert_eq!(
+                tree.installer()
+                    .prepare(&user, guided)
+                    .expect("surviving marker"),
+                Prepared::Skip(Protection::Unfinished(interruption))
+            );
+            assert!(tree.installer().prepare(&user, Change::Install).is_err());
+            std::fs::write(&journal, saved).expect("return journal");
+            installer
+                .apply(&user, prepared, &actor, id, &digest)
+                .expect("settled");
+            std::fs::remove_file(&journal).expect("only the result survives");
+            let expected = if change == Change::Remove {
+                Protection::Removed
+            } else {
+                Protection::Unfinished(Unconfirmed)
+            };
+            assert_eq!(
+                tree.installer()
+                    .prepare(&user, guided)
+                    .expect("surviving result"),
+                Prepared::Skip(expected)
+            );
+            assert_eq!(
+                tree.installer()
+                    .prepare(&params(AgentTarget::ClaudeCode, InstallScope::User), guided)
+                    .expect("another agent"),
+                Prepared::InstallUser
+            );
+            let path = installer.action_path(&actor, id);
+            let mut wrong: Value =
+                serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("JSON");
+            wrong["user_protection"]["agent"] = json!("claude-code");
+            std::fs::write(&path, wrong.to_string()).expect("wrong agent");
+            assert!(
+                installer.prepare(&user, guided).is_err(),
+                "accepted contradictory evidence"
+            );
+            assert!(
+                installer
+                    .retained(&actor, id, &digest)
+                    .into_answer_for_test()
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_skip_replays_but_cannot_confirm_a_removal() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let user = params(AgentTarget::Codex, InstallScope::User);
+        let actor = ActorId::new("local:owner").expect("actor");
+        let id = ActionId::new(kr_ipc::new_uuid());
+        let digest = digest_of(b"old setup");
+        let skip =
+            ParamsValue::from_typed(&AgentToolsInstallUserResult::LeftOff { agent: user.agent })
+                .expect("encodes");
+        installer
+            .settle(&actor, id, &digest, &skip, None)
+            .expect("old skip");
+        assert_eq!(
+            installer
+                .retained(&actor, id, &digest)
+                .into_answer_for_test()
+                .expect("read"),
+            Some(skip)
+        );
+        for conflict in [false, true] {
+            if conflict {
+                keep_receipt(&installer, &installer.remove(&user).expect("removal"));
+                std::fs::remove_file(installer.record_path(&user)).expect("lost journal");
+            }
+            assert!(
+                matches!(
+                    user_change(&tree.installer(), &user, InstallIntent::Setup),
+                    AgentToolsInstallUserResult::Unfinished {
+                        change: UnfinishedInstallation::Unconfirmed,
+                        ..
+                    }
+                ),
+                "a bare skip claimed completion"
+            );
+            assert!(!installer.record_path(&user).exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unresolved_hook_receipt_cannot_authorise_a_repair() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let user = codex_params();
+        installer.remove(&user).expect("remove");
+        put_codex_hooks(
+            &tree,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/usr/local/bin/kr agent hook codex"}]}]}}"#,
+        );
+        let report = user_change(&installer, &user, InstallIntent::Explicit);
+        assert!(
+            matches!(report, AgentToolsInstallUserResult::Install { install } if !install.unresolved.is_empty())
+        );
+        std::fs::remove_file(installer.record_path(&user)).expect("lost journal");
+        put_codex_hooks(&tree, "{}");
+        assert_eq!(
+            user_change(&tree.installer(), &user, InstallIntent::Setup),
+            AgentToolsInstallUserResult::Unfinished {
+                agent: user.agent,
+                change: UnfinishedInstallation::Reinstallation,
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(codex_hooks(&tree)).expect("unchanged"),
+            "{}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn partial_removal_and_incomplete_files_never_count_as_finished() {
+        let tree = Tree::create();
+        let mut installer = tree.installer();
+        let user = codex_params();
+        installer.install(&user).expect("installed");
+        let root = installer.layout(&user).expect("layout").skills;
+        let refused = kr_flush::testing::refuse_flushes_of(root.clone());
+        assert!(installer.remove(&user).is_err());
+        drop(refused);
+        assert!(!codex_hooks(&tree).exists());
+        assert!(!root.join("SKILL.md").exists());
+        assert!(root.join("manifest.json").is_file());
+        assert!(matches!(
+            user_change(&tree.installer(), &user, InstallIntent::Setup),
+            AgentToolsInstallUserResult::Unfinished {
+                change: UnfinishedInstallation::Removal,
+                ..
+            }
+        ));
+        assert!(!codex_hooks(&tree).exists());
+        installer.remove(&user).expect("resume");
+        installer.before_skill_write = Some(|path| {
+            if path.ends_with("manifest.json") {
+                std::fs::write(path.with_file_name("SKILL.md"), "owner edit").expect("edit");
+            }
+        });
+        let result = user_change(&installer, &user, InstallIntent::Explicit);
+        assert!(
+            matches!(result, AgentToolsInstallUserResult::Install { install } if !install.unresolved.is_empty()),
+            "reported incomplete files as finished"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("SKILL.md")).expect("skill"),
+            "owner edit"
+        );
+        assert_eq!(
+            installer
+                .recorded(&user)
+                .expect("read")
+                .expect("journal")
+                .state,
+            InstallationState::Reinstalling
+        );
     }
 
     #[test]
@@ -5694,22 +6800,16 @@ mod tests {
             };
             let result = kr_protocol::envelope::ParamsValue::from_typed(&removed).expect("encodes");
             installer
-                .settle(&actor, id, &digest, &result)
+                .settle(&actor, id, &digest, &result, None)
                 .expect("retains");
             installer.action_path(&actor, id)
         };
         installer
-            .mark_dispatching(&actor, ActionId::new(kr_ipc::new_uuid()), &digest)
+            .mark_dispatching(&actor, ActionId::new(kr_ipc::new_uuid()), &digest, None)
             .expect("unfinished action");
         write(AgentTarget::Codex, InstallScope::Project);
         write(AgentTarget::ClaudeCode, InstallScope::User);
-        assert_eq!(
-            guided().expect("unrelated"),
-            Prepared::User {
-                seed: false,
-                left_off: false
-            }
-        );
+        assert_eq!(guided().expect("unrelated"), Prepared::InstallUser);
         let kept = write(params.agent, params.scope);
         assert!(
             installer.prepare(&params, Change::Install).is_err(),
@@ -5727,10 +6827,7 @@ mod tests {
         let saved = std::fs::read(&file).expect("choice persisted");
         assert_eq!(
             guided().expect("durable"),
-            Prepared::User {
-                seed: false,
-                left_off: true
-            }
+            Prepared::Skip(Protection::Removed)
         );
         let legacy = installer.records.join("codex-user-aabb.json");
         std::fs::write(&legacy, &saved).expect("second name");
@@ -5738,18 +6835,261 @@ mod tests {
         std::fs::remove_file(&file).expect("only the old name");
         assert_eq!(
             guided().expect("legacy name"),
-            Prepared::User {
-                seed: false,
-                left_off: true
-            }
+            Prepared::Skip(Protection::Removed)
         );
         std::fs::write(&legacy, "{").expect("damage journal");
         assert!(guided().is_err(), "accepted an unreadable journal");
         std::fs::remove_file(&legacy).expect("journal absent");
         let bad = write(params.agent, params.scope);
-        std::fs::write(bad, "{}").expect("damage receipt");
-        assert!(guided().is_err(), "accepted an unreadable receipt");
+        std::fs::write(&bad, "{}").expect("damage receipt");
+        let Err(Declined::ByARecord(error)) = guided() else {
+            panic!("expected a refusal for the damaged receipt");
+        };
+        let error = error.into_answer_for_test();
+        assert!(
+            error.to_string().contains(&display(&bad)),
+            "missing receipt path: {error}"
+        );
         assert!(!file.exists());
+    }
+
+    fn keep_receipt(installer: &Installer, result: &impl serde::Serialize) -> PathBuf {
+        let actor = kr_protocol::ids::ActorId::new("local:owner").expect("actor");
+        let id = kr_protocol::ids::ActionId::new(kr_ipc::new_uuid());
+        let result = kr_protocol::envelope::ParamsValue::from_typed(result).expect("encodes");
+        installer
+            .settle(&actor, id, &digest_of(b"payload"), &result, None)
+            .expect("retains");
+        installer.action_path(&actor, id)
+    }
+
+    #[test]
+    fn a_surviving_legacy_installation_cannot_cancel_a_removal() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let user = params(AgentTarget::Codex, InstallScope::User);
+        let file = installer
+            .layout(&user)
+            .expect("layout")
+            .skills
+            .join("SKILL.md");
+        let current = installer.record_path(&user);
+        let legacy = installer.records.join("codex-user-aabb.json");
+        user_change(&installer, &user, InstallIntent::Setup);
+        let original = std::fs::read(&current).expect("installed");
+        let journal: Value = serde_json::from_slice(&original).expect("journal");
+        assert_eq!(journal["version"], 2);
+        assert_eq!(journal["state"], "installed");
+
+        let removal = installer.remove(&user).expect("remove");
+        keep_receipt(&installer, &removal);
+        // An older controller removed only the current journal, leaving a second copy.
+        std::fs::remove_file(&current).expect("current journal");
+        std::fs::write(&legacy, &original).expect("surviving record");
+        for change in [Change::User(InstallIntent::Setup), Change::Install] {
+            let Err(Declined::ByARecord(error)) = tree.installer().prepare(&user, change) else {
+                panic!("accepted a stale installation");
+            };
+            let detail = error.into_answer_for_test().to_string();
+            assert!(
+                detail.contains(&display(&legacy)) && detail.contains("kr skill install"),
+                "{detail}"
+            );
+        }
+        assert!(!file.exists() && !current.exists());
+        assert_eq!(std::fs::read(&legacy).expect("still owned"), original);
+        let mut project = params(user.agent, InstallScope::Project);
+        project.project_dir = Nullable::some(display(&tree.home()));
+        assert_eq!(
+            installer
+                .prepare(&project, Change::Install)
+                .expect("separate project"),
+            Prepared::Install
+        );
+
+        let answer = user_change(&tree.installer(), &user, InstallIntent::Explicit);
+        assert!(
+            matches!(answer, AgentToolsInstallUserResult::Install { install } if install.unresolved.is_empty())
+        );
+        assert!(file.exists() && !legacy.exists());
+        let restored: Value =
+            serde_json::from_slice(&std::fs::read(&current).expect("restored")).expect("journal");
+        assert_eq!(restored["version"], 3);
+        assert_eq!(restored["state"], "installed");
+        std::fs::remove_file(&file).expect("drift");
+        user_change(&tree.installer(), &user, InstallIntent::Setup);
+        assert!(file.exists(), "ignored a completed explicit installation");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn protected_changes_keep_legacy_claims_before_migration() {
+        for reinstall in [true, false] {
+            let tree = Tree::create();
+            let installer = tree.installer();
+            let user = codex_params();
+            let current = installer.record_path(&user);
+            let legacy = installer.records.join("codex-user-aabb.json");
+            let installed = installer.install(&user).expect("install");
+            let mut saved = installer.recorded(&user).expect("read").expect("record");
+            saved.version = 2;
+            saved.pending.push(ChangeOperation::CreateDirectory {
+                path: display(&tree.home()),
+            });
+            let removal = installer.remove(&user).expect("remove");
+            keep_receipt(&installer, &removal);
+            std::fs::remove_file(&current).expect("released removal");
+            std::fs::write(&legacy, serde_json::to_vec(&saved).expect("encodes")).expect("legacy");
+            let refused = kr_flush::testing::refuse_flushes_of(installer.records.clone());
+            let result = if reinstall {
+                let prepared = installer
+                    .prepare(&user, Change::User(InstallIntent::Explicit))
+                    .expect("explicit");
+                installer.install_user(&user, prepared).map(|_| ())
+            } else {
+                installer.remove(&user).map(|_| ())
+            };
+            drop(refused);
+            assert!(matches!(result, Err(ControllerError::Storage { .. })));
+            assert!(!current.exists(), "migrated before protection");
+            let record: InstallationRecord =
+                serde_json::from_slice(&std::fs::read(&legacy).expect("legacy")).expect("journal");
+            assert_eq!(record.version, 3);
+            assert_eq!(
+                record.state,
+                if reinstall {
+                    InstallationState::Reinstalling
+                } else {
+                    InstallationState::Removing
+                }
+            );
+            assert_eq!(record.manifest, installed.manifest);
+            assert_eq!(record.pending, saved.pending);
+            assert!(tree.installer().prepare(&user, Change::Install).is_err());
+            assert!(!codex_hooks(&tree).exists());
+        }
+    }
+
+    #[test]
+    fn a_left_off_receipt_alone_preserves_only_that_agents_choice() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let user = params(AgentTarget::Codex, InstallScope::User);
+        installer.remove(&user).expect("remove");
+        let skipped = user_change(&installer, &user, InstallIntent::Setup);
+        assert!(matches!(
+            skipped,
+            AgentToolsInstallUserResult::LeftOff { .. }
+        ));
+        // Keep only the genuine, scoped skip, without a removal receipt.
+        let journal = installer.record_path(&user);
+        std::fs::remove_file(&journal).expect("lost journal");
+        let other = params(AgentTarget::ClaudeCode, InstallScope::User);
+        let guided = Change::User(InstallIntent::Setup);
+        assert_eq!(
+            tree.installer()
+                .prepare(&other, guided)
+                .expect("separate agent"),
+            Prepared::InstallUser
+        );
+        assert!(
+            tree.installer().prepare(&user, Change::Install).is_err(),
+            "unmarked request ignored left_off"
+        );
+        assert_eq!(
+            user_change(&tree.installer(), &user, InstallIntent::Setup),
+            skipped
+        );
+        assert_eq!(
+            installer
+                .recorded(&user)
+                .expect("read")
+                .expect("choice")
+                .state,
+            InstallationState::Removed
+        );
+    }
+
+    #[test]
+    fn early_receipts_distinguish_installation_from_user_removal() {
+        for version in [0, 1] {
+            let tree = Tree::create();
+            let installer = tree.installer();
+            let user = params(AgentTarget::Codex, InstallScope::User);
+            let keep = |value: Value| {
+                let path = keep_receipt(&installer, &value);
+                let mut receipt: Value =
+                    serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("receipt");
+                if version == 0 {
+                    receipt.as_object_mut().expect("object").remove("version");
+                } else {
+                    receipt["version"] = json!(version);
+                }
+                std::fs::write(path, receipt.to_string()).expect("early receipt");
+            };
+            let mut manifest = manifest_value();
+            manifest["operations"] = json!([]);
+            keep(json!({"manifest": manifest, "already_installed": true}));
+            let guided = || installer.prepare(&user, Change::User(InstallIntent::Setup));
+            assert_eq!(guided().expect("install"), Prepared::InstallUser);
+            keep(json!({"agent": "codex", "scope": "user", "removed": [], "retained": []}));
+            assert_eq!(
+                guided().expect("removal"),
+                Prepared::Skip(Protection::Removed)
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reinstall_from_a_receipt_starts_protected() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let user = codex_params();
+        keep_receipt(&installer, &installer.remove(&user).expect("remove"));
+        let path = installer.record_path(&user);
+        std::fs::remove_file(&path).expect("no journal");
+        let prepared = installer
+            .prepare(&user, Change::User(InstallIntent::Explicit))
+            .expect("explicit");
+        let refused = kr_flush::testing::refuse_flushes_of(installer.records.clone());
+        let stopped = installer.install_user(&user, prepared);
+        drop(refused);
+        assert!(matches!(stopped, Err(ControllerError::Storage { .. })));
+        let journal: Value =
+            serde_json::from_slice(&std::fs::read(path).expect("journal")).expect("JSON");
+        assert_eq!(journal["version"], 3);
+        assert_eq!(journal["state"], "reinstalling");
+        assert!(matches!(
+            user_change(&tree.installer(), &user, InstallIntent::Setup),
+            AgentToolsInstallUserResult::Unfinished {
+                change: UnfinishedInstallation::Reinstallation,
+                ..
+            }
+        ));
+        assert!(!codex_hooks(&tree).exists());
+    }
+
+    #[test]
+    fn inconsistent_removal_journals_are_refused() {
+        let record =
+            json!({"version":3, "state":"removed", "manifest":manifest_value(), "pending":[]});
+        let mut old = record.clone();
+        old["version"] = json!(2);
+        let mut project = record.clone();
+        project["manifest"]["scope"] = json!("project");
+        let duplicate = record
+            .to_string()
+            .replacen('{', r#"{"state":"installed","#, 1);
+        for (text, reason) in [
+            (old.to_string(), "version 3"),
+            (project.to_string(), "user installation"),
+            (record.to_string(), "cannot own files"),
+            (duplicate, "duplicate field `state`"),
+        ] {
+            let error = read_record(&text).expect_err("invalid protection");
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     #[test]
@@ -5790,6 +7130,7 @@ mod tests {
                 &ActionRecord {
                     // As an earlier build wrote it: no format stated.
                     version: 0,
+                    user_protection: None,
                     digest: hex(digest.as_bytes()),
                     state: "applied".to_owned(),
                     result: Some(hex(&kr_cbor::encode(&stored))),
@@ -5840,7 +7181,7 @@ mod tests {
         let action = kr_protocol::ids::ActionId::new(kr_ipc::new_uuid());
         let digest = Digest256::from_bytes([7; 32]);
         installer
-            .mark_dispatching(&actor, action, &digest)
+            .mark_dispatching(&actor, action, &digest, None)
             .expect("marks");
         let path = installer.action_path(&actor, action);
         let read = |path: &Path| -> Value {
@@ -6429,7 +7770,7 @@ mod tests {
                 record.is_complete(),
                 "version {version} finished, and still says so"
             );
-            assert_eq!(record.version, InstallationRecord::VERSION);
+            assert_eq!(record.version, version.max(InstallationRecord::WITH_HOOKS));
         }
     }
 

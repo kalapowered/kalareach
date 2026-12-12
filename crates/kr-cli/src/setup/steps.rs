@@ -14,6 +14,7 @@ use kr_client::services::account::{ACCOUNT_ORIGIN, RELAY_LEASE_SCOPE};
 use kr_client::shown;
 use kr_client::shown::Shown;
 use kr_protocol::hostinfo::configuration::{ControllerStartup, DocumentState};
+use kr_protocol::skill::{AgentTarget, UnfinishedInstallation};
 use kr_shell_integration::host::startup::HomeLayout;
 use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
@@ -44,9 +45,13 @@ impl Agent {
     /// The name `kr skill` takes for the agent.
     #[must_use]
     pub const fn id(self) -> &'static str {
+        self.skill_target().as_str()
+    }
+
+    const fn skill_target(self) -> AgentTarget {
         match self {
-            Self::ClaudeCode => "claude-code",
-            Self::Codex => "codex",
+            Self::ClaudeCode => AgentTarget::ClaudeCode,
+            Self::Codex => AgentTarget::Codex,
         }
     }
 
@@ -469,6 +474,23 @@ struct LeftOffDocument {
     left_off: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnfinishedDocument {
+    ok: bool,
+    unfinished: String,
+    #[serde(deserialize_with = "change_name")]
+    change: UnfinishedInstallation,
+}
+
+// Accept only the wire string, never an object that encodes a unit variant.
+fn change_name<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<UnfinishedInstallation, D::Error> {
+    use serde::de::IntoDeserializer as _;
+    UnfinishedInstallation::deserialize(String::deserialize(reader)?.into_deserializer())
+}
+
 /// The install command can succeed even when it leaves a hook unwritten.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -488,6 +510,7 @@ struct SkillInstall {
 
 enum Installation {
     LeftOff,
+    Unfinished(UnfinishedInstallation),
     Finished { trust_hooks: bool },
     Unresolved(Vec<String>),
     Unread,
@@ -499,6 +522,12 @@ fn installation(ran: &Ran, agent: Agent) -> Installation {
         return Installation::Failed;
     }
     let Some(Object(document)) = read::<Object<InstallDocument>>(ran) else {
+        if let Some(Object(doc)) = read::<Object<UnfinishedDocument>>(ran)
+            && !doc.ok
+            && doc.unfinished == agent.id()
+        {
+            return Installation::Unfinished(doc.change);
+        }
         return match read::<Object<LeftOffDocument>>(ran) {
             Some(Object(doc)) if doc.ok && doc.left_off == agent.id() => Installation::LeftOff,
             _ => Installation::Unread,
@@ -1249,10 +1278,18 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
         let problem = match installation(&run_action(surface, &call, go), agent) {
             Installation::LeftOff => {
                 left_off.push(shown!(
-                    "To reconnect {}, run `{}`.",
+                    "Setup left {} unchanged. Hooks may still be active. To reconnect, run `{}`.",
                     agent.label(),
                     call.retry()
                 ));
+                continue;
+            }
+            Installation::Unfinished(change) => {
+                let recovery = crate::skill::recovery(agent.skill_target(), change);
+                let message = shown!("{}: {}", agent.label(), recovery.message);
+                surface.say(&message);
+                next.push(recovery.command);
+                failures.push(message);
                 continue;
             }
             Installation::Finished { trust_hooks } => {
@@ -2194,13 +2231,39 @@ mod tests {
         let skipped = serde_json::json!({"ok": true, "left_off": "codex"});
         assert!(matches!(result(&skipped, true), Installation::LeftOff));
         assert!(matches!(result(&skipped, false), Installation::Failed));
+        let unfinished =
+            serde_json::json!({"ok": false, "unfinished": "codex", "change": "removal"});
+        assert!(matches!(
+            result(&unfinished, true),
+            Installation::Unfinished(super::UnfinishedInstallation::Removal)
+        ));
+        assert!(matches!(result(&unfinished, false), Installation::Failed));
         for invalid in [
+            serde_json::json!({"ok": true, "unfinished": "codex", "change": "removal"}),
+            serde_json::json!({"ok": false, "unfinished": "claude-code", "change": "removal"}),
+            serde_json::json!({"ok": false, "unfinished": "codex", "change": "unknown"}),
+            serde_json::json!({"ok": false, "unfinished": "codex", "change": {"removal": null}}),
+            serde_json::json!({"ok": false, "unfinished": "codex"}),
+            serde_json::json!({"ok": false, "unfinished": "codex", "change": "removal", "left_off":"codex"}),
+            serde_json::json!({"ok": true, "left_off":"codex", "change":"removal"}),
+            serde_json::json!([false, "codex", "removal"]),
             serde_json::json!({"ok": false, "left_off": "codex"}),
             serde_json::json!({"ok": true, "left_off": "claude-code"}),
             serde_json::json!({"ok": true, "left_off": "codex", "install": complete["install"]}),
         ] {
             assert!(matches!(result(&invalid, true), Installation::Unread));
         }
+        let duplicate = Ran {
+            ok: true,
+            output:
+                br#"{"ok":false,"unfinished":"codex","change":"removal","change":"unconfirmed"}"#
+                    .to_vec(),
+            ..Ran::default()
+        };
+        assert!(matches!(
+            installation(&duplicate, Agent::Codex),
+            Installation::Unread
+        ));
         for (path, changed) in [
             ("/ok", serde_json::json!(false)),
             ("/install/agent", serde_json::json!("claude-code")),

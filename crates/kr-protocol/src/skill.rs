@@ -288,6 +288,18 @@ pub struct AgentToolsInstallUserParams {
     pub intent: InstallIntent,
 }
 
+/// Why setup left an installation for the owner to check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnfinishedInstallation {
+    /// Removal started but did not finish.
+    Removal,
+    /// A requested reinstall has no confirmed completion.
+    Reinstallation,
+    /// The surviving records cannot establish what finished.
+    Unconfirmed,
+}
+
 /// The result of `agent_tools.install_user`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
@@ -301,6 +313,13 @@ pub enum AgentToolsInstallUserResult {
     LeftOff {
         /// The agent the owner removed.
         agent: AgentTarget,
+    },
+    /// Setup left the files alone. Some files or hooks may still be active.
+    Unfinished {
+        /// The agent whose installation needs attention.
+        agent: AgentTarget,
+        /// The change the owner needs to check.
+        change: UnfinishedInstallation,
     },
 }
 

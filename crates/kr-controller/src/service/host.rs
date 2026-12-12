@@ -215,17 +215,14 @@ impl Controller {
         // inside its work: a fence this host owes and could not raise, the connection's
         // registration under the revision it was admitted at, then the deadline.
         self.under_registration(&carried, || {
-            installer.mark_dispatching(actor_id, mutation.action_id, digest)
+            installer.mark_dispatching(
+                actor_id,
+                mutation.action_id,
+                digest,
+                prepared.evidence(params),
+            )
         })??;
-        let result = match prepared {
-            Prepared::Install => encode(&installer.install(params)?)?,
-            Prepared::User { seed, left_off } => {
-                encode(&installer.install_user(params, seed, left_off)?)?
-            }
-            Prepared::Remove => encode(&installer.remove(params)?)?,
-        };
-        installer.settle(actor_id, mutation.action_id, digest, &result)?;
-        Ok(result)
+        installer.apply(params, prepared, actor_id, mutation.action_id, digest)
     }
 
     /// Returns the installer, which keeps this host's record of what it wrote.

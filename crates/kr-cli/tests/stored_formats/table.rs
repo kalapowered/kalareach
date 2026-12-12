@@ -1518,10 +1518,14 @@ pub fn table() -> Vec<Store> {
             ),
             owned: Vec::new(),
             kept: vec![
+                protocol::<skill::AgentTarget>("AgentTarget"),
                 protocol::<skill::AgentToolsInstallResult>("AgentToolsInstallResult"),
                 protocol::<skill::AgentToolsInstallUserResult>("AgentToolsInstallUserResult"),
                 protocol::<skill::AgentToolsRemoveResult>("AgentToolsRemoveResult"),
-                Kept::Source("crates/kr-controller/src/agent_tools.rs", &["ActionRecord"]),
+                Kept::Source(
+                    "crates/kr-controller/src/agent_tools.rs",
+                    &["ActionRecord", "UserProtection", "ProtectedOperation"],
+                ),
             ],
         },
         // The records the client keeps on this device, in the user's state root.

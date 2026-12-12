@@ -37,6 +37,138 @@ fn build() -> BuildId {
     BuildId::new("kr-test/0").expect("a build identifier")
 }
 
+/// An older controller knows status but refuses the new installation method.
+/// A denial for another reason must reach the caller unchanged.
+#[tokio::test]
+async fn an_old_host_gets_only_a_user_install_and_a_status_probe() {
+    use kr_protocol::envelope::{ActionTarget, ControlFrame, Outcome, ParamsValue, Response};
+    use kr_protocol::error::{ErrorCode, ProtocolError};
+    use kr_protocol::ids::{ActionWindowId, BootEpoch, ConnectionId};
+    use kr_protocol::method::Method;
+    use kr_protocol::scalars::{CanonicalSet, DurationMs, Nullable, TimestampMs};
+    use kr_protocol::skill::{
+        AgentToolsInstallUserParams, AgentToolsParams, AgentToolsStatusResult, InstallIntent,
+    };
+
+    let host = kr_ipc::testing::TempHost::create();
+    let environment_id = host.environment_id();
+    let endpoint = host.environment().controller_endpoint().expect("endpoint");
+    let listener = Listener::bind(&endpoint).expect("listen");
+    let params = kr_cli::skill::parse("codex", "user", None).expect("user installation");
+    for (reason, code) in [
+        (
+            "the method is not in the registry",
+            ErrorCode::UnsupportedCapability,
+        ),
+        ("the owner changed this file", ErrorCode::PermissionDenied),
+    ] {
+        let daemon = async {
+            let (connection, peer) = listener.accept().await.expect("connect");
+            let (mut reader, mut writer) =
+                kr_ipc::framed::split(connection, kr_protocol::frame::StreamKind::Control);
+            let ControlFrame::Hello(hello) = reader.read_message().await.expect("hello") else {
+                panic!("expected hello");
+            };
+            let connection_id = ConnectionId::new(kr_ipc::new_uuid());
+            let ack = kr_protocol::local::LocalHelloAck {
+                selected_version: kr_protocol::hello::PROTOCOL_VERSION,
+                role: kr_protocol::local::LocalRole::Controller,
+                connection_id,
+                environment_id,
+                boot_identity: kr_ipc::identity::boot_identity().expect("boot"),
+                peer: peer.to_wire(),
+                action_window: kr_protocol::hello::ActionWindow {
+                    action_window_id: ActionWindowId::new("window-1").expect("window"),
+                    connection_id,
+                    boot_epoch: BootEpoch::new(1),
+                    issued_at_ms: TimestampMs::new(kr_ipc::now_ms().get()),
+                    valid_for_ms: DurationMs::new(60_000),
+                },
+                capabilities: CanonicalSet::new(),
+                max_receive: hello.max_receive,
+                build: None,
+            };
+            writer
+                .write_message(&ControlFrame::HelloAck(Box::new(ack)))
+                .await
+                .expect("ack");
+            let ControlFrame::Mutation(request) = reader.read_message().await.expect("install")
+            else {
+                panic!("expected install");
+            };
+            assert_eq!(request.method.method(), Some(Method::AgentToolsInstallUser));
+            assert_eq!(request.target, ActionTarget::environment(environment_id));
+            let install: AgentToolsInstallUserParams =
+                request.params.to_typed().expect("parameters");
+            assert_eq!(install.agent, params.agent);
+            assert_eq!(install.intent, InstallIntent::Setup);
+            writer
+                .write_message(&ControlFrame::Response(Response {
+                    request_id: request.request_id,
+                    outcome: Outcome::Error(ProtocolError::new(
+                        ErrorCode::PermissionDenied,
+                        reason,
+                    )),
+                }))
+                .await
+                .expect("denial");
+            let ControlFrame::Request(probe) = reader.read_message().await.expect("probe") else {
+                panic!("expected only the status probe after a denial");
+            };
+            assert_eq!(probe.method.method(), Some(Method::AgentToolsStatus));
+            assert_eq!(
+                probe.params.to_typed::<AgentToolsParams>().expect("scope"),
+                params
+            );
+            let status = AgentToolsStatusResult {
+                agent: params.agent,
+                scope: params.scope,
+                root: String::new(),
+                installed: false,
+                skill_version: Nullable::null(),
+                files: vec![],
+                drift: vec![],
+                removal: vec![],
+            };
+            writer
+                .write_message(&ControlFrame::Response(Response {
+                    request_id: probe.request_id,
+                    outcome: Outcome::Ok(ParamsValue::from_typed(&status).expect("status")),
+                }))
+                .await
+                .expect("status answer");
+            assert!(
+                reader.read_message::<ControlFrame>().await.is_err(),
+                "retried the install"
+            );
+        };
+        let client = async {
+            let mut client = LocalClient::connect(&endpoint, LocalClientKind::Cli, build())
+                .await
+                .expect("connect");
+            let error =
+                kr_cli::skill::install(&mut client, environment_id, &params, InstallIntent::Setup)
+                    .await
+                    .expect_err("refused");
+            assert_eq!(error.code(), code);
+            let message = error.machine_message().to_string().to_lowercase();
+            if code == ErrorCode::UnsupportedCapability {
+                assert!(
+                    message.contains("restart") && message.contains("update"),
+                    "{message}"
+                );
+            } else {
+                assert!(!message.contains("restart"), "{message}");
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::join!(client, daemon);
+        })
+        .await
+        .expect("the host closes after the probe");
+    }
+}
+
 /// A supervisor that starts nothing. Installing a skill needs no worker.
 #[derive(Debug)]
 struct NoWorkers;

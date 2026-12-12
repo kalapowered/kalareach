@@ -17,7 +17,7 @@ use kr_protocol::scalars::Nullable;
 use kr_protocol::skill::{
     AgentTarget, AgentToolsInstallResult, AgentToolsInstallUserParams, AgentToolsInstallUserResult,
     AgentToolsParams, AgentToolsRemoveResult, AgentToolsStatusResult, ChangeManifest,
-    ChangeOperation, InstallIntent, InstallScope, InstalledFile,
+    ChangeOperation, InstallIntent, InstallScope, InstalledFile, UnfinishedInstallation,
 };
 
 use crate::error::{CliError, Result};
@@ -100,13 +100,45 @@ pub async fn install(
             {
                 Err(CliError::refused_in_its_own_words(
                     ErrorCode::UnsupportedCapability,
-                    Shown::said("Update the host before you install agent tools."),
+                    Shown::said("Restart or update the host before you install agent tools."),
                 ))
             } else {
                 Err(CliError::Refused(error))
             }
         }
         result => result,
+    }
+}
+
+/// What setup can confirm about a change and the command that addresses it.
+pub struct Recovery {
+    /// The change in the installation report.
+    pub change: &'static str,
+    /// The problem and the command for the person who ran setup.
+    pub message: Shown,
+    /// The same command for the closing list.
+    pub command: Shown,
+}
+
+/// An interrupted change can leave hooks active. Only the owner can resume it.
+#[must_use]
+pub fn recovery(agent: AgentTarget, change: UnfinishedInstallation) -> Recovery {
+    let (change, problem, verb) = match change {
+        UnfinishedInstallation::Removal => ("removal", "Removal did not finish", "remove"),
+        UnfinishedInstallation::Reinstallation => {
+            ("reinstallation", "Reinstallation did not finish", "install")
+        }
+        UnfinishedInstallation::Unconfirmed => (
+            "unconfirmed",
+            "Setup could not confirm the installation state",
+            "status",
+        ),
+    };
+    let command = shown!("kr skill {} --agent {} --scope user", verb, agent.as_str());
+    Recovery {
+        change,
+        message: shown!("{}. Hooks may still be active. Run `{}`", problem, command),
+        command,
     }
 }
 
