@@ -695,6 +695,18 @@ async fn an_installation_made_before_the_seed_is_left_as_it_is() {
         before,
         "release, grant and state"
     );
+    assert_eq!(recorded_format(home.path()), 2);
+    assert_eq!(
+        catalogue
+            .setup_history(
+                environment(),
+                &plugin(),
+                &before.enrolment,
+                before.package_digest
+            )
+            .expect("records"),
+        None
+    );
     assert_eq!(before.repository.as_str(), "mine");
     assert!(!before.enabled);
     catalogue
@@ -3270,7 +3282,7 @@ async fn setup_history_survives_rollback_but_no_owner_reversal() {
     let bundle = seed_bundle(&generation);
     for sql in [
         "UPDATE installations SET enabled=0; UPDATE installations SET enabled=1",
-        "UPDATE installations SET plugin_id='another/id'; UPDATE installations SET plugin_id=(SELECT plugin_id FROM original)",
+        "UPDATE installations SET plugin_id='another/id'",
         "UPDATE installations SET pinned=1; UPDATE installations SET pinned=0",
         "UPDATE installations SET granted='[1]'; UPDATE installations SET granted='[]'",
         "UPDATE installations SET package_digest='changed'; UPDATE installations SET package_digest=(SELECT package_digest FROM original)",
@@ -3287,6 +3299,9 @@ async fn setup_history_survives_rollback_but_no_owner_reversal() {
         writer
             .pragma_update(None, "foreign_keys", false)
             .expect("old writer");
+        writer
+            .pragma_update(None, "recursive_triggers", false)
+            .expect("replacement skips delete triggers");
         let mut statement = writer
             .prepare("UPDATE installations SET enabled=0")
             .expect("prepare before the upgrade");
