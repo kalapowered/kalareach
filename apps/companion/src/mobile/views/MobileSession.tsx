@@ -973,6 +973,11 @@ export function MobileSession({
           element.style.setProperty('--lift-more', `${lift}px`)
         )
       }
+      // A keyboard can scroll the controls during a resize, after a notice
+      // has measured the previous layout but before the next scroll event.
+      if (scroller !== null && scroller.scrollTop !== scrolled) {
+        scroller.dispatchEvent(new Event('readerplacechange', { bubbles: true }))
+      }
       // A keyboard takes some time to come up, and the platform pans the page and shrinks its
       // viewport in steps while it does: whatever was worked out in the middle of that is worked out
       // again once nothing has changed for a moment, so it is the final layout the field rests in.

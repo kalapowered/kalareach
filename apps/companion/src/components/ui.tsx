@@ -1135,6 +1135,8 @@ function ToastCard({
       const origin = frameBox.top + frame.clientTop
       const start = bar?.getBoundingClientRect().bottom ?? origin
       element.removeAttribute('data-compact')
+      element.style.removeProperty('--notice-floor')
+      element.style.removeProperty('--notice-space')
       element.setAttribute('data-held', '')
       const down = start - origin + gap - element.offsetTop + 0.5
       if (down <= 0) {
@@ -1154,6 +1156,30 @@ function ToastCard({
       if (free.some((band) => foot - cardBox.height >= band.top && foot + travel <= band.bottom)) {
         element.toggleAttribute('data-still', down > 0)
         return
+      }
+
+      // A tool button above the composer can divide the normal space. Keep
+      // the full notice and its scrollable words in the largest usable band.
+      if (down <= 0) {
+        let space = 0
+        let floor = foot
+        for (const band of free) {
+          const bottom = Math.min(foot, band.bottom - gap)
+          if (bottom - band.top > space) {
+            space = bottom - band.top
+            floor = bottom
+          }
+        }
+        if (space > 0) {
+          element.style.setProperty('--notice-floor', `${String(frameBox.bottom - floor)}px`)
+          element.style.setProperty('--notice-space', `${String(space)}px`)
+          if (element.getBoundingClientRect().height <= space) {
+            element.removeAttribute('data-still')
+            return
+          }
+          element.style.removeProperty('--notice-floor')
+          element.style.removeProperty('--notice-space')
+        }
       }
 
       const target = element.querySelector<HTMLElement>('.toast-controls .icon-btn')?.offsetHeight
@@ -1180,7 +1206,7 @@ function ToastCard({
       const nodes = new Set<Element>([frame, element, ...frame.querySelectorAll('.m-topbar, .m-sessionbar-title, .m-main')])
       const session = frame.querySelector('.m-main > .m-session')
       if (session !== null) {
-        for (const node of session.querySelectorAll(`${sessionTargets}, .ms-body, .ms-above, .ms-tray, .m-composer`)) {
+        for (const node of session.querySelectorAll(`${sessionTargets}, .ms-body, .m-pane, .ms-above, .ms-tray, .m-composer`)) {
           nodes.add(node)
         }
       }
@@ -1200,11 +1226,13 @@ function ToastCard({
     bind()
     const changes = new MutationObserver((records) => {
       if (records.some(({ target, attributeName }) => attributeName !== 'style' && !element.contains(target))) bind()
-      else if (records.some(({ target }) => target instanceof Element && target.matches('.ms-tray'))) measure()
+      else if (records.some(({ target }) => target instanceof Element && target.matches('.ms-tray, .m-session, .ms-field textarea'))) measure()
     })
     changes.observe(frame, {
       childList: true, subtree: true, attributes: true,
-      attributeFilter: ['class', 'hidden', 'inert', 'style', 'data-pane']
+      attributeFilter: [
+        'class', 'hidden', 'inert', 'style', 'tabindex', 'data-pane', 'data-keyboard', 'data-composer', 'data-count'
+      ]
     })
     const published = new MutationObserver(measure)
     published.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
@@ -1212,6 +1240,8 @@ function ToastCard({
       if (event.target instanceof Element && event.target.closest('.m-main') && frame.querySelector('.m-sessionbar')) measure()
     }
     frame.addEventListener('scroll', scroll, true)
+    frame.addEventListener('readerplacechange', measure)
+    window.addEventListener('resize', measure)
     const moved = (event: Event) => {
       if (event.target instanceof Element && event.target.matches('.ms-tray')) measure()
     }
@@ -1224,6 +1254,8 @@ function ToastCard({
       frame.removeEventListener('transitionend', moved)
       published.disconnect()
       frame.removeEventListener('scroll', scroll, true)
+      frame.removeEventListener('readerplacechange', measure)
+      window.removeEventListener('resize', measure)
     }
   }, [shell, message])
 

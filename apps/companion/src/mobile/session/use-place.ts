@@ -242,16 +242,18 @@ export function useReaderPlace({
  * pane it notes in `put` where the pane stands, for the scroll event that follows.
  */
 function settle(root: HTMLElement, pane: HTMLElement, following: boolean, keeper: Keeper, put: { current: number | null }): void {
+  const before = pane.scrollTop
   if (following) {
     pane.scrollTop = pane.scrollHeight
-    put.current = pane.scrollTop
-    return
-  }
-  const anchor = keeper.getAnchor()
-  if (anchor === null) return
-  const delta = scrollFor(anchor, placed(root), topOf(pane))
-  if (delta !== null && Math.abs(delta) >= 0.5) {
+  } else {
+    const anchor = keeper.getAnchor()
+    if (anchor === null) return
+    const delta = scrollFor(anchor, placed(root), topOf(pane))
+    if (delta === null || Math.abs(delta) < 0.5) return
     pane.scrollTop += delta
-    put.current = pane.scrollTop
   }
+  put.current = pane.scrollTop
+  // A resize can restore the reader after the shell has measured its controls.
+  // The browser may deliver the scroll event only after the next paint.
+  if (put.current !== before) pane.dispatchEvent(new Event('readerplacechange', { bubbles: true }))
 }

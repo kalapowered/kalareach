@@ -1692,7 +1692,7 @@
   /* The place is what lies between the two bars; the message takes two fifths of it at most. */
   --toast-place: calc(100dvh - var(--topbar-room, 0px) - var(--tabbar-room, 0px));
   position: absolute;
-  bottom: var(--toast-bottom);
+  bottom: var(--notice-floor, var(--toast-bottom));
   /* Inside the side gutters of the place, as wide as they leave it, and never over a bar. */
   left: calc(var(--safe-left) + var(--gap-4));
   right: calc(var(--safe-right) + var(--gap-4));
@@ -1744,6 +1744,7 @@
   max-height: max(
     var(--toast-line),
     min(
+      calc(var(--notice-space, 100dvh) - var(--toast-controls) - 24px),
       calc(var(--toast-place) * 0.4 - var(--toast-controls) - 24px),
       calc(100dvh - var(--topbar-room, 0px) - var(--toast-bottom) - var(--toast-controls) - 24px - var(--gap-3))
     )

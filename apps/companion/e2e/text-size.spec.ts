@@ -18,7 +18,7 @@ import { PHONE_SHOWS } from '../src/mobile/hidden-features'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { keyboard } from './keyboard'
-import { expectNoticeRoom } from './notice-room'
+import { expectNoticeRoom, installNoticeCheck } from './notice-room'
 import { overrunning, stopWrapping } from './layout'
 
 /**
@@ -1152,10 +1152,18 @@ test.describe('a passing message', () => {
     await expect(rows, 'the file is taken off the draft').toHaveCount(0)
     await expect(page.getByTestId('attachment-paths'), 'and its path with it').toHaveCount(0)
     await composerAtRest(page)
+    await installNoticeCheck(page)
+    const layout = await page.evaluate(() => {
+      window.checkNoticeRoom()
+      const card = document.querySelector('.toast')?.getBoundingClientRect()
+      const composer = document.querySelector('.m-composer')?.getBoundingClientRect()
+      return { card, composer, room: window.noticeSpace }
+    })
     await expect(
       page.locator('.toast'),
-      'the message is still held under the top bar with the composer at rest and no file on the draft'
+      `the message is still held with the composer at rest and no file on the draft: ${JSON.stringify(layout)}`
     ).not.toHaveAttribute('data-held', { timeout: 10_000 })
+    await expectNoticeRoom(page)
     if (holding) await holdToast()
   }
 
