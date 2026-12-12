@@ -95,6 +95,16 @@ export function useReaderPlace({
   // that is found cut only after the first layout) and the place would then be taken from a layout that has moved it.
   const put = useRef<number | null>(null)
 
+  // Offers can arrive after the loading view has already scrolled to its end. Place the
+  // choices once on arrival. Leave later scrolls and keyboard focus to the reader.
+  useLayoutEffect(() => {
+    if (!keepTop || awayFromEmpty.current) return
+    const pane = paneOf(root.current)
+    if (pane === null || root.current?.contains(document.activeElement)) return
+    pane.scrollTop = 0
+    put.current = pane.scrollTop
+  }, [keepTop, root, scope])
+
   /** Takes the place down, and has the window stop at the row that is first now. */
   const hold = () => {
     const element = root.current

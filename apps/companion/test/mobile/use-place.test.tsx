@@ -22,6 +22,7 @@ const SCROLL = 1000
 const AWAY = 100
 
 interface Props {
+  readonly keepTop?: boolean
   readonly ids: readonly string[]
   readonly rowsKey: string
   readonly scope: string
@@ -58,6 +59,7 @@ function mounted(props: Props) {
         ids: now.ids,
         messages: new Set<string>(),
         sendCount: 0,
+        keepTop: now.keepTop ?? false,
         rowsKey: now.rowsKey,
         scope: now.scope
       })
@@ -67,6 +69,7 @@ function mounted(props: Props) {
   )
   return {
     hook,
+    stream,
     /** Where the pane stands. */
     top: () => top,
     /** The pane moves, and no scroll event says so. */
@@ -84,6 +87,38 @@ function mounted(props: Props) {
 }
 
 describe('the place of a reader who has left the end of an empty log', () => {
+  const empty = { ids: [], rowsKey: 'none', scope: 'opening-a' }
+  const ready = { ...empty, keepTop: true }
+
+  it('opens on late choices once and follows the first message', () => {
+    const stage = mounted(empty)
+    expect(stage.top()).toBe(SCROLL)
+    stage.hook.rerender(ready)
+    expect(stage.top()).toBe(0)
+    stage.scrollAway()
+    stage.hook.rerender({ ...ready, rowsKey: 'update' })
+    expect(stage.top()).toBe(AWAY)
+    stage.hook.rerender({ ...empty, ids: ['first'], rowsKey: 'first' })
+    expect(stage.top()).toBe(SCROLL)
+  })
+
+  it('keeps a manual scroll before choices arrive', () => {
+    const stage = mounted(empty)
+    stage.scrollAway()
+    stage.hook.rerender(ready)
+    expect(stage.top()).toBe(AWAY)
+  })
+
+  it('keeps the focused control in place when choices arrive', () => {
+    const stage = mounted(empty)
+    const pictures = document.createElement('button')
+    stage.stream.append(pictures)
+    pictures.focus()
+    stage.hook.rerender(ready)
+    expect(document.activeElement).toBe(pictures)
+    expect(stage.top()).toBe(SCROLL)
+  })
+
   it('takes_the_reader_to_the_end_at_the_next_settle_where_the_scope_changes_while_the_mark_stands', () => {
     const stage = mounted({ ids: [], rowsKey: 'none', scope: 'opening-a' })
     expect(stage.top(), 'the stream opens at its end').toBe(SCROLL)

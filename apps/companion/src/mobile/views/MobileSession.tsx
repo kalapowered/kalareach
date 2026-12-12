@@ -2009,6 +2009,25 @@ export function MobileSession({
       )}
     </>
   )
+  // Without a field the file restriction can fill the entire foot. Let it scroll
+  // with the choices, including when the first message moves them below the history.
+  const launcher = palette.kind === 'starts' ? (palette.lit ? 'ready' : 'blocked') : palette.kind === 'no-offer' ? 'ready' : null
+  const besideChoices = pane === 'semantic' && !showsComposer && launcher !== null
+  const fileReason = fileOffer.offered || connected !== true || over ? null : (
+    <p className={besideChoices ? 'm-caption' : 'small muted ms-guidance'} data-testid="attach-reason">
+      {fileOffer.reason}
+    </p>
+  )
+  const setupChoices = setup !== null && token ? (
+    <AgentSetup
+      key={JSON.stringify([sessionId, token, visit.number, setup])}
+      port={port}
+      session={sessionId}
+      opening={token}
+      openings={openings}
+    />
+  ) : null
+
   // What stands above the field's line: the reasons sending is held back, the control that belongs to them, the earlier
   // sends. It has no bound and no scroll of its own: under the terminal it is a part of the one group that scrolls.
   const aboveField = (
@@ -2023,11 +2042,7 @@ export function MobileSession({
       {reasonRest}
       {earlierActions}
       {steerNote}
-      {fileOffer.offered || connected !== true || over ? null : (
-        <p className="small muted ms-guidance" data-testid="attach-reason">
-          {fileOffer.reason}
-        </p>
-      )}
+      {besideChoices ? null : fileReason}
     </div>
   )
 
@@ -2196,9 +2211,10 @@ export function MobileSession({
             earlierRun={lifecycle.earlierRun}
             notes={historyNotes}
             panel={standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
-            launcher={palette.kind === 'starts' ? (palette.lit ? 'ready' : 'blocked') : palette.kind === 'no-offer' ? 'ready' : null}
+            launcher={launcher}
             foot={
               <>
+                {palette.kind === 'no-offer' ? setupChoices : null}
                 <Palette
                   state={palette}
                   armed={start.armed}
@@ -2209,15 +2225,8 @@ export function MobileSession({
                   }}
                   onTerminal={showTerminalOnTab}
                 />
-                {setup !== null && token ? (
-                  <AgentSetup
-                    key={JSON.stringify([sessionId, token, visit.number, setup])}
-                    port={port}
-                    session={sessionId}
-                    opening={token}
-                    openings={openings}
-                  />
-                ) : null}
+                {palette.kind === 'no-offer' ? null : setupChoices}
+                {besideChoices ? fileReason : null}
               </>
             }
             // Before the first answer the conversation is being read, which is not the same as

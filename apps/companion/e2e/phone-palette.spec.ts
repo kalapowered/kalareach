@@ -465,6 +465,8 @@ for (const phone of PHONES) {
         await expect(starts.first()).toBeEnabled()
         const pictures = page.getByRole('button', { name: 'Pictures in this session' })
         expect(await standsStill(starts.first())).toBe(true)
+        const conversation = page.getByTestId('mobile-conversation')
+        expect(await conversation.evaluate((node) => node.closest('.m-pane')?.scrollTop)).toBe(0)
         await picture(page, `launcher-${colorScheme}`, phone, text)
         for (const button of [starts.first(), starts.last()]) {
           const hit = await touchAtCentre(button)
@@ -534,6 +536,10 @@ for (const phone of PHONES) {
         for (const [button, state] of [[setup, 'setup'], [confirm, 'review']] as const) {
           await expect(button).toBeEnabled()
           if (state === 'setup') {
+            const reason = page.getByTestId('attach-reason')
+            await expect(reason).toHaveCount(1)
+            await expect(reason).toContainText('This device may not send files to this host')
+            await expect(page.getByTestId('mobile-conversation').getByTestId('attach-reason')).toBeVisible()
             await setup.focus()
           } else {
             const review = page.getByRole('region', { name: 'Review setup on Studio' })
@@ -575,6 +581,10 @@ for (const phone of PHONES) {
           await page.keyboard.press('Enter')
         }
         await expect(page.getByText('OpenCode: Setup complete')).toBeVisible()
+        const reason = page.getByTestId('attach-reason')
+        await expect(reason).toHaveCount(1)
+        await bringToCentre(reason)
+        await expect(reason).toBeInViewport()
         await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
         expect(await page.evaluate(() => window.krTestHost?.launches.length)).toBe(0)
         expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual(['review'])
