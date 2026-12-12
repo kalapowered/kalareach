@@ -40,19 +40,24 @@ async function write(page: Page, text: string): Promise<void> {
 }
 
 /**
- * How many of its newest bytes the scripted host keeps in memory. It answers a read that starts before
- * them short, where they begin, and the reader reads on from there.
+ * Where the scripted host's memory of the main session's output begins. The host keeps only its newest
+ * bytes in memory and answers a read that starts before them short, where they begin, and the reader
+ * reads on from there. The number is the host's own: it is where the host's answer to a read of a page
+ * from before its memory ends.
  */
-const HOST_MEMORY_BYTES = 8192
-
-/** Where the main session's output ends now. */
-async function outputEnd(page: Page): Promise<number> {
-  return Number(
-    await page.evaluate((session) => {
+async function memoryStart(page: Page): Promise<string> {
+  return await page.evaluate(
+    ({ session, bytes }) => {
       const records = window.krTestHost?.records
       if (records === undefined) throw new Error('the scripted host holds no records')
-      return String(records.outputEnd(session))
-    }, MAIN)
+      const answer = records.history({
+        session_id: session,
+        from_cursor: String(records.outputEnd(session) - BigInt(bytes)),
+        max_bytes: String(bytes)
+      })
+      return answer.next_cursor
+    },
+    { session: MAIN, bytes: 65_536 }
   )
 }
 
@@ -326,7 +331,7 @@ test.describe("a session's retained output of returns and erases with nothing pr
     // scroll event can come. The pane reads that page again by itself, and follows. The host answers
     // a read that starts before the last bytes it keeps in memory short, where that memory begins: the
     // page comes back in two answers, one page each, the second from where the memory begins.
-    const memory = String((await outputEnd(page)) - HOST_MEMORY_BYTES)
+    const memory = await memoryStart(page)
     await scroll.evaluate((element) => {
       element.scrollTop -= 8
     })
