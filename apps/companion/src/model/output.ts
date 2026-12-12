@@ -228,7 +228,7 @@ function completeEnd(bytes: Uint8Array): number {
   const length = bytes.length
   for (let back = 1; back <= 3 && back <= length; back += 1) {
     const byte = bytes[length - back] ?? 0
-    // A continuation byte: its lead is further back.
+    // The first byte of this sequence comes before this continuation byte.
     if ((byte & 0xc0) === 0x80) continue
     const needs = sequenceLength(byte)
     if (needs === 0 || needs <= back) return length
