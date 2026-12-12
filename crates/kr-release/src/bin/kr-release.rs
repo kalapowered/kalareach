@@ -20,9 +20,9 @@
 //! prints the commit of the plugins repository that the bundled catalogue of that kind was taken
 //! from. `record`, `manifest` and `channel` read the kind the same way from their `--target`, and
 //! `check` and `sign` from the target that the tree's manifest names; `verify`, `dev-keys`,
-//! `terminal`, `notice-gaps` and `companion-notice` do not read it. `check` and `sign` also refuse a
-//! production tree that holds a key identifier of the tester catalogue root, its manifest included,
-//! and a tester tree whose controller lacks one. `channel` refuses a tree whose update root is a root
+//! `terminal`, `notice-gaps` and `companion-notice` do not read it. `check` and `sign` require every
+//! root-role key identifier of the tester catalogue in a tester controller. They refuse any in other
+//! files, including the manifest, or anywhere in a production tree. `channel` refuses an update root
 //! that the checkout commits for a channel other than the cut's own. The cut that `Cut::of` makes for
 //! a target that is not a Windows one has exactly one channel folder in its checkout, so only a
 //! Windows tree can meet this there. The function `guard::channel` takes any cut; the subcommand
@@ -30,8 +30,8 @@
 //! is not judged.
 //!
 //! `manifest` writes `release.json` with no signature. `sign` assembles the manifest again, refuses
-//! to sign a `release.json` that is not what the tree now makes, and signs it with each key. For a
-//! production cut it then reads the text that it is about to save for the tester catalogue root's
+//! to sign a `release.json` that is not what the tree now makes, and signs it with each key. For
+//! either cut it then reads the text that it is about to save for the tester catalogue root's
 //! key identifiers, the signers' own included, and writes nothing where it finds one: `check` reads
 //! the manifest as it stands, and a path written with a JSON escape passes it.
 //! `verify` is a host's own check of a release: the signatures against the update channel's root,
@@ -327,7 +327,7 @@ fn run(command: Command) -> Result<()> {
             )?;
             let signed = sign(&members, &keys)?;
             // What is saved is the members written again with the signatures, not the file that the
-            // scan of `fresh` read: a production cut holds this text to the same identifiers too.
+            // scan of `fresh` read. Check those bytes too.
             let target = members.manifest().map_err(refusal)?.target;
             guard::saved(&checkout, Cut::of(&checkout, &target)?, signed.as_bytes())?;
             std::fs::write(tree.join(MANIFEST_FILE), signed).map_err(refusal)

@@ -261,12 +261,9 @@ fn an_identifier_inside_a_longer_run_of_digits_is_refused_in_a_production_tree()
     assert!(!refused.contains(identifier.as_str()), "a value is shown");
 }
 
-/// The text that `sign` is about to save as `release.json` is held to the tester catalogue root's
-/// identifiers for a production cut and not for a tester cut: text that holds one is refused for a
-/// production cut, naming `release.json` and a count and no value, and passes for a tester cut. Text
-/// that holds none passes for both cuts, which is the control.
+/// Neither cut may add a tester identifier to the manifest through a signer's key.
 #[test]
-fn the_text_that_sign_saves_is_held_for_a_production_cut_and_not_for_a_tester_cut() {
+fn the_text_that_sign_saves_is_held_for_both_cuts() {
     let identifier = made_up('a');
     let checkout = checkout_with_tester_root(std::slice::from_ref(&identifier));
     let plain = json!({ "signatures": [] }).to_string().into_bytes();
@@ -279,22 +276,17 @@ fn the_text_that_sign_saves_is_held_for_a_production_cut_and_not_for_a_tester_cu
             guard::saved(checkout.path(), cut, &plain).is_ok(),
             "the control: text that holds no identifier passes for the {cut:?} cut"
         );
+        let refused = guard::saved(checkout.path(), cut, &signed)
+            .expect_err("sign accepted a tester identifier in the saved manifest")
+            .to_string();
+        assert!(refused.contains("release.json holds 1"), "{refused}");
+        assert!(refused.contains(cut.name()), "{refused}");
+        assert!(!refused.contains(identifier.as_str()), "a value is shown");
     }
-    assert!(
-        guard::saved(checkout.path(), Cut::Tester, &signed).is_ok(),
-        "a tester cut is not held to the text that sign saves"
-    );
-    let refused = guard::saved(checkout.path(), Cut::Production, &signed)
-        .expect_err("a refusal")
-        .to_string();
-    assert!(refused.contains("release.json holds 1"), "{refused}");
-    assert!(!refused.contains(identifier.as_str()), "a value is shown");
 }
 
-/// A tester tree's controller holds every identifier of the tester catalogue root. The same bytes in
-/// the controller pass, and in another program they are refused, and so is a controller that holds
-/// some of them or is not there: the check can find the identifiers and miss them. The same tree that
-/// passes as a tester tree is refused as a production tree.
+/// A tester controller needs every identifier. Even when it has them all, no other file may
+/// contain one. A production tree must exclude the identifiers from its controller too.
 #[test]
 fn a_tester_tree_needs_every_identifier_in_its_controller() {
     let identifiers = [made_up('a'), made_up('b')];
@@ -302,11 +294,23 @@ fn a_tester_tree_needs_every_identifier_in_its_controller() {
     let checkout = checkout_with_tester_root(&identifiers);
     let held = |tree: &Path, cut: Cut| guard::held(tree, checkout.path(), cut, LINUX);
 
-    let built = tree_of(&[
-        ("bin/kr", plain()),
-        ("bin/kr-controller", holding(&both)),
-        ("share/notice.txt", plain()),
+    let controller = "bin/kr-controller";
+    let built = tree_of(&[(controller, holding(&both))]);
+    let mut others: Vec<_> = kr_protocol::update::required_programs(LINUX)
+        .map(|program| format!("bin/{program}"))
+        .filter(|path| path != controller)
+        .collect();
+    others.extend([
+        "shells/bash/package/bin/bash".to_owned(),
+        "shells/fish/package/bin/fish".to_owned(),
+        "shells/zsh/package/bin/zsh".to_owned(),
+        "share/notice.txt".to_owned(),
+        format!("share/{controller}"),
+        "release.json".to_owned(),
     ]);
+    for path in &others {
+        put(built.path(), path, b"{}");
+    }
     assert_eq!(
         held(built.path(), Cut::Tester)
             .expect("the control: a controller built with the tester catalogue root"),
@@ -317,6 +321,33 @@ fn a_tester_tree_needs_every_identifier_in_its_controller() {
         .expect_err("a refusal")
         .to_string();
     assert!(refused.contains("bin/kr-controller"), "{refused}");
+
+    // Change one file at a time, leaving the complete controller in place.
+    for path in &others {
+        put(built.path(), path, &holding(&[both[1], both[1]]));
+        let Err(refused) = held(built.path(), Cut::Tester) else {
+            panic!("a tester identifier passed in {path}");
+        };
+        let refused = refused.to_string();
+        assert!(refused.contains("tester tree"), "{refused}");
+        assert!(
+            refused.contains(&format!("1 of its files hold some: {path} holds 1")),
+            "{refused}"
+        );
+        assert!(!refused.contains(both[1]), "a value is shown");
+        put(built.path(), path, b"{}");
+    }
+    put(built.path(), "bin/kr-worker", &holding(&both));
+    put(built.path(), "release.json", &holding(&both[..1]));
+    let refused = held(built.path(), Cut::Tester)
+        .expect_err("a tester tree with two affected files")
+        .to_string();
+    assert!(refused.contains("2 of its files hold some"), "{refused}");
+    assert!(refused.contains("bin/kr-worker holds 2"), "{refused}");
+    assert!(refused.contains("release.json holds 1"), "{refused}");
+    for identifier in both {
+        assert!(!refused.contains(identifier), "a value is shown");
+    }
 
     let moved = tree_of(&[
         ("bin/kr", holding(&both)),

@@ -327,24 +327,27 @@ own check of a release: the signatures against the root, then every file against
 `cut` prints the kind of release a checkout makes and `plugins-commit` the plugins commit of its
 bundle.
 
-`check` and `sign` refuse a production tree that holds a key identifier of the tester catalogue
-root, and a tester tree whose controller lacks one. For a production tree, both read the files of
-the tree and its `release.json` as they stand. A tester tree is held at its controller only. `sign`
-also reads the text that it is about to save as `release.json`, before it writes, because that text
-carries the signers' key identifiers. For a production tree, where that text holds an identifier,
-`sign` refuses and writes nothing. For a production tree, `check` alone reads the bytes of a
-manifest as they stand, so it does not see a path written with a JSON escape; `sign` writes that
-path in its plain form and refuses it.
+Both `check` and `sign` scan all files in both kinds of release, including `release.json`, for the
+presence of the key identifiers from the root role of the tester catalogue. For a production tree,
+they must not be present in any file. For a tester tree, `bin/kr-controller` must contain them all
+and no other file may contain any of them.
 
-The match is of exact bytes: an identifier is 64 lower-case hexadecimal digits of text, and a root
-file that holds one in another form refuses both kinds. A program that held a key as raw bytes or in
-another case would escape the production side. The tester side fails as soon as the product's form
-changes, since its controller must hold every identifier as this text.
+Each key identifier must be exactly 64 lower-case hexadecimal characters. Both commands will
+reject a tester root file that contains key identifiers that do not follow this format. The scan
+compares exact bytes. If the key identifiers are present in another form (e.g. as raw binary or
+upper-case hexadecimal), they will not be detected by the scan and the check of a tester
+controller file with only those forms of key identifiers will fail.
 
-A checkout without the tester bundle's root file is refused by `check` and `sign` for every tree.
-`check` and `sign` read no production set. While no production root stands, two other things refuse:
-the seed of a release build at run time, and `scripts/sync-bundled-plugins.sh --verify --release`,
-which finds the production set empty. No workflow runs that form. The two steps of `core-ci.yml`
+For both kinds of cut, if a JSON escape interrupts a key identifier in a manifest path, `check`
+will not detect that occurrence. For both kinds of cut, `sign` also scans the new manifest after
+serialising the paths in plain text and including the key identifiers of the signers. If any
+tester root-role key identifiers are found, the original manifest will not be modified.
+
+Both commands require the root file of the tester bundle, even for a production cut. The scan uses
+no production root keys. As the production catalogue key set is empty, the production controller
+will not seed the default bundle and `scripts/sync-bundled-plugins.sh --verify --release` will not
+work.
+No workflow runs that form. The two steps of `core-ci.yml`
 that call the script run `--verify` and `--verify --flavour tester`.
 
 `channel` refuses a tree whose update root is a root that the checkout commits for a channel other

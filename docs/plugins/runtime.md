@@ -1063,9 +1063,12 @@ connector's contract with its bridge, and this host does not define it.
 ## The generation that ships with the host
 
 A fresh installation has no repository and may have no network. It still has to recognise an
-application, present it and activate a package. So the host carries a signed catalogue generation:
-its metadata, its index and the packages the script lists at its top, nine of them. They live in
-`bundled-plugins/`, and `bundled-plugins.lock` names every file in it.
+application, present it and activate a package.
+The host is built with a single signed catalogue generation. The generation, its metadata, its
+index and its packages form a bundle in the host. The default bundle in `bundled-plugins/`
+contains 9 packages and its lock file is `bundled-plugins.lock`. Building the controller with
+`tester-trust` causes only two agent packages, Claude Code and Codex, to be embedded in the
+controller from `bundled-plugins-tester/`. The lock file is `bundled-plugins-tester.lock`.
 
 The lock is the evidence beside the bytes. It carries the digest and exact length of every metadata
 file, of the index and of every manifest and payload, the SDK and WIT ranges each manifest declares,
@@ -1075,10 +1078,13 @@ the copy was made from. The bundle holds every root from version 1 to the highes
 follow the chain. Targets keep their plain names, because the root says the generation does not name
 them by digest.
 
-The host compiles the bundle in. `crates/kr-plugin-catalogue/src/bundled_files.rs` lists each file
-with `include_bytes!`, and `seed_trust.rs` holds the root key identifiers a build trusts and the
-official repository's addresses. The script writes both, and `--verify` fails when either differs
-from what it would write.
+The default build requires `bundled_files.rs` and `seed_trust.rs` in
+`crates/kr-plugin-catalogue/src/`. `bundled_files.rs` lists each file with `include_bytes!`, and
+`seed_trust.rs` holds the root key identifiers a build trusts and the official repository's
+addresses. `scripts/sync-bundled-plugins.sh` generates both files. It generates
+`bundled_files_tester.rs` and `seed_trust_tester.rs` for the tester bundle. Use `--verify` for the
+default bundle and `--verify --flavour tester` for the tester bundle to verify these generated
+files.
 
 The two checks happen at different times, on purpose. Making the copy checks the whole TUF chain,
 with expiry enforced, through the catalogue tool the plugin repository publishes: root, timestamp,
@@ -1092,25 +1098,31 @@ lock are each refused, and nothing is seeded from it.
 
 ### Seeding
 
-The daemon seeds the catalogue from the bundle at every start, right after it starts and before it
-binds the local endpoints a client reaches. A request that arrives sooner on the network endpoint
+At each start a release controller will attempt to seed the catalogue with the bundle before
+binding any local endpoints. A build with debug assertions enabled will also trust the development
+keys which can be derived by anyone. Such a build will only attempt to seed the catalogue when
+invoked with the `--seed` option.
+A request that arrives sooner on the network endpoint
 waits for the catalogue until the seed ends. A seed that fails, or does nothing, does not stop the
 daemon. The doctor's catalogue check says what it skipped and why, and where the generation in use
 came from; a pin, a removed repository or a repository of the owner's that holds the same root are
 the owner's choices and raise no warning.
 
-A build decides whether it trusts the bundle's highest root from that root's key identifiers alone,
-and never from anything the root says about itself. A shipped build trusts only the production root
-keys it commits, and the tester root only where it is built with the tester set
-([The tester catalogue](#the-tester-catalogue)). None exist yet, so a shipped build refuses the bundle, writes nothing for it and
-says so at every start. A build with debug assertions also trusts the development lineage's root
-keys, which anybody can derive; the daemon built that way seeds only when it is started with
-`--seed`, so a test that starts it and expects an empty catalogue is not changed by it.
+The build trusts the highest root in the bundle only if its root role names at least one key and
+all its key ids belong to a single set the build trusts. For a production or tester root, the root
+role must also meet that set’s threshold. As the production set is empty, a production controller
+will report its refusal to trust the bundle at each start and will not write anything for the
+bundle. A tester controller will trust [the tester catalogue](#the-tester-catalogue) and will seed
+with its bundle.
 
-Where the build trusts the root, the seed enrols the official repository against it, at
-`https://plugins.reach.kala.to/metadata/` and `https://plugins.reach.kala.to/targets/`, with the
-budgets the configuration allows and no capability beyond the default ceiling, and with no full
-offline mirror. It leaves alone an enrolment of the owner's own: where a repository already trusts a
+When the seed enrols the official repository under a trusted root, it does so with
+`https://tester-catalogue.invalid/metadata/` and `https://tester-catalogue.invalid/targets/` for
+the tester root and with `https://plugins.reach.kala.to/metadata/` and
+`https://plugins.reach.kala.to/targets/` for any other trusted root. The host will not attempt any
+network synchronisations or fetches for the tester enrolment even if a proxy is answering on the
+reserved addresses. Both kinds of seed enrolment use the configured budgets and the default
+capability ceiling, with no full offline mirror.
+It leaves alone an enrolment of the owner's own: where a repository already trusts a
 root of the bundled lineage, or one named `official` is enrolled with other keys, the seed enrols
 nothing and records that it declined. The repository the seed does enrol is never refused a
 publisher's name that another repository's root holds, so an owner's own enrolment of a repository
@@ -1297,12 +1309,13 @@ from narrowing afterwards, and adding one capability back takes all of them agai
 
 ### What the bundle does not promise
 
-It is one generation, frozen at the commit it was copied from. It is not a catalogue: nothing about
-it searches, fetches, updates or decides that a newer generation exists, and the repository it
-enrols is fetched from its own address when an owner or a client asks it to synchronise. A signature under the development
-lineage's root says the bytes are the ones that root's keys signed, and says nothing about who may
-run them: that is why only a build with debug assertions trusts it, and why a release trusts a root
-only once the production root exists. The package's capability requests, its grants and its
+As the bundle contains only a single generation, which is pinned to a specific commit, the
+controller will not attempt to obtain updates for it. For non-tester enrolments, a request to
+synchronise uses the address of the repository in the enrolment. For the tester catalogue, the
+generation comes from the host release. A signature under the development lineage’s root says the
+bytes are the ones that root’s keys signed, and says nothing about who may run them. Anyone can
+sign with the development keys and they are trusted only for builds with debug assertions enabled.
+The package's capability requests, its grants and its
 repository ceiling are applied to it exactly as they are to anything installed.
 
 ### Changing what is bundled
@@ -1349,8 +1362,9 @@ development keys or all production keys this build commits, that the index is wi
 metadata budget, and that the generation and production time the lock names are the index's. It
 runs the release scan's own checks over every bundled file, so a private key, a key seed or a
 credential is refused whatever the file is called. It regenerates the two Rust files and reports any
-difference. `--verify --release` also requires a root a release trusts, which none is yet, so it
-fails for the committed bundle until the production root exists; no workflow runs it yet.
+difference.
+`--verify --release` requires a production root and refuses the tester bundle. It fails for the
+default bundle because the production key set is empty. No workflow runs it yet.
 `--generate` writes the two Rust files from the bundle on disk. None of them reaches a network,
 builds anything or needs the plugin repository, which is why `--verify` runs in continuous
 integration.
