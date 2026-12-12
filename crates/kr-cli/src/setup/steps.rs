@@ -961,17 +961,6 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
         at.before.holds(Step::Path) && at.before.path_files.contains(&profile.file)
     });
     let left: Vec<PathBuf> = named.iter().map(|profile| profile.file.clone()).collect();
-    // Where every file stays off, the line names the files that do.
-    let all_off = || {
-        Outcome::LeftOff(Words::plain(shown!(
-            "it was set up before and is off now in {}. Put {} first on your search path yourself to set it up again",
-            Shown::joined(left.iter().map(|file| Shown::root(file)), ", "),
-            Shown::root(&host.kr_directory)
-        )))
-    };
-    if missing.is_empty() {
-        return all_off();
-    }
     // Each file has its own result, and the record is brought up to date after each write: the files
     // of other shells, the files that hold the block, the files written so far, and the files that
     // the record names and that stay off (so that the next run leaves them off too).
@@ -1017,22 +1006,22 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
             }
         }
     }
-    // Every file that was to be written was right already: nothing was changed.
-    if wrote == 0 {
-        return if left.is_empty() {
-            Outcome::AlreadyDone
-        } else {
-            all_off()
-        };
-    }
-    for profile in named {
-        surface.say(&shown!(
-            "{}: left off: it was set up before and is off now. Put {} first on your search path yourself to set it up again",
-            Shown::root(&profile.file),
+    // A profile that stays off can be the one the next terminal reads.
+    if !left.is_empty() {
+        let words = Words::plain(shown!(
+            "it was set up before and is off now in {}. Put {} first on your search path yourself to set it up again",
+            Shown::joined(left.iter().map(|file| Shown::root(file)), ", "),
             Shown::root(&host.kr_directory)
         ));
+        return Outcome::LeftOff(if wrote == 0 {
+            words
+        } else {
+            words.after_a_change()
+        });
     }
-    // One line for all the files, after every file line, the left-off ones too.
+    if wrote == 0 {
+        return Outcome::AlreadyDone;
+    }
     surface.say(&Shown::said("Open a new terminal to use it."));
     Outcome::Done
 }

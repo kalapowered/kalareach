@@ -9258,7 +9258,7 @@ fn two_written_files_say_to_open_a_new_terminal_once_after_the_file_lines() {
 }
 
 #[test]
-fn the_new_terminal_line_comes_after_every_file_line_the_left_off_ones_too() {
+fn a_profile_left_off_prevents_a_promise_about_the_next_terminal() {
     let world = World::new();
     let mut host = world.with_everything();
     host.shell = Some("bash".to_owned());
@@ -9275,7 +9275,7 @@ fn the_new_terminal_line_comes_after_every_file_line_the_left_off_ones_too() {
     let stand = Stand::new();
     let results = execute(&host, &only(&[Step::Path], false), &stand, &mut record);
     assert!(
-        matches!(outcome(&results, Step::Path), Outcome::Done),
+        matches!(outcome(&results, Step::Path), Outcome::LeftOff(_)),
         "{:?}",
         outcome(&results, Step::Path)
     );
@@ -9288,12 +9288,35 @@ fn the_new_terminal_line_comes_after_every_file_line_the_left_off_ones_too() {
         .iter()
         .position(|line| line.contains(": left off: "))
         .unwrap_or_else(|| panic!("the left-off file's line: {said:?}"));
-    let terminal = said
-        .iter()
-        .position(|line| line == "Open a new terminal to use it.")
-        .unwrap_or_else(|| panic!("the new terminal line: {said:?}"));
-    assert!(written < terminal && left < terminal, "{said:?}");
-    assert_eq!(terminal, said.len() - 1, "{said:?}");
+    assert!(written < left, "{said:?}");
+    assert!(
+        said[left].contains(&files[0].file.display().to_string()),
+        "{said:?}"
+    );
+    assert!(
+        said[written].contains(&files[1].file.display().to_string()),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .all(|line| !line.contains("Open a new terminal")),
+        "{said:?}"
+    );
+    assert!(acted(&results));
+    assert!(
+        record.path_files.contains(&files[0].file) && record.path_files.contains(&files[1].file)
+    );
+    let first = fs::read(&files[1].file).expect("the new profile");
+    let again = execute(
+        &host,
+        &only(&[Step::Path], true),
+        &Stand::new(),
+        &mut record,
+    );
+    assert!(matches!(outcome(&again, Step::Path), Outcome::LeftOff(_)));
+    assert!(!acted(&again));
+    assert_eq!(fs::read(&files[1].file).expect("the profile"), first);
+    assert!(!files[0].file.exists());
 }
 
 #[test]
@@ -9356,7 +9379,7 @@ fn the_record_keeps_the_files_of_other_shells_and_a_file_that_stays_off_is_said_
     let stand = Stand::new();
     let results = execute(&host, &only(&[Step::Path], false), &stand, &mut record);
     assert!(
-        matches!(outcome(&results, Step::Path), Outcome::Done),
+        matches!(outcome(&results, Step::Path), Outcome::LeftOff(_)),
         "{:?}",
         outcome(&results, Step::Path)
     );
