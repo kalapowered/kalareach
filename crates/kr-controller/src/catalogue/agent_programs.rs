@@ -30,6 +30,9 @@ use kr_protocol::ids::PluginId;
 use kr_protocol::scalars::Nullable;
 
 use crate::search_path::SearchPath;
+use kr_worker::broker::connectors::{
+    ConnectorSource, ConnectorSources, InstalledConnector, lookup_name,
+};
 
 /// What a hit has to pass before the host vouches for it: nobody but the user, the administrators
 /// and, on a Mac, the administrators' group can write the file or a folder on its way.
@@ -200,7 +203,7 @@ pub struct Selection {
     path: Arc<crate::search_path::Snapshot>,
     program: Executable,
     command: String,
-    walk: Walk,
+    walk: Option<Walk>,
     plugin_id: PluginId,
     installed: bool,
     admitted: Arc<[kr_protocol::admission::AdmittedPackage]>,
@@ -233,7 +236,6 @@ impl Selection {
     /// Runs the effect only while the command and its trusted executable still match.
     pub fn while_current<T>(&self, effect: impl FnOnce() -> T) -> Option<T> {
         use kr_protocol::root::LaunchCommand;
-        use kr_worker::broker::connectors::lookup_name;
         let reading = super::integrations::Integrations::new().read(&self.admitted);
         if reading.packages.iter().any(|(_, result)| result.is_err()) {
             return None;
@@ -250,7 +252,7 @@ impl Selection {
             return None;
         }
         let path = super::integrations::resolve(&self.command, &self.path.directories)?;
-        if !self.walk.passes(&path) || Executable::of(path)? != self.program {
+        if !self.walk.as_ref()?.passes(&path) || Executable::of(path)? != self.program {
             return None;
         }
         self.path.while_current(effect)
@@ -461,18 +463,15 @@ pub(crate) fn resolve_programs(
     let mut selections = BTreeMap::new();
     for offer in &setup {
         let row = &packages[offer.plugin_id.as_str()];
-        if let (Some(walk), Some(command), Some(program)) = (
-            inputs.walk,
-            &row.command.0,
-            launches.remove(&offer.plugin_id),
-        ) {
+        if let (Some(command), Some(program)) = (&row.command.0, launches.remove(&offer.plugin_id))
+        {
             selections.insert(
                 offer.plugin_id.clone(),
                 Selection {
                     path: Arc::clone(&view),
                     program,
                     command: command.clone(),
-                    walk: walk.clone(),
+                    walk: inputs.walk.cloned(),
                     plugin_id: offer.plugin_id.clone(),
                     installed: row.installed,
                     admitted: Arc::clone(&admitted),
@@ -499,9 +498,6 @@ pub(crate) fn worker_candidates(
     use kr_protocol::agent_programs::SetupPrior;
     use kr_protocol::root::LaunchCommand;
     use kr_worker::broker::catalogue::ReadPackage;
-    use kr_worker::broker::connectors::{
-        ConnectorSource, ConnectorSources, InstalledConnector, lookup_name,
-    };
 
     let Some(reading) = reading else {
         return Vec::new();
@@ -594,7 +590,6 @@ fn select(
     candidates: Vec<Candidate>,
 ) -> Vec<kr_protocol::agent_programs::AgentSetupOffer> {
     use kr_protocol::agent_programs::SetupPrior;
-    use kr_worker::broker::connectors::lookup_name;
 
     if !inputs.trusts_a_signing_root || candidates.is_empty() {
         return Vec::new();
@@ -1154,6 +1149,67 @@ mod tests {
         let result = assemble(&inputs, vec![candidate(&other, false)]);
         assert_eq!(result.packages[0].program, ProgramLookup::Found);
         assert!(result.setup.is_empty());
+    }
+
+    #[test]
+    fn setup_binds_the_report_winner_and_program_at_the_effect() {
+        let top = Top::new();
+        let directory = top.folder("bin");
+        let executable = program(&directory, "selected", 0o755, &top.0.join("ran"));
+        let path = SearchPath::of(vec![directory.clone()]);
+        let walk = top.walk();
+        let generation = [eligible("k/one", "selected", true)];
+        let inputs = Inputs {
+            installed: Vec::new(),
+            generation: &generation,
+            trusts_a_signing_root: true,
+            search_path: &path,
+            walk: Some(&walk),
+            now: Instant::now(),
+        };
+        let pick = || {
+            resolve_programs(
+                &inputs,
+                vec![candidate(&generation[0], false)],
+                Arc::from([]),
+            )
+            .1
+            .remove(&generation[0].plugin_id)
+            .expect("winner")
+        };
+        let mut selection = pick();
+        let before = selection.identity();
+        assert_eq!(selection.while_current(|| 7), Some(7));
+        assert_eq!(pick().identity(), before);
+        selection.installed = true;
+        assert!(selection.while_current(|| 7).is_none());
+        selection.installed = false;
+        selection.plugin_id = PluginId::new("k/two").expect("identifier");
+        assert_ne!(selection.identity(), before);
+        selection.plugin_id = generation[0].plugin_id.clone();
+        selection.command.push('x');
+        assert_ne!(selection.identity(), before);
+        selection.command.pop();
+        path.report_at(&[directory.display().to_string()], Instant::now())
+            .expect("same path, new report");
+        assert!(selection.while_current(|| 7).is_none());
+        let next = pick();
+        assert_ne!(next.identity(), before);
+        assert_eq!(next.while_current(|| 7), Some(7));
+        set_mode(&executable, 0o644);
+        assert!(next.while_current(|| 7).is_none());
+        set_mode(&executable, 0o755);
+        let held = pick();
+        set_mode(&directory, 0o777);
+        assert!(held.while_current(|| 7).is_none());
+        set_mode(&directory, 0o755);
+        let replacement = program(&directory, "replacement", 0o755, &top.0.join("ran"));
+        std::fs::rename(replacement, &executable).expect("replace program");
+        assert!(held.while_current(|| 7).is_none());
+        assert_ne!(held.identity(), pick().identity());
+        let changed = pick();
+        std::fs::remove_file(executable).expect("remove program");
+        assert!(changed.while_current(|| 7).is_none());
     }
 
     fn program_of(answer: &HostAgentProgramsListResult, plugin: &str) -> ProgramLookup {
