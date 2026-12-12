@@ -94,6 +94,7 @@ export function useReaderPlace({
   // reader, and the place that was held must not be taken again from it, since a row above may still grow (a long row
   // that is found cut only after the first layout) and the place would then be taken from a layout that has moved it.
   const put = useRef<number | null>(null)
+  const settledHeight = useRef(0)
 
   // Offers can arrive after the loading view has already scrolled to its end. Place the
   // choices once on arrival. Leave later scrolls and keyboard focus to the reader.
@@ -128,6 +129,7 @@ export function useReaderPlace({
     const element = root.current
     const pane = paneOf(element)
     if (element === null || pane === null) return
+    settledHeight.current = pane.clientHeight
     settle(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put)
   }, [root, rowsKey, following, keeper])
 
@@ -138,6 +140,7 @@ export function useReaderPlace({
     if (element === null || pane === null) return
     if (typeof ResizeObserver === 'undefined') return
     const watch = new ResizeObserver(() => {
+      settledHeight.current = pane.clientHeight
       settle(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put)
     })
     watch.observe(pane)
@@ -165,6 +168,14 @@ export function useReaderPlace({
       put.current = null
       if (ours) return
       const end = atTheEnd(pane, latest.current.ids, latest.current.view)
+      // A multiline paste can replace Stop with Send and then grow the field in one turn.
+      // The browser reports the scroll before the resize. If the reader was still at the
+      // previous end, let the resize place them at the new one.
+      if (
+        !end && latest.current.following && latest.current.ids.length > 0 && !fingerDown() &&
+        pane.clientHeight < settledHeight.current &&
+        atLogEnd(latest.current.ids, latest.current.view, pane.scrollTop, settledHeight.current, pane.scrollHeight)
+      ) return
       awayFromEmpty.current = latest.current.ids.length === 0 && !end
       if (end && !latest.current.following && !fingerDown()) {
         setView((current) => unpin(current))
