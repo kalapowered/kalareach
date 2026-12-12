@@ -3345,9 +3345,8 @@ impl Catalogue {
             let withdrawn: BTreeSet<PluginCapability> = held.difference(&now).copied().collect();
             // A grant is changed only where every index that the change reaches can be read: the
             // installation's catalogue, and the catalogue of each release the installation left
-            // whose cap the change narrows. While one cannot be read, no state is sent for that
-            // release, so a withdrawal would commit and reach no binding, and the host would say
-            // that it was done. A disable needs no entry of an index, and is not refused.
+            // whose cap the change narrows. The worker still needs the recorded cap if a later
+            // index read fails after this commit. A disable needs no index entry.
             if let Some(refusal) = unreadable_index_of_a_change(
                 &root,
                 trust,
@@ -3713,9 +3712,8 @@ fn replaced_is_honoured(
 /// cannot be read, or `None` where every one of them reads.
 ///
 /// The change reaches the index of the installation's catalogue, and the index of the catalogue of
-/// each release the installation left whose cap it narrows (`withdrawn` is what it takes away): no
-/// state is sent for a release whose index cannot be read, so the narrower cap would reach no
-/// binding. A release of an enrolment this build does not honour keeps an empty cap and its end
+/// each release the installation left whose cap it narrows (`withdrawn` is what it takes away).
+/// A release of an enrolment this build does not honour keeps an empty cap and its end
 /// whatever its index says, so no index is read for it.
 ///
 /// # Errors

@@ -203,7 +203,7 @@ fn spoil_the_index_of(catalogue: &Catalogue, id: &RepositoryId, remove: bool) ->
 /// A release of an enrolment this build does not honour gets its empty cap and its end whatever
 /// state the index of its enrolment is in: a damaged index and a missing one leave the plan whole
 /// for it, so the round that takes the grant away is sent. The control: a build that honours the
-/// enrolment cannot read the same index, and then its releases are held back, with no state at all.
+/// enrolment sends the recorded cap for the pinned release while its index cannot be read.
 /// The enrolment's own record, damaged as well, stops no plan in a build with no tester set or in
 /// one that has the set.
 #[tokio::test]
@@ -227,15 +227,20 @@ async fn a_release_not_honoured_is_ended_whatever_state_its_index_is_in() {
             2,
             "the control: the installed release and the live one are held back"
         );
-        // The installed release is the one the pin holds: no state is made from an index that
-        // cannot be read. The earlier release is another identity than the pin's, and the pin
-        // alone ends it.
-        let [ended] = held_back.releases() else {
-            panic!(
-                "the control: a state for the earlier release alone: {:?}",
-                held_back.releases()
-            );
-        };
+        assert_eq!(held_back.releases().len(), 2);
+        let installed = state_of(
+            held_back.releases(),
+            &key_of_release(&held_release(&installation)),
+        )
+        .expect("the installed release");
+        assert!(!installed.ends_at_next_boundary && installed.revocation.is_none());
+        assert!(
+            installed
+                .grant_cap
+                .contains(&PluginCapability::MetadataMatch)
+        );
+        let ended =
+            state_of(held_back.releases(), &key_of_release(&live[0])).expect("the earlier release");
         assert_eq!(ended.package_digest, live[0].package_digest);
         assert!(
             ended.grant_cap.is_empty() && ended.ends_at_next_boundary && ended.revocation.is_none(),
@@ -376,6 +381,7 @@ fn grant_of(capabilities: &[PluginCapability]) -> InstallationGrant {
 /// catalogue's release, so the release the installation left keeps a cap that holds them. The
 /// build honours the tester catalogue, and its index reads.
 struct Moved {
+    held: LiveRelease,
     catalogue: Catalogue,
     official: RepositoryId,
     _generations: [Generation; 2],
@@ -492,6 +498,7 @@ async fn moved_with_grants(home: &std::path::Path) -> Moved {
         .await
         .expect("installed from the owner's enrolment");
     Moved {
+        held: held_release(&from_official),
         catalogue,
         official,
         _generations: [generation, owners],
@@ -829,7 +836,7 @@ async fn mixed_store(home: &std::path::Path, installed_from_official: bool) -> M
 }
 
 /// An enrolment whose index cannot be read holds back only the releases that index would decide:
-/// the readable enrolment's release is planned whole, the other gets no state and no package, and
+/// the readable enrolment's release is planned whole, the other gets a cap and no package, and
 /// the plan says which catalogue could not be read. Both orders, a damaged index and a missing one;
 /// and the files put back, with no record changed, make the plan whole again.
 #[tokio::test]
@@ -872,9 +879,10 @@ async fn an_unreadable_index_holds_back_only_the_releases_it_decides() {
                 vec![official_key.clone()],
                 "{case}: only the release the unreadable index would decide"
             );
-            assert!(
-                state_of(plan.releases(), &official_key).is_none(),
-                "{case}: no state is made from an index that cannot be read"
+            assert_eq!(
+                state_of(plan.releases(), &official_key),
+                state_of(whole.releases(), &official_key),
+                "{case}: the cap survives the loss of the index"
             );
             let owners_state =
                 state_of(plan.releases(), &owners_key).expect("the readable enrolment is planned");
@@ -987,8 +995,9 @@ async fn a_repository_sync_repairs_a_damaged_index_document_of_an_enrolment_that
         "the sync made the owner's release whole again"
     );
     assert!(
-        state_of(after.releases(), &official_key).is_none(),
-        "the tester catalogue's release stays held back"
+        after.withheld().contains(&official_key)
+            && state_of(after.releases(), &official_key).is_some(),
+        "the tester catalogue's release still has only a cap"
     );
 }
 
@@ -1220,37 +1229,59 @@ async fn a_disabled_installation_of_a_readable_enrolment_is_left_out_as_it_is_be
     ));
 }
 
-/// While an enrolment's index cannot be read, a release of it that the host's own records do not
-/// end gets no state: a release that is still installed and enabled, and a retired release that a
-/// binding holds with a cap that is not empty, whose package is installed from another enrolment.
-/// A state with a cap and no revocation would let a revoked binding go on.
+/// A later grant to an installation cannot restore what a withdrawal took from a retired
+/// release. The two caps stay distinct even if neither index can be read.
 #[tokio::test]
-async fn a_release_the_records_do_not_end_gets_no_state_while_its_index_is_unreadable() {
+async fn an_unreadable_index_preserves_the_exact_cap_of_each_release_after_a_move() {
     let home = tempfile::tempdir().expect("a temporary directory");
-    let mixed = mixed_store(home.path(), false).await;
-    let official_key = mixed.official_key();
-    let live = [mixed.held.clone()];
-    let whole = states(&mixed.catalogue, &live);
-    let retired = state_of(&whole, &official_key).expect("the control: a state");
+    let mut moved = moved_with_grants(home.path()).await;
+    let live = [moved.held];
+    let earlier = key_of_release(&live[0]);
+    let before = states(&moved.catalogue, &live);
     assert!(
-        retired.grant_cap.contains(&PluginCapability::MetadataMatch),
-        "the control: the retirement recorded a cap that is not empty: {retired:?}"
+        state_of(&before, &earlier)
+            .is_some_and(|state| state.grant_cap.contains(&PluginCapability::UpstreamAction))
     );
-    assert!(spoil_the_index_of(&mixed.catalogue, &mixed.official, false) > 0);
-    let held_back = states(&mixed.catalogue, &live);
+    moved
+        .catalogue
+        .set_grant(
+            environment(),
+            &plugin(),
+            grant_of(&[PluginCapability::TerminalStream]),
+        )
+        .expect("withdrawn");
+    let installed = moved
+        .catalogue
+        .set_grant(
+            environment(),
+            &plugin(),
+            grant_of(&[
+                PluginCapability::TerminalStream,
+                PluginCapability::UpstreamAction,
+            ]),
+        )
+        .expect("restored for the installation alone");
+    let current = key_of_release(&held_release(&installed));
+    let whole = states(&moved.catalogue, &live);
     assert!(
-        state_of(&held_back, &official_key).is_none(),
-        "no state for a retired release with a cap that is not empty: {held_back:?}"
+        state_of(&whole, &current)
+            .is_some_and(|state| state.grant_cap.contains(&PluginCapability::UpstreamAction))
     );
-
-    let home = tempfile::tempdir().expect("a temporary directory");
-    let mixed = mixed_store(home.path(), true).await;
-    let official_key = mixed.official_key();
-    assert!(spoil_the_index_of(&mixed.catalogue, &mixed.official, true) > 0);
-    let held_back = states(&mixed.catalogue, std::slice::from_ref(&mixed.held));
-    assert!(
-        state_of(&held_back, &official_key).is_none(),
-        "no state for an installed release that nothing ends: {held_back:?}"
+    assert!(state_of(&whole, &earlier).is_some_and(|state| {
+        !state.grant_cap.contains(&PluginCapability::UpstreamAction)
+            && state.grant_cap.contains(&PluginCapability::TerminalStream)
+    }));
+    assert!(spoil_the_index_of(&moved.catalogue, &moved.official, false) > 0);
+    assert!(spoil_the_index_of(&moved.catalogue, &installed.repository, true) > 0);
+    let admitted = moved
+        .catalogue
+        .admissions(environment(), &live, &this_host())
+        .expect("partial");
+    assert!(admitted.packages.is_empty());
+    assert_eq!(admitted.withheld, BTreeSet::from([current, earlier]));
+    assert_eq!(
+        admitted.releases, whole,
+        "both records retain their own caps"
     );
 }
 
@@ -1258,7 +1289,7 @@ async fn a_release_the_records_do_not_end_gets_no_state_while_its_index_is_unrea
 /// is ended while the index of its enrolment cannot be read, installed or held by a binding: the
 /// pin decides it from the identity alone, and in a tester build no command repairs that index.
 /// It is still held back. The control: a release that is the pinned one, where the pin also names a
-/// build record that only the index could show, is held back with its index and gets no state.
+/// build record that only the index could show, gets the recorded cap without an end.
 /// The package's line says why it is left out with the index's reason in every one of these cases,
 /// so that the doctor shows the index's own remedy once and no advice that cannot work (installing
 /// the package again reads the same index); once the index reads again, a pin that refuses the
@@ -1294,20 +1325,11 @@ async fn a_release_whose_identity_the_pin_refuses_is_ended_while_its_index_canno
         );
         for (key, ended) in [(&installed_key, !pinned_identity), (&earlier_key, true)] {
             let state = state_of(plan.releases(), key);
-            assert_eq!(
-                state.is_some(),
-                ended,
-                "{what}: a state exactly where the pin refuses the identity: {:?}",
-                plan.releases()
-            );
-            if let Some(state) = state {
-                assert!(
-                    state.grant_cap.is_empty()
-                        && state.ends_at_next_boundary
-                        && state.revocation.is_none(),
-                    "{what}: the empty cap and the end: {state:?}"
-                );
-            }
+            assert!(state.is_some(), "{what}: each release gets its cap");
+            let state = state.expect("asserted above");
+            assert_eq!(state.ends_at_next_boundary, ended, "{what}: {state:?}");
+            assert_eq!(state.grant_cap.is_empty(), ended, "{what}: {state:?}");
+            assert!(state.revocation.is_none(), "{what}: {state:?}");
         }
         let admissions = catalogue
             .admissions(environment(), &live, &this_host())
