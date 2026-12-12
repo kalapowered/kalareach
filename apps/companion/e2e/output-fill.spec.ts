@@ -396,6 +396,131 @@ test.describe("a session's retained output of returns and erases with nothing pr
       .toBeLessThanOrEqual(1)
   })
 
+  test('uses the place it kept once: an older answer that adds no page, then the foot and back', async ({ page }) => {
+    await page.goto('/harness.html')
+    await page.waitForSelector('.app-shell')
+    await page.addStyleTag({ content: '.output-scroll { max-height: 200px; } .output-text { line-height: 20px; }' })
+    // Two pages of rows of eight bytes: the page at the end begins at a row, and its first row is cut
+    // from the text, because the window does not begin at the start of the output.
+    const rows = Array.from({ length: 16_384 }, (_, row) => (row === 8195 ? 'MARKER' : `r${String(row).padStart(5, '0')}`))
+    await write(page, `${rows.join('\r\n')}\r\n`)
+    await openOutput(page)
+    const scroll = page.getByTestId('output-scroll')
+    await expect(scroll).toContainText('MARKER')
+    await expect(scroll.locator('[data-from]')).toHaveCount(1)
+    await expect(scroll).not.toContainText('r08192')
+    const first = await scroll.locator('[data-from]').first().getAttribute('data-from')
+    expect(first).not.toBeNull()
+
+    // MARKER goes to the top of the view, and the read of the page above it is held.
+    await holdReads(page)
+    await scroll.evaluate((element, by) => {
+      element.scrollTop += by
+    }, (await markerPlace(scroll)) ?? 0)
+    const placed = await markerPlace(scroll)
+    expect(Math.abs(placed ?? Number.POSITIVE_INFINITY)).toBeLessThan(2)
+    // The host lets go of everything before the window, so that the answer holds no page and says why.
+    await page.evaluate(
+      ({ session, cursor }) => {
+        window.krTestHost?.records.forgetOutput(session, BigInt(cursor))
+      },
+      { session: MAIN, cursor: first ?? '0' }
+    )
+    await releaseReads(page)
+    // The first line that was cut comes back, and the line that says what the host keeps stands above
+    // the text. MARKER is where it was.
+    await expect(page.getByTestId('output-gap')).toBeVisible()
+    await expect(scroll).toContainText('r08192')
+    await expect(scroll.locator('[data-from]')).toHaveCount(1)
+    await expect
+      .poll(async () => Math.abs(((await markerPlace(scroll)) ?? Number.POSITIVE_INFINITY) - (placed ?? 0)))
+      .toBeLessThanOrEqual(1)
+
+    // To the foot, which the window follows, and back to a place far above it: the place that the
+    // answer used is not used again, so the view stays where the reader put it.
+    await scroll.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+    })
+    await expect(scroll).toHaveAttribute('data-following', 'true')
+    await afterFrames(page)
+    const away = 6000
+    await scroll.evaluate((element, top) => {
+      element.scrollTop = top
+    }, away)
+    await expect(scroll).toHaveAttribute('data-following', 'false')
+    await afterFrames(page)
+    const stands = await scroll.evaluate((element) => element.scrollTop)
+    expect(Math.abs(stands - away)).toBeLessThan(2)
+  })
+
+  test('keeps the top of a page when the character it kept is cut from the text', async ({ page }) => {
+    await page.goto('/harness.html')
+    await page.waitForSelector('.app-shell')
+    await page.addStyleTag({ content: '.output-scroll { max-height: 200px; } .output-text { line-height: 20px; }' })
+    // Nine pages of 64 KiB, in rows of eight bytes: repaints, with the rows named. The window holds
+    // eight pages: the page at the end and seven before it, and the first of the output is read later.
+    const size = 65_536
+    const rowsOf = (label: string, count: number) =>
+      Array.from({ length: count }, (_, row) => `${label}${String(row).padStart(2, '0')}\r\n`).join('')
+    const repaints = (bytes: number) => REPAINT.repeat(bytes / 4)
+    const first = rowsOf('row ', 9)
+    const second = `MARKER\r\n${rowsOf('one ', 12)}`
+    const last = rowsOf('end ', 4)
+    const pages = [
+      // It ends with a printed row, so that the page after it begins with no return waiting.
+      `${first}${repaints(size - first.length - 8)}tail 0\r\n`,
+      `${second}${repaints(size - second.length)}`,
+      ...Array.from({ length: 6 }, () => repaints(size)),
+      `${last}${repaints(size - last.length)}`
+    ]
+    expect(pages.map((each) => each.length)).toEqual(Array.from({ length: 9 }, () => size))
+    await write(page, pages.join(''))
+    await openOutput(page)
+    const scroll = page.getByTestId('output-scroll')
+    const cursors = () =>
+      scroll.locator('[data-from]').evaluateAll((spans) => spans.map((span) => span.getAttribute('data-from')))
+    const pageTop = (cursor: string | null) =>
+      scroll.evaluate((element, from) => {
+        const block = element.querySelector<HTMLElement>(`[data-from="${from}"]`)
+        if (block === null) return null
+        return block.getBoundingClientRect().top - (element.getBoundingClientRect().top + element.clientTop)
+      }, cursor)
+    await expect(scroll.locator('[data-from]')).toHaveCount(8)
+    await expect(scroll).toContainText('end 03')
+    // The window begins at the second page, and its first line, MARKER, is cut from the text.
+    await expect(scroll).not.toContainText('MARKER')
+    const opened = await cursors()
+
+    // The reader goes to the top: the first page comes in, and the page at the end goes to make room.
+    await scroll.evaluate((element) => {
+      element.scrollTop = 0
+    })
+    await expect(scroll).toContainText('MARKER')
+    await expect(scroll).toContainText('tail 0')
+    await expect(scroll).not.toContainText('end 03')
+    await afterFrames(page)
+
+    // MARKER is put a few pixels over the top of the view: the first character that the reader sees is
+    // its last pixels, and the foot of the text is under 120 px away, so that the page that went is read.
+    await holdReads(page)
+    await scroll.evaluate((element, by) => {
+      element.scrollTop += by + 5
+    }, (await markerPlace(scroll)) ?? 0)
+    const before = await pageTop(opened[0] ?? null)
+    expect(before).not.toBeNull()
+    await releaseReads(page)
+    // The page at the end is read, and the first page goes: the second is the first of the window, and
+    // its first line is cut, MARKER with it. The top of the page stays where it was.
+    await expect(scroll).toContainText('end 03')
+    await expect(scroll).not.toContainText('MARKER')
+    expect(await markerPlace(scroll)).toBeNull()
+    await expect(scroll.locator('[data-from]')).toHaveCount(8)
+    expect((await cursors())[0]).toBe(opened[0])
+    await expect
+      .poll(async () => Math.abs(((await pageTop(opened[0] ?? null)) ?? Number.POSITIVE_INFINITY) - (before ?? 0)))
+      .toBeLessThanOrEqual(2)
+  })
+
   test('keeps the place of a line when the rows above it have two glyph heights', async ({ page }) => {
     await page.goto('/harness.html')
     await page.waitForSelector('.app-shell')
