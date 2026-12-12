@@ -603,7 +603,14 @@ impl Attempt {
         let mut decisions = Vec::new();
         for decision in &result.capabilities {
             require(decision.permitted)?;
-            decisions.push((decision.capability.as_str(), decision.requirement));
+            // The confirmation uses SDK names. The host returns versioned capability IDs.
+            let name = decision
+                .capability
+                .as_str()
+                .strip_prefix("plugin.")
+                .and_then(|id| id.strip_suffix("/1"))
+                .ok_or_else(refused)?;
+            decisions.push((name, decision.requirement));
         }
         decisions.sort_unstable_by_key(|(name, _)| *name);
         require(self.decisions == Some(hash(&decisions)?))?;

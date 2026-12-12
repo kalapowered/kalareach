@@ -294,12 +294,41 @@ fn result(record: &Attempt) -> PluginInstallResult {
         ]
         .into_iter()
         .map(|(name, requirement)| PluginCapabilityGrant {
-            capability: kr_protocol::ids::CapabilityId::new(name).expect("capability"),
+            capability: kr_plugin_catalogue::evidence::capability_id(
+                serde_json::from_value(serde_json::json!(name)).expect("SDK capability"),
+            )
+            .expect("capability ID"),
             requirement,
             permitted: true,
             reason: String::new(),
         })
         .collect(),
+    }
+}
+
+#[test]
+fn setup_requires_the_host_capability_namespace_and_version() {
+    let record = attempt();
+    let mut answer = result(&record);
+    assert_eq!(
+        record.result(&answer).expect("host grants"),
+        Phase::Completed
+    );
+    answer.capabilities.reverse();
+    assert_eq!(
+        record.result(&answer).expect("sorted grants"),
+        Phase::Completed
+    );
+    for id in [
+        "terminal.input",
+        "terminal.input/1",
+        "other.terminal.input/1",
+        "plugin.terminal.input",
+        "plugin.terminal.input/2",
+    ] {
+        answer.capabilities[1].capability =
+            kr_protocol::ids::CapabilityId::new(id).expect("capability ID");
+        assert!(record.result(&answer).is_err(), "{id}");
     }
 }
 
@@ -334,7 +363,7 @@ fn only_the_exact_applied_receipt_resolves_a_lost_setup() {
         |caps| caps[1].requirement = Requirement::WithinCeiling,
         |caps| {
             caps[0].capability =
-                kr_protocol::ids::CapabilityId::new("terminal.stream").expect("capability")
+                kr_protocol::ids::CapabilityId::new("plugin.terminal.stream/1").expect("capability")
         },
     ];
     for change in changes {
