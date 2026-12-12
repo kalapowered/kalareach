@@ -277,7 +277,7 @@ fn the_text_that_sign_saves_is_held_for_a_production_cut_and_not_for_a_tester_cu
     for cut in [Cut::Tester, Cut::Production] {
         assert!(
             guard::saved(checkout.path(), cut, &plain).is_ok(),
-            "the control: text that holds no identifier passes for either cut"
+            "the control: text that holds no identifier passes for the {cut:?} cut"
         );
     }
     assert!(
