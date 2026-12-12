@@ -3151,6 +3151,75 @@ async fn a_start_is_refused_while_a_forget_is_under_way_and_allowed_when_it_is_d
     other.stop().await;
 }
 
+/// A forget still excludes changes of service when it writes the choice file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_holds_its_order_through_the_choice_write() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let phone = unpaired_phone(&host);
+    let companion = &phone.companion;
+    let device = companion.device();
+    let origin = json!({ "origin": "no scheme here" });
+    let before = companion
+        .call_within("pairing_set_origin", origin.clone(), TAKEN_WITHIN)
+        .await
+        .expect_err("the origin is invalid");
+    assert_eq!(before["code"], "INVALID_ARGUMENT");
+
+    // Only forget can reach act_if while take-up waits outside the gate.
+    // Both holds release their waiting threads if the case drops them.
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let mut decision = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    state.takeup().wake();
+    tokio::time::timeout(TAKEN_WITHIN, decision.reached())
+        .await
+        .expect("take-up reaches the gate");
+    let paired = paired_with(&host, "Desk");
+    let reference = companion_tauri::device::hosts::reference_of(&paired);
+    let seen = marks_of(std::slice::from_ref(&paired));
+    let hosts = &device.pairing().hosts;
+    hosts.record(paired).expect("the host is listed");
+    assert_eq!(device.use_read(), UseRead::State(UseState::default()));
+
+    let write = hosts.hold_act_if();
+    let forgetting = companion.start_call("hosts_forget", json!({ "reference": reference }));
+    assert!(
+        tokio::task::block_in_place(|| write.wait_reached(TAKEN_WITHIN)),
+        "forget reaches the write that marks the new pairing seen"
+    );
+    let during = companion
+        .call_within("pairing_set_origin", origin.clone(), TAKEN_WITHIN)
+        .await
+        .expect_err("the change of service is refused");
+    assert_eq!(listed_by(companion).len(), 1);
+    assert_eq!(device.use_read(), UseRead::State(UseState::default()));
+    write.release();
+    tokio::time::timeout(TAKEN_WITHIN, forgetting)
+        .await
+        .expect("the forget finishes")
+        .expect("the call ran")
+        .expect("the host is forgotten");
+    let saved = device.use_read();
+    decision.release();
+
+    assert_eq!(
+        during["code"], "PERMISSION_DENIED",
+        "forget must refuse the change before origin validation"
+    );
+    assert_eq!(
+        during["message"],
+        "a host is being forgotten: try again when that is done"
+    );
+    assert_eq!(saved, UseRead::State(UseState { in_use: None, seen }));
+    assert!(listed_by(companion).is_empty());
+    let after = companion
+        .call_within("pairing_set_origin", origin, TAKEN_WITHIN)
+        .await
+        .expect_err("the origin is invalid");
+    assert_eq!(after, before, "the order ends with the forget");
+    host.stop().await;
+}
+
 /// A forget whose attempt does not end within the bound fails: the host stays listed, and the
 /// attempt is stopped. The attempt is held inside a write of the records, where an abort cannot
 /// reach it, and a forget that is asked once it has been let go succeeds.
