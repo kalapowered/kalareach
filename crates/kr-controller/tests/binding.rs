@@ -66,6 +66,13 @@ const PATIENCE: Duration = Duration::from_secs(40);
 /// sequence it names.
 const HOLD_WITHIN_PASS_BOUND: Duration = Duration::from_secs(3);
 
+/// How long after a pass began a case may let go of a computation it holds inside that pass. The
+/// pass's bound runs from the pass's own start, and a hold begins after whatever the computation
+/// did before it, so a case that holds a computation measures from the pass's start: half a
+/// second short of the five seconds that the product sets, which is what the release needs to
+/// reach the computation before its bound may end it.
+const PASS_BOUND_FROM_ITS_START: Duration = Duration::from_millis(4500);
+
 /// The variable that makes a placed copy of this binary a program a person starts in a session:
 /// it sleeps for as many seconds as it names.
 const STAND_IN: &str = "KR_BINDING_STAND_IN";
@@ -2150,6 +2157,7 @@ async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_work
         }
     });
     let passes_before = controller.passes_done();
+    let pass_began = std::time::Instant::now();
     let limit = {
         let controller = Arc::clone(&controller);
         tokio::spawn(async move {
@@ -2166,7 +2174,6 @@ async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_work
         .await
         .expect("the wait ends")
         .expect("the pass's computation was recorded");
-    let held_since = std::time::Instant::now();
 
     // The index is damaged. A computation for another set of live releases holds a release back
     // and takes the recorded whole result out of the cache; a list refresh then meets the index as
@@ -2204,10 +2211,10 @@ async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_work
     // The first computation is let go: its whole result was recorded before the damage, and the
     // frame it makes is taken after the partial one. The frame is sent; the worker is still owed.
     assert!(
-        held_since.elapsed() < HOLD_WITHIN_PASS_BOUND,
-        "the pass was held for {:?}, so its own bound may have ended its computation before it \
-         was let go and the case did not run the sequence it names",
-        held_since.elapsed()
+        pass_began.elapsed() < PASS_BOUND_FROM_ITS_START,
+        "the pass began {:?} ago, so its own bound may have ended its computation before it was \
+         let go and the case did not run the sequence it names",
+        pass_began.elapsed()
     );
     drop(release);
     until("the pass runs to its end", || {
