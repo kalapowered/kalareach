@@ -2430,8 +2430,10 @@ async fn a_launch_finds_a_marked_file_and_ends_it_without_connecting() {
         .expect("the stop ends the first attempt");
 }
 
-/// The owner's final clear is the clear of the attempt that the mark named: a newer attempt that
-/// another instance stored in its place, between the mark and the clear, keeps its file.
+/// The owner's final clear is the clear of the attempt that its second call named: a newer attempt
+/// that another instance stored in its place, between that call's mark and the clear, keeps its
+/// file. The case holds the second call after its mark, as the stop reads the file again once the
+/// attempt's task has ended; a newer attempt stored before that call is the one the call names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_owners_clear_leaves_a_newer_attempts_file() {
     let _holding = holding().await;
@@ -2454,12 +2456,20 @@ async fn the_owners_clear_leaves_a_newer_attempts_file() {
     };
     let mut newer = stopped_attempt.clone();
     newer.invitation_id = InvitationId::new(Uuid::from_bytes([9; 16]));
+
+    // The attempt's task ends when the hold is let go, and the stop's second call reads the file
+    // then: the newer attempt takes the file once that call has made its mark.
+    let second = device.pairing().hosts.hold_after_stop_mark();
+    held.release();
+    assert!(
+        tokio::task::block_in_place(|| second.wait_reached(WATCHDOG)),
+        "the second call made its mark and let the records' lock go"
+    );
     PairedHosts::open(device.pairing().hosts.directory())
         .expect("another instance")
         .keep_attempt(&newer)
         .expect("a newer attempt of the same host takes the file");
-
-    held.release();
+    second.release();
     assert_eq!(ended(&mut stop).await, Ok(()));
     assert!(
         matches!(
