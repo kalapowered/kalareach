@@ -289,8 +289,9 @@ test('the floating Live brings the window back in one step, with reduced motion'
   await dragDown(page, 3)
   await expect(live(page)).toBeVisible()
   const before = await movesTaken(page)
-  // Installed before the press: every animation and every transition that starts on the terminal from now on (its
-  // rows and the floating control) is counted as it starts, so one that ends before any read is still counted.
+  // Installed before the press: every CSS animation and every CSS transition that starts on the terminal from now on
+  // (its rows and the floating control) is counted as it starts, so one that ends before any read is still counted.
+  // It does not read an animation that a script starts, which raises neither event, or anything outside the terminal.
   await page.evaluate(() => {
     const seen = { started: 0 }
     const count = (event: Event) => {

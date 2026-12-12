@@ -547,7 +547,8 @@ export function RawTerminal({
           alt: event.altKey,
           control: event.ctrlKey
         }).catch(() => {
-          // A refusal here is control that has just ended, which the view's state says.
+          // A refusal here is control that has just ended, which the view's state says, or a return to the
+          // live screen that failed, which the unsent words say.
         })
         return
       }

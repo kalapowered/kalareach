@@ -2296,7 +2296,8 @@ export function MobileSession({
                   alt: false,
                   control: false
                 }).catch(() => {
-                  // A refusal here is control that has just ended, which the view's state says.
+                  // A refusal here is control that has just ended, which the view's state says, or a return to
+                  // the live screen that failed, which the unsent words say.
                 })
               }}
             />

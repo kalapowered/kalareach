@@ -117,10 +117,11 @@ export interface TerminalViewing {
    * Runs `act`, which sends the host something for the program's live screen, once the window is
    * back at it: at once where it is, and otherwise after the return that brings it back has been
    * answered, as `dispatch` below says. `act` makes the one send and awaits nothing before it: what
-   * the send needs from the host is asked before `atLive` is called. It rejects, without running `act`, where the window did not
-   * come back, with a failure of the page's own (`LIVE_RETURN_FAILED`), and otherwise with what `act`
-   * rejects with. For the commands of the session's composer, which are no input of the view and go
-   * whether or not the view is still open or holds control.
+   * the send needs from the host is asked before `atLive` is called. It rejects, without running
+   * `act`, where the window did not come back, with a failure of the page's own
+   * (`LIVE_RETURN_FAILED`), and otherwise with what `act` rejects with. For the commands of the
+   * session's composer, which are no input of the view and go whether or not the view is still open
+   * or holds control.
    */
   readonly atLive: <T>(act: () => Promise<T>) => Promise<T>
   /**
@@ -729,11 +730,11 @@ export function useTerminalView(
    * What it does not do, each named. A view that attaches again has no link until native code gives
    * it one, and until then it is as an ended view for the composer: its commands go with no move, even
    * where the screen kept from before shows rows above. Where an earlier input is unanswered, an input
-   * waits for it after the last reading of the window, one host round trip before it is sent. A key's
-   * release is held like its press, so where its return fails the release is not sent and the program
-   * can keep the key down. The take's move is sent at the live screen too, and an act made until it
-   * answers waits for it. No time bound stands: a move that never answers holds every act that waits
-   * for it.
+   * waits until the earlier inputs are answered, and that wait comes after the last reading of the
+   * window. A key's release is held like its press, so where its return fails the release is not sent
+   * and the program can keep the key down. The take's move is sent at the live screen too, and an act
+   * made until it answers waits for it. No time bound stands: a move that never answers holds every
+   * act that waits for it.
    */
   const dispatch = useCallback(
     <T>(open: Opening | null, act: () => Promise<T>, needs: Needs<T> | null): Promise<T> => {
