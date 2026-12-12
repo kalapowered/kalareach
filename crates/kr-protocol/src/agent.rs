@@ -316,12 +316,14 @@ pub struct AgentTerminalCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentTerminalCommandsState {
-    /// The package declares commands and the installed build qualifies.
+    /// The live package declares commands. A signed record matches the executable digest,
+    /// its version qualifies and the instance has no image hold.
     Listed,
-    /// The package declares commands but the binding has a hold, the build is unknown,
+    /// The package declares commands but the instance has an image hold, the build is unknown,
     /// or the version is missing, invalid or outside the qualified range. The list is empty.
     BuildNotQualified,
-    /// No declaration or live binding. Ending and revoked bindings do not count. The list is empty.
+    /// No declaration or live binding. Ending bindings and those disabled by revocation
+    /// do not count. A warning alone leaves the binding live. The list is empty.
     NoneDeclared,
 }
 
