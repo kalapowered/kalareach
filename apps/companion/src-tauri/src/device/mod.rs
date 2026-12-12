@@ -2068,6 +2068,14 @@ impl Device {
         *lock(&self.forget_wait) = within;
     }
 
+    /// Gives the handle of the task that runs the attempt back, so that a suite can wait until the
+    /// task has ended by itself. The task is not aborted, and the device takes a new attempt where
+    /// it was.
+    #[cfg(feature = "testing")]
+    pub fn take_attempt_task(&self) -> Option<tauri::async_runtime::JoinHandle<()>> {
+        lock(&self.running).task.take()
+    }
+
     /// The end of the attempt's task for a forget: begins it when a task runs, joins the owner that
     /// already ends one, and says none when no task runs.
     fn end_attempt_for_forget(self: &Arc<Self>) -> Option<watch::Receiver<Option<Ended>>> {

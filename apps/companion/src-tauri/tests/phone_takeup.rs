@@ -3007,6 +3007,97 @@ async fn a_launch_ends_the_attempt_of_a_computer_that_was_forgotten_unread_and_d
     waited_for.stop().await;
 }
 
+/// A start after the attempt of a computer that the person forgot has ended by itself finds nothing
+/// to take up: the attempt's write is refused by the mark of the forget, its run clears its file and
+/// records nothing, and the application that starts next dials nothing and lists no computer. The
+/// first application's attempt task is joined before the second starts, as the end of a process
+/// leaves no task of it behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_after_the_attempt_of_a_computer_that_was_forgotten_unread_has_ended_finds_nothing()
+ {
+    let owner = DeviceKeys::generate().expect("keys");
+    let waited_for = Host::start(&owner).await;
+    let phone = unpaired_phone(&waited_for);
+    let companion = &phone.companion;
+    let awaiting = awaiting_under(
+        &phone,
+        &waited_for,
+        &owner,
+        proposal(&[ActionRight::SessionView]),
+    )
+    .await;
+    let device = companion.device();
+    let hosts = &device.pairing().hosts;
+    let held = hosts.hold_before_attempt_write();
+    awaiting.approved_without_waiting(&waited_for, &owner).await;
+    assert!(
+        tokio::task::block_in_place(|| held.wait_reached(TAKEN_WITHIN)),
+        "the attempt of the committed pairing reached its next write of the records"
+    );
+
+    // The forget finds the attempt's file unreadable for a moment, so it marks the computer and
+    // leaves the file, which reads again afterwards.
+    let Ok(Some(pending)) = hosts.waiting_attempt() else {
+        panic!("the attempt waits for its file to be written");
+    };
+    let file = hosts.directory().join("attempt.json");
+    let readable = std::fs::read(&file).expect("the attempt's file");
+    std::fs::write(&file, b"this is not an attempt").expect("a file that cannot be read");
+    hosts
+        .forget_if(pending.host_device_id, DeviceId::new(kr_ipc::new_uuid()))
+        .expect("the forget answers");
+    std::fs::write(&file, readable).expect("the file reads again");
+
+    // The attempt goes on and ends by itself: nothing aborts it.
+    let attempt = device
+        .take_attempt_task()
+        .expect("the task that runs the attempt stands");
+    held.release();
+    assert!(
+        tokio::time::timeout(TASK_ENDS_WITHIN, attempt)
+            .await
+            .is_ok(),
+        "the attempt of the forgotten computer ended by itself within its bound"
+    );
+    assert!(
+        listed_by(companion).is_empty(),
+        "the attempt of the forgotten computer recorded nothing"
+    );
+    assert!(
+        matches!(hosts.waiting_attempt(), Ok(None)),
+        "the attempt's run cleared its file"
+    );
+
+    ended(companion).await;
+    let control = LinkControl::new();
+    let mut parts = support::parts(Arc::clone(&phone.secrets), Arc::clone(&phone.room));
+    support::govern(&mut parts, &control);
+    let second = Companion::start(
+        phone.data.path(),
+        parts,
+        Arc::new(NoOwner),
+        StubIntake::holding("", false),
+    );
+    assert!(
+        until_no_attempt_stands(&second, TAKEN_WITHIN).await,
+        "the launch found no attempt to take up"
+    );
+    assert_eq!(
+        control.dialled() + control.asked(),
+        0,
+        "the launch connected to nothing"
+    );
+    assert!(
+        matches!(second.device().view().state, AttemptState::Idle),
+        "the launch took nothing up"
+    );
+    assert!(
+        listed_by(&second).is_empty(),
+        "the computer is not recorded"
+    );
+    waited_for.stop().await;
+}
+
 /// A pairing whose attempt still stands is not owed: a decision that is asked for while the attempt
 /// waits takes nothing, and the pairing is taken, once, when the attempt has cleared its file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3394,6 +3485,62 @@ async fn a_stop_that_first_finds_the_attempt_unreadable_sees_the_pairing_written
     taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(in_use(companion), None, "no decision takes the pairing");
+    host.stop().await;
+}
+
+/// A stop whose first read finds no attempt file and whose second read finds an attempt that took
+/// the file between the two sees the pairing that second attempt names: the first read names no
+/// key, and the decision that follows takes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_that_first_finds_no_attempt_sees_the_pairing_of_the_attempt_that_took_the_file_after()
+ {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(None)),
+        "no attempt file stands at the first read"
+    );
+    let marked = records.hold_after_stop_mark();
+
+    let stopping = companion.start_call("pairing_stop", json!({}));
+    assert!(
+        tokio::task::block_in_place(|| marked.wait_reached(TAKEN_WITHIN)),
+        "the stop made its first read of the attempt"
+    );
+    records
+        .keep_attempt(&attempt_for(&record))
+        .expect("the attempt is written");
+    records
+        .record(record.clone())
+        .expect("the pairing is recorded");
+    marked.release();
+
+    tokio::time::timeout(TAKEN_WITHIN, stopping)
+        .await
+        .expect("the stop ends")
+        .expect("the call ends")
+        .expect("the stop goes through");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(None)),
+        "the stop cleared the file"
+    );
+    taken_up(companion).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(&[record]),
+        }),
+        "the stop saw the pairing that the second read names, so no decision takes it"
+    );
     host.stop().await;
 }
 
