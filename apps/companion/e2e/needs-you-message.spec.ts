@@ -1526,6 +1526,49 @@ async function checkDraftFocus(page: Page, phase: string): Promise<void> {
   expect(reading.focused, reading.phases.join('; ')).toBe(true)
 }
 
+/** A theme change animates the buttons independently of the card. */
+async function checkNoticeContrast(page: Page, scheme: 'light' | 'dark'): Promise<void> {
+  const controls = page.locator('.m-shell > .toast .toast-controls .btn, .m-session .ms-send-button')
+  const changing = await controls.evaluateAll((buttons) => buttons.flatMap((button) => {
+    const { color, backgroundColor } = getComputedStyle(button)
+    return button.getAnimations().map((run) => ({
+      label: button.textContent, color, backgroundColor,
+      property: run instanceof CSSTransition ? run.transitionProperty : run.playState
+    }))
+  }))
+  await expect.poll(() => controls.evaluateAll((buttons, theme) => {
+    return matchMedia(`(prefers-color-scheme: ${theme})`).matches && buttons.length === 2 &&
+      buttons.every((button) => button.getAnimations().length === 0)
+  }, scheme), { intervals: [50], timeout: 2000 }).toBe(true)
+  const readings = await controls.evaluateAll((buttons) => {
+    const context = document.createElement('canvas').getContext('2d')
+    if (!context) throw new Error('No colour probe')
+    // Resolve CSS colour mixes in the same sRGB space as the screenshot.
+    const luminance = (colour: string) => {
+      context.clearRect(0, 0, 1, 1)
+      context.fillStyle = 'transparent'
+      context.fillStyle = colour
+      context.fillRect(0, 0, 1, 1)
+      const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data
+      if (a !== 255) throw new Error(colour)
+      const linear = (channel: number) => {
+        const value = channel / 255
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+      }
+      return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+    return buttons.map((button) => {
+      const { color, backgroundColor } = getComputedStyle(button)
+      const ink = luminance(color)
+      const fill = luminance(backgroundColor)
+      return { label: button.textContent, color, backgroundColor, ratio: (Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05) }
+    })
+  })
+  console.log('NOTICE-CONTRAST', JSON.stringify({ scheme, changing, readings }))
+  expect(readings).toHaveLength(2)
+  for (const reading of readings) expect(reading.ratio, JSON.stringify(reading)).toBeGreaterThanOrEqual(4.5)
+}
+
 async function watchNotice(page: Page, target: number): Promise<void> {
   await installNoticeCheck(page)
   await page.evaluate((minimum) => {
@@ -1596,6 +1639,7 @@ for (const surface of ['ios', 'android'] as const) {
           for (const colorScheme of ['dark', 'light'] as const) {
             await page.emulateMedia({ colorScheme, reducedMotion })
             await atRest(page)
+            await checkNoticeContrast(page, colorScheme)
             const size = `${String(screen.width)}x${String(screen.height)}-${String(Math.round(100 * scale))}`
             const name = `notice-${place}-${surface}-${size}-${colorScheme}-${test.info().project.name}`
             await page.screenshot({ path: screenshotPath(name) })
