@@ -71,7 +71,7 @@ it('distinguishes an earlier unknown result from the new offer and review', asyn
 })
 
 it('asks once, shows the exact review and finishes the original offer only after confirmation', async () => {
-  const { controls, open } = setup()
+  const { controls, open, port } = setup()
   open()
   await press('Set up OpenCode', true)
   expect(screen.getByRole('heading', { name: /Review setup on Studio/ })).toHaveFocus()
@@ -84,6 +84,9 @@ it('asks once, shows the exact review and finishes the original offer only after
   expect(controls.reviewed).toEqual(['review'])
   expect(controls.setupCalls).toEqual(['list:shell:opening', 'ask:offer', 'finish:offer', 'list:shell:opening'])
   expect(screen.getByRole('status')).toHaveTextContent('OpenCode: Previous request: Setup complete')
+  expect((await port.setupList('shell', 'opening')).rows).toEqual([
+    { ...offer, status: 'completed', previous: 'completed', previous_attempt: offer.attempt, attempt: null, reference: null }
+  ])
   expect(screen.queryByRole('button', { name: /Set up|Confirm/ })).toBeNull()
   expect(controls.launches).toEqual([])
 })
@@ -434,13 +437,15 @@ it('matches two refusals by attempt even when the second reply is lost', async (
   open()
   await press('Set up OpenCode')
   const second = { ...offer, attempt: 'second', previous: 'refused', previous_attempt: 'offered', reference: 'again' } as const
-  controls.setSetup({ ...list, visit: 'second', rows: [second] }, owner(), 'refused')
+  controls.setSetup({ ...list, visit: 'second', rows: [second] }, owner({ reference: 'review-again' }), 'refused')
   await press('Confirm with Face ID')
   await press('Refresh setup')
   await press('Set up OpenCode')
   controls.setSetup({ ...list, visit: 'third', rows: [{ ...second, attempt: 'third', previous_attempt: 'second' }] }, owner(), 'unknown')
   await press('Confirm with Face ID')
   expect(screen.getByRole('status')).toHaveTextContent('Setup refused')
+  expect(controls.reviewed).toEqual(['review', 'review-again'])
+  expect(controls.setupCalls.filter((call) => call.startsWith('ask'))).toEqual(['ask:offer', 'ask:again'])
   expect(controls.setupCalls.filter((call) => call.startsWith('finish'))).toEqual(['finish:offer', 'finish:again'])
 })
 
@@ -448,7 +453,7 @@ it('does not credit a different attempt with the result of a lost reply', async 
   const { open, controls } = setup()
   open()
   await press('Set up OpenCode')
-  controls.setSetup({ ...list, rows: [{ ...offer, previous_attempt: 'other', previous: 'completed' }] }, owner(), 'unknown')
+  controls.setSetup({ ...list, rows: [{ ...offer, reference: 'fresh', attempt: 'new', previous_attempt: 'other', previous: 'completed' }] }, owner(), 'unknown')
   await press('Confirm with Face ID')
   expect(screen.getByRole('status')).toHaveTextContent('result unknown')
 })
