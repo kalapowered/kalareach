@@ -3699,6 +3699,78 @@ async fn a_damaged_choice_file_is_told_with_the_next_step_and_a_choice_by_hand_t
     host.stop().await;
 }
 
+/// A choice by hand over a damaged file whose write renames the file into place and fails at the
+/// flush takes the words of the damaged file away: the step reads the file that stands as one that
+/// reads, which it did not before, and no decision has told anything since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_by_hand_that_fails_at_the_flush_takes_the_damaged_sentence_away() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    std::fs::write(data.path().join("command-host"), "not a host").expect("the file is written");
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_told(companion, "saved choice of computer is damaged", QUIET)
+        .await
+        .expect("the connection's state says that the file is damaged");
+
+    let before = views_of(companion);
+    let reference = reference_for(companion, &host);
+    let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
+    let (answered, after, decision) = chosen_by_hand(companion, &before, &reference).await;
+    drop(refused_flush);
+    answered.expect_err("the choice could not be kept");
+    assert!(
+        after.known,
+        "the step read the file that stands as one that reads: {after:?}"
+    );
+    assert!(
+        !after.words.contains("saved choice of computer is damaged"),
+        "the sentence over a file that reads is gone: {}",
+        after.words
+    );
+    decision.release();
+    host.stop().await;
+}
+
+/// A forget over a damaged file whose first write replaces the file and whose removal of the host
+/// then fails takes the words of the damaged file away, as the choice by hand does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_that_fails_over_a_damaged_file_takes_the_damaged_sentence_away() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    std::fs::write(data.path().join("command-host"), "not a host").expect("the file is written");
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_told(companion, "saved choice of computer is damaged", QUIET)
+        .await
+        .expect("the connection's state says that the file is damaged");
+
+    let before = views_of(companion);
+    let reference = reference_for(companion, &host);
+    let device = companion.device();
+    let write = device.pairing().hosts.fail_hosts_write();
+    let (answered, after, waiting) = forgotten_by_hand(companion, &before, &reference);
+    drop(write);
+    answered.expect_err("the forget did not finish");
+    assert!(
+        after.known,
+        "the step read the file that the forget wrote as one that reads: {after:?}"
+    );
+    assert!(
+        !after.words.contains("saved choice of computer is damaged"),
+        "the sentence over a file that reads is gone: {}",
+        after.words
+    );
+    waiting.release();
+    host.stop().await;
+}
+
 /// A file that keeps the choice and cannot be read is told with a retry, and once the pass finds
 /// that nothing is owed the words that stood before come back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
