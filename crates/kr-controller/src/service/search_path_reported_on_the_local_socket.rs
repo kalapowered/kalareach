@@ -419,7 +419,26 @@ async fn with_a_record_and_nothing_installed_each_package_is_not_found_and_the_a
         answer.trusts_a_signing_root,
         kr_plugin_catalogue::SeedTrust::compiled().names_a_root()
     );
+    let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("the bundled generation");
+    assert_eq!(
+        answer.trusts_a_signing_root,
+        bundle.trust().permit(bundle.highest_root()).is_ok()
+    );
     assert!(!answer.packages.is_empty());
+    let lists = |id| {
+        answer
+            .packages
+            .iter()
+            .any(|package| package.plugin_id.as_str() == id)
+    };
+    assert!(lists("kalareach/codex"));
+    assert!(lists("kalareach/claude-code"));
+    if bundle.trust().tester().is_some() {
+        assert_eq!(answer.packages.len(), 2);
+        assert!(!lists("kalareach/opencode"));
+    } else {
+        assert!(lists("kalareach/opencode"));
+    }
     let first = reported.display().to_string();
     for package in &answer.packages {
         assert!(!package.installed && package.in_this_build, "{package:?}");

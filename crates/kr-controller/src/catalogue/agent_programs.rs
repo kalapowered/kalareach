@@ -377,9 +377,11 @@ mod fixture {
     pub(super) fn manifest_of(plugin: &str, rules: &[(&str, &[&str])]) -> Compiled {
         let base = compiled_generation()
             .iter()
-            .find(|compiled| compiled.plugin_id.as_str() == "kalareach/opencode")
-            .expect("the generation holds opencode");
+            .find(|compiled| compiled.plugin_id.as_str() == "kalareach/codex")
+            .expect("both generations hold codex");
         let mut value = serde_json::to_value(&base.manifest).expect("encodes");
+        // The fixture takes its command from the rules alone.
+        value["command_integration"] = serde_json::Value::Null;
         value["match_rules"] = serde_json::Value::Array(
             rules
                 .iter()
