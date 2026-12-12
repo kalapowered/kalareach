@@ -50,6 +50,77 @@ describe('the reader of the terminal commands an agent declares', () => {
     expect(none.commands, 'the commands of a package that declares none').toEqual([])
   })
 
+  it('checks every binding field and accepts the full counter and identifier ranges', () => {
+    const full = {
+      binding_revision: '18446744073709551615',
+      thread_id: 'é'.repeat(128),
+      turn_id: 'turn',
+      profile_id: 'profile',
+      mode: 'gateway',
+      rich_mutations_suspended: true,
+      suspension_reason: 'The gateway is recovering.'
+    }
+    const read = (fields: Record<string, unknown>) => readTerminalCommands(listedWith({ binding: fields }))
+    expect(read(full)).toEqual({ state: 'listed', commands: listed.commands, revision: full.binding_revision })
+    expect(read({ ...full, mode: 'native_terminal', binding_revision: '0' })?.revision).toBe('0')
+    for (const key of Object.keys(full)) {
+      const partial: Record<string, unknown> = { ...full }
+      delete partial[key]
+      expect(read(partial), key).toBeNull()
+    }
+    for (const change of [
+      { extra: false }, { mode: 'unknown' }, { rich_mutations_suspended: 0 }, { suspension_reason: [] },
+      { thread_id: '' }, { turn_id: 1 }, { profile_id: 'a\n' }, { turn_id: '\udfff' },
+      { thread_id: full.thread_id + 'x' }, { profile_id: 'a'.repeat(257) }
+    ]) {
+      expect(read({ ...full, ...change }), JSON.stringify(change)).toBeNull()
+    }
+    for (const revision of ['18446744073709551616', '100000000000000000000', '01', '', '-1', '1.0', '1\n']) {
+      expect(read({ ...full, binding_revision: revision }), revision).toBeNull()
+    }
+  })
+
+  it('accepts exactly the printable slash command alphabet and keeps case distinct', () => {
+    for (let code = 0; code < 128; code++) {
+      const name = String.fromCharCode(code)
+      const allowed = code >= 33 && code <= 126 && code !== 36 && code !== 47
+      expect(readTerminalCommands(entries({ name, summary: 'Help' })) !== null, String(code)).toBe(allowed)
+    }
+    const commands = ['Help', 'help', 'a'.repeat(64)].map((name) => ({ name, summary: '𐐀'.repeat(1000) }))
+    expect(readTerminalCommands(entries(...commands))?.commands).toEqual(commands)
+    for (const name of ['é', 'a$b', '\u2800', '\u3164', '\ufe0f', '\u0301', 'a'.repeat(65)]) {
+      expect(readTerminalCommands(entries({ name, summary: 'Help' })), name).toBeNull()
+    }
+  })
+
+  it('counts summary scalars and excludes the characters the SDK refuses', () => {
+    for (const summary of [
+      '', 'a'.repeat(1001), '𐐀'.repeat(1001), '\ud800', '\u0085', '\u00ad', '\u061c',
+      '\u200b', '\u200f', '\u2028', '\u2029', '\u202e', '\u2060', '\u2064', '\u2066', '\u206f', '\ufeff', '\ufff9', '\ufffb'
+    ]) {
+      expect(readTerminalCommands(entries({ name: 'help', summary })), JSON.stringify(summary)).toBeNull()
+    }
+    const command = { name: 'help', summary: 'A\u00a0B\u0600' }
+    expect(readTerminalCommands(entries(command))?.commands).toEqual([command])
+  })
+
+  it('checks the count and compact UTF-8 size including JSON escapes', () => {
+    const many = Array.from({ length: 64 }, (_, i) => ({ name: String(i), summary: 'Help' }))
+    expect(readTerminalCommands(entries(...many))?.commands).toEqual(many)
+    expect(readTerminalCommands(entries(...many, { name: 'last', summary: 'Help' }))).toBeNull()
+
+    const commands = many.slice(0, 32).map(({ name }) => ({ name, summary: 'é"'.repeat(500) }))
+    const tail = { name: 'last', summary: '' }
+    commands.push(tail)
+    const bytes = () => new TextEncoder().encode(JSON.stringify(commands)).length
+    tail.summary = 'x'.repeat(65536 - bytes())
+    expect(bytes()).toBe(65536)
+    expect(readTerminalCommands(entries(...commands))?.commands).toEqual(commands)
+    tail.summary += 'x'
+    expect(bytes()).toBe(65537)
+    expect(readTerminalCommands(entries(...commands))).toBeNull()
+  })
+
   it('draws the marker before a name that holds none', () => {
     const reading = readTerminalCommands(listed)
     expect(COMMAND_MARKER).toBe('/')
@@ -59,6 +130,9 @@ describe('the reader of the terminal commands an agent declares', () => {
 
   it('refuses a document outside the shape and reads nothing from it', () => {
     const refused: readonly (readonly [string, unknown])[] = [
+      ['an extra result field', listedWith({ extra: true })],
+      ['an extra command field', entries({ name: 'help', summary: 'Help', input: 'help' })],
+      ['a listed state without commands', entries()],
       ['no document', null],
       ['a text', 'listed'],
       ['a list', []],

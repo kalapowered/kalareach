@@ -46,42 +46,71 @@ export interface TerminalCommandsRead {
 
 const STATES: readonly string[] = ['listed', 'build_not_qualified', 'none_declared']
 
-/** A control character, a character of the format class (the ones that turn text round or have no width), or white space. */
-const NOT_IN_A_NAME = /[\p{Cc}\p{Cf}\p{Z}\s]/u
+const encoder = new TextEncoder()
+const MAX_SUMMARY = 1000
+const MAX_LIST_BYTES = 65536
+const MAX_REVISION = '18446744073709551615'
 
-/** A control character, or a character of the format class. */
-const NOT_IN_A_SUMMARY = /[\p{Cc}\p{Cf}]/u
+// Match the SDK's Summary exclusions and reject unpaired UTF-16 surrogates.
+const NOT_IN_A_SUMMARY = /[\p{Cc}\p{Cs}\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]/u
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+function hasFields(value: unknown, fields: readonly string[]): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  return fields.every((field) => Object.hasOwn(value, field)) && Object.keys(value).length === fields.length
 }
 
-/** The command that `entry` holds, or null where it is not one. */
+function nullableId(value: unknown): boolean {
+  return value === null || (
+    typeof value === 'string' && value.length > 0 && value.length <= 256 &&
+    !/[\p{Cc}\p{Cs}]/u.test(value) && encoder.encode(value).length <= 256
+  )
+}
+
+function revisionOf(binding: unknown): string | null {
+  if (!hasFields(binding, [
+    'binding_revision', 'thread_id', 'turn_id', 'profile_id', 'mode', 'rich_mutations_suspended', 'suspension_reason'
+  ])) return null
+  const { binding_revision: revision, thread_id, turn_id, profile_id, mode, rich_mutations_suspended, suspension_reason } = binding
+  if (typeof revision !== 'string' || !/^(0|[1-9][0-9]{0,19})$/.test(revision)) return null
+  if (revision.length === MAX_REVISION.length && revision > MAX_REVISION) return null
+  if (!nullableId(thread_id) || !nullableId(turn_id) || !nullableId(profile_id)) return null
+  if (mode !== 'native_bridge' && mode !== 'gateway' && mode !== 'native_terminal') return null
+  if (typeof rich_mutations_suspended !== 'boolean') return null
+  if (suspension_reason !== null && typeof suspension_reason !== 'string') return null
+  return revision
+}
+
 function commandOf(entry: unknown): TerminalCommand | null {
-  if (!isRecord(entry)) return null
+  if (!hasFields(entry, ['name', 'summary'])) return null
   const { name, summary } = entry
   if (typeof name !== 'string' || typeof summary !== 'string') return null
-  if (name === '' || name.includes(COMMAND_MARKER) || NOT_IN_A_NAME.test(name)) return null
-  if (NOT_IN_A_SUMMARY.test(summary)) return null
+  if (name.length === 0 || name.length > 64 || /[^!-~]/u.test(name)) return null
+  if (name.includes(COMMAND_MARKER) || name.includes('$')) return null
+  // Bound the UTF-16 input before counting Unicode scalar values.
+  if (summary.length === 0 || summary.length > 2 * MAX_SUMMARY) return null
+  if (NOT_IN_A_SUMMARY.test(summary) || Array.from(summary).length > MAX_SUMMARY) return null
   return { name, summary }
 }
 
 /** Reads one answer of the host, or gives null where the document is outside the shape. */
 export function readTerminalCommands(document: unknown): TerminalCommandsReading | null {
-  if (!isRecord(document)) return null
+  if (!hasFields(document, ['binding', 'state', 'commands'])) return null
   const { binding, state, commands } = document
-  if (!isRecord(binding) || typeof binding['binding_revision'] !== 'string') return null
-  if (typeof state !== 'string' || !STATES.includes(state)) return null
-  if (!Array.isArray(commands)) return null
+  const revision = revisionOf(binding)
+  if (revision === null || typeof state !== 'string' || !STATES.includes(state)) return null
+  if (!Array.isArray(commands) || commands.length > 64) return null
+  if ((state === 'listed') !== (commands.length > 0)) return null
   const kept: TerminalCommand[] = []
+  const names = new Set<string>()
   for (const entry of commands as readonly unknown[]) {
     const command = commandOf(entry)
-    if (command === null || kept.some((each) => each.name === command.name)) return null
+    if (command === null || names.has(command.name)) return null
+    names.add(command.name)
     kept.push(command)
   }
-  // Only the state that lists holds commands.
-  if (state !== 'listed' && kept.length > 0) return null
-  return { state: state as TerminalCommandsState, commands: kept, revision: binding['binding_revision'] }
+  // The SDK counts compact JSON, including escapes. Encode only the bounded, checked copy.
+  if (encoder.encode(JSON.stringify(kept)).length > MAX_LIST_BYTES) return null
+  return { state: state as TerminalCommandsState, commands: kept, revision }
 }
 
 /** The text of a command as the page draws it: the marker, then the name. */

@@ -13,6 +13,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 
+import listed from '../../../../fixtures/agent-terminal-commands/listed.json'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import type { TerminalCommandsAnswer } from '../../src/host/fake-state'
@@ -139,14 +140,14 @@ describe("a bound agent's terminal commands in the conversation", () => {
     ['a package that declares none', 'none_declared'],
     ['a worker of an earlier release', 'older-worker'],
     ['a host that does not allow the read', 'refused'],
-    ['a state that the page does not know', { raw: { binding: { binding_revision: '4' }, state: 'qualified', commands: [] } }],
+    ['a state that the page does not know', { raw: { binding: { ...listed.binding, binding_revision: '4' }, state: 'qualified', commands: [] } }],
     [
       'a name with the marker',
-      { raw: { binding: { binding_revision: '4' }, state: 'listed', commands: [{ name: '/compact', summary: 'Shorten' }] } }
+      { raw: { binding: { ...listed.binding, binding_revision: '4' }, state: 'listed', commands: [{ name: '/compact', summary: 'Shorten' }] } }
     ],
     [
       'a name with white space',
-      { raw: { binding: { binding_revision: '4' }, state: 'listed', commands: [{ name: 'com pact', summary: 'Shorten' }] } }
+      { raw: { binding: { ...listed.binding, binding_revision: '4' }, state: 'listed', commands: [{ name: 'com pact', summary: 'Shorten' }] } }
     ]
   ])('draws nothing for %s', async (_what, answer) => {
     openWith(answer)
