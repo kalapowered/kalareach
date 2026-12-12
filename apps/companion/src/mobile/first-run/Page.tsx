@@ -71,16 +71,20 @@ export function Page({
     // but leave the page where the person scrolled to the actions below the field.
     let width = 0
     let height = 0
+    let notice: Element | null = null
     const observer = new ResizeObserver(() => {
       const turned = width !== formPage.clientWidth
       const shrank = height > formPage.clientHeight
       width = formPage.clientWidth
       height = formPage.clientHeight
+      const next = formPage.nextElementSibling
+      const arrived = next !== notice && next?.matches('.toast')
+      notice = next
       const field = formPage.querySelector('input:focus')
       if (!field) return
       const input = field.getBoundingClientRect()
       const bounds = formPage.getBoundingClientRect()
-      const behindNotice = input.top < bounds.top && field.closest('.first-run-service') && formPage.nextElementSibling?.matches('.toast')
+      const behindNotice = arrived && input.top < bounds.top && field.closest('.first-run-service')
       if (turned || (shrank && (input.bottom > bounds.bottom || behindNotice))) {
         field.scrollIntoView({ block: 'nearest' })
       }

@@ -322,7 +322,8 @@ for (const surface of ['ios', 'android'] as const) {
           const pair = page.getByTestId('pair')
           const back = page.getByTestId('enter-back')
           await expect(field).toBeFocused()
-          if (small && await page.evaluate(() => matchMedia('(prefers-contrast: more)').matches)) {
+          if (small) {
+            expect(await page.evaluate(() => matchMedia('(prefers-contrast: more)').matches)).toBe(true)
             await expect(field).toHaveCSS('border-top-width', '2px')
           }
           await field.fill('123')
@@ -774,6 +775,24 @@ test('Android keyboard resize keeps the service error clear of the address and D
   await aboveKeyboard(notice, false)
   await aboveKeyboard(dismiss, false)
   await picture(page, 'android-resized-error')
+  // Scrolling to Back leaves focus in the field. A suggestion row then reduces the height again.
+  await androidWindow(page, 390, true)
+  const form = page.getByRole('main')
+  const back = page.getByTestId('service-back')
+  await wheelToBack(page, back)
+  const scrolled = await form.evaluate((node) => node.scrollTop)
+  expect(scrolled).toBeGreaterThan(0)
+  await expect(field).toBeFocused()
+  expect(await field.evaluate((input) =>
+    input.getBoundingClientRect().top < (input.closest('main')?.getBoundingClientRect().top ?? 0)
+  )).toBe(true)
+  await androidWindow(page, 372, true)
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  expect(await form.evaluate((node) => node.scrollTop), 'A shorter window preserves the scroll to Back')
+    .toBeGreaterThanOrEqual(scrolled - 1)
+  await expect(field).toBeFocused()
+  await aboveKeyboard(back, false)
+  await aboveKeyboard(dismiss, false)
   await dismiss.click()
   await expect(notice).toHaveCount(0)
   await androidWindow(page, 568, false)
