@@ -882,17 +882,46 @@ impl AttemptStore {
         }
         let path = self.path(attempt.action_id);
         self.refuse_unreadable(&path)?;
-        let store = |error| AttemptError::Store {
+        self.replace(&path, &bytes)
+    }
+
+    /// Reads the separate setup journal. The lock covers the comparison and replacement.
+    ///
+    /// # Errors
+    ///
+    /// Refuses inaccessible records, concurrent changes and writes beyond the record limit.
+    pub fn setup_journal(&self, change: Option<(&[u8], &[u8])>) -> Result<Vec<u8>, AttemptError> {
+        let _lock = self.locked()?;
+        let path = self.directory.join("plugin-setup");
+        let unreadable = || AttemptError::Unreadable {
             path: stored(&path),
+        };
+        let before =
+            kr_ipc::paths::read_owner_only_file(&path, KEPT_LIMIT).map_err(|_| unreadable())?;
+        if before.as_ref().is_some_and(Vec::is_empty) {
+            return Err(unreadable());
+        }
+        let bytes = before.unwrap_or_default();
+        if let Some((expected, replacement)) = change {
+            if bytes != expected || replacement.is_empty() || replacement.len() as u64 > KEPT_LIMIT
+            {
+                return Err(unreadable());
+            }
+            self.replace(&path, replacement)?;
+        }
+        Ok(bytes)
+    }
+
+    fn replace(&self, path: &Path, bytes: &[u8]) -> Result<(), AttemptError> {
+        let store = |error| AttemptError::Store {
+            path: stored(path),
             fault: IoFault::from(error),
         };
         let unique = crate::drafts::fresh_uuid()
             .map_err(|error| store(std::io::Error::other(crate::shown!("{}", error))))?;
-        let partial = self
-            .directory
-            .join(format!(".{}.{unique}.partial", attempt.action_id));
-        crate::drafts::write_whole(&partial, &bytes).map_err(store)?;
-        if let Err(error) = kr_flush::retry_while_held(|| std::fs::rename(&partial, &path)) {
+        let partial = self.directory.join(format!(".{unique}.partial"));
+        crate::drafts::write_whole(&partial, bytes).map_err(store)?;
+        if let Err(error) = kr_flush::retry_while_held(|| std::fs::rename(&partial, path)) {
             let _ = std::fs::remove_file(&partial);
             return Err(store(error));
         }
@@ -1039,6 +1068,31 @@ mod tests {
     use kr_protocol::ids::{ActionWindowId, EnvironmentId, RequestId};
     use kr_protocol::ids::{DeviceId, SessionId};
     use kr_protocol::scalars::{DurationMs, Uuid};
+
+    #[test]
+    fn setup_journal_keeps_the_last_whole_write_and_refuses_a_stale_window() {
+        let root = tempfile::tempdir().expect("private store");
+        let store = AttemptStore::open(root.path()).expect("store");
+        let second = AttemptStore::open(root.path()).expect("same store");
+        assert_eq!(store.setup_journal(None).expect("initial"), b"");
+        store.setup_journal(Some((b"", b"first"))).expect("reserve");
+        assert!(second.setup_journal(Some((b"", b"another"))).is_err());
+        assert!(store.setup_journal(Some((b"first", b""))).is_err());
+        assert!(
+            store
+                .setup_journal(Some((b"first", &vec![0; 262_145])))
+                .is_err()
+        );
+        std::fs::write(root.path().join(".interrupted.partial"), b"half").expect("interrupted");
+        assert_eq!(second.setup_journal(None).expect("unchanged"), b"first");
+        second
+            .setup_journal(Some((b"first", b"second")))
+            .expect("replace");
+        assert_eq!(store.setup_journal(None).expect("reopened"), b"second");
+        assert!(store.attempts().expect("separate records").is_empty());
+        std::fs::write(root.path().join("plugin-setup"), b"").expect("truncate");
+        assert!(store.setup_journal(None).is_err());
+    }
 
     fn request() -> MutationRequest {
         MutationRequest {
