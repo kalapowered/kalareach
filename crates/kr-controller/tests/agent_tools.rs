@@ -686,8 +686,9 @@ async fn a_user_install_replays_the_original_decision_and_binds_the_intent() {
         AgentToolsInstallUserResult::LeftOff { agent: user.agent }
     );
     assert!(recorded(&mut client, &user).await.files.is_empty());
+    let reinstall = id();
     let restored = client
-        .mutate(method, id(), target(), &explicit)
+        .mutate(method, reinstall, target(), &explicit)
         .await
         .expect("reply")
         .expect("explicit install");
@@ -699,6 +700,60 @@ async fn a_user_install_replays_the_original_decision_and_binds_the_intent() {
     let status = recorded(&mut client, &user).await;
     assert!(!status.files.is_empty());
     assert_eq!(status.installed, install.unresolved.is_empty());
+    let records = host.environment().state_dir().join("agent-tools");
+    let journal = records.join("codex-user.json");
+    let before = std::fs::read(&journal).expect("journal");
+    let state: serde_json::Value = serde_json::from_slice(&before).expect("JSON");
+    assert_eq!(state["version"], 3);
+    assert_eq!(
+        state["state"],
+        if status.installed {
+            "installed"
+        } else {
+            "reinstalling"
+        }
+    );
+    let receipt = std::fs::read_dir(records.join("actions"))
+        .expect("actions")
+        .map(|entry| entry.expect("receipt").path())
+        .find(|path| {
+            path.to_string_lossy()
+                .ends_with(&format!("-{reinstall}.json"))
+        })
+        .expect("reinstallation receipt");
+    let applied: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(receipt).expect("applied")).expect("JSON");
+    assert_eq!(applied["state"], "applied");
+    assert_eq!(applied["version"], 3);
+    assert_eq!(applied["user_protection"]["operation"], "reinstallation");
+    if !status.installed {
+        let outcome = client
+            .mutate(method, id(), target(), &setup)
+            .await
+            .expect("reply")
+            .expect("setup");
+        assert_eq!(
+            outcome
+                .to_typed::<AgentToolsInstallUserResult>()
+                .expect("typed"),
+            AgentToolsInstallUserResult::Unfinished {
+                agent: user.agent,
+                change: kr_protocol::skill::UnfinishedInstallation::Reinstallation,
+            }
+        );
+    }
+    assert_eq!(
+        client
+            .mutate(method, reinstall, target(), &explicit)
+            .await
+            .expect("reply")
+            .expect("replay"),
+        restored
+    );
+    assert_eq!(
+        std::fs::read(&journal).expect("journal after replay"),
+        before
+    );
     assert_eq!(
         client
             .mutate(method, skip, target(), &setup)
@@ -726,6 +781,19 @@ async fn a_user_install_replays_the_original_decision_and_binds_the_intent() {
     assert!(
         !after.installed && after.files.is_empty(),
         "setup undid the concurrent removal"
+    );
+    assert_eq!(
+        client
+            .mutate(method, reinstall, target(), &explicit)
+            .await
+            .expect("reply")
+            .expect("replay"),
+        restored
+    );
+    assert_eq!(
+        recorded(&mut client, &user).await,
+        after,
+        "replayed reinstall undid the removal"
     );
     assert_eq!(
         client
