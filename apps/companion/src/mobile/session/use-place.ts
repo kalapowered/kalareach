@@ -151,6 +151,13 @@ export function useReaderPlace({
     }
   }, [root, rowsKey, keeper])
 
+  // A row toggle holds the reader through layout. If the end still fits, there may be
+  // no scroll event to resume following. Use the same check as a finger lifting.
+  const releaseAfterToggle = useRef<(() => void) | null>(null)
+  useLayoutEffect(() => {
+    releaseAfterToggle.current?.()
+  }, [keeper.opened])
+
   // The reader's own movements: a scroll away from the end stops the following, a return to it starts it again, and a
   // finger on the pane stops it for as long as the finger is down.
   useLayoutEffect(() => {
@@ -207,6 +214,7 @@ export function useReaderPlace({
       if (fingerDown() || latest.current.following) return
       if (atTheEnd(pane, latest.current.ids, latest.current.view)) setView((current) => unpin(current))
     }
+    releaseAfterToggle.current = release
     const onUp = (event: PointerEvent) => {
       down.delete(event.pointerId)
       release()
@@ -223,6 +231,7 @@ export function useReaderPlace({
     pane.addEventListener('touchend', onTouch, { passive: true })
     pane.addEventListener('touchcancel', onTouch, { passive: true })
     return () => {
+      releaseAfterToggle.current = null
       pane.removeEventListener('scroll', onScroll)
       pane.removeEventListener('pointerdown', onDown)
       pane.removeEventListener('pointerup', onUp)

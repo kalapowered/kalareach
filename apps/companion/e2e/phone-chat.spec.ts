@@ -492,8 +492,7 @@ test('starts no animation or transition on or around a host row, and one fade on
   await reviseEntry(page, 'First words.', 'First words, put at more length.')
   await expect(page.getByText('First words, put at more length.')).toBeVisible({ timeout: READ })
   await settle('the host revises a row')
-  // Opening a row held the reader's place and left the end below the view, and a row that arrives then is told of by the control
-  // for new messages, which fades in. The acts that follow are of rows that arrive at the end, so the reader goes to the end first.
+  // The expanded row can push the end out of view. Return to the end before each arrival that should follow.
   const toEnd = async (): Promise<void> => {
     await page.locator('.m-pane').evaluate((pane) => {
       pane.scrollTop = pane.scrollHeight
@@ -506,6 +505,7 @@ test('starts no animation or transition on or around a host row, and one fade on
   await say(page, [['message', paragraphs.join('\n\n')]])
   await expect(page.getByText('Line 70 of the long output.')).toHaveCount(1, { timeout: READ })
   const long = page.locator('.m-node[data-row="message"]').last()
+  await settle('the long message arrives at the end')
   await long.getByRole('button', { name: 'Show more' }).click()
   await long.getByRole('button', { name: 'Show all' }).click()
   await expect(page.getByTestId('stream-sheet')).toBeVisible()
@@ -559,6 +559,38 @@ test('starts no animation or transition on or around a host row, and one fade on
   await sayMany(page, 1, 62)
   await expect(control).toBeVisible({ timeout: READ })
   await settle('a row arrives above the end under reduced motion')
+})
+
+test('follows after a row opens only if the end stays in view', async ({ page }) => {
+  await open(page, { width: 430, height: 932 })
+  await say(page, [['tool.finished', 'short result']])
+  const tool = page.getByRole('button', { name: /Tool finished.*short result/ })
+  await expect(tool).toBeVisible({ timeout: READ })
+  await tool.click()
+  await expect(page.locator('.m-body')).toContainText('short result')
+  const short = await restingReading(page)
+  expect(short.top, 'the expanded conversation fits without scrolling').toBe(0)
+  expect(short.fromEnd).toBe(0)
+
+  const paragraphs = Array.from({ length: 70 }, (_, index) => `Part ${String(index + 1)} of the reply.`)
+  await say(page, [['message', paragraphs.join('\n\n')]])
+  const row = page.locator('.m-node[data-row="message"]', { hasText: 'Part 70 of the reply.' })
+  const more = row.getByRole('button', { name: 'Show more' })
+  await expect(more).toBeVisible({ timeout: READ })
+  const end = await restingReading(page)
+  expect(end.top + end.fromEnd, 'the new reply makes the conversation scroll').toBeGreaterThan(8)
+  expect(end.fromEnd, 'the reader follows the first overflow after opening a short row').toBeLessThanOrEqual(8)
+  expect(end.top).toBeGreaterThan(0)
+  const control = page.getByRole('button', { name: 'New messages' })
+  await expect(control).toHaveCount(0)
+
+  await more.click()
+  await expect(row.getByRole('button', { name: 'Show all' })).toHaveCount(1)
+  await expectPlaceKept(page, end, 'opening the long reply')
+  expect((await reading(page)).fromEnd).toBeGreaterThan(8)
+  await sayMany(page, 1)
+  await expect(control).toBeVisible({ timeout: READ })
+  await expectPlaceKept(page, end, 'another message below the expanded reply')
 })
 
 /** The calls to the host that answer an approval, steer or interrupt the agent, or run a plugin's action. */
