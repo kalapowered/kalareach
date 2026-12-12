@@ -551,6 +551,10 @@ test.describe('keyboard focus below the sticky top bar', () => {
   test('keeps the room under the top bar above a control that takes focus in every view, in a narrow window and in no wide one', async ({
     context
   }) => {
+    // Eleven views, each on a page of its own and each read at three widths and three text sizes: opening
+    // one view takes about as long as a whole case of this spec (two to three seconds), so the default
+    // time of a case does not reach the end of the walk.
+    test.setTimeout(180_000)
     const found: string[] = []
     // Each view is opened on a page of its own: the kept drafts' fixture is set before a page loads.
     let page = await context.newPage()
