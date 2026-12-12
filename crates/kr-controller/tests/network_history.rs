@@ -935,7 +935,10 @@ async fn a_link_that_relays_the_rows_above_is_ended_when_privacy_mode_changes_an
         &rig.host,
         rig.session_id(),
         shared_record.device_id,
-        RoleSelection::plain(SessionRole::Viewer),
+        RoleSelection {
+            include_live_screen: true,
+            ..RoleSelection::plain(SessionRole::Viewer)
+        },
         None,
     )
     .await
