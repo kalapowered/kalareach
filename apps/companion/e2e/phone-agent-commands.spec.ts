@@ -1,0 +1,534 @@
+/**
+ * The conversation of a session that an agent holds lists the agent's own terminal commands at its foot, on the
+ * phone (KR-REQ-12.25).
+ *
+ * Each entry stands whole where a person can reach it, above whatever bar stands under the conversation, is a
+ * touch target, and runs past nothing, on the narrowest phone of each platform and on a short window, at the
+ * ordinary text size, at 150 per cent and at the largest. A press on an entry shows the terminal and writes
+ * nothing to it: the scripted host records every input that a terminal view takes, and it records none. A version
+ * that the package is not qualified for gets one sentence and the act that shows the terminal; a package that
+ * declares none draws nothing; where the share holds no live screen the entries stand and no act is offered.
+ *
+ * Every measure is read from the page as it is drawn: the room is the window cut by each box that clips or scrolls
+ * the entry, and the bars under the conversation are found by their own boxes. No height of a bar is counted here.
+ */
+
+import { expect, test, type Locator, type Page } from './page-errors'
+
+import { SETTLE_MS } from '../src/mobile/session/settle'
+import { screenshotPath } from './evidence'
+import { overrunning } from './layout'
+import { LARGEST, TARGET, withSystemTextScale } from './phone-sizes'
+
+const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
+
+/** The plugin that recognised the session's agent: the launch surface offers a start for it, which names it. */
+const PLUGIN = 'kalareach/claude-code'
+
+/** What the session's history says, which the commands stand beside and never replace. */
+const HISTORY = 'Looking into why the reconnect test is flaky.'
+
+/** The words of the screen. */
+const HEADING = 'Claude Code commands'
+const UNLISTED = "This version's commands are not listed. Type them in Terminal."
+const SHOWS_TERMINAL = 'Shows Terminal'
+
+/** The narrowest phone of each platform. */
+const PHONES = [
+  { surface: 'ios', name: '320x568', label: 'iOS 320 by 568', width: 320, height: 568 },
+  { surface: 'android', name: '320x640', label: 'Android 320 by 640', width: 320, height: 640 }
+] as const
+
+type Phone = (typeof PHONES)[number]
+
+/** The text sizes of the size specs: the ordinary one, 150 per cent and the largest. */
+const SIZES = [
+  { id: 'text-100', label: 'the default text', scale: 1 },
+  { id: 'text-150', label: '150 per cent text', scale: 1.5 },
+  { id: 'text-312', label: 'the largest text', scale: LARGEST }
+] as const
+
+type Size = (typeof SIZES)[number]
+
+/** A window too short for much more than the composer and a few lines of the conversation. */
+const SHORT_WINDOW = 480
+
+/** The window of a phone at its own height, and the short one. */
+function windowsOf(phone: Phone): readonly { readonly id: string; readonly label: string; readonly height: number }[] {
+  return [
+    { id: 'phone', label: 'on the phone', height: phone.height },
+    { id: 'short', label: 'on a short window', height: SHORT_WINDOW }
+  ]
+}
+
+/** What the scripted host answers to the read of the agent's terminal commands. */
+type Answer = 'listed' | 'build_not_qualified' | 'none_declared'
+
+/** What a case opens: the phone, the text size, the window's height, the host's answer, and whether the share lacks the live screen. */
+interface Scene {
+  readonly phone: Phone
+  readonly size: Size
+  readonly height: number
+  readonly answer: Answer
+  readonly share: boolean
+}
+
+/** The most that the page may take to read the agent's commands and draw them. */
+const READ_MS = 15_000
+
+/** The most that a box may lie outside what it is held to, in pixels. */
+const EDGE = 0.5
+
+/** What `stood` says where nothing but the thing, or what it holds, stands over the points that it tries. */
+const NOTHING_ELSE = 'nothing else'
+
+/** How many frames the geometry of a thing gets to stand still in: about two seconds. */
+const STILL_FRAMES = 120
+
+/** The most real time that the geometry of a thing gets to stand still in, whatever the frames are. */
+const STILL_MS = 5000
+
+/** The most real time that the end of the animations gets. */
+const WAIT_MS = 5000
+
+/** How long after a press the terminal's record is read for a write that would come late. */
+const LATE_WRITE_MS = 500
+
+/**
+ * Opens the session of an agent whose plugin is known, with the host's answer to the read of its terminal commands,
+ * and waits for the conversation. The host is told what to answer the moment it is made, before the page asks.
+ */
+async function openSession(page: Page, scene: Scene): Promise<void> {
+  await withSystemTextScale(page, scene.size.scale)
+  await page.addInitScript(
+    (host) => {
+      let made: unknown
+      Object.defineProperty(window, 'krTestHost', {
+        configurable: true,
+        get: () => made,
+        set: (controls: {
+          records: {
+            setTerminalCommands: (session: string, answer: string) => void
+            bindPlugin: (session: string, plugin: string) => void
+          }
+          standings: { answerOpens: (session: string, answer: object) => void }
+        }) => {
+          made = controls
+          controls.records.setTerminalCommands(host.session, host.answer)
+          controls.records.bindPlugin(host.session, host.plugin)
+          if (host.share !== null) {
+            // A share that holds the view and the input and not the live screen.
+            controls.standings.answerOpens(host.session, {
+              state: 'open',
+              via: 'share',
+              grant_id: host.share,
+              actions: ['session.view', 'agent.prompt', 'terminal.input'],
+              includes_live_screen: false,
+              history_from_ms: null,
+              ends_at_ms: null
+            })
+          }
+        }
+      })
+    },
+    { session: SESSION, plugin: PLUGIN, answer: scene.answer, share: scene.share ? SHARE : null }
+  )
+  await page.setViewportSize({ width: scene.phone.width, height: scene.height })
+  await page.goto(`/harness.html?surface=${scene.phone.surface}&session=${SESSION}`)
+  // A session whose conversation the host serves opens on Chat; the press makes sure of it.
+  await page.getByRole('tab', { name: 'Chat' }).click()
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+  await expect(page.getByText(HISTORY)).toBeVisible()
+}
+
+/** Brings `thing` to the edge or the middle of every scroller that holds it. The only scroll of a measure. */
+async function bring(thing: Locator, block: 'start' | 'center' | 'end'): Promise<void> {
+  await thing.evaluate((node, where) => {
+    node.scrollIntoView({ block: where, inline: 'nearest', behavior: 'instant' })
+  }, block)
+}
+
+/**
+ * Whether the box of `thing` and the scroll of every scroller that holds it stood still for three frames in a row
+ * within `STILL_FRAMES` frames and `STILL_MS` of real time: a rule of the page that moves a pane after a scroll (the
+ * stream of a conversation keeps following its end) has then done so. Only a frame of the page counts toward
+ * standing still: the timer is there to give up, and where no frame comes within the real time that is left the wait
+ * ends false.
+ */
+async function standsStill(thing: Locator): Promise<boolean> {
+  return thing.evaluate(
+    async (node, bound) => {
+      const until = performance.now() + bound.ms
+      const geometry = (): string => {
+        const box = node.getBoundingClientRect()
+        const parts = [box.left, box.top, box.width, box.height]
+        for (let up = node.parentElement; up !== null; up = up.parentElement) parts.push(up.scrollLeft, up.scrollTop)
+        return parts.map((part) => part.toFixed(2)).join(',')
+      }
+      const frameDrawn = (): Promise<boolean> =>
+        new Promise<boolean>((resolve) => {
+          const giveUp = setTimeout(
+            () => {
+              resolve(false)
+            },
+            Math.max(0, until - performance.now())
+          )
+          requestAnimationFrame(() => {
+            clearTimeout(giveUp)
+            resolve(true)
+          })
+        })
+      let last = geometry()
+      let still = 0
+      for (let frame = 0; frame < bound.frames && performance.now() < until; frame += 1) {
+        if (!(await frameDrawn())) return false
+        const now = geometry()
+        still = now === last ? still + 1 : 0
+        last = now
+        if (still >= 3) return true
+      }
+      return false
+    },
+    { frames: STILL_FRAMES, ms: STILL_MS }
+  )
+}
+
+/** What the page says of one thing where it stands now. */
+interface Stood {
+  /** `NOTHING_ELSE`, or what stands over the thing where a touch would meet it, with the place. */
+  readonly met: string
+  /** The middle of what a person sees of the thing, in the window: where a press lands. */
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  /** The height of the room that the window and each scroller that holds the thing leave to it. */
+  readonly room: number
+  /** How far the thing's box reaches past that room at each edge: the greatest over the window and every scroller. */
+  readonly past: { readonly above: number; readonly below: number; readonly left: number; readonly right: number }
+  /** How far its words reach past its own box. */
+  readonly wordsOut: number
+  /** The bottom of its box. */
+  readonly bottom: number
+  /** The top of the highest bar that stands under the conversation, or null where none stands. */
+  readonly barTop: number | null
+}
+
+/**
+ * Reads where `thing` stands: what lies over the middle of what a person sees of it and over the middle of each of
+ * its four sides (not its corners, which a rounded box does not draw); how far its box lies outside the window and
+ * outside each box that clips or scrolls it; and the top of the bars under the conversation, by their own boxes.
+ * It scrolls nothing.
+ */
+async function stood(thing: Locator): Promise<Stood> {
+  return thing.evaluate((node, nothingElse) => {
+    const box = node.getBoundingClientRect()
+    const named = (element: Element): string =>
+      `${element.tagName.toLowerCase()}${element.className === '' ? '' : `.${String(element.className).split(' ').join('.')}`}`
+    // The areas a person sees: the window, and the inside of each ancestor that clips or scrolls what it holds.
+    const areas = [{ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }]
+    for (let up = node.parentElement; up !== null; up = up.parentElement) {
+      const style = getComputedStyle(up)
+      if (!/(auto|scroll|hidden|clip)/.test(`${style.overflowX} ${style.overflowY}`)) continue
+      const frame = up.getBoundingClientRect()
+      const left = frame.left + up.clientLeft
+      const top = frame.top + up.clientTop
+      areas.push({ left, top, right: left + up.clientWidth, bottom: top + up.clientHeight })
+    }
+    const past = { above: 0, below: 0, left: 0, right: 0 }
+    for (const area of areas) {
+      past.above = Math.max(past.above, area.top - box.top)
+      past.below = Math.max(past.below, box.bottom - area.bottom)
+      past.left = Math.max(past.left, area.left - box.left)
+      past.right = Math.max(past.right, box.right - area.right)
+    }
+    const shown = {
+      left: Math.max(...areas.map((area) => area.left)),
+      top: Math.max(...areas.map((area) => area.top)),
+      right: Math.min(...areas.map((area) => area.right)),
+      bottom: Math.min(...areas.map((area) => area.bottom))
+    }
+    const part = {
+      left: Math.max(box.left, shown.left),
+      top: Math.max(box.top, shown.top),
+      right: Math.min(box.right, shown.right),
+      bottom: Math.min(box.bottom, shown.bottom)
+    }
+    const seenWidth = part.right - part.left
+    const seenHeight = part.bottom - part.top
+    const x = part.left + seenWidth / 2
+    const y = part.top + seenHeight / 2
+    let met = nothingElse
+    if (seenWidth < 1 || seenHeight < 1) {
+      met = 'nothing of it in sight'
+    } else {
+      const inset = Math.min(2, seenWidth / 2, seenHeight / 2)
+      const points: readonly (readonly [string, number, number])[] = [
+        ['its middle', x, y],
+        ['its top', x, part.top + inset],
+        ['its foot', x, part.bottom - inset],
+        ['its left side', part.left + inset, y],
+        ['its right side', part.right - inset, y]
+      ]
+      for (const [where, px, py] of points) {
+        const over = document.elementsFromPoint(px, py)[0] ?? null
+        if (over === null) {
+          met = `nothing at ${where}`
+          break
+        }
+        if (!node.contains(over)) {
+          met = `${named(over)} at ${where}`
+          break
+        }
+      }
+    }
+    // The lines of its words, as the eye reads them, held to its own box. Text kept for a screen reader, shrunk to a
+    // point and clipped, is drawn nowhere and lies outside nothing.
+    const clippedAway = (from: Element | null): boolean => {
+      for (let each = from; each !== null; each = each === node ? null : each.parentElement) {
+        const frame = each.getBoundingClientRect()
+        if (frame.width <= 2 && frame.height <= 2 && getComputedStyle(each).overflow !== 'visible') return true
+      }
+      return false
+    }
+    let wordsOut = 0
+    const walk = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+    for (let text = walk.nextNode(); text !== null; text = walk.nextNode()) {
+      if (clippedAway(text.parentElement)) continue
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      for (const line of Array.from(range.getClientRects())) {
+        if (line.width === 0) continue
+        wordsOut = Math.max(wordsOut, box.top - line.top, line.bottom - box.bottom, box.left - line.left, line.right - box.right)
+      }
+    }
+    let barTop: number | null = null
+    for (const bar of document.querySelectorAll('.m-tabbar, .m-composer, .ms-above')) {
+      if (bar.contains(node)) continue
+      const frame = bar.getBoundingClientRect()
+      if (frame.width === 0 || frame.height === 0) continue
+      barTop = barTop === null ? frame.top : Math.min(barTop, frame.top)
+    }
+    return { met, x, y, width: box.width, height: box.height, room: shown.bottom - shown.top, past, wordsOut, bottom: box.bottom, barTop }
+  }, NOTHING_ELSE)
+}
+
+/**
+ * Holds one thing of the list to what the screen promises of it: a touch at the middle of what a person sees of it and
+ * at the middle of its sides meets it and nothing else; no edge of it lies past the window or past a box that holds
+ * it, sideways at any scroll and up and down once it stands in the middle of the room (or, where it is taller than
+ * the room, once each edge is brought into it by a scroll); its words lie within it; its foot stands above the bars
+ * that stand under the conversation; and, where `target` is given, it is as wide and as tall as a finger's target.
+ */
+async function expectStands(thing: Locator, what: string, target: number | null): Promise<void> {
+  await bring(thing, 'center')
+  expect(await standsStill(thing), `${what} stood still within ${String(STILL_FRAMES)} frames and ${String(STILL_MS)} ms of its scroll`).toBe(true)
+  const middle = await stood(thing)
+  expect(middle.met, `what stands over ${what}`).toBe(NOTHING_ELSE)
+  expect(middle.past.left, `pixels of ${what} past the left of the window or of what holds it`).toBeLessThanOrEqual(EDGE)
+  expect(middle.past.right, `pixels of ${what} past the right of the window or of what holds it`).toBeLessThanOrEqual(EDGE)
+  expect(middle.wordsOut, `pixels of the words of ${what} past its own box`).toBeLessThanOrEqual(EDGE)
+  if (target !== null) {
+    expect(middle.width, `the width of ${what}`).toBeGreaterThanOrEqual(target - EDGE)
+    expect(middle.height, `the height of ${what}`).toBeGreaterThanOrEqual(target - EDGE)
+  }
+  if (middle.height <= middle.room + 1) {
+    expect(middle.past.above, `pixels of ${what} above its room`).toBeLessThanOrEqual(EDGE)
+    expect(middle.past.below, `pixels of ${what} below its room`).toBeLessThanOrEqual(EDGE)
+  }
+  // Each edge is brought into the room by a scroll: the top, then the foot, which stands above the bars.
+  await bring(thing, 'start')
+  expect(await standsStill(thing), `${what} stood still after its scroll to its top`).toBe(true)
+  const top = await stood(thing)
+  expect(top.met, `what stands over the top of ${what}`).toBe(NOTHING_ELSE)
+  expect(top.past.above, `pixels of ${what} above its room, at its top`).toBeLessThanOrEqual(EDGE)
+  await bring(thing, 'end')
+  expect(await standsStill(thing), `${what} stood still after its scroll to its foot`).toBe(true)
+  const foot = await stood(thing)
+  expect(foot.met, `what stands over the foot of ${what}`).toBe(NOTHING_ELSE)
+  expect(foot.past.below, `pixels of ${what} below its room, at its foot`).toBeLessThanOrEqual(EDGE)
+  if (foot.barTop !== null) {
+    expect(foot.bottom, `the foot of ${what} against the top of the bar under the conversation, ${String(foot.barTop)}`).toBeLessThanOrEqual(
+      foot.barTop + EDGE
+    )
+  }
+}
+
+/** Keeps a picture of the page in the evidence folder, in its state, once the animations have ended. */
+async function picture(page: Page, state: string, scene: Scene, where: string): Promise<void> {
+  const file = `agent-commands-${state}-${scene.phone.name}-${where}-${scene.size.id}-${test.info().project.name}`
+  const ended = await page.evaluate(
+    (bound) =>
+      Promise.race([
+        Promise.all(document.getAnimations().map((each) => each.finished.catch(() => undefined))).then(() => true),
+        new Promise<boolean>((resolve) => {
+          setTimeout(() => {
+            resolve(false)
+          }, bound)
+        })
+      ]),
+    WAIT_MS
+  )
+  expect(ended, `the animations ended within ${String(WAIT_MS)} ms before the picture ${file}`).toBe(true)
+  await page.screenshot({ path: screenshotPath(file) })
+}
+
+/** Presses the middle of what a person sees of `thing`, once it has stood longer than the settle time. */
+async function press(page: Page, thing: Locator): Promise<void> {
+  await bring(thing, 'center')
+  expect(await standsStill(thing), 'the thing to press stood still after its scroll').toBe(true)
+  const seen = await stood(thing)
+  expect(seen.met, 'what stands over the press').toBe(NOTHING_ELSE)
+  await page.waitForTimeout(SETTLE_MS + 100)
+  await page.mouse.click(seen.x, seen.y)
+}
+
+/** The press ended in the terminal, and the scripted host recorded no input, no launch request and no message. */
+async function expectTerminalShownAndNothingWritten(page: Page): Promise<void> {
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  // The record proves nothing before a view is open to take an input.
+  await expect
+    .poll(() => page.evaluate(() => window.krTestHost?.terminalViews.length ?? 0), {
+      message: 'a terminal view was opened by the press',
+      timeout: 10_000
+    })
+    .toBeGreaterThan(0)
+  await page.waitForTimeout(LATE_WRITE_MS)
+  const inputs = await page.evaluate(
+    () => window.krTestHost?.terminalViews.flatMap((view) => view.inputs.map((input) => input.kind)) ?? []
+  )
+  expect(inputs, 'what the terminal took (a take, a key, text, a paste or a wheel turn)').toEqual([])
+  expect(await page.evaluate(() => window.krTestHost?.launches.length ?? 0), 'launch requests').toBe(0)
+  expect(await page.evaluate(() => window.krTestHost?.submissions ?? 0), 'messages sent').toBe(0)
+}
+
+// A bound agent with a listed build: every entry stands whole, each a touch target, on the narrowest phone of each
+// platform and on a short window, at the three text sizes.
+for (const phone of PHONES) {
+  for (const size of SIZES) {
+    for (const where of windowsOf(phone)) {
+      test(`lists the agent's commands whole, each a touch target, ${where.label}, ${size.label}, ${phone.label}`, async ({
+        page
+      }) => {
+        const scene: Scene = { phone, size, height: where.height, answer: 'listed', share: false }
+        await openSession(page, scene)
+        const list = page.getByTestId('palette-commands')
+        await expect(list).toBeVisible({ timeout: READ_MS })
+        await expect(page.getByTestId('palette-commands-heading')).toHaveText(HEADING)
+        // The history stands, and the list is no message of it.
+        await expect(page.getByTestId('palette')).toHaveAttribute('data-state', 'commands')
+        await expect(page.getByText(HISTORY)).toBeVisible()
+        const entries = list.getByRole('button')
+        const count = await entries.count()
+        expect(count, 'the list holds the commands of the listed build').toBeGreaterThan(0)
+        // What a person sees first, before any scroll of the case.
+        await picture(page, 'list', scene, where.id)
+        for (let each = 0; each < count; each += 1) {
+          const entry = entries.nth(each)
+          await expect(entry, `entry ${String(each)} names its command with the marker`).toHaveText(/^\/\S/)
+          await expectStands(entry, `entry ${String(each)}`, TARGET[phone.surface])
+        }
+        expect(await overrunning(page, '[data-testid="palette"]'), 'what runs past the window or its box').toEqual([])
+      })
+    }
+  }
+}
+
+// A version that is not listed: the one sentence and the act that shows the terminal, on the narrowest iOS phone.
+for (const size of SIZES) {
+  for (const where of windowsOf(PHONES[0])) {
+    test(`says the one line for a version that is not listed, with the act that shows the terminal, ${where.label}, ${size.label}, ${PHONES[0].label}`, async ({
+      page
+    }) => {
+      const scene: Scene = { phone: PHONES[0], size, height: where.height, answer: 'build_not_qualified', share: false }
+      await openSession(page, scene)
+      const sentence = page.getByTestId('palette-reason')
+      await expect(sentence).toHaveText(UNLISTED, { timeout: READ_MS })
+      await expect(page.getByTestId('palette')).toHaveAttribute('data-state', 'unlisted')
+      await expect(page.getByTestId('palette-commands')).toHaveCount(0)
+      await expect(page.getByText(HISTORY)).toBeVisible()
+      await picture(page, 'unlisted', scene, where.id)
+      await expectStands(sentence, 'the sentence', null)
+      await expectStands(page.getByTestId('palette-terminal'), 'the act that shows the terminal', TARGET[PHONES[0].surface])
+      expect(await overrunning(page, '[data-testid="palette"]'), 'what runs past the window or its box').toEqual([])
+    })
+  }
+}
+
+// A package that declares none: nothing new is drawn, at the ordinary text size and at the largest.
+for (const size of [SIZES[0], SIZES[2]]) {
+  test(`draws nothing for a package that declares no commands, ${size.label}, ${PHONES[0].label}`, async ({ page }) => {
+    await openSession(page, { phone: PHONES[0], size, height: PHONES[0].height, answer: 'none_declared', share: false })
+    await expect(page.getByText(HISTORY)).toBeVisible()
+    // The read of the agent answers before the history is drawn: a moment past it, nothing of the commands stands.
+    await page.waitForTimeout(SETTLE_MS + 700)
+    await expect(page.getByTestId('palette')).toHaveCount(0)
+    await expect(page.getByTestId('palette-commands')).toHaveCount(0)
+    await expect(page.getByTestId('palette-commands-heading')).toHaveCount(0)
+    await expect(page.getByTestId('palette-terminal')).toHaveCount(0)
+  })
+}
+
+// A share that holds no live screen: the entries stand as words and no act is offered.
+for (const size of [SIZES[0], SIZES[2]]) {
+  test(`lists the commands with no act where the share holds no live screen, ${size.label}, ${PHONES[0].label}`, async ({ page }) => {
+    const scene: Scene = { phone: PHONES[0], size, height: PHONES[0].height, answer: 'listed', share: true }
+    await openSession(page, scene)
+    const list = page.getByTestId('palette-commands')
+    await expect(list).toBeVisible({ timeout: READ_MS })
+    // The name comes from the launch surface, which a share may not read: the line says commands, with a name or without.
+    await expect(page.getByTestId('palette-commands-heading')).toHaveText(/commands$/i)
+    await expect(list.getByRole('button')).toHaveCount(0)
+    await expect(page.getByTestId('palette-terminal')).toHaveCount(0)
+    const entries = list.locator('.m-palette-entry')
+    const count = await entries.count()
+    expect(count, 'the list holds the commands of the listed build').toBeGreaterThan(0)
+    for (let each = 0; each < count; each += 1) {
+      const entry = entries.nth(each)
+      await expect(entry, `entry ${String(each)} names its command with the marker`).toHaveText(/^\/\S/)
+      await expectStands(entry, `entry ${String(each)}`, null)
+    }
+    expect(await overrunning(page, '[data-testid="palette"]'), 'what runs past the window or its box').toEqual([])
+    await picture(page, 'list-no-act', scene, 'phone')
+  })
+
+  test(`says the one line with no act for a version that is not listed where the share holds no live screen, ${size.label}, ${PHONES[0].label}`, async ({
+    page
+  }) => {
+    const scene: Scene = { phone: PHONES[0], size, height: PHONES[0].height, answer: 'build_not_qualified', share: true }
+    await openSession(page, scene)
+    const sentence = page.getByTestId('palette-reason')
+    await expect(sentence).toHaveText(UNLISTED, { timeout: READ_MS })
+    await expect(page.getByTestId('palette-terminal')).toHaveCount(0)
+    await expect(page.getByTestId('palette-commands')).toHaveCount(0)
+    await expectStands(sentence, 'the sentence', null)
+    expect(await overrunning(page, '[data-testid="palette"]'), 'what runs past the window or its box').toEqual([])
+  })
+}
+
+// A press on an entry shows the terminal and writes nothing to it: no take, no key, no text, no paste, no wheel turn,
+// no launch request and no message reach the scripted host.
+for (const [which, size, pick] of [
+  ['the first entry', SIZES[0], 0],
+  ['the last entry', SIZES[2], -1]
+] as const) {
+  test(`a press on ${which} shows the terminal and writes nothing to it, ${size.label}, ${PHONES[0].label}`, async ({ page }) => {
+    await openSession(page, { phone: PHONES[0], size, height: PHONES[0].height, answer: 'listed', share: false })
+    const list = page.getByTestId('palette-commands')
+    await expect(list).toBeVisible({ timeout: READ_MS })
+    const entry = list.getByRole('button').nth(pick)
+    await expect(entry).toHaveAccessibleDescription(SHOWS_TERMINAL)
+    await press(page, entry)
+    await expectTerminalShownAndNothingWritten(page)
+  })
+}
+
+test(`a press on the act of the line for a version that is not listed shows the terminal and writes nothing to it, ${PHONES[0].label}`, async ({
+  page
+}) => {
+  await openSession(page, { phone: PHONES[0], size: SIZES[0], height: PHONES[0].height, answer: 'build_not_qualified', share: false })
+  await expect(page.getByTestId('palette-reason')).toHaveText(UNLISTED, { timeout: READ_MS })
+  await press(page, page.getByTestId('palette-terminal'))
+  await expectTerminalShownAndNothingWritten(page)
+})
