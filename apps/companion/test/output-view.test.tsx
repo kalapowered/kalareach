@@ -1624,6 +1624,12 @@ describe('a pane that cannot scroll, away from the live end (KR-REQ-13.15)', () 
     expect(await screen.findByText("This session's output could not be read", {}, { timeout: 4000 })).toBeInTheDocument()
     expect(host.asked).toHaveLength(11)
     host.controls.setConnected(true)
+    // The pane is asked to look again, as a change of its size asks it: the read that failed is not made
+    // again until the person presses Try again, and the banner stays.
+    resizeTo(200)
+    await pause()
+    expect(host.asked).toHaveLength(11)
+    expect(screen.getByText("This session's output could not be read")).toBeInTheDocument()
     await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }))
     // The same read is made again, as the pane's: the pages that went stand again, and the pane follows.
     await waitFor(
