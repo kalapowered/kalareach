@@ -1682,7 +1682,13 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                 .map(|cap| cap.capability.to_string())
                 .collect::<Vec<_>>();
             capabilities.sort();
-            assert_eq!(capabilities, plan.requested);
+            let mut requested = plan
+                .requested
+                .iter()
+                .map(|name| format!("plugin.{name}/1"))
+                .collect::<Vec<_>>();
+            requested.sort();
+            assert_eq!(capabilities, requested);
             assert!(pending(true).await.pending.is_empty());
             assert!(offers().await.setup.is_empty());
             assert_eq!(send().await.expect("same answer"), first);
@@ -1752,6 +1758,8 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
         "program",
         "report",
         "replace",
+        "late-earlier",
+        "late-ancestor",
         "earlier",
         "package",
         "utc",
@@ -1765,6 +1773,10 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
         "verified",
         "late-program",
         "late-package",
+        "path-read",
+        "path-before",
+        "path-after",
+        "path-changed",
         "busy",
     ] {
         tokio::time::timeout(Duration::from_secs(180), async {
@@ -1793,10 +1805,11 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
             )
             .await;
             raw.claim();
-            let programs = program_directory();
-            let root = net_support::program_root(&host, &programs);
+            let sandbox = program_directory();
+            let root = net_support::program_root(&host, &sandbox);
+            let programs = kr_ipc::testing::PrivateTempDir::create_in(sandbox.path());
             let bin = programs.path().join("codex");
-            let first = kr_ipc::testing::PrivateTempDir::create_in(programs.path());
+            let first = kr_ipc::testing::PrivateTempDir::create_in(sandbox.path());
             let earlier = first.path().to_path_buf();
             let marker = programs.path().join("started");
             kr_ipc::testing::place_script(&bin, "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n");
@@ -1840,6 +1853,91 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                 grant: offer.grant.clone(),
             };
             let target = ActionTarget::environment(host.environment_id);
+            if race.starts_with("path-") {
+                use kr_protocol::confirmation::{
+                    OwnerConfirmationPendingParams, OwnerConfirmationPendingResult,
+                };
+                let when = match race {
+                    "path-read" => TestingPoint::Resolved,
+                    "path-before" => TestingPoint::BeforeIssue,
+                    _ => TestingPoint::AfterSetupClaim,
+                };
+                let (reached, wait) = tokio::sync::oneshot::channel();
+                let reached = std::sync::Mutex::new(Some(reached));
+                let (resume, paused) = std::sync::mpsc::channel();
+                let paused = std::sync::Mutex::new(paused);
+                host.controller()
+                    .catalogue()
+                    .at_testing_point(move |point| {
+                        if point == when
+                            && let Some(send) = reached.lock().expect("signal").take()
+                        {
+                            send.send(()).expect("check reached");
+                            paused
+                                .lock()
+                                .expect("pause")
+                                .recv_timeout(Duration::from_secs(20))
+                                .expect("resume request");
+                        }
+                    });
+                let ask_id = id();
+                let request = OwnerConfirmationRequestParams {
+                    subject: ConfirmationSubject::PluginSetup(Box::new(params.clone())),
+                };
+                let mut held = None;
+                let (response, ()) = tokio::join!(
+                    raw.mutate_naming_in(
+                        grant,
+                        raw.action_window_id(),
+                        Method::OwnerConfirmationRequest,
+                        ask_id,
+                        target.clone(),
+                        &request
+                    ),
+                    async {
+                        tokio::time::timeout(Duration::from_secs(20), wait)
+                            .await
+                            .expect("bounded wait")
+                            .expect("path check");
+                        if race == "path-changed" {
+                            path.report_at(&directories[1..], std::time::Instant::now())
+                                .expect("replacement report");
+                        } else {
+                            held = Some(path.hold_report().expect("take the report lock"));
+                        }
+                        resume.send(()).expect("resume");
+                    }
+                );
+                drop(held);
+                let reason = if race == "path-changed" {
+                    ErrorCode::PermissionDenied
+                } else {
+                    ErrorCode::ResourceUnavailable
+                };
+                assert_eq!(response.err().map(|e| e.code), Some(reason), "{race}");
+                let route = host
+                    .controller()
+                    .devices()
+                    .action_route(&record.principal(), ask_id)
+                    .expect("route");
+                assert_eq!(
+                    route.is_some(),
+                    when == TestingPoint::AfterSetupClaim,
+                    "{race}"
+                );
+                let pending: OwnerConfirmationPendingResult = typed(
+                    &raw.read(
+                        Method::OwnerConfirmationPending,
+                        &OwnerConfirmationPendingParams { setup: true },
+                    )
+                    .await
+                    .expect("pending"),
+                );
+                assert!(pending.pending.is_empty(), "{race}");
+                drop(raw);
+                host.stop().await;
+                return;
+            }
             if matches!(race, "catalogue" | "busy" | "connector") {
                 use kr_protocol::confirmation::{
                     OwnerConfirmationPendingParams, OwnerConfirmationPendingResult,
@@ -1999,17 +2097,15 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                     let when = match race {
                         "program" | "report" => TestingPoint::Held,
                         "verified" | "marker-clock" => TestingPoint::Verified,
-                        "late-program" | "late-package" => TestingPoint::DeviceRead,
+                        "late-program" | "late-package" | "late-earlier" | "late-ancestor"
+                        | "offline" | "window" => TestingPoint::DeviceRead,
                         _ => TestingPoint::Commit,
                     };
                     if point == when
                         && looked.load(Ordering::SeqCst)
                         && !signalled.swap(true, Ordering::SeqCst)
                     {
-                        if matches!(
-                            race,
-                            "marker-clock" | "verified" | "late-program" | "late-package"
-                        ) {
+                        if matches!(when, TestingPoint::DeviceRead | TestingPoint::Verified) {
                             assert_ne!(
                                 std::fs::read(&witness).expect("published checkpoint"),
                                 previous,
@@ -2041,7 +2137,15 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                                 std::fs::rename(&bin, bin.with_extension("moved")).expect("move");
                                 kr_ipc::testing::place_script(&bin, "#!/bin/sh\nexit 1\n");
                             }
-                            "earlier" => kr_ipc::testing::place_script(
+                            "late-ancestor" => {
+                                use std::os::unix::fs::PermissionsExt as _;
+                                std::fs::set_permissions(
+                                    bin.parent().expect("directory"),
+                                    std::fs::Permissions::from_mode(0o722),
+                                )
+                                .expect("writable ancestor");
+                            }
+                            "earlier" | "late-earlier" => kr_ipc::testing::place_script(
                                 &earlier.join("codex"),
                                 "#!/bin/sh\nexit 1\n",
                             ),
@@ -2064,8 +2168,8 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                                 package.join("removed"),
                             )
                             .expect("move connector"),
-                            "offline" => time.advance(Duration::from_secs(31)),
-                            "window" => time.advance(Duration::from_secs(301)),
+                            "offline" => time.advance_wall(Duration::from_secs(31)),
+                            "window" => time.advance_continuous(Duration::from_secs(301)),
                             "utc" => owner.pass_the_wall(Duration::from_secs(600)),
                             "boot" => owner.pass(Duration::from_secs(600)),
                             _ => assert!(
@@ -2111,6 +2215,11 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                 });
             } else {
                 let _ = submit.await;
+            }
+            if race == "late-ancestor" {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(programs.path(), std::fs::Permissions::from_mode(0o700))
+                    .expect("restore private directory");
             }
             assert!(ran.load(Ordering::SeqCst), "{race}");
             let receipt = host

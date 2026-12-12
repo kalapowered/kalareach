@@ -311,15 +311,16 @@ impl Controller {
                 .map_err(|error| ControllerError::supervision(error.to_string()))?;
             selections = verified;
             for row in &mut answer.packages {
-                if row.installed && unavailable.contains(&row.plugin_id) {
+                if row.installed
+                    && unavailable
+                        .get(&row.plugin_id)
+                        .is_some_and(|error| error.code == ErrorCode::StorageUnavailable)
+                {
                     row.integration = CommandIntegrationState::Unreadable;
                 }
             }
-            if requested.is_some_and(|id| unavailable.contains(id)) {
-                return Err(ControllerError::Refused {
-                    code: ErrorCode::StorageUnavailable,
-                    detail: "the host cannot verify the command integration".to_owned(),
-                });
+            if let Some(error) = requested.and_then(|id| unavailable.get(id)) {
+                return Err(ControllerError::refused(error));
             }
             answer
                 .setup

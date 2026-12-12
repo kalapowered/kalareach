@@ -152,18 +152,31 @@ impl DaemonAdmission {
 
 impl Authority for DaemonAdmission {
     fn check(&self) -> CatalogueResult<()> {
+        // Copy every cell before checking registration or reading any deadline.
+        let bounds: Vec<_> = self
+            .setup_bounds
+            .iter()
+            .map(|bound| bound.published())
+            .collect();
         if self.setup.is_some() {
             self.controller.check_setup_registration(&self.admitted)
         } else {
             self.controller.check_registration(&self.admitted)
         }
         .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?;
-        if self.setup_bounds.iter().any(|bound| {
-            bound.stands_at(
-                self.controller.continuous_now(),
-                self.controller.settled_utc_now(),
-            ) != crate::grants::policy::Stands::Holds
-        }) {
+        if bounds.is_empty() {
+            return Ok(());
+        }
+        let now = self.controller.continuous_now();
+        let utc = self.controller.settled_utc_now();
+        if self
+            .setup_bounds
+            .iter()
+            .zip(&bounds)
+            .any(|(bound, snapshot)| {
+                bound.stands_in(snapshot, now, utc) != crate::grants::policy::Stands::Holds
+            })
+        {
             return Err(CatalogueError::Refused(setup_refused()));
         }
         Ok(())
@@ -294,8 +307,10 @@ fn missing_setup() -> CatalogueError {
 }
 
 impl SetupAuthority<'_> {
-    // The device read has finished. Only stat the exact signed files and the
-    // selected program here. Owner, registration and proof clocks follow.
+    // After the device read, check the signed files, resolve the same command
+    // in the held path and repeat the trust walk through its ancestors. Owner,
+    // registration and proof checks follow. Files can still change after their
+    // last check, including during SQLite commit.
     fn verify_files(&self, effect: &Effect) -> crate::Result<()> {
         if matches!(effect, Effect::Records) {
             #[cfg(feature = "testing")]
@@ -366,7 +381,7 @@ impl Authority for SetupAuthority<'_> {
         if matches!(effect, Effect::Records) {
             self.registration.setup_point(TestingPoint::Verified);
         }
-        // The executable walk finishes before any registration or device lock.
+        // Resolve the integration before registration. Hold the path across the final search.
         self.selection
             .while_current(|| {
                 self.admission.commit(effect, &mut || {
@@ -562,6 +577,8 @@ pub enum TestingPoint {
     DeviceRead,
     /// The first plan is ready and the catalogue is free.
     BeforeIssue,
+    /// The request owns its route but has not issued a challenge.
+    AfterSetupClaim,
 }
 
 /// A hook a test runs at each [`TestingPoint`].
