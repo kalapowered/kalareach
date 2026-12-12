@@ -96,4 +96,24 @@ describe('the needs you place of a phone while the owner visit could not read th
     })
     expect(await screen.findByText('Nothing needs you.')).toBeInTheDocument()
   })
+
+  it('does not say that nothing needs the person before the first visit of the owner has ended', async () => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({})
+    const watched = watchingTheInbox(port)
+    render(
+      <AppProvider port={watched.port}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    // The scripted host starts as native code does: no visit has read the list of hosts yet.
+    await untilTheInboxIsRead(watched.read)
+    expect(screen.queryByText('Nothing needs you.'), 'a pending first visit shows that nothing waits').toBeNull()
+    expect(document.querySelector('.m-tab-badge'), 'no count of none is drawn').toBeNull()
+
+    act(() => {
+      controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
+    })
+    expect(await screen.findByText('Nothing needs you.')).toBeInTheDocument()
+  })
 })

@@ -122,6 +122,21 @@ describe('the pairing screen of a phone while which computer is in use is not kn
     expect(within(rows).getAllByTestId('use-host'), 'each row keeps the control that uses it').toHaveLength(2)
   })
 
+  it('says nothing before a read of the choice has run, and says it once one ran and could not tell', async () => {
+    const { controls } = await onTheComputers({ ...NOT_TOLD, in_use_settled: false })
+    await userEvent.click(await screen.findByTestId('pair-another'))
+    const rows = await screen.findByTestId('paired-hosts')
+    expect(said(), 'no read has run, so none could not tell').toHaveLength(0)
+    expect(within(rows).queryByTestId('host-in-use'), 'no row is marked as in use').toBeNull()
+    expect(within(rows).getAllByTestId('use-host'), 'each row keeps the control that uses it').toHaveLength(2)
+
+    act(() => {
+      controls.setPairing({ in_use_settled: true })
+    })
+    expect(await screen.findByTestId('choice-unread')).toHaveTextContent(SAID)
+    expect(said(), 'the sentence stands once').toHaveLength(1)
+  })
+
   it('draws nothing of it where no row stands because the list was not read', async () => {
     await onTheComputers({ hosts: [], hosts_known: false, in_use_known: false, in_use_settled: true })
     expect(await screen.findByTestId('hosts-unread')).toHaveTextContent(LIST_UNREAD)
