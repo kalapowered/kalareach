@@ -177,11 +177,10 @@ companion's end-to-end tests are one step for each engine; on macOS the workspac
 kr-controller; companion-tauri with kr-worker; the first leg of the landing workflow's macOS division
 besides kr-controller; its second leg besides kr-worker; and the rest. Every step's weight is the
 seconds it took in a run, which its `weighed` names, and a case holds the groups' packages to the
-workflow's lists. A suite starts programs that its own package does not build, and a `cargo test -p`
-builds only the programs of the packages it names, so each of the five macOS steps names a set-up step
-in `after` that builds the programs the suites start, by the form of the landing workflow's macOS
-legs: `cargo build --workspace --examples` with each program named, which gives them the features
-of the whole workspace. A set-up step has no weight and is not cut: it runs, in its own place, in
+workflow's lists. Some tests start programs from other packages. Each Linux and macOS package
+step names a build in `after`. Like the landing workflow, it uses `cargo build --workspace --examples`
+with explicit `--bin` arguments to preserve workspace features.
+A set-up step has no weight and is not cut: it runs, in its own place, in
 each part that holds a step naming it, and a part that holds none does not build the programs.
 Each part is one job of its platform's matrix, and a part that fails does not stop
 the others.

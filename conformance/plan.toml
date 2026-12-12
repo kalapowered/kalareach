@@ -136,6 +136,44 @@ weighed = '''macos: the conformance run 45081811835 of 2026-11-22, the longest o
 reading = 'build'
 command = ['cargo', 'build', '--locked', '-p', 'kr-worker', '--bin', 'kr-worker']
 
+[[step]]
+# This build runs once in each part with package tests. It has no weight of its own.
+id = 'rust-the-programs-the-linux-package-steps-start'
+group = 'rust'
+what = 'the programs that the Linux package tests start'
+platforms = ['linux']
+reading = 'exit'
+setup = true
+command = [
+    'cargo',
+    'build',
+    '--locked',
+    '--workspace',
+    '--examples',
+    '--bin',
+    'kr',
+    '--bin',
+    'kr-attach-guard',
+    '--bin',
+    'kr-controller',
+    '--bin',
+    'kr-worker',
+    '--bin',
+    'kr-plugin-host',
+    '--bin',
+    'kr-hook',
+    '--bin',
+    'codex-stand-in',
+    '--bin',
+    'kr-describe-inference',
+    '--bin',
+    'kr-controller-held',
+    '--bin',
+    'kr-stub-inference',
+    '--bin',
+    'kr-manager-stand-in',
+]
+
 # The workspace's tests on Linux, in the three groups of the landing workflow's Linux test division
 # (scripts/check-linux-test-division.py): the controller, the rest, and the command line with the
 # worker. The step of the rest leaves out the packages of the other two groups and names none of its
@@ -153,6 +191,7 @@ platforms = ['linux']
 weight = { linux = 5398 }
 weighed = '''the conformance run 48849005413 of 2026-12-11, linux part 1 of 2: the programs of kr-controller ran 4,254 s, with 1,144 s of the step's build time'''
 reading = 'cargo'
+after = ['rust-the-programs-the-linux-package-steps-start']
 command = ['cargo', 'test', '--locked', '-p', 'kr-controller', '--no-fail-fast']
 
 [[step]]
@@ -163,6 +202,7 @@ platforms = ['linux']
 weight = { linux = 4464 }
 weighed = '''the conformance run 48849005413 of 2026-12-11, linux part 1 of 2: the programs of every other package ran 3,518 s, with 946 s of the step's build time'''
 reading = 'cargo'
+after = ['rust-the-programs-the-linux-package-steps-start']
 command = [
     'cargo',
     'test',
@@ -185,6 +225,7 @@ platforms = ['linux']
 weight = { linux = 4449 }
 weighed = '''the conformance run 48849005413 of 2026-12-11, linux part 1 of 2: the programs of kr-cli ran 2,885 s and those of kr-worker that ran before the step was ended 621 s, with 943 s of the step's build time'''
 reading = 'cargo'
+after = ['rust-the-programs-the-linux-package-steps-start']
 command = ['cargo', 'test', '--locked', '-p', 'kr-cli', '-p', 'kr-worker', '--no-fail-fast']
 
 [[step]]

@@ -4429,16 +4429,31 @@ fn the_platform_plans_run_what_the_landing_workflow_runs_there() {
     assert_eq!(platform_drift(&core_plan()), Ok(()));
 }
 
-/// The macOS package steps stand in for the one step that ran the workspace's tests, which built
-/// every program of every package, and a package's suites start programs of other packages. Each
-/// part that holds a package step holds, before it, a set-up step that builds those programs by the
-/// form the landing workflow's macOS legs use (the whole workspace's features, each program named),
-/// and a part that holds none holds no such build.
+#[test]
+fn each_linux_package_step_has_the_programs_its_suites_start_built_before_it_in_its_part() {
+    check_package_builds(
+        Platform::Linux,
+        3,
+        &["rust", "rust-tests"],
+        "cargo build --locked --workspace --examples",
+    );
+}
+
 #[test]
 fn each_macos_package_step_has_the_programs_its_suites_start_built_before_it_in_its_part() {
+    check_package_builds(
+        Platform::MacOs,
+        5,
+        &["macos"],
+        "cargo build --locked --workspace --exclude kr-sync-integration --examples",
+    );
+}
+
+// Each package step needs the programs that the landing workflow builds with workspace features.
+fn check_package_builds(platform: Platform, count: usize, jobs: &[&str], form: &str) {
     let plan = core_plan();
     let steps = plan.steps(
-        Platform::MacOs,
+        platform,
         &plan.all_groups(),
         &Values::evidence("/tmp/e"),
         None,
@@ -4449,13 +4464,26 @@ fn each_macos_package_step_has_the_programs_its_suites_start_built_before_it_in_
         .collect();
     assert_eq!(
         packages.len(),
-        5,
-        "the macOS plan has five package steps: {:?}",
+        count,
+        "the {platform:?} package steps: {:?}",
         packages.iter().map(|step| &step.id).collect::<Vec<_>>()
     );
-    let form = "cargo build --locked --workspace --exclude kr-sync-integration --examples";
-    let mut built: BTreeSet<String> = BTreeSet::new();
+    let mut wanted: BTreeSet<String> = BTreeSet::new();
+    for command in jobs
+        .iter()
+        .flat_map(|job| workflow_commands(job, "cargo build"))
+    {
+        let words: Vec<&str> = command.split_whitespace().collect();
+        wanted.extend(
+            words
+                .windows(2)
+                .filter(|pair| pair[0] == "--bin")
+                .map(|pair| pair[1].to_owned()),
+        );
+    }
+    assert!(!wanted.is_empty(), "the {platform:?} legs build programs");
     for package in &packages {
+        let mut built: BTreeSet<String> = BTreeSet::new();
         assert!(
             !package.after.is_empty(),
             "the package step `{}` names no set-up step that builds the programs its suites start",
@@ -4491,24 +4519,8 @@ fn each_macos_package_step_has_the_programs_its_suites_start_built_before_it_in_
                     .map(|pair| pair[1].clone()),
             );
         }
+        assert_eq!(built, wanted, "the programs for {}", package.id);
     }
-    // Every program the landing workflow's macOS legs build for their suites is built here.
-    let mut wanted: BTreeSet<String> = BTreeSet::new();
-    for command in workflow_commands("macos", "cargo build") {
-        let words: Vec<&str> = command.split_whitespace().collect();
-        wanted.extend(
-            words
-                .windows(2)
-                .filter(|pair| pair[0] == "--bin")
-                .map(|pair| pair[1].to_owned()),
-        );
-    }
-    assert!(!wanted.is_empty(), "the macOS legs build programs");
-    assert_eq!(
-        built.difference(&wanted).count() + wanted.difference(&built).count(),
-        0,
-        "the programs the macOS legs build, {wanted:?}, against the set-up steps', {built:?}"
-    );
     let named: BTreeSet<&str> = packages
         .iter()
         .flat_map(|step| step.after.iter().map(String::as_str))
