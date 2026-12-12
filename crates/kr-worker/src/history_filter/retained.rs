@@ -332,6 +332,14 @@ pub fn shown_result(
     occasion: Occasion,
 ) -> Result<ParamsValue> {
     let content = result_content(method);
+    // A saved close can predate the omission of command-derived names.
+    let result = if content == ResultContent::SessionDescription {
+        without_application_name(&result)
+            .map(ParamsValue::new)
+            .unwrap_or(result)
+    } else {
+        result
+    };
     if matches!(disclosure, Disclosure::Whole) {
         // The owner is shown everything, and a question's answer is built from what was kept in
         // the one form every reader's is built from.
@@ -415,6 +423,25 @@ pub fn without_member(result: &ParamsValue, name: &str) -> ParamsValue {
 /// receipt.
 #[must_use]
 pub fn with_member_nulled(result: &ParamsValue, name: &str) -> ParamsValue {
+    replace_member(result, name, &kr_cbor::CanonicalValue::Null)
+}
+
+/// Removes only `session.application` from a close or event snapshot when present.
+/// Keep unknown fields from a different release. This can go once old workers
+/// have ended and no saved close result can still contain the name.
+#[must_use]
+pub fn without_application_name(result: &ParamsValue) -> Option<kr_cbor::CanonicalValue> {
+    let session = member(result, DESCRIPTION_MEMBER)?;
+    session.as_map()?.get("application")?;
+    let clean = without_member(&ParamsValue::new(session.clone()), "application");
+    Some(replace_member(result, DESCRIPTION_MEMBER, clean.as_value()).into_value())
+}
+
+fn replace_member(
+    result: &ParamsValue,
+    name: &str,
+    replacement: &kr_cbor::CanonicalValue,
+) -> ParamsValue {
     use kr_cbor::{CanonicalMap, CanonicalValue};
 
     let CanonicalValue::Map(answer) = result.as_value() else {
@@ -428,7 +455,7 @@ pub fn with_member_nulled(result: &ParamsValue, name: &str) -> ParamsValue {
         .iter()
         .map(|(key, value)| {
             if key == name {
-                (key.clone(), CanonicalValue::Null)
+                (key.clone(), replacement.clone())
             } else {
                 (key.clone(), value.clone())
             }

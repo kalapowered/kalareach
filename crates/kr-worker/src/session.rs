@@ -2113,6 +2113,15 @@ impl Session {
     /// Renders the session for the wire.
     #[must_use]
     pub fn summary(&self) -> SessionSummary {
+        SessionSummary {
+            application: self.application.clone(),
+            ..self.summary_without_application()
+        }
+    }
+
+    /// A snapshot or close result can outlive the privacy generation in which
+    /// the worker learnt a script's name. Only a fresh session read needs it.
+    pub(crate) fn summary_without_application(&self) -> SessionSummary {
         // The lifecycle state and what the application is doing are the domain's at one moment, and
         // are read in one hold of it before the record is built, so that nothing in the record is
         // built with the domain held.
@@ -2139,7 +2148,7 @@ impl Session {
             closure: Nullable(self.closure.clone()),
             environment_sources: self.environment_sources,
             root: self.root,
-            application: self.application.clone(),
+            application: None,
         }
     }
 
@@ -4505,7 +4514,7 @@ impl Session {
     ) -> EventsSnapshotResult {
         EventsSnapshotResult {
             cursor: U64::new(self.history.next_cursor()),
-            session: self.summary(),
+            session: self.summary_without_application(),
             geometry: self.attachments.geometry(),
             lease: self.lease(),
             attachments: self.attachments(),

@@ -1750,10 +1750,16 @@ fn shown_value(
     use kr_protocol::method::Method;
     use kr_worker::history_filter::retained::{
         DESCRIPTION_MEMBER, QUESTION_MEMBER, ResultContent, member, result_content,
-        with_member_nulled, without_member,
+        with_member_nulled, without_application_name, without_member,
     };
 
     let Held { view, manage } = held;
+
+    // Older workers sent command-derived names in event snapshots. Drop this
+    // check once no such worker can still answer a device.
+    if method == Method::EventsSnapshot {
+        return without_application_name(value);
+    }
 
     if method == Method::ActionRead {
         // The receipt names the method that kept the result, and the result is shown as that
@@ -1845,9 +1851,10 @@ fn shown_value(
                         .map(kr_protocol::scalars::TimestampMs::new);
                     crate::describe::history_reaches_the_session(history, None, started)
                 });
-            if shows || member(value, DESCRIPTION_MEMBER).is_none() {
-                return None;
+            if shows {
+                return without_application_name(value);
             }
+            member(value, DESCRIPTION_MEMBER)?;
             match without_member(value, DESCRIPTION_MEMBER).into_value() {
                 kr_cbor::CanonicalValue::Map(members) => {
                     Some(kr_cbor::CanonicalValue::Map(members))

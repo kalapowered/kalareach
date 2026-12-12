@@ -193,7 +193,12 @@ pub(crate) fn read_close_answer(
     level: kr_protocol::retained::Level,
     value: &ParamsValue,
 ) -> Result<(ParamsValue, Option<SessionCloseResult>)> {
-    if let Ok(reply) = level.decode_value::<SessionCloseResult>(value) {
+    if let Ok(mut reply) = level.decode_value::<SessionCloseResult>(value) {
+        // Earlier workers included the foreground name in close acceptances.
+        // Remove this check once none can answer a close or replay one.
+        if let Some(summary) = &mut reply.session {
+            summary.application = None;
+        }
         return Ok((encode(&reply)?, Some(reply)));
     }
     let receipt = level
