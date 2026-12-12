@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use clap::Parser as _;
 use kr_cli::cli::{Cli, SetupArguments};
 use kr_cli::error::CliError;
+use kr_cli::output::{self, Document};
 use kr_cli::report::Completion;
 use kr_cli::setup::OPENING_PROMPT;
 use kr_cli::setup::course::{Course, Go};
@@ -28,7 +29,9 @@ use kr_cli::setup::plan::{
 use kr_cli::setup::start::{Machine, battery_from, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface};
 use kr_cli::setup::{first_run, run_course, run_steps};
+use kr_cli::skill;
 use kr_client::shown::Shown;
+use kr_controller::agent_tools::Installer;
 use kr_ipc::paths::HostPaths;
 use kr_shell_integration::host::startup::HomeLayout;
 
@@ -88,6 +91,8 @@ struct Stand {
     /// What the setup record held when the sign-in command started: nothing where the stand-in did
     /// not see a sign-in start, and `Some(None)` where no record stood.
     record_at_sign_in: RefCell<Option<Option<String>>>,
+    /// Where a case exercises the real skill writer, both status and install use this tree.
+    installer: Option<Installer>,
     /// What the sign-in command prints where it ends with success, in place of its document.
     sign_in_prints: Option<&'static str>,
     /// What the identity's file says now: a file read that the stand-in answers at once.
@@ -185,6 +190,7 @@ impl Stand {
             bounded_reads: RefCell::new(Vec::new()),
             watched: None,
             record_at_sign_in: RefCell::new(None),
+            installer: None,
             sign_in_prints: None,
             identity: RefCell::new(Environment::Recorded),
             identity_after_enter: RefCell::new(None),
@@ -493,6 +499,27 @@ impl Surface for Stand {
 
     fn invoke(&self, call: &Call) -> Ran {
         self.events.borrow_mut().push(Event::Ran(call.clone()));
+        if let Some(installer) = &self.installer
+            && let Call::SkillStatus(agent) | Call::SkillInstall(agent) = call
+        {
+            let params = skill::parse(agent.id(), "user", None).expect("user scope");
+            let document = if matches!(call, Call::SkillStatus(_)) {
+                let status = installer.status(&params).expect("status");
+                Document::new()
+                    .with("ok", skill::is_intact(&status))
+                    .with("status", skill::reported(&status))
+            } else {
+                let install = installer.install(&params).expect("install");
+                Document::new()
+                    .with("ok", true)
+                    .with("install", skill::installed(&install))
+            };
+            // The structured result exposes the same document that the CLI sends to stdout.
+            let value = output::tool_result(document)
+                .structured_content
+                .expect("a document");
+            return self.answer(value.to_string());
+        }
         let status = matches!(
             call,
             Call::ShellStatus
@@ -749,7 +776,9 @@ impl Surface for Stand {
                 )
                 .into_bytes(),
             }
-        } else if *call == Call::LingerEnable {
+        } else if *call == Call::LingerEnable
+            || matches!(call, Call::SkillInstall(_)) && self.installer.is_some()
+        {
             ran.output.clone()
         } else {
             summary_of(call).into_bytes()
@@ -9383,6 +9412,117 @@ fn two_agents_with_one_done_and_one_unread_give_each_agent_its_line_and_count_as
         "{:?}",
         next_commands(&results)
     );
+}
+
+/// A store under this home lets the real installer add hooks once the foreign one is gone.
+fn skill_writer(world: &World) -> Installer {
+    let store = world.home().join("store");
+    let bin = store.join("current/bin");
+    fs::create_dir_all(&bin).expect("a store");
+    fs::write(store.join("install.json"), "{}").expect("a store record");
+    let program = bin.join("kr");
+    fs::write(&program, "#!/bin/sh\n").expect("a program");
+    for path in [&store, &store.join("current"), &bin, &program] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("a mode");
+    }
+    Installer::new(
+        world.home(),
+        world.state().join("agent-tools"),
+        program.display().to_string(),
+    )
+}
+
+const INSTALL_OBSERVER: &str = "the_results_of_setup_with_a_foreign_codex_hook";
+
+#[test]
+#[ignore = "the observer of setup's report, started by the case that reads it"]
+fn the_results_of_setup_with_a_foreign_codex_hook() {
+    if std::env::var_os(CLOSING_OBSERVER).is_none() {
+        return;
+    }
+    println!();
+    for (name, mixed, json) in [("alone", false, false), ("both", true, true)] {
+        println!("== {name}");
+        let world = World::new();
+        world.program("git");
+        world.program("codex");
+        if mixed {
+            world.program("claude");
+        }
+        let hooks = world.home().join(".codex/hooks.json");
+        fs::create_dir_all(hooks.parent().expect("a parent")).expect("a directory");
+        let foreign = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/usr/local/bin/kr agent hook codex"}]}]}}"#;
+        fs::write(&hooks, foreign).expect("a foreign hook");
+        let writer = skill_writer(&world);
+        let run = |json| {
+            let mut stand = Stand::new();
+            stand.installer = Some(writer.clone());
+            let end = run_steps(&world.host(), &only(&[Step::Agents], json), &stand, json);
+            (end, stand)
+        };
+        let (end, stand) = run(json);
+        let params = skill::parse("codex", "user", None).expect("Codex");
+        let status = writer.status(&params).expect("the partial install");
+        assert!(status.installed && !status.drift.is_empty());
+        assert_eq!(fs::read_to_string(&hooks).expect("the hook"), foreign);
+        assert!(
+            matches!(end, Completion::Reported(_)),
+            "unfinished Codex install succeeded"
+        );
+        let lines = stand.said().join("\n");
+        assert!(
+            !lines.contains("Codex is connected") && !lines.contains("trust its hooks"),
+            "{lines}"
+        );
+        assert!(lines.contains("no hook element is written"), "{lines}");
+        assert_eq!(lines.contains("Claude Code is connected"), mixed);
+        if mixed {
+            assert!(found(&world).holds(Step::Agents));
+        } else {
+            assert!(matches!(Record::read(&world.state()), Loaded::Absent));
+        }
+
+        println!("== retry {name}");
+        fs::write(&hooks, "{}").expect("the owner removes the conflict");
+        let (end, stand) = run(false);
+        assert!(matches!(end, Completion::Done));
+        assert_eq!(stand.actions(), [Call::SkillInstall(Agent::Codex)]);
+        assert!(
+            stand
+                .said()
+                .iter()
+                .any(|line| line.contains("trust its hooks"))
+        );
+        assert!(skill::is_intact(&writer.status(&params).expect("repaired")));
+        assert!(found(&world).holds(Step::Agents));
+    }
+    println!("== end");
+}
+
+#[test]
+fn a_foreign_hook_keeps_setup_unfinished_until_the_install_can_finish() {
+    let runs = closing_words_of_each_run(INSTALL_OBSERVER);
+    assert_eq!(
+        runs["alone"].last().expect("a retry"),
+        Call::SkillInstall(Agent::Codex).retry()
+    );
+    assert!(!runs["alone"].iter().any(|line| line.contains("is ready")));
+    let report: serde_json::Value =
+        serde_json::from_str(&runs["both"].join("\n")).expect("the report");
+    assert_eq!(report["ok"], false);
+    let agents = report["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .find(|row| row["step"] == "agents")
+        .expect("agents");
+    assert_eq!(agents["outcome"], "partly done");
+    let detail = agents["detail"].as_str().expect("which agent");
+    assert!(
+        detail.contains("Codex") && !detail.contains("Claude"),
+        "{detail}"
+    );
+    assert_eq!(report["record"]["written"], true);
 }
 
 #[test]
