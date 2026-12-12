@@ -808,19 +808,6 @@
   font-size: 0.6875rem;
 }
 
-.slash-commands {
-  list-style: none;
-  padding: 8px 10px;
-  margin: 0;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--surface);
-  font-size: 0.75rem;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 /* ---- The raw terminal ------------------------------------------------------------------------ */
 
 .raw-terminal {

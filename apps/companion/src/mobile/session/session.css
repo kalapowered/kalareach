@@ -262,22 +262,6 @@
 }
 
 /*
- * The composer is its line, with the reason sending is held back above it, so the room above the
- * line is small: the list of commands takes a command and a half at most and scrolls, the half
- * telling that there is more. The ring that shows the focus is drawn inside the button, which the
- * list's own scrolling would otherwise cut at its edges.
- */
-.m-session[data-pane='semantic'] .m-slash-commands {
-  max-block-size: calc(var(--target) * 1.5 + var(--gap-2));
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-}
-
-.m-session[data-pane='semantic'] .m-slash-commands .btn:focus-visible {
-  outline-offset: -2px;
-}
-
-/*
  * The line holds the field and the controls beside it. The two panels (attach, and the ways to send)
  * are the look's sheets and stand against the screen, not against the line, so the line has nothing
  * to keep clear for them.

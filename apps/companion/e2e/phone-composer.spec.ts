@@ -215,36 +215,6 @@ async function expectInView(page: Page, controls: readonly Locator[], covered = 
   })
 }
 
-/**
- * Whether the field stands in view and every command of the list can be reached: whole in view as
- * the screen lies, or, where the list holds more than the room it has, brought into view by scrolling
- * the list, with the field still in view beside it.
- */
-async function expectCommandsReachable(page: Page, phone: Phone, covered = 0): Promise<void> {
-  const field = page.getByLabel('Message this session')
-  const list = page.getByTestId('slash-commands')
-  const commands = list.getByRole('button')
-  await expect(commands).toHaveCount(THREE_COMMANDS)
-  await expectInView(page, [field], covered)
-  for (let index = 0; index < THREE_COMMANDS; index += 1) {
-    const command = commands.nth(index)
-    await expectTouchTarget(command, phone.target)
-    const [lacking] = await hiddenOf(page, [command], covered)
-    if ((lacking ?? 0) > SHORT_OF_VIEW) {
-      // The list is what scrolls, as a finger scrolls it: a deliberate scroll of it brings the command
-      // in, and the field stays in view with it.
-      expect(await list.evaluate((node) => getComputedStyle(node).overflowY), 'how the list scrolls').toMatch(
-        /^(auto|scroll)$/
-      )
-      await command.scrollIntoViewIfNeeded()
-    }
-    await expectInView(page, [field, command], covered)
-  }
-}
-
-/** What the scripted host's agent advertises for a draft that is only a slash. */
-const THREE_COMMANDS = 3
-
 /** The time after Stop or Send takes the place of the other during which a press that begins commits nothing (the session's settle time, with room for a slow machine). */
 const SLOT_SETTLE_MS = 650
 
@@ -348,79 +318,14 @@ for (const phone of PHONES) {
       await openSession(page, phone)
     })
 
-    test('lists the commands the agent advertises, each a touch target in view, and the chosen one goes in the field', async ({
-      page
-    }) => {
-      const field = page.getByLabel('Message this session')
-      await field.fill('/re')
-      const list = page.getByTestId('slash-commands')
-      await expect(list).toBeVisible()
-      const commands = list.getByRole('button')
-      await expect(commands).toHaveCount(1)
-      await expectTouchTarget(commands.first(), phone.target)
-      await expectInView(page, [field, commands.first()])
-      expect(await overrunning(page, '[data-testid="slash-commands"]'), 'what runs past the window').toEqual([])
-      await page.screenshot({ path: shot(`slash-${phone.surface}-${phone.width}`) })
-
-      await commands.first().click()
-      await expect(field).toHaveValue('/review ')
-      await expect(list).toBeHidden()
-      // The field keeps the focus, so the person goes on typing what the command takes.
-      await expect(field).toBeFocused()
-    })
-
-    test('keeps the field and the commands in view above a keyboard, where the room is smallest', async ({ page }) => {
-      const field = page.getByLabel('Message this session')
-      await field.focus()
-      await keyboard(page, phone.keyboard)
-      await field.fill('/re')
-      const command = page.getByTestId('slash-commands').getByRole('button')
-      await expect(command).toHaveCount(1)
-      await expectInView(page, [field, command.first()], phone.keyboard)
-      await page.screenshot({ path: shot(`slash-keyboard-${phone.surface}-${phone.width}`) })
-    })
-
-    test('keeps the field and the commands in view on a window too short for the whole composer', async ({ page }) => {
-      await page.setViewportSize({ width: phone.width, height: SHORT.height })
-      const field = page.getByLabel('Message this session')
-      await field.fill('/re')
-      const command = page.getByTestId('slash-commands').getByRole('button')
-      await expect(command).toHaveCount(1)
-      await expectInView(page, [field, command.first()])
-      await page.screenshot({ path: shot(`slash-short-${phone.surface}-${phone.width}`) })
-    })
-
-    test('keeps the field in view and every one of the three commands reachable above a keyboard', async ({ page }) => {
+    test('draws no list under the field for a slash, and the field stays in view above a keyboard', async ({ page }) => {
       const field = page.getByLabel('Message this session')
       await field.focus()
       await keyboard(page, phone.keyboard)
       await field.fill('/')
-      await expectCommandsReachable(page, phone, phone.keyboard)
-      await page.screenshot({ path: shot(`slash-all-keyboard-${phone.surface}-${phone.width}`) })
-    })
-
-    test('keeps the field in view and every one of the three commands reachable when the list opens on a keyboard that has been up a while', async ({
-      page
-    }) => {
-      const field = page.getByLabel('Message this session')
-      await field.focus()
-      await keyboard(page, phone.keyboard)
-      // Past the time the view takes to settle after a keyboard, so the list opening is the only change
-      // left to move the field. A slow machine gets here by itself; this case does not wait for one.
-      await page.waitForTimeout(SETTLE_MS * 4)
-      await field.fill('/')
-      await expectCommandsReachable(page, phone, phone.keyboard)
-      const first = await liftOf(page)
-      // The list closes and opens again over the same layout: the lift is taken back as well as added, so the same layout has the same lift.
-      await field.fill('')
-      await expect(page.getByTestId('slash-commands'), 'the list of commands once the field is empty').toBeHidden()
+      await expect(field).toHaveValue('/')
+      await expect(page.getByTestId('slash-commands')).toHaveCount(0)
       await expectInView(page, [field], phone.keyboard)
-      await field.fill('/')
-      await expectCommandsReachable(page, phone, phone.keyboard)
-      expect(
-        Math.abs((await liftOf(page)) - first),
-        'pixels by which the lift under the composer differs between the second opening of the list and the first'
-      ).toBeLessThanOrEqual(1)
     })
 
     test('keeps the lift under the composer the same when the field is worked out again over the same keyboard', async ({
@@ -490,15 +395,6 @@ for (const phone of PHONES) {
         return { has: parseFloat(getComputedStyle(node).paddingBottom), needs: Math.max(0, covered - under) }
       })
       expect(Math.abs(padding.has - padding.needs), `the foot's padding is ${String(padding.has)} px where ${String(padding.needs)} px is what the keyboard covers`).toBeLessThanOrEqual(1)
-    })
-
-    test('keeps the field in view and every one of the three commands reachable on a window too short for the whole composer', async ({
-      page
-    }) => {
-      await page.setViewportSize({ width: phone.width, height: SHORT.height })
-      await page.getByLabel('Message this session').fill('/')
-      await expectCommandsReachable(page, phone)
-      await page.screenshot({ path: shot(`slash-all-short-${phone.surface}-${phone.width}`) })
     })
 
     test('shows Send with the control beside it, and Steer, Queue and Stop in the panel, each a touch target', async ({

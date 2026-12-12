@@ -1,6 +1,7 @@
 /**
- * The phone's composer offers what the desktop's composer offers: the agent's slash commands, and
- * queueing, steering and interrupting a prompt, each only where the agent and the host allow it.
+ * The phone's composer offers what the desktop's composer offers: queueing, steering and interrupting
+ * a prompt, each only where the agent and the host allow it. A slash in the message field is ordinary
+ * text.
  */
 
 import type { ReactNode } from 'react'
@@ -79,109 +80,20 @@ async function open(
   return host
 }
 
-describe("the phone's slash commands (KR-REQ-13.12)", () => {
-  it('lists the commands the agent advertises when the draft starts with a slash, and narrows them as it is typed', async () => {
+describe("the phone's message field and a slash (KR-REQ-13.12)", () => {
+  it('draws no list under the field for a slash, and keeps the slash as ordinary words in the draft', async () => {
     const person = userEvent.setup()
     await open()
     const field = screen.getByLabelText('Message this session')
-
-    await person.type(field, '/')
-    const list = await screen.findByTestId('slash-commands')
-    expect(within(list).getAllByRole('button').map((each) => each.textContent)).toEqual([
-      '/compactShorten the conversation so far',
-      '/modelChange the model for this session',
-      '/reviewReview the current change set'
-    ])
-
-    await person.type(field, 're')
-    expect(within(screen.getByTestId('slash-commands')).getAllByRole('button')).toHaveLength(1)
-    expect(screen.getByRole('button', { name: /\/review/ })).toBeInTheDocument()
-  })
-
-  it('stands above the field, where a keyboard under it and a composer that scrolls from its top leave it in view', async () => {
-    const person = userEvent.setup()
-    await open()
-    const field = screen.getByLabelText('Message this session')
-
-    await person.type(field, '/')
-
-    const list = await screen.findByTestId('slash-commands')
-    expect(list.compareDocumentPosition(field)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-  })
-
-  it('puts the chosen command in the field and closes the list', async () => {
-    const person = userEvent.setup()
-    await open()
-    const field = screen.getByLabelText('Message this session')
+    expect(field).toHaveAttribute('placeholder', 'Message')
 
     await person.type(field, '/mo')
-    await person.click(screen.getByRole('button', { name: /\/model/ }))
 
-    expect(field).toHaveValue('/model ')
-    expect(screen.queryByTestId('slash-commands')).toBeNull()
-  })
-
-  it('lists nothing for a slash that no command starts with, and nothing for a draft without one', async () => {
-    const person = userEvent.setup()
-    await open()
-    const field = screen.getByLabelText('Message this session')
-
-    await person.type(field, '/zz')
-    expect(screen.queryByTestId('slash-commands')).toBeNull()
-
-    await person.clear(field)
-    await person.type(field, 'review the change')
-    expect(screen.queryByTestId('slash-commands')).toBeNull()
-  })
-
-  it('tells a screen reader which list the field controls and how many commands it holds, and nothing once it closes', async () => {
-    const person = userEvent.setup()
-    await open()
-    const field = screen.getByLabelText('Message this session')
-    // A textbox does not take aria-expanded; the list is named by aria-controls while it shows.
-    expect(field).not.toHaveAttribute('aria-expanded')
-    expect(field).not.toHaveAttribute('aria-controls')
-    // The status is a polite one that is there before it has anything to say, so a reader hears it.
-    const status = screen.getByTestId('slash-count')
-    expect(status).toHaveAttribute('role', 'status')
-    expect(status).toHaveClass('visually-hidden')
-    expect(status).toHaveTextContent(/^$/)
-
-    await person.type(field, '/')
-    const list = await screen.findByTestId('slash-commands')
-    expect(field).not.toHaveAttribute('aria-expanded')
-    expect(list.id).not.toBe('')
-    expect(field).toHaveAttribute('aria-controls', list.id)
-    expect(status).toHaveTextContent(/^3 commands$/)
-
-    // The list changes length: one command is "1 command".
-    await person.type(field, 're')
-    expect(within(screen.getByTestId('slash-commands')).getAllByRole('button')).toHaveLength(1)
-    expect(status).toHaveTextContent(/^1 command$/)
-
-    await person.click(screen.getByRole('button', { name: /\/review/ }))
-    expect(screen.queryByTestId('slash-commands')).toBeNull()
-    expect(field).not.toHaveAttribute('aria-controls')
-    expect(status).toHaveTextContent(/^$/)
-  })
-
-  it('says nothing of a list where the agent advertises no command', async () => {
-    const person = userEvent.setup()
-    await open((port) => ({
-      ...port,
-      agentCommands: async (params, opening) => ({ ...(await port.agentCommands(params, opening)), commands: [] })
-    }))
-    const field = screen.getByLabelText('Message this session')
-    await person.type(field, '/')
+    expect(field).toHaveValue('/mo')
     expect(screen.queryByTestId('slash-commands')).toBeNull()
     expect(screen.queryByTestId('slash-count')).toBeNull()
-    expect(field).not.toHaveAttribute('aria-expanded')
     expect(field).not.toHaveAttribute('aria-controls')
-  })
-
-  it('says in the field that a slash asks for a command, where the agent advertises some', async () => {
-    await open()
-    expect(screen.getByLabelText('Message this session')).toHaveAttribute('placeholder', 'Message, or / for a command')
+    expect(field).not.toHaveAttribute('aria-expanded')
   })
 })
 

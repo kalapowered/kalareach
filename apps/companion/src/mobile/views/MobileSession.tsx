@@ -57,7 +57,6 @@ import {
   composerInstance,
   composerOffers,
   hasUnreadRequest,
-  slashCommandsFor,
   subjectOf,
   withheldTotal,
   type ComposerAction,
@@ -214,11 +213,6 @@ function localId(sessionId: string): string {
   return `local:${sessionId}:${key}`
 }
 
-/** What a screen reader is told of a list of commands that opens or changes length. */
-function slashCountWords(count: number): string {
-  return count === 1 ? '1 command' : `${String(count)} commands`
-}
-
 /** Whether a submission belongs to one session. */
 function isForSession(id: string, sessionId: string): boolean {
   return id.startsWith(`local:${sessionId}:`)
@@ -338,9 +332,6 @@ export function MobileSession({
   const interrupting = useRef(false)
   // Whether the tray over the terminal's foot is open: the rest of the keys and what the view says.
   const [trayOpen, setTrayOpen] = useState(false)
-  // Whether the commands the agent advertises are listed under the field: while the person types a
-  // draft that starts with a slash, until they choose one.
-  const [slashOpen, setSlashOpen] = useState(false)
   const trayId = useId()
   // A press on the host's statement asks for the tray at the sentence: the statement's line cuts the sentence and the
   // tray holds all of it, so the tray opens scrolled to it (no motion). The control that opens the tray from the keys
@@ -483,7 +474,7 @@ export function MobileSession({
   const held = composers.find((each) => each.target.sessionId === sessionId)
   // The conversation the session's agent is in now: what a draft is written for, and what it is
   // checked against before it is sent.
-  const { instance: liveInstance, binding: liveBinding, capabilities, commands } = session.agent
+  const { instance: liveInstance, binding: liveBinding, capabilities } = session.agent
   const currentTarget: DraftTarget | null = useMemo(
     () =>
       liveInstance === null || liveBinding === null
@@ -594,11 +585,6 @@ export function MobileSession({
     return { ...asked, submit: closed, queue: closed, steer: closed, interrupt: closed }
   }, [over, session.agent.instances, liveInstance, liveBinding, capabilities, rights])
   const submitOffer = offers.submit
-  // The commands the draft asks for while it starts with a slash.
-  const offeredCommands = useMemo(() => slashCommandsFor(commands, draft.text), [commands, draft.text])
-  // Whether the list of them is shown: the person is choosing a command, not an action.
-  const listing = slashOpen && offeredCommands.length > 0
-  const slashListId = `slash-commands-${sessionId}`
 
   /**
    * Records what the person typed on top of the draft as it is stored now.
@@ -994,10 +980,9 @@ export function MobileSession({
     cover()
     const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => cover())
     resized?.observe(element)
-    // What the composer holds changes after the keyboard has settled: the list of commands opens above
-    // the field when a slash is typed. The field's rest is worked out again for that, as it is for the
-    // keyboard. The body is watched, not the composer: the lift is the composer's own padding, so
-    // working the rest out never changes what is watched.
+    // What the composer holds changes after the keyboard has settled. The field's rest is worked out again
+    // for that, as it is for the keyboard. The body is watched, not the composer: the lift is the
+    // composer's own padding, so working the rest out never changes what is watched.
     const body = element.querySelector('.m-composer-body')
     if (body !== null) resized?.observe(body)
     // The keyboard's measure is written on the document's own style.
@@ -1606,16 +1591,12 @@ export function MobileSession({
       value={draft.text}
       // The hint is short and stands on one line; the field's name is its label's, not the hint's. The field
       // is one line high until its value takes more: its height follows the value (see `fitField`).
-      placeholder={commands.length > 0 ? 'Message, or / for a command' : 'Message'}
+      placeholder="Message"
       rows={1}
       aria-describedby={describedBy}
-      // The list of commands stands before the field in the reading order, so the field names it
-      // while it shows. A textbox takes no aria-expanded: the status above the list says it opened.
-      aria-controls={listing ? slashListId : undefined}
       onChange={(event) => {
         typedHere.current = true
         typeInto(event.target.value)
-        setSlashOpen(event.target.value.startsWith('/'))
       }}
       onKeyDown={(event) => {
         // Control-Tab and Control-Shift-Tab move on from the field as they do from the program's
@@ -2355,37 +2336,6 @@ export function MobileSession({
               Message this session
             </label>
           ) : null}
-          {/* Above the field, where a keyboard under it and a composer that scrolls from its top do not
-              take it out of view. */}
-          {!showsComposer || commands.length === 0 ? null : (
-            // A polite status that is there before it has anything to say, so that a reader hears how
-            // many commands the list holds when it opens or changes length, and nothing when it closes.
-            <p className="visually-hidden" role="status" data-testid="slash-count">
-              {listing ? slashCountWords(offeredCommands.length) : ''}
-            </p>
-          )}
-          {!showsComposer || !listing ? null : (
-            <ul className="m-slash-commands" id={slashListId} data-testid="slash-commands">
-              {offeredCommands.map((command) => (
-                <li key={command.name}>
-                  <Button
-                    style={{ minBlockSize: target }}
-                    onClick={() => {
-                      typeInto(`/${command.name} `)
-                      setSlashOpen(false)
-                      // The person goes on typing what the command takes, so the field keeps the focus.
-                      document.getElementById(`composer-${sessionId}`)?.focus()
-                    }}
-                  >
-                    <code>
-                      <TechnicalWord text={`/${command.name}`} />
-                    </code>
-                    <span className="m-slash-summary">{command.summary}</span>
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
           {showsFacts ? (
             <>
               {pane === 'terminal' ? null : aboveField}
