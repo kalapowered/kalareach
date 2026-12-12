@@ -18,6 +18,7 @@
  * and the notice of the restart stands behind the control: two notices, closed.
  */
 
+import { platform } from 'node:os'
 import { env } from 'node:process'
 
 import { expect, test, type Locator, type Page } from './page-errors'
@@ -479,7 +480,10 @@ async function stackOf(page: Page) {
 
 // A single notice scrolls within the space left by the switch and composer.
 // The controls need not fit together, but each must be reachable in full.
-test('on 320 by 568 at the largest text the chat stack scrolls and its controls take focus and taps', async ({ page }) => {
+test('on 320 by 568 at the largest text the chat stack scrolls and its controls take focus and taps', async ({
+  page,
+  browserName
+}) => {
   await openWithNotices(page, SMALL, LARGEST)
   const stack = page.getByRole('region', { name: 'Notices' })
   await expect(stack).toHaveAttribute('tabindex', '0')
@@ -518,7 +522,7 @@ test('on 320 by 568 at the largest text the chat stack scrolls and its controls 
   await details.click()
   await expect(stack).toHaveAttribute('data-open', '')
   await stack.focus()
-  await page.keyboard.press('Tab')
+  await page.keyboard.press(browserName === 'webkit' && platform() === 'darwin' ? 'Alt+Tab' : 'Tab')
   const dismiss = restartNotice(page).getByRole('button', { name: 'Dismiss' })
   await expect(dismiss).toBeFocused()
   await expect.poll(() => dismiss.evaluate((control) => {
@@ -709,7 +713,8 @@ for (const phone of PHONES) {
 // A control that a key brings into view while only part of it shows is put clear of the soft edge: the
 // edge covers neither its words nor its focus ring.
 test('a key that brings Dismiss into view puts it clear of the soft edge, at the largest text on 390 by 844', async ({
-  page
+  page,
+  browserName
 }) => {
   await openWithNotices(page, LARGE, '312%')
   const stack = page.locator('.ms-banners')
@@ -733,7 +738,8 @@ test('a key that brings Dismiss into view puts it clear of the soft edge, at the
     return edge !== undefined && box.top < edge && box.bottom > edge
   }), { message: 'Dismiss crosses the lower edge before Tab' }).toBe(true)
   await expect(stack).toBeFocused()
-  await stack.press('Tab')
+  // On macOS, WebKit needs Option+Tab to reach a button.
+  await stack.press(browserName === 'webkit' && platform() === 'darwin' ? 'Alt+Tab' : 'Tab')
   await expect(dismiss).toBeFocused()
   // A STATED LIMIT: where the stack's share is under what one control needs clear of two soft edges, no scroll can
   // put the control clear of both. The case then asserts the scroll's reach: the control lies in the stack's box.
