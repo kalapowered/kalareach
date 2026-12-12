@@ -629,17 +629,25 @@ test.describe("a session's retained output of returns and erases with nothing pr
 
     // MARKER is put a few pixels over the top of the view: the first character that the reader sees is
     // its last pixels, and the foot of the text is under 120 px away, so that the page that went is read.
+    // The view has put the reader back where they were: the character it kept stands at the same place,
+    // so MARKER, a line above it, already stands 5 px over the top (the pane's 12 px of padding and the
+    // leading above a glyph, less a line of 20 px). A scroll that puts MARKER at that place is a move of
+    // nothing and raises no event, so the reader moves it to the other side of the 12 px over the top
+    // that the premise below allows: 2 px over the top where it stands more than 5 px over, 8 px over
+    // the top where it stands 5 px over or less. The step is counted from the place that was measured,
+    // and is never under 3 px.
     // From here the case listens to the pane's scroll events, and a failure prints the numbers of the
-    // pane: one run tells apart a scroll that raised no event (the step below is nothing where MARKER
-    // already stands 5 px over the top), a scroll that the view took for its own (an event at the place
-    // it had put the reader at), and a read that the view did not start.
+    // pane: one run tells apart a scroll that raised no event, a scroll that the view took for its own
+    // (an event at the place it had put the reader at), and a read that the view did not start.
     const markerBefore = (await markerPlace(scroll)) ?? 0
+    const markerTarget = markerBefore < -5 ? -2 : -8
+    const step = markerBefore - markerTarget
     const scrollTopAtListen = await listenToScrolls(scroll)
     await holdReads(page)
-    await withNumbers(scroll, { markerBefore, step: markerBefore + 5, scrollTopAtListen }, async () => {
+    await withNumbers(scroll, { markerBefore, markerTarget, step, scrollTopAtListen }, async () => {
       await scroll.evaluate((element, by) => {
-        element.scrollTop += by + 5
-      }, markerBefore)
+        element.scrollTop += by
+      }, step)
       const foot = await scroll.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)
       expect(foot).toBeLessThan(120)
       const place = await markerPlace(scroll)
