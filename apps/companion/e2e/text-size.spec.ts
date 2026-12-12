@@ -540,8 +540,11 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await release.scrollIntoViewIfNeeded()
       await expect(release).toBeInViewport({ ratio: 1 })
       await release.click({ trial: true })
+      for (const action of ['Attach a photo or file', 'Send', 'More ways to send']) {
+        await expect(page.getByRole('button', { name: action, exact: true })).toBeInViewport({ ratio: 1 })
+      }
       const areas = await page.evaluate(() => ['.ms-banners', '.ms-switch', '.ms-view', '.m-images > button',
-        '.ms-compose-above', '[data-testid="composer-send-anyway"]', '.ms-field'].map((selector) => {
+        '.ms-compose-above', '[data-testid="composer-send-anyway"]', '.ms-field', '.ms-composer-line'].map((selector) => {
         const box = document.querySelector(selector)?.getBoundingClientRect()
         return [selector, box?.top, box?.bottom, box?.height]
       }))

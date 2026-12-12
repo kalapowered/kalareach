@@ -477,6 +477,12 @@
   --action-room: calc(2.1rem + 22px);
 }
 
+/* Scroll offsets round to whole pixels. Leave room below the last button
+   for that rounding inside the action's four spare pixels. */
+.m-session[data-pane='semantic'][data-low-room] .ms-reason-line:has(> .btn) {
+  padding-block-end: 2px;
+}
+
 /* Leave a full action under the view switch. Let the draft scroll within
    its line and the page scroll on short screens, instead of covering the
    actions in the pane. Keep the keyboard's own lift when it opens. */
@@ -492,7 +498,7 @@
      draft line, its controls and the gaps between them. */
   min-block-size: calc(
     var(--switch-room) + 2 * var(--action-room) + var(--field-size) * var(--field-leading) +
-    var(--target) + 3 * var(--gap-2) + 2 * var(--gap-1) + 2px
+    var(--target) + 3 * var(--gap-2) + 2px
   );
 }
 
