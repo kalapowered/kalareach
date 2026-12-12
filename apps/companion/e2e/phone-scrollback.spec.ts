@@ -289,11 +289,25 @@ test('the floating Live brings the window back in one step, with reduced motion'
   await dragDown(page, 3)
   await expect(live(page)).toBeVisible()
   const before = await movesTaken(page)
+  // Installed before the press: every animation and every transition that starts on the terminal from now on (its
+  // rows and the floating control) is counted as it starts, so one that ends before any read is still counted.
+  await page.evaluate(() => {
+    const seen = { started: 0 }
+    const count = (event: Event) => {
+      const terminal = document.querySelector('[data-testid="mobile-terminal"]')
+      if (event.target instanceof Node && terminal?.contains(event.target) === true) seen.started += 1
+    }
+    document.addEventListener('animationstart', count, true)
+    document.addEventListener('transitionrun', count, true)
+    Reflect.set(window, '__startedOnTerminal', seen)
+  })
   await live(page).click()
-  // Read right after the press, while a run that the press began would still be going: none animates.
-  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0)
   await expect(live(page)).toHaveCount(0)
   expect((await movesTaken(page)).live).toBe(before.live + 1)
+  // Read once the window is back: nothing animated or transitioned on the terminal while the press was made.
+  expect(
+    await page.evaluate((): number => (Reflect.get(window, '__startedOnTerminal') as { started: number }).started)
+  ).toBe(0)
 })
 
 /**

@@ -75,16 +75,29 @@ type Person = ReturnType<typeof userEvent.setup>
  * terminal views, whose answers wait for the case once `gate.holding` is set, and the composer's
  * commands. A held move reaches the stand-in host only as the case answers it. While `gate.holdsWrite`
  * is set the write of the draft's text, which a prompt with a bound file makes before its command, waits for
- * the case too, and is written down as 'write'.
+ * the case too, and is written down as 'write'; so does the next save of a stored draft while `gate.holdsClaim`
+ * is set, which is the claim that a prompt waits for before it is sent.
  */
 function gated(port: HostPort) {
   const order: string[] = []
   const held: { readonly move: TerminalMove; readonly answer: () => void; readonly refuse: (failure: unknown) => void }[] =
     []
   const writes: { readonly release: () => void }[] = []
-  const gate = { holding: false, holdsWrite: false }
+  const claims: { readonly release: () => void }[] = []
+  const gate = { holding: false, holdsWrite: false, holdsClaim: false }
   const wrapped: HostPort = {
     ...port,
+    deviceDraftSave: (request) => {
+      if (!gate.holdsClaim) return port.deviceDraftSave(request)
+      gate.holdsClaim = false
+      return new Promise((resolve, reject) => {
+        claims.push({
+          release: () => {
+            port.deviceDraftSave(request).then(resolve, reject)
+          }
+        })
+      })
+    },
     openTerminalView: async (sessionId, grid, listener, opening, anchor) => {
       const view = await port.openTerminalView(sessionId, grid, listener, opening, anchor)
       return {
@@ -139,7 +152,17 @@ function gated(port: HostPort) {
       return port.composerInterrupt(params, opening)
     }
   }
-  return { port: wrapped, order, held, writes, gate }
+  return { port: wrapped, order, held, writes, claims, gate }
+}
+
+/**
+ * Waits until the send that the case pressed has ended in the line that a person reads of it: whatever it came to,
+ * it no longer stands as queued on this device. This is the signal that nothing more of that press is on its way.
+ */
+async function sendEnded(): Promise<void> {
+  await waitFor(() => {
+    expect(screen.getByTestId('send-state')).not.toHaveAttribute('data-state', 'queued')
+  })
 }
 
 /** Where the terminal's window stands when a case begins, and whether the tray is open. */
@@ -262,17 +285,20 @@ describe("what the phone's composer and Stop send from a window above the live s
         expect(order.length).toBeGreaterThan(0)
       })
       expect(order).toEqual(['move'])
+      expect(held.map((each) => each.move)).toEqual([expect.objectContaining({ live: true })])
+      // While the move waits nothing it does can end, so no signal stands for the absence of the command: a command
+      // sent with no wait is written in the turn of the move, which the reading above has made, and the wait here is
+      // only for one that came late.
       await quiet()
       expect(order).toEqual(['move'])
-      expect(held.map((each) => each.move)).toEqual([expect.objectContaining({ live: true })])
       await act(async () => {
         held[0]?.answer()
       })
       await waitFor(() => {
         expect(order).toEqual(['move', 'answered', way.command])
       })
-      // Sent once, and no second move.
-      await quiet()
+      // Sent once, and no second move: read once the press has ended in the line that a person reads of it.
+      await sendEnded()
       expect(order).toEqual(['move', 'answered', way.command])
       expect(held).toHaveLength(1)
     })
@@ -287,34 +313,39 @@ describe("what the phone's composer and Stop send from a window above the live s
       await act(async () => {
         held[0]?.refuse(REFUSED)
       })
+      // The host was sent nothing, and the line a person reads says that and why: the page's own words,
+      // not 'Refused by the host'. That line is the signal that the press has ended; what follows is read after it.
       await waitFor(() => {
-        expect(order).toEqual(['move', 'refused'])
+        expect(screen.getByTestId('send-state')).toHaveTextContent(NOT_SENT)
       })
-      await quiet()
+      expect(screen.getByTestId('send-state')).not.toHaveTextContent('Refused by the host')
       expect(order).toEqual(['move', 'refused'])
       // The refused move moved nothing: the window is still above the live screen.
       expect(screen.getByRole('button', { name: 'Back to the live screen' })).toBeInTheDocument()
       expect(screen.getByLabelText('Message this session')).toHaveValue(way.field)
-      // The host was sent nothing, and the line a person reads says that and why: the page's own words,
-      // not 'Refused by the host'.
-      const line = screen.getByTestId('send-state')
-      expect(line).toHaveTextContent(NOT_SENT)
-      expect(line).not.toHaveTextContent('Refused by the host')
     })
   }
 
-  it('sends once after one move where Send is pressed again while the move waits', async () => {
-    const { person, order, held } = await scene('above, tray shut')
+  it('holds Send back while the first press waits for its claim, and sends once after one move', async () => {
+    const { person, order, held, claims, gate } = await scene('above, tray shut')
     await written(person, 'ls')
+    // The claim of the stored draft, which the press waits for before it does anything else, waits for the case.
+    gate.holdsClaim = true
     await person.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => {
-      expect(order.length).toBeGreaterThan(0)
+      expect(claims).toHaveLength(1)
     })
-    expect(order).toEqual(['move'])
-    // The first press is on its way, and Send is held back until it ends: the second press makes nothing.
+    // The first press is on its way and has made no move yet: Send is held back, so the button itself says that a
+    // second press makes nothing. The second click is made all the same, and finds the button as it is.
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
     await person.click(screen.getByRole('button', { name: 'Send' }))
-    await quiet()
-    expect(order).toEqual(['move'])
+    expect(order).toEqual([])
+    await act(async () => {
+      claims[0]?.release()
+    })
+    await waitFor(() => {
+      expect(order).toEqual(['move'])
+    })
     expect(held).toHaveLength(1)
     await act(async () => {
       held[0]?.answer()
@@ -322,8 +353,10 @@ describe("what the phone's composer and Stop send from a window above the live s
     await waitFor(() => {
       expect(order).toEqual(['move', 'answered', 'submit'])
     })
-    await quiet()
+    // One move and one prompt: read once the press has ended in the line that a person reads of it.
+    await sendEnded()
     expect(order).toEqual(['move', 'answered', 'submit'])
+    expect(held).toHaveLength(1)
   })
 
   it('says the send was not made, never that its outcome is unknown, where the move to the live screen failed so', async () => {
@@ -337,8 +370,10 @@ describe("what the phone's composer and Stop send from a window above the live s
     await act(async () => {
       held[0]?.refuse({ code: 'OUTCOME_UNKNOWN', message: 'The host could not say.', retry: 'outcome_unknown' })
     })
-    await quiet()
-    expect(screen.getByTestId('send-state')).toHaveTextContent(NOT_SENT)
+    // The line that a person reads of the press is the signal that it has ended.
+    await waitFor(() => {
+      expect(screen.getByTestId('send-state')).toHaveTextContent(NOT_SENT)
+    })
     // The page knows nothing went: the record is no unknown outcome, and what was written stays.
     expect(screen.getByTestId('send-state')).not.toHaveAttribute('data-state', 'unknown')
     expect(order).toEqual(['move', 'refused'])
@@ -353,6 +388,8 @@ describe("what the phone's composer and Stop send from a window above the live s
     })
     expect(order).toEqual(['move'])
     await person.click(screen.getByTestId('composer-interrupt'))
+    // The second press ends in the turn of the press, with no record and no call: nothing it does can be waited for,
+    // so the wait here is only for a call that came late. The one interrupt that goes is read below, after its end.
     await quiet()
     expect(order).toEqual(['move'])
     expect(held).toHaveLength(1)
@@ -362,18 +399,19 @@ describe("what the phone's composer and Stop send from a window above the live s
     await waitFor(() => {
       expect(order).toEqual(['move', 'answered', 'interrupt'])
     })
-    await quiet()
+    await sendEnded()
     expect(order).toEqual(['move', 'answered', 'interrupt'])
   })
 
   it("sends the composer's text with no move from a view that has ended, where its window was left above", async () => {
     // A view that has ended has no live screen to return to, in any position of its window: the composer's
-    // command goes from it as it goes from a view at the live screen. This is meant, not an omission.
+    // command goes from it as it goes from a view at the live screen. This is meant, not an omission. It is a
+    // guard: it passes at the head before the dispatch too.
     const { person, order, held, controls } = await scene('above, tray shut')
     act(() => {
       controls.terminalViews[0]?.end('The session ended.')
     })
-    await quiet()
+    await screen.findByTestId('attach-again')
     await written(person, 'ls')
     await person.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => {
@@ -458,6 +496,7 @@ describe('what a prompt with a bound file on a paired host sends from a window a
     await person.click(screen.getByRole('button', { name: /^Send/ }))
     // Moves are answered in the order they were made, one at a time, until the write of the draft's text is on its
     // way and held: where the page makes its return first, that one is answered here, and where it writes first, none is.
+    // The short wait only paces each loop; no absence is read from it, and each loop ends on a call it waited for.
     let answered = 0
     const answerNext = async () => {
       if (held.length <= answered) return
