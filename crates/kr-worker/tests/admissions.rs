@@ -134,9 +134,13 @@ async fn host() -> Host {
 
 /// Connects as the daemon of `generation`, on the authority connection, and proves it.
 async fn daemon(host: &Host, generation: u64) -> BoundLink {
-    let mut client = BoundLink::connect(&host.endpoint, build())
+    let client = BoundLink::connect(&host.endpoint, build())
         .await
         .expect("connects");
+    prove_generation(host, generation, client).await
+}
+
+async fn prove_generation(host: &Host, generation: u64, mut client: BoundLink) -> BoundLink {
     let identity = Arc::clone(&host.controller);
     let boot = host.boot.clone();
     client
@@ -331,6 +335,48 @@ async fn only_the_authority_connection_hands_the_worker_admissions() {
     assert_eq!(host.service.plugin_admissions().frame(), None);
 }
 
+/// Even a worker that states the capability must receive the old shape on a retained link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retained_link_cannot_negotiate_an_unknown_revocation() {
+    use kr_controller::catalogue::admissions::{Recipient, Snapshot};
+    use kr_protocol::retained::{Level, RETAINED};
+    use kr_worker::broker::catalogue::testing;
+
+    let host = host().await;
+    let client = BoundLink::connect_at(&host.endpoint, build(), Level::retained(&RETAINED[0]))
+        .await
+        .expect("connect at the retained level");
+    let mut link = prove_generation(&host, 1, client).await;
+    assert!(
+        link.acknowledgement()
+            .capabilities
+            .iter()
+            .any(|id| id.as_str() == kr_protocol::local::UNKNOWN_REVOCATION)
+    );
+    let recipient = Recipient::for_link(&link);
+    assert_eq!(recipient, Recipient::Legacy);
+
+    let root = tempfile::tempdir().expect("store");
+    let held = testing::admitted(&package(root.path()));
+    let mut partial = Snapshot::nothing(7);
+    partial.releases.push(testing::release_of(&held));
+    partial
+        .withheld
+        .insert((held.plugin_id, held.package_digest, held.origin));
+    let next = frame(1, 7, 1);
+    let parts = partial
+        .parts(host.environment_id, next, recipient)
+        .expect("parts");
+    let reply = link
+        .exchange_admissions(parts, PER_PART)
+        .await
+        .expect("retained exchange");
+    assert_eq!(reply[0].frame, next);
+    let releases = host.service.plugin_admissions().releases();
+    assert_eq!(releases.len(), 1);
+    assert!(!releases[0].revocation_unknown);
+}
+
 /// Only a worker that states support on this connection can receive an unknown revocation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_current_hello_decides_which_release_states_the_worker_can_read() {
@@ -393,6 +439,7 @@ async fn the_current_hello_decides_which_release_states_the_worker_can_read() {
     host.service
         .withhold_capability(kr_protocol::local::UNKNOWN_REVOCATION);
     let mut older = daemon(&host, 2).await;
+    assert!(older.level().is_this());
     let recipient = Recipient::for_link(&older);
     assert_eq!(
         recipient,
