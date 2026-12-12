@@ -25,6 +25,7 @@ import { MobileApp } from '../../src/mobile/MobileApp'
 import { AttachControl } from '../../src/mobile/session/AttachControl'
 import { CloseSession } from '../../src/mobile/session/CloseSession'
 import { createPressRecord, SendControl } from '../../src/mobile/session/SendControl'
+import { stoodStill } from '../answers-stood-still'
 
 afterEach(() => {
   cleanup()
@@ -135,9 +136,7 @@ const SHEETS: readonly PhoneSheet[] = [
       act(() => {
         controls.questions.setReachable(false)
       })
-      await waitFor(() => {
-        expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-      })
+      await stoodStill()
       await userEvent.click(within(screen.getByTestId('needs-you-foot')).getByRole('button', { name: 'Send answer' }))
       await waitFor(() => {
         expect(document.querySelector('[data-testid="kept-answers"]')).not.toBeNull()

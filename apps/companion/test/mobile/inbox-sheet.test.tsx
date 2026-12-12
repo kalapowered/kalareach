@@ -25,6 +25,7 @@ import { QUESTION_SELECT } from '../../src/host/fake-questions'
 import type { HostInbox, HostPort, HostRow } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { stoodStill } from '../answers-stood-still'
 
 afterEach(() => {
   cleanup()
@@ -343,13 +344,6 @@ function start(port: HostPort): void {
 /** The sheet's foot, where the answers stand. */
 function inFoot(): BoundFunctions<typeof queries> {
   return within(screen.getByTestId('needs-you-foot'))
-}
-
-/** The answers of the foot take a press only after they have stood still: waits until they do. */
-async function stoodStill(): Promise<void> {
-  await waitFor(() => {
-    expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-  })
 }
 
 /** Opens the sheet of the first approval, and gives its card. */
