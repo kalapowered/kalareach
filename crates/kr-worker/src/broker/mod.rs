@@ -576,15 +576,23 @@ impl Instance {
     /// is running is not its own. Such an entry names no turn. A report that is of the current
     /// revision's time names the turn running when it is recorded, which is not placed any
     /// closer than that. Where the platform keeps no start time for the hook, a report about the
-    /// selected thread is taken as of the current revision's time.
+    /// selected thread is taken as of the current revision's time. A report cannot name a
+    /// turn that started under a different privacy mark.
     #[must_use]
     pub fn observed_under_report(
         &self,
         thread: &AgentThreadId,
         started: Option<u64>,
+        privacy: observation::PrivacyMark,
     ) -> ObservedUnder {
         let under = self.observed_under();
-        if self.thread_id.as_ref() == Some(thread) && !self.bridge.started_before_revision(started)
+        let turn_mark = under
+            .turn_id
+            .as_ref()
+            .and_then(|turn| self.turn_marks.of(turn));
+        if self.thread_id.as_ref() == Some(thread)
+            && !self.bridge.started_before_revision(started)
+            && turn_mark.is_none_or(|mark| mark == privacy)
         {
             under
         } else {
@@ -2220,6 +2228,7 @@ impl Broker {
         frame: &[u8],
         now: TimestampMs,
     ) -> Result<(Forwarded, Option<PendingResource>)> {
+        let privacy = self.observation.privacy_mark();
         let state = self.state();
         let forwarded = state.gateway.forward_native(connection, frame)?;
         if let Some(operation) = state.reverse_operation(connection, &forwarded.method) {
@@ -2229,7 +2238,8 @@ impl Broker {
                 forwarded.method
             )));
         }
-        let resource = self.record_and_offer_native(state, connection, &forwarded, frame, now)?;
+        let resource =
+            self.record_and_offer_native(state, connection, &forwarded, frame, now, privacy)?;
         Ok((forwarded, resource))
     }
 
@@ -2247,19 +2257,26 @@ impl Broker {
         forwarded: &Forwarded,
         frame: &[u8],
         now: TimestampMs,
+        privacy: observation::PrivacyMark,
     ) -> Result<Option<PendingResource>> {
         let resource = state.record_native(
             connection,
             forwarded,
             frame,
             now,
-            self.observation.is_private(),
+            !self.observation.unchanged_since(privacy),
         )?;
         let tap = self
             .observation
             .wants_native()
             .then(|| {
-                state.observation_tap(connection, forwarded, resource.as_ref(), &self.observation)
+                state.observation_tap(
+                    connection,
+                    forwarded,
+                    resource.as_ref(),
+                    &self.observation,
+                    privacy,
+                )
             })
             .flatten();
         drop(state);
@@ -2299,11 +2316,30 @@ impl Broker {
         os_user: &str,
         now: TimestampMs,
     ) -> Result<UpstreamArrival> {
+        self.receive_marked_upstream(
+            connection,
+            frame,
+            site,
+            os_user,
+            now,
+            self.observation.privacy_mark(),
+        )
+    }
+
+    fn receive_marked_upstream(
+        &self,
+        connection: GatewayConnectionId,
+        frame: &[u8],
+        site: kr_protocol::ids::EnvironmentId,
+        os_user: &str,
+        now: TimestampMs,
+        privacy: observation::PrivacyMark,
+    ) -> Result<UpstreamArrival> {
         let mut state = self.state();
         let forwarded = state.gateway.forward_native(connection, frame)?;
         let Some(operation) = state.reverse_operation(connection, &forwarded.method) else {
             let resource =
-                self.record_and_offer_native(state, connection, &forwarded, frame, now)?;
+                self.record_and_offer_native(state, connection, &forwarded, frame, now, privacy)?;
             return Ok(UpstreamArrival::Forward {
                 forwarded,
                 resource,
@@ -4678,6 +4714,24 @@ impl BrokerState {
         thread_id: Option<AgentThreadId>,
         now: TimestampMs,
     ) -> Result<AgentBindingRevision> {
+        let privacy = self
+            .instances
+            .get(&application_instance_id)
+            .ok_or_else(|| unknown_instance(application_instance_id))?
+            .semantic
+            .privacy_mark();
+        self.advance_binding_marked(application_instance_id, thread_id, now, privacy)
+    }
+
+    /// A delayed report can move the binding, but cannot record the dropped turn under
+    /// a newer privacy mark.
+    fn advance_binding_marked(
+        &mut self,
+        application_instance_id: ApplicationInstanceId,
+        thread_id: Option<AgentThreadId>,
+        now: TimestampMs,
+        privacy: observation::PrivacyMark,
+    ) -> Result<AgentBindingRevision> {
         if !self.instances.contains_key(&application_instance_id) {
             return Err(unknown_instance(application_instance_id));
         }
@@ -4697,7 +4751,21 @@ impl BrokerState {
         // A turn still running belonged to the owner the binding is leaving, so it is recorded as
         // dropped under the revision it ran in, before that revision is left.
         if let Some(turn) = instance.turn_id.clone() {
-            instance.note(HistoryKind::TurnDropped, turn.as_str(), now);
+            // Both the report and the turn must be current. Keep a stale report's mark
+            // even when the turn it drops started after privacy mode ended.
+            let mark = if instance.semantic.privacy_mark() == privacy {
+                instance.turn_marks.of(&turn).unwrap_or(privacy)
+            } else {
+                privacy
+            };
+            let under = instance.observed_under();
+            let _ = instance.semantic.append_reported(
+                HistoryKind::TurnDropped,
+                turn.as_str(),
+                now,
+                under,
+                mark,
+            );
         }
         instance.binding_revision =
             AgentBindingRevision::new(instance.binding_revision.get().saturating_add(1));

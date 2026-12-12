@@ -2633,7 +2633,7 @@ pub fn start_or_record(
     start: crate::session::StartTerms,
     shared_clock: Arc<dyn kr_ipc::clock::SharedClock>,
 ) -> std::result::Result<Arc<SessionRuntime>, Box<LaunchFailure>> {
-    let mut session = match Session::open(config) {
+    let mut session = match Session::open_for_launch(config, &privacy) {
         Ok(session) => session,
         Err(error) => {
             return Err(Box::new(LaunchFailure {

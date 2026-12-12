@@ -53,6 +53,7 @@ use crate::broker::ledger::ClientRequestOutcome;
 use crate::broker::methods::{
     PendingTransmission, UpstreamBody, UpstreamDispatch, UpstreamOutcome, UpstreamRequest,
 };
+use crate::broker::observation::PrivacyMark;
 use crate::broker::reading::Unwritable;
 use crate::broker::splice;
 use crate::broker::{Broker, settled};
@@ -2382,16 +2383,26 @@ impl Duplex {
     /// Returns whatever the broker refuses, and [`BrokerError::UpstreamUnavailable`] when the
     /// client end cannot take the frame.
     pub async fn from_upstream(&self, frame: &[u8], now: TimestampMs) -> Result<Carried> {
+        self.carry_upstream(frame, now, self.broker.observation.privacy_mark())
+    }
+
+    fn carry_upstream(
+        &self,
+        frame: &[u8],
+        now: TimestampMs,
+        privacy: PrivacyMark,
+    ) -> Result<Carried> {
         self.still_serving()?;
         // A request names a method and a response does not, which is the one distinction the
         // qualified table guarantees. Asking the broker to correlate a request would resolve a
         // resource on the strength of a matching identifier alone.
-        let arrival = match self.broker.receive_upstream(
+        let arrival = match self.broker.receive_marked_upstream(
             self.connection,
             frame,
             self.site,
             &self.os_user,
             now,
+            privacy,
         ) {
             Ok(arrival) => arrival,
             Err(_) => return self.upstream_response(frame, now),
@@ -2430,8 +2441,13 @@ impl Duplex {
         if let Some(resource_id) = resource_id {
             let _ = self.broker.interpret_request(resource_id, now);
         }
-        self.broker
-            .read_upstream_frame(self.connection, &forwarded.method, frame, now);
+        self.broker.read_marked_upstream_frame(
+            self.connection,
+            &forwarded.method,
+            frame,
+            now,
+            privacy,
+        );
         // The agent's own words, from the frame the upstream sent, after it went on to the client.
         // The test of the method takes no lock; the frame is read under none either.
         if self.words_method.as_ref() == Some(&forwarded.method) {
@@ -2958,6 +2974,10 @@ impl Duplex {
         held: Vec<u8>,
     ) {
         let mut buffer = held;
+        // The first frame can span reads. All subsequent frames in the buffer start in
+        // the latest read, even if the first frame's callback changes privacy mode.
+        let mut first = self.broker.observation.privacy_mark();
+        let mut latest = first;
         let mut chunk = [0_u8; 8192];
         loop {
             loop {
@@ -2968,7 +2988,8 @@ impl Duplex {
                         }
                         let now = kr_ipc::now_ms();
                         let carried = if upstream {
-                            self.from_upstream(&frame, now).await
+                            let privacy = std::mem::replace(&mut first, latest);
+                            self.carry_upstream(&frame, now, privacy)
                         } else {
                             self.from_client(&frame, now).await
                         };
@@ -3003,8 +3024,17 @@ impl Duplex {
             if self.stopped.load(Ordering::Acquire) {
                 return;
             }
+            // Mark the poll that supplies bytes. An idle reader can wait through a
+            // privacy change without receiving any part of the next frame.
+            let reading = reader.read(&mut chunk);
+            tokio::pin!(reading);
             let read = tokio::select! {
-                read = reader.read(&mut chunk) => read,
+                read = std::future::poll_fn(|cx| {
+                    if upstream {
+                        latest = self.broker.observation.privacy_mark();
+                    }
+                    reading.as_mut().poll(cx)
+                }) => read,
                 () = &mut stop => return,
             };
             match read {
@@ -3013,7 +3043,12 @@ impl Duplex {
                     self.fail(&format!("the connection could not be read: {error}"));
                     return;
                 }
-                Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                Ok(read) => {
+                    if buffer.is_empty() {
+                        first = latest;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                }
             }
         }
     }

@@ -563,14 +563,25 @@ impl OutputHistory {
         directory: impl Into<PathBuf>,
         layout: SpoolLayout,
     ) -> Result<Self> {
+        Self::open_spool(resident_capacity, directory.into(), layout).map(|(history, _)| history)
+    }
+
+    /// Returns whether this open created the directory. An empty spool may have lost output.
+    pub(crate) fn open_spool(
+        resident_capacity: usize,
+        directory: PathBuf,
+        layout: SpoolLayout,
+    ) -> Result<(Self, bool)> {
         let mut history = Self::in_memory(resident_capacity);
-        let spool = Spool::open(directory.into(), layout)?;
+        let created = create_owner_only(&directory)
+            .map_err(|error| WorkerError::storage("create the output spool", error))?;
+        let spool = Spool::read_existing(directory, layout)?;
         // The cursor continues from what is already retained; it does not restart at zero and
         // rewrite history a client may already have read.
         history.next_cursor = spool.next_cursor();
         history.resident_start = history.next_cursor;
         history.spool = Some(spool);
-        Ok(history)
+        Ok((history, created))
     }
 
     /// Returns the cursor after the last byte written.
@@ -2302,12 +2313,6 @@ impl SpoolWrite {
 }
 
 impl Spool {
-    fn open(directory: PathBuf, layout: SpoolLayout) -> Result<Self> {
-        create_owner_only(&directory)
-            .map_err(|error| WorkerError::storage("create the output spool", error))?;
-        Self::read_existing(directory, layout)
-    }
-
     /// Opens a spool that is already there, creating and repairing nothing.
     fn read_existing(directory: PathBuf, layout: SpoolLayout) -> Result<Self> {
         // A spool that already has segments is this session's own history from before a restart.
@@ -3194,36 +3199,27 @@ fn write_boundary(directory: &Path, boundary: u64) -> bool {
     true
 }
 
-/// Creates the spool directory so that only this account can read it.
-///
-/// Section 24 makes local state directories owner-only. `create_dir_all` alone leaves the mode to
-/// the process umask, which is not a decision this host may delegate: the spool holds the
-/// terminal's own output.
-#[cfg(unix)]
-fn create_owner_only(directory: &Path) -> std::io::Result<()> {
+/// A new spool is owner-only. On Windows it inherits the environment's access list.
+fn create_owner_only(directory: &Path) -> std::io::Result<bool> {
+    #[cfg(unix)]
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 
     if let Some(parent) = directory.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    match std::fs::DirBuilder::new().mode(0o700).create(directory) {
-        Ok(()) => Ok(()),
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    match builder.create(directory) {
+        Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            // A directory an earlier build created may be wider than this one accepts, so it is
-            // narrowed rather than trusted.
-            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
+            // A directory an earlier build created may have wider permissions.
+            #[cfg(unix)]
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))?;
+            Ok(false)
         }
         Err(error) => Err(error),
     }
-}
-
-/// Creates the spool directory.
-///
-/// Windows inherits the owner-only access list of the environment's state directory, which the
-/// host creates before any session exists.
-#[cfg(not(unix))]
-fn create_owner_only(directory: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(directory)
 }
 
 /// Opens a segment to append to it, creating it only when `create` says so.

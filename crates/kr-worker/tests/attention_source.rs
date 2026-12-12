@@ -2948,6 +2948,7 @@ async fn enable_disable_and_enable_are_stated_in_order() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disable_between_a_raise_and_its_enable_keeps_the_transition_raised() {
     let host = host().await;
+    enable_privacy(&host);
     let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
     let raising = raise(&host);
     let raised = link.statement(Duration::from_secs(5)).await;
@@ -2958,7 +2959,7 @@ async fn a_disable_between_a_raise_and_its_enable_keeps_the_transition_raised() 
     notify(&host, "after the disable");
     // Named at the generation the disable committed, so nothing but the raise can withhold it.
     link.send(&ControlFrame::AttentionText(AttentionTextRequest {
-        recorded_generation: Nullable::some(U64::new(1)),
+        recorded_generation: Nullable::some(U64::new(2)),
         ..texts(&[(AttentionSource::HostEvents, 1)])
     }))
     .await
@@ -2966,7 +2967,7 @@ async fn a_disable_between_a_raise_and_its_enable_keeps_the_transition_raised() 
     let Answer::Texts(during) = within(&mut link, Duration::from_secs(5)).await else {
         panic!("expected text");
     };
-    assert_eq!(during.privacy_generation, Nullable::some(U64::new(1)));
+    assert_eq!(during.privacy_generation, Nullable::some(U64::new(2)));
     assert_eq!(
         during.texts[0].text,
         Nullable::null(),
@@ -2978,7 +2979,7 @@ async fn a_disable_between_a_raise_and_its_enable_keeps_the_transition_raised() 
     transition.settle().await;
     let settled = link.statement(Duration::from_secs(5)).await;
     assert!(!settled.raised);
-    assert_eq!(settled.generation, Nullable::some(U64::new(2)));
+    assert_eq!(settled.generation, Nullable::some(U64::new(3)));
 }
 
 /// The same request once the transition is settled and privacy mode turned off again carries its
@@ -2986,6 +2987,7 @@ async fn a_disable_between_a_raise_and_its_enable_keeps_the_transition_raised() 
 #[tokio::test(flavor = "multi_thread")]
 async fn text_withheld_only_by_a_raise_is_served_once_it_is_settled() {
     let host = host().await;
+    enable_privacy(&host);
     let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
     let raising = raise(&host);
     let raised = link.statement(Duration::from_secs(5)).await;
@@ -2996,7 +2998,7 @@ async fn text_withheld_only_by_a_raise_is_served_once_it_is_settled() {
     transition.settle().await;
     let _ = link.statement(Duration::from_secs(5)).await;
     link.send(&ControlFrame::AttentionText(AttentionTextRequest {
-        recorded_generation: Nullable::some(U64::new(1)),
+        recorded_generation: Nullable::some(U64::new(2)),
         ..texts(&[(AttentionSource::HostEvents, 1)])
     }))
     .await
@@ -3033,4 +3035,40 @@ async fn a_journal_with_no_privacy_record_keeps_its_connection() {
     );
     assert!(question_texts(&answered).iter().all(Option::is_none));
     assert_eq!(answered.privacy_generation, Nullable::null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unexplained_release_withholds_both_attention_reads() {
+    let host = host().await;
+    ask(&host, "r-1", "earlier question");
+    notify(&host, "earlier event");
+    let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
+    let open = page(&mut link, sources(0, 0, 0)).await;
+    assert!(question_texts(&open)[0].is_some());
+    assert!(host_texts(&open)[0].is_some());
+    let _ = host
+        .service
+        .runtime()
+        .session()
+        .disable_privacy(kr_worker::privacy::PrivacyGeneration::new(2));
+    let held = page(&mut link, sources(0, 0, 0)).await;
+    assert_eq!(
+        question_texts(&held),
+        vec![None],
+        "unresolved question visible"
+    );
+    assert_eq!(host_texts(&held), vec![None], "unresolved event visible");
+    let named = text(
+        &mut link,
+        texts(&[
+            (AttentionSource::Questions, 1),
+            (AttentionSource::HostEvents, 1),
+        ]),
+    )
+    .await;
+    assert_eq!(named.texts.len(), 2);
+    assert!(
+        named.texts.iter().all(|one| one.text.0.is_none()),
+        "unresolved text visible"
+    );
 }

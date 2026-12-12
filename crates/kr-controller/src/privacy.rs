@@ -1309,6 +1309,24 @@ impl EnvironmentPrivacy {
             })
     }
 
+    /// Checks the worker before asking for content. No notice goes out at the initial
+    /// generation. After a change even an empty list of obligations can mean that the
+    /// daemon restarted and has yet to hear from this worker.
+    pub(crate) fn worker_applied(&self, session: SessionId, state: Published) -> bool {
+        let inner = self.inner();
+        inner.mode.generation() == state.generation
+            && inner.mode.is_enabled() == state.private
+            && !inner.obligations.contains_key(&session)
+            && inner.sessions.get(&session).is_some_and(|progress| {
+                progress.reach == Reach::Live
+                    && progress.answer.as_ref().is_some_and(|answer| {
+                        answer.generation == state.generation
+                            && answer.enabled == state.private
+                            && answer.is_complete()
+                    })
+            })
+    }
+
     /// Records that the archive removed what an ended worker retained, and ends its obligation,
     /// durably.
     ///

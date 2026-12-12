@@ -294,6 +294,7 @@ crates/kr-controller/src/service/prompt.rs | Controller::local_prompt | tokio::t
 crates/kr-controller/src/service/reads.rs | Controller::archive_history_times | tokio::task::spawn_blocking | closure{.history_times} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/service/reads.rs | Controller::refuse_while_cleanup_is_owed | tokio::task::spawn_blocking | closure{.owes_cleanup} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/service/reads.rs | Controller::session_processes | tokio::task::spawn_blocking | closure{crate::processes::session_processes} | 1 | joined | - | awaited where it stands
+crates/kr-controller/src/service/reads.rs | Controller::worker_is_current | tokio::task::spawn_blocking | closure{.worker_applied} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/service/remote_revocation.rs | Controller::feed_notice_cursor | tokio::task::spawn_blocking | closure{.authority_cursor} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/service/remote_revocation.rs | Controller::start_feed_notices | tokio::spawn | async{.tell_the_owner_of_the_feed} | 1 | supervised-later | 10 | feed notices
 crates/kr-controller/src/service/remote_revocation.rs | Controller::tell_the_owner_of_the_feed | tokio::task::spawn_blocking | closure{.authority_cursor} | 1 | joined | - | awaited where it stands

@@ -482,11 +482,23 @@ async fn fake_world_with(
     serve: impl FnOnce(Listener, Arc<WorkerIdentity>, String) -> tokio::task::JoinHandle<()>,
 ) -> Silent {
     let temp = kr_ipc::testing::TempHost::create();
+    let options = setup(&temp);
+    fake_world_in(temp, options, clocks, reached, open, serve).await
+}
+
+pub(super) async fn fake_world_in(
+    temp: kr_ipc::testing::TempHost,
+    options: ControllerSetup,
+    clocks: Option<crate::service::Clocks>,
+    reached: bool,
+    open: bool,
+    serve: impl FnOnce(Listener, Arc<WorkerIdentity>, String) -> tokio::task::JoinHandle<()>,
+) -> Silent {
     let environment = temp.environment();
     let environment_id = temp.environment_id();
     let controller = match clocks {
-        Some(clocks) => Controller::start_on_clocks(setup(&temp), clocks).await,
-        None => Controller::start(setup(&temp)).await,
+        Some(clocks) => Controller::start_on_clocks(options, clocks).await,
+        None => Controller::start(options).await,
     }
     .expect("the daemon starts");
 

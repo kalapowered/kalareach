@@ -51,6 +51,8 @@ pub(super) struct Scripted {
     dimensions: std::sync::Mutex<Dimensions>,
     /// When its session was created, which every description of the session says.
     created_at_ms: kr_protocol::scalars::TimestampMs,
+    application: std::sync::Mutex<Option<&'static str>>,
+    before_read_reply: super::ReadPause,
     /// How many reads have reached it.
     reads: AtomicUsize,
     /// Whether it refuses to describe its session.
@@ -220,6 +222,8 @@ impl Scripted {
             state: std::sync::Mutex::new(SessionState::Live),
             dimensions: std::sync::Mutex::new(INVISIBLE_DEFAULT_DIMENSIONS),
             created_at_ms: kr_ipc::now_ms(),
+            application: std::sync::Mutex::default(),
+            before_read_reply: super::ReadPause::default(),
             reads: AtomicUsize::new(0),
             refusing: AtomicBool::new(false),
             muted: AtomicBool::new(false),
@@ -912,6 +916,10 @@ impl Scripted {
         self.muted.store(muted, Ordering::Release);
     }
 
+    pub(super) fn show_application(&self, name: &'static str) {
+        *self.application.lock().expect("application") = Some(name);
+    }
+
     /// How many reads have reached this worker.
     fn reads(&self) -> usize {
         self.reads.load(Ordering::Acquire)
@@ -942,6 +950,11 @@ impl Scripted {
     /// content beside its description.
     fn answer(&self, session_id: SessionId) -> SessionReadResult {
         let mut read = fake::read_result(session_id);
+        read.session.application = self
+            .application
+            .lock()
+            .expect("application")
+            .map(str::to_owned);
         read.session.created_at_ms = self.created_at_ms;
         read.session.state = self.state();
         read.session.dimensions = *self
@@ -1082,6 +1095,7 @@ fn serve_scripted(
                                 })]
                             } else {
                                 let answer = script.answer(identity.session_id());
+                                script.before_read_reply.wait().await;
                                 vec![respond(request.request_id, &answer)]
                             }
                         }
@@ -2818,5 +2832,30 @@ async fn a_reservation_no_worker_has_reported_for_is_listed_as_creating() {
             .expect("counts"),
         "the list holds exactly what host.info counts as live or creating"
     );
+    world.serving.abort();
+}
+
+#[path = "session_read_privacy.rs"]
+mod session_read_privacy;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_from_an_earlier_worker_keeps_the_summary_without_the_program() {
+    let script = Scripted::new();
+    script.show_application("sample-script.py");
+    let world = scripted(&script).await;
+    let answer = close(&world).await;
+    let mut expected = script.acceptance(world.session_id);
+    assert_eq!(
+        expected
+            .session
+            .as_mut()
+            .expect("a summary")
+            .application
+            .take()
+            .as_deref(),
+        Some("sample-script.py")
+    );
+    assert!(answer == expected, "the local close disclosed a program");
+    assert_eq!(script.closes_taken(), 1);
     world.serving.abort();
 }

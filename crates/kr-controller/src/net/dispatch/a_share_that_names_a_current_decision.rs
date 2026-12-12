@@ -98,7 +98,7 @@ pub(super) struct Holding {
 
 impl Holding {
     /// Answers one page of `events.snapshot`.
-    fn snapshot_page(
+    pub(super) fn snapshot_page(
         &mut self,
         session_id: SessionId,
         request: &Request,

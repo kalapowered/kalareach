@@ -334,6 +334,14 @@ pub fn shown_result(
     occasion: Occasion,
 ) -> Result<ParamsValue> {
     let content = result_content(method);
+    // A saved close can predate the omission of command-derived names.
+    let result = if content == ResultContent::SessionDescription {
+        without_application_name(&result)
+            .map(ParamsValue::new)
+            .unwrap_or(result)
+    } else {
+        result
+    };
     if matches!(disclosure, Disclosure::Whole) {
         // The owner is shown everything, and a question's answer is built from what was kept in
         // the one form every reader's is built from.
@@ -417,6 +425,25 @@ pub fn without_member(result: &ParamsValue, name: &str) -> ParamsValue {
 /// receipt.
 #[must_use]
 pub fn with_member_nulled(result: &ParamsValue, name: &str) -> ParamsValue {
+    replace_member(result, name, &kr_cbor::CanonicalValue::Null)
+}
+
+/// Removes only `session.application` from a close or event snapshot when present.
+/// Keep unknown fields from a different release. This can go once old workers
+/// have ended and no saved close result can still contain the name.
+#[must_use]
+pub fn without_application_name(result: &ParamsValue) -> Option<kr_cbor::CanonicalValue> {
+    let session = member(result, DESCRIPTION_MEMBER)?;
+    session.as_map()?.get("application")?;
+    let clean = without_member(&ParamsValue::new(session.clone()), "application");
+    Some(replace_member(result, DESCRIPTION_MEMBER, clean.as_value()).into_value())
+}
+
+fn replace_member(
+    result: &ParamsValue,
+    name: &str,
+    replacement: &kr_cbor::CanonicalValue,
+) -> ParamsValue {
     use kr_cbor::{CanonicalMap, CanonicalValue};
 
     let CanonicalValue::Map(answer) = result.as_value() else {
@@ -430,7 +457,7 @@ pub fn with_member_nulled(result: &ParamsValue, name: &str) -> ParamsValue {
         .iter()
         .map(|(key, value)| {
             if key == name {
-                (key.clone(), CanonicalValue::Null)
+                (key.clone(), replacement.clone())
             } else {
                 (key.clone(), value.clone())
             }
@@ -798,6 +825,37 @@ mod tests {
         };
         assert!(map.get("session").is_none());
         assert!(map.get("state").is_some());
+    }
+
+    #[test]
+    fn a_saved_close_omits_the_old_program_without_widening_the_description() {
+        use kr_cbor::{CanonicalMap, CanonicalValue};
+
+        let map = |items| CanonicalValue::Map(CanonicalMap::from_entries(items).expect("map"));
+        let field =
+            |name: &str, text: &str| (name.to_owned(), CanonicalValue::Text(text.to_owned()));
+        let close = |fields| {
+            ParamsValue::new(map(vec![
+                field("state", "closing"),
+                ("session".to_owned(), map(fields)),
+                field("unknown", "kept"),
+            ]))
+        };
+        let old = close(vec![
+            field("application", "sample-script.py"),
+            field("extra", "value"),
+        ]);
+        let expected = close(vec![field("extra", "value")]);
+        let replay = |scope: &Disclosure| {
+            shown_result(scope, Method::SessionClose, old.clone(), Occasion::Replay)
+                .expect("a saved answer")
+        };
+        assert_eq!(replay(&Disclosure::StateOnly), without_description(&old));
+        assert!(
+            replay(&Disclosure::Whole) == expected,
+            "the owner saw the saved program"
+        );
+        assert_eq!(replay(&scoped(Some(0), &[], true)), expected);
     }
 
     /// KR-REQ-10.49: a result that is shown to the owner alone is withheld whole from everybody

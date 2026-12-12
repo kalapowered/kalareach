@@ -4801,3 +4801,55 @@ async fn a_refusal_after_the_senders_first_empty_call_closes_the_connection() {
         drop(controller);
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_partial_session_list_stops_if_privacy_changes_before_the_next_write() {
+    use crate::service::a_read_that_meets_a_worker_on_its_way_out::{Scripted, scripted};
+    for change in [false, true] {
+        let script = Scripted::new();
+        script.show_application("sample-script.py");
+        let world = scripted(&script).await;
+        let stream = HeldStream::new(true);
+        let connection = paired_connection_writing_to(
+            &world.controller,
+            88,
+            &[ActionRight::SessionView],
+            Box::new(Arc::clone(&stream)),
+        );
+        let answer = connection
+            .answer_now(ControlFrame::Request(listing(1)))
+            .await
+            .expect("a list");
+        stream.writer.add_permits(1);
+        let (stood, ()) = tokio::time::timeout(WAIT_BOUND, async {
+            tokio::join!(
+                connection.write_answer(connection.output(), answer),
+                async {
+                    stream.waited(2).await;
+                    assert_eq!(stream.reached(), [Reached::Part]);
+                    assert!(
+                        world
+                            .controller
+                            .privacy
+                            .state()
+                            .changeable_within(Duration::from_secs(1))
+                    );
+                    if change {
+                        super::tests::privacy_mode_is_turned_on(&world.controller).await;
+                    }
+                    stream
+                        .room
+                        .as_ref()
+                        .expect("a partial write")
+                        .add_permits(1);
+                }
+            )
+        })
+        .await
+        .expect("the writer stops or delivers the reply");
+        assert!(stood != change, "the partial list outlived its generation");
+        assert_eq!(stream.closed(), change);
+        assert_eq!(stream.frames().len(), usize::from(!change));
+        world.serving.abort();
+    }
+}
