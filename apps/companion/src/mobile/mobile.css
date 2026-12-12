@@ -1797,7 +1797,15 @@
 @starting-style {
   .m-shell > .toast {
     opacity: 0;
+  }
+}
+
+/* Layout reads can start a transition before the card knows whether it can
+   move. Hold the starting offset until the first placement chooses the path. */
+@media (prefers-reduced-motion: no-preference) {
+  .m-shell > .toast:not([data-placed]) {
     transform: translateY(var(--toast-travel));
+    transition-property: opacity;
   }
 }
 

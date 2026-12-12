@@ -1057,74 +1057,30 @@ function ToastCard({
     }
   }, [shell, leaving])
 
-  // How far the session's composer reaches up from the foot of the shell, published for the card to
-  // rest above it: the session fills its place and keeps its layout, so the message is drawn over the
-  // last lines of the conversation or the terminal and never over the composer. Nothing is published
-  // where no composer is drawn, and the card then rests above the tab bar. The composer is found by
-  // its place in the session, and watched with the shell and the place it stands in, since a keyboard
-  // or the bars change where it lies without changing its size. A place that scrolls (a session taller
-  // than the room above a keyboard) carries the composer with it and changes no size, so a scroll of the
-  // place is watched too: it comes once for each frame in which the place moved, and nothing is written
-  // for a frame in which the composer's reach is what it was.
-  useLayoutEffect(() => {
-    const element = card.current
-    const frame = element?.offsetParent
-    if (!shell || element === null || !(frame instanceof HTMLElement)) return
-    const root = document.documentElement
-    const place = frame.querySelector<HTMLElement>('.m-main')
-    let composer: HTMLElement | null = null
-    let published: string | null = null
-    const publish = (room: string | null) => {
-      if (room === published) return
-      published = room
-      if (room === null) root.style.removeProperty('--toast-composer-room')
-      else root.style.setProperty('--toast-composer-room', room)
-    }
-    const measure = () => {
-      if (composer === null || composer.getClientRects().length === 0) {
-        publish(null)
-        return
-      }
-      const reach = frame.getBoundingClientRect().bottom - composer.getBoundingClientRect().top
-      publish(`${String(Math.max(0, Math.ceil(reach)))}px`)
-    }
-    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-    let composerSize: ResizeObserver | null = null
-    const find = () => {
-      const found = frame.querySelector<HTMLElement>('.m-session > .m-composer')
-      if (found !== composer) {
-        composerSize?.disconnect()
-        composer = found
-        composerSize = found !== null && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
-        if (found !== null) composerSize?.observe(found, { box: 'border-box' })
-      }
-      measure()
-    }
-    find()
-    sizes?.observe(frame)
-    if (place !== null) sizes?.observe(place)
-    const arrivals = place === null ? null : new MutationObserver(find)
-    if (place !== null) arrivals?.observe(place, { childList: true })
-    place?.addEventListener('scroll', measure, { passive: true })
-    return () => {
-      sizes?.disconnect()
-      composerSize?.disconnect()
-      arrivals?.disconnect()
-      place?.removeEventListener('scroll', measure)
-      root.style.removeProperty('--toast-composer-room')
-    }
-  }, [shell])
-
   // Only the final placement changes motion. Probing the one-line form must not
   // cancel the entrance of a notice that has room to travel.
   useLayoutEffect(() => {
     const element = card.current
     const frame = element?.offsetParent
     if (!shell || element === null || !(frame instanceof HTMLElement)) return
+    const root = document.documentElement
+    let lastReach: number | null = null
     const measure = () => {
       const bar = frame.querySelector('.m-topbar')
       const title = bar?.querySelector('.m-sessionbar-title')
       const session = frame.querySelector('.m-main > .m-session')
+      // A file path can grow the composer before its resize notification.
+      // Measure the controls and the space above them in the same layout.
+      const frameBox = frame.getBoundingClientRect()
+      const composer = session?.querySelector(':scope > .m-composer')
+      const reach = composer && composer.getClientRects().length > 0
+        ? Math.max(0, Math.ceil(frameBox.bottom - composer.getBoundingClientRect().top))
+        : null
+      if (reach !== lastReach) {
+        lastReach = reach
+        if (reach === null) root.style.removeProperty('--toast-composer-room')
+        else root.style.setProperty('--toast-composer-room', `${String(reach)}px`)
+      }
       // Review can replace the entire session. Never send its fading card across the new screen.
       if (element.hasAttribute('data-leaving') && !title && element.hasAttribute('data-exit')) return
       const probe = document.createElement('span')
@@ -1132,7 +1088,6 @@ function ToastCard({
       element.append(probe)
       const { width: gap, height: inset } = probe.getBoundingClientRect()
       probe.remove()
-      const frameBox = frame.getBoundingClientRect()
       const origin = frameBox.top + frame.clientTop
       const start = bar?.getBoundingClientRect().bottom ?? origin
       element.removeAttribute('data-compact')
@@ -1218,6 +1173,7 @@ function ToastCard({
     }
     element.removeAttribute('data-exit')
     bind()
+    element.setAttribute('data-placed', '')
     const changes = new MutationObserver((records) => {
       if (records.some(({ target, attributeName }) => attributeName !== 'style' && !element.contains(target))) bind()
       else if (records.some(({ target }) => target instanceof Element && target.matches('.ms-tray, .m-session, .ms-field textarea'))) measure()
@@ -1247,6 +1203,7 @@ function ToastCard({
       frame.removeEventListener('animationend', moved)
       frame.removeEventListener('transitionend', moved)
       published.disconnect()
+      root.style.removeProperty('--toast-composer-room')
       frame.removeEventListener('scroll', scroll, true)
       frame.removeEventListener('readerplacechange', measure)
       window.removeEventListener('resize', measure)
