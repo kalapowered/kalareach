@@ -2896,13 +2896,13 @@ for (const scale of [1, LARGEST]) {
     await expect(mark).toHaveCount(0)
     await androidWindow(page, 380, true)
     await expect(mark, 'Android draft expansion').toBeVisible()
-    await expect(tabs).toBeHidden()
+    await expect(tabs).toHaveCSS('clip-path', 'inset(50%)')
     await expectCaretInView(field, 0)
     await expectInView(page, [mark], 0)
     await androidWindow(page, 640, false)
     await expect(field).toBeFocused()
     await expect(mark).toHaveCount(0)
-    await expect(tabs).toBeVisible()
+    await expect(tabs).toHaveCSS('clip-path', 'none')
     await androidWindow(page, 380, true)
     await mark.click()
     await expect(field).not.toBeFocused()
@@ -2911,3 +2911,23 @@ for (const scale of [1, LARGEST]) {
     await expect(tabs).toBeVisible()
   })
 }
+
+test('Android keyboard resize lets Tab reach the clipped navigation without closing the keyboard', async ({ page }) => {
+  await openSession(page, PHONES[3])
+  await page.getByLabel('Message this session').focus()
+  await androidWindow(page, 380, true)
+  const tabs = page.getByRole('navigation', { name: 'Sections' })
+  await expect(tabs.getByRole('button'), 'Android tabs stay accessible').toHaveCount(3)
+  await expect(tabs).toHaveCSS('clip-path', 'inset(50%)')
+  const first = tabs.getByRole('button').first()
+  for (let stop = 0; stop < 20; stop++) {
+    await page.keyboard.press('Tab')
+    if (await first.evaluate((button) => button === document.activeElement)) break
+  }
+  await expect(first).toBeFocused()
+  await expect(tabs).toHaveCSS('clip-path', 'none')
+  await expect(first).toBeInViewport({ ratio: 0.99 })
+  await expect(page.locator('html')).toHaveAttribute('data-native-ime', '')
+  await page.keyboard.press('Shift+Tab')
+  await expect(tabs).toHaveCSS('clip-path', 'inset(50%)')
+})

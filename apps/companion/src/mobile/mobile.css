@@ -92,7 +92,12 @@
 
 /* Android has already removed the keyboard from the shell's height. */
 :root[data-native-ime] .m-tabbar:not(:focus-within) {
-  display: none;
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 /* The tabs of a segmented control keep their words on one line on a screen 320 points wide. */
@@ -1231,6 +1236,29 @@
 /* A sheet rests on the bottom edge: what it holds clears a home indicator or a gesture bar. */
 .m-shell .sheet {
   padding-block-end: var(--safe-bottom);
+}
+
+/* A short window cannot hold both the header and the session controls around a scrolling body. */
+@media (max-height: 530px) {
+  .m-shell .sheet:has(.ns-body, .close-session-body) {
+    display: block;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    touch-action: pan-y pinch-zoom;
+    scroll-padding-block-start: 21px;
+  }
+
+  .m-shell .sheet:has(.ns-body, .close-session-body) > .dialog-body {
+    overflow: visible;
+  }
+
+  .m-shell .sheet:has(.ns-body, .close-session-body) > .sheet-grip {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 3;
+    background: var(--raised);
+    touch-action: none;
+  }
 }
 
 /*
