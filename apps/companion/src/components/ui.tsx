@@ -25,7 +25,9 @@ import { createPortal } from 'react-dom'
 import markLight from '../assets/kala-mark.svg'
 import markDark from '../assets/kala-mark-dark.svg'
 import { Announcer, AnnouncementScope, useAnnounced, useAnnouncedIn, useAnnouncer } from './announcements'
+import { useReviewHold } from './reviewGuard'
 import { frameOfElement } from './resting'
+import { fullNoticeRoom, noticeRoom, sessionTargets } from './noticeRoom'
 import { BACK_LAYER, useBackItem } from './back-stack'
 import { failureMessage, type HostPort } from '../host/port'
 import { CLICK_WITHIN, SLOP } from '../markdown/link-target'
@@ -124,7 +126,7 @@ export function CloseGlyph(): ReactNode {
  * event waited. A stamp that is not on it (none, zero, or later than now, as a page's own synthetic
  * events and some test pages give) is not used: the event began now.
  */
-function beganAt(stamp: number): number {
+export function beganAt(stamp: number): number {
   const now = performance.now()
   return Number.isFinite(stamp) && stamp > 0 && stamp <= now ? stamp : now
 }
@@ -1018,7 +1020,14 @@ function ToastCard({
   const card = useRef<HTMLDivElement | null>(null)
   const { action } = message
   const leave = (act?: () => void) => {
-    onLeave(act, card.current?.contains(document.activeElement) ?? false)
+    const element = card.current
+    const frame = element?.offsetParent
+    if (act && element && frame instanceof HTMLElement && frame.querySelector('.m-sessionbar')) {
+      const box = element.getBoundingClientRect()
+      element.setAttribute('data-exit', '')
+      element.style.setProperty('--notice-exit', `${String(box.top - frame.getBoundingClientRect().top)}px`)
+    }
+    onLeave(act, element?.contains(document.activeElement) ?? false)
   }
 
   // The room the card takes, published on the document for a list above it to end where it starts
@@ -1105,54 +1114,143 @@ function ToastCard({
     }
   }, [shell])
 
-  // The card is never drawn above the screen or over the top bar. Its foot rests where the style puts
-  // it (above the tab bar, a keyboard or a composer, whichever reaches highest). Where that leaves no
-  // height for it even with its words at one line, it is HELD: its top lies one gap under the top bar's
-  // foot, so it lies over the upper part of what is under it for its short time, and its words are cut
-  // to one line with an ellipsis (a reader has the whole sentence from the live region). The decision
-  // is made on the card's one-line form, so it does not depend on the form that the card is in; only
-  // `translate` moves the card, and no motion is added.
+  // Only the final placement changes motion. Probing the one-line form must not
+  // cancel the entrance of a notice that has room to travel.
   useLayoutEffect(() => {
     const element = card.current
     const frame = element?.offsetParent
     if (!shell || element === null || !(frame instanceof HTMLElement)) return
     const measure = () => {
-      const bar = frame.querySelector<HTMLElement>('.m-topbar')
+      const bar = frame.querySelector('.m-topbar')
+      const title = bar?.querySelector('.m-sessionbar-title')
+      const session = frame.querySelector('.m-main > .m-session')
+      // Review can replace the entire session. Never send its fading card across the new screen.
+      if (element.hasAttribute('data-leaving') && !title && element.hasAttribute('data-exit')) return
       const probe = document.createElement('span')
-      probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;inline-size:0;block-size:var(--gap-2)'
+      probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;inline-size:var(--gap-2);block-size:max(var(--keyboard),var(--safe-bottom))'
       element.append(probe)
-      const gap = probe.getBoundingClientRect().height
+      const { width: gap, height: inset } = probe.getBoundingClientRect()
       probe.remove()
       const frameBox = frame.getBoundingClientRect()
-      const limit = (bar?.getBoundingClientRect().bottom ?? frameBox.top) - frameBox.top - frame.clientTop + gap
-      // Where the card's top lies with its words at one line (its foot does not move with its height).
+      const origin = frameBox.top + frame.clientTop
+      const start = bar?.getBoundingClientRect().bottom ?? origin
+      element.removeAttribute('data-compact')
+      element.style.removeProperty('--notice-floor')
+      element.style.removeProperty('--notice-space')
       element.setAttribute('data-held', '')
-      const down = limit - element.offsetTop + 0.5
-      if (down > 0) {
-        element.style.setProperty('--toast-down', `${String(down)}px`)
-      } else {
+      const down = start - origin + gap - element.offsetTop + 0.5
+      if (down <= 0) {
         element.removeAttribute('data-held')
         element.style.removeProperty('--toast-down')
+      } else {
+        element.style.setProperty('--toast-down', `${String(down)}px`)
+      }
+      if (!title || !session) {
+        element.removeAttribute('data-still')
+        return
+      }
+      const cardBox = element.getBoundingClientRect()
+      const free = noticeRoom(session, cardBox, start, frameBox.bottom - inset)
+      const foot = frameBox.bottom - parseFloat(getComputedStyle(element).bottom) + Math.max(0, down)
+      const travel = down > 0 ? 0 : gap
+      if (free.some((band) => foot - cardBox.height >= band.top && foot + travel <= band.bottom)) {
+        element.toggleAttribute('data-still', down > 0)
+        return
+      }
+
+      if (down <= 0) {
+        const anchored = message.action === undefined && session.querySelector('.m-composer .m-attachments') !== null
+        const room = fullNoticeRoom(free, foot, gap, anchored)
+        if (room !== null) {
+          const floor = room.bottom
+          const space = floor - room.top
+          element.style.setProperty('--notice-floor', `${String(frameBox.bottom - floor)}px`)
+          element.style.setProperty('--notice-space', `${String(space)}px`)
+          if (element.getBoundingClientRect().height <= space) {
+            element.removeAttribute('data-still')
+            return
+          }
+          element.style.removeProperty('--notice-floor')
+          element.style.removeProperty('--notice-space')
+        }
+      }
+
+      const target = element.querySelector<HTMLElement>('.toast-controls .icon-btn')?.offsetHeight
+      if (!target) return
+      element.setAttribute('data-still', '')
+      element.setAttribute('data-held', '')
+      const band = free.find(({ top, bottom }) => bottom - top >= target)
+      if (band !== undefined) {
+        const top = band.top - origin + Math.min(gap, (band.bottom - band.top - target) / 2)
+        element.style.setProperty('--notice-top', `${String(top)}px`)
+        element.setAttribute('data-compact', 'row')
+      } else {
+        const box = title.getBoundingClientRect()
+        const top = box.top - origin + (box.height - target) / 2
+        element.style.setProperty('--notice-top', `${String(top)}px`)
+        element.style.setProperty('--notice-left', `${String(box.left - frameBox.left - frame.clientLeft)}px`)
+        element.style.setProperty('--notice-width', `${String(box.width)}px`)
+        element.setAttribute('data-compact', 'title')
       }
     }
-    measure()
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-    sizes?.observe(frame)
-    sizes?.observe(element)
-    const bar = frame.querySelector('.m-topbar')
-    if (bar !== null) sizes?.observe(bar)
-    // The bars, the keyboard and the composer publish their reach on the document: a change of any
-    // of them moves the card's foot without changing the size of anything that is watched.
-    const published =
-      typeof MutationObserver === 'undefined' ? null : new MutationObserver(measure)
-    published?.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+    const observed = new Set<Element>()
+    const bind = () => {
+      const nodes = new Set<Element>([frame, element, ...frame.querySelectorAll('.m-topbar, .m-sessionbar-title, .m-main')])
+      const session = frame.querySelector('.m-main > .m-session')
+      if (session !== null) {
+        for (const node of session.querySelectorAll(`${sessionTargets}, .ms-body, .m-pane, .ms-above, .ms-tray, .m-composer`)) {
+          nodes.add(node)
+        }
+      }
+      for (const node of observed) {
+        if (nodes.has(node)) continue
+        sizes?.unobserve(node)
+        observed.delete(node)
+      }
+      for (const node of nodes) {
+        if (observed.has(node)) continue
+        sizes?.observe(node, { box: 'border-box' })
+        observed.add(node)
+      }
+      measure()
+    }
+    element.removeAttribute('data-exit')
+    bind()
+    const changes = new MutationObserver((records) => {
+      if (records.some(({ target, attributeName }) => attributeName !== 'style' && !element.contains(target))) bind()
+      else if (records.some(({ target }) => target instanceof Element && target.matches('.ms-tray, .m-session, .ms-field textarea'))) measure()
+    })
+    changes.observe(frame, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: [
+        'class', 'hidden', 'inert', 'style', 'tabindex', 'data-pane', 'data-keyboard', 'data-composer', 'data-count'
+      ]
+    })
+    const published = new MutationObserver(measure)
+    published.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+    const scroll = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('.m-main') && frame.querySelector('.m-sessionbar')) measure()
+    }
+    frame.addEventListener('scroll', scroll, true)
+    frame.addEventListener('readerplacechange', measure)
+    window.addEventListener('resize', measure)
+    const moved = (event: Event) => {
+      if (event.target instanceof Element && event.target.matches('.ms-tray')) measure()
+    }
+    frame.addEventListener('animationend', moved)
+    frame.addEventListener('transitionend', moved)
     return () => {
       sizes?.disconnect()
-      published?.disconnect()
-      element.removeAttribute('data-held')
-      element.style.removeProperty('--toast-down')
+      changes.disconnect()
+      frame.removeEventListener('animationend', moved)
+      frame.removeEventListener('transitionend', moved)
+      published.disconnect()
+      frame.removeEventListener('scroll', scroll, true)
+      frame.removeEventListener('readerplacechange', measure)
+      window.removeEventListener('resize', measure)
     }
-  }, [shell])
+  }, [shell, message])
 
   // A card on its way out is taken away when its fade has ended: it stays in the page, taking pointer
   // input, for as long as any part of it is drawn, and no longer. Where no end comes (a motion that
@@ -1178,6 +1276,10 @@ function ToastCard({
       className="toast"
       data-leaving={leaving ? 'true' : undefined}
       aria-hidden={leaving ? true : undefined}
+      onMouseDown={(event) => {
+        // A pointer dismissal leaves the keyboard, selection and composition with the draft.
+        if (shell && document.activeElement?.matches('.m-composer textarea')) event.preventDefault()
+      }}
       data-with-action={action === undefined ? undefined : ''}
       onTransitionEnd={(event) => {
         // The fade is what is drawn to the last: the card is gone when it has ended.
@@ -1238,14 +1340,16 @@ function ToastCard({
       </div>
       <div className="toast-controls">
         {action === undefined ? null : (
-          <Button
+          <CommitButton
             disabled={leaving}
-            onClick={() => {
+            guard={{ begin: () => message, end: (_, began) => began === message }}
+            onCommit={() => {
               leave(action.act)
             }}
           >
             {action.label}
-          </Button>
+            {shell && action.label === 'Review' ? <span className="toast-reason"> request</span> : null}
+          </CommitButton>
         )}
         <IconButton
           label="Dismiss"
@@ -1329,6 +1433,13 @@ export interface ModalSurfaceOptions {
    * page's body. It is read as the surface goes, so what closes the surface can say where.
    */
   readonly returnTo?: RefObject<HTMLElement | null>
+  /**
+   * The scroller that holds the control named by `returnTo`. Where it is given, the focus goes back with
+   * no scroll at all, and only to a control that can be seen in that scroller's box: a control that is
+   * kept but lies out of the box, or has gone, sends the focus to `whenGone` instead, so that closing
+   * the surface never moves what the person was reading.
+   */
+  readonly returnWithin?: RefObject<HTMLElement | null>
   /**
    * The parts of the page behind the surface that take no focus, no press and no reader while it is
    * open: the parts named, or `'page'` for all of it. All of it is everything outside the branch the
@@ -1500,6 +1611,13 @@ const SPACE_PRESSES = [
 
 /** Whether this web view has the `inert` attribute. Where it has not, the surface's own Tab cycle holds the keyboard. */
 export const INERT_SUPPORTED = typeof HTMLElement !== 'undefined' && 'inert' in HTMLElement.prototype
+
+/** Whether any of `element`'s box lies in the visible box of `scroller`. */
+function inBox(element: HTMLElement, scroller: HTMLElement): boolean {
+  const box = element.getBoundingClientRect()
+  const frame = scroller.getBoundingClientRect()
+  return box.bottom > frame.top && box.top < frame.bottom && box.right > frame.left && box.left < frame.right
+}
 
 /**
  * What a surface that opens over the screen does for the keyboard while it is mounted.
@@ -1673,11 +1791,14 @@ export function useModalSurface(
         // to the page's body as the surface is hidden. A control that has gone from the page since,
         // or cannot hold the focus now, leaves the focus to where the page says it goes then.
         const back = asked.returnTo.current
-        if (back !== null && back.isConnected) {
-          back.focus()
-          if (document.activeElement !== back) asked.whenGone?.()?.focus()
+        const within = asked.returnWithin?.current ?? null
+        // Where a scroller is named, the focus makes no scroll and goes only to a control that is in its box.
+        const quiet: FocusOptions | undefined = asked.returnWithin === undefined ? undefined : { preventScroll: true }
+        if (back !== null && back.isConnected && (asked.returnWithin === undefined || (within !== null && inBox(back, within)))) {
+          back.focus(quiet)
+          if (document.activeElement !== back) asked.whenGone?.()?.focus(quiet)
         } else {
-          ;(asked.whenGone?.() ?? restoreFocus.current)?.focus()
+          ;(asked.whenGone?.() ?? restoreFocus.current)?.focus(quiet)
         }
       }
     }
@@ -1719,6 +1840,7 @@ export function Sheet({
   messageAt = 'foot',
   focusWhenGone,
   returnTo,
+  returnWithin,
   held = false,
   layer = BACK_LAYER.sheet
 }: {
@@ -1744,6 +1866,8 @@ export function Sheet({
   readonly focusWhenGone?: () => HTMLElement | null
   /** The control the focus goes to as the surface closes, in place of the one that had it as it opened. */
   readonly returnTo?: RefObject<HTMLElement | null>
+  /** The scroller that holds that control: the focus then goes back with no scroll, and only to a control seen in it. */
+  readonly returnWithin?: RefObject<HTMLElement | null>
   /**
    * Whether the surface may not be dismissed now, as while a request that it started is still out.
    * Nothing of its own dismisses it for as long as this is set: a drag does not move it, its cross is
@@ -1758,6 +1882,7 @@ export function Sheet({
    */
   readonly layer?: number
 }): ReactNode {
+  useReviewHold(held)
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const scrimRef = useRef<HTMLDivElement | null>(null)
   const animation = useRef<Animation | null>(null)
@@ -1924,6 +2049,7 @@ export function Sheet({
   useModalSurface(sheetRef, mounted, close, {
     whenGone: focusWhenGone,
     returnTo,
+    returnWithin,
     inactive: open ? 'page' : undefined,
     still: open
   })

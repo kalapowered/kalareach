@@ -1,7 +1,8 @@
 /**
- * Whether the row of agent starts gives way to the terminal's room: always while a keyboard stands,
- * and with none only where the terminal's room is short, and that its answer does not turn with its
- * own coming and going, at the heights of real phones that no binary number holds exactly.
+ * Whether the row of agent starts gives way to the terminal's room: always while a keyboard stands
+ * or the session is in its low-room state, and with neither only where the terminal's room is short,
+ * and that its answer does not turn with its own coming and going, at the heights of real phones that
+ * no binary number holds exactly.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -38,6 +39,7 @@ describe('whether the row of agent starts gives way to the terminal', () => {
   const weigh = (without: number, phone: Phone, standing: boolean): boolean =>
     rowGivesWay({
       keyboardUp: false,
+      lowRoom: false,
       standing,
       room: { pane: drawn(without, phone, standing), taken: phone.taken, rowHeight: phone.rowHeight }
     })
@@ -59,6 +61,7 @@ describe('whether the row of agent starts gives way to the terminal', () => {
           expect(
             rowGivesWay({
               keyboardUp: true,
+              lowRoom: false,
               standing,
               room: { pane, taken: phone.taken, rowHeight: phone.rowHeight }
             }),
@@ -70,13 +73,33 @@ describe('whether the row of agent starts gives way to the terminal', () => {
   })
 
   it('is absent while a keyboard stands where the room is not measured', () => {
-    expect(rowGivesWay({ keyboardUp: true, standing: true, room: null })).toBe(true)
-    expect(rowGivesWay({ keyboardUp: true, standing: false, room: null })).toBe(true)
+    expect(rowGivesWay({ keyboardUp: true, lowRoom: false, standing: true, room: null })).toBe(true)
+    expect(rowGivesWay({ keyboardUp: true, lowRoom: false, standing: false, room: null })).toBe(true)
   })
 
-  it('stays with no keyboard where the room is not measured', () => {
-    expect(rowGivesWay({ keyboardUp: false, standing: true, room: null })).toBe(false)
-    expect(rowGivesWay({ keyboardUp: false, standing: false, room: null })).toBe(false)
+  it('is absent in the session’s low-room state, standing or gone, at any room and where the room is not measured', () => {
+    for (const phone of PHONES) {
+      for (const pane of [floorOf(phone), limitOf(phone), 30 * phone.rowHeight]) {
+        for (const standing of [true, false]) {
+          expect(
+            rowGivesWay({
+              keyboardUp: false,
+              lowRoom: true,
+              standing,
+              room: { pane, taken: phone.taken, rowHeight: phone.rowHeight }
+            }),
+            `${phone.name}, ${String(pane)} px`
+          ).toBe(true)
+        }
+      }
+    }
+    expect(rowGivesWay({ keyboardUp: false, lowRoom: true, standing: true, room: null })).toBe(true)
+    expect(rowGivesWay({ keyboardUp: false, lowRoom: true, standing: false, room: null })).toBe(true)
+  })
+
+  it('stays with no keyboard and room enough where the room is not measured', () => {
+    expect(rowGivesWay({ keyboardUp: false, lowRoom: false, standing: true, room: null })).toBe(false)
+    expect(rowGivesWay({ keyboardUp: false, lowRoom: false, standing: false, room: null })).toBe(false)
   })
 
   it('stays at the limit itself, the row standing or gone: the terminal keeps exactly its least rows', () => {

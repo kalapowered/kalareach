@@ -159,7 +159,7 @@ describe('the field of the session screen on a phone', () => {
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await openRow(person)
     const field = await screen.findByLabelText('Message this session')
-    expect(field).toHaveAttribute('placeholder', 'Message, or / for a command')
+    expect(field).toHaveAttribute('placeholder', 'Message')
     await person.type(field, 'run the tests')
     await person.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => {

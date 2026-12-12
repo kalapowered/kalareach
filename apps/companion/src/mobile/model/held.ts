@@ -8,7 +8,7 @@
  * is a fact about the device and not about the screen that happens to be shown.
  */
 
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 
 import { useApp } from '../../app/state'
 import {
@@ -38,6 +38,13 @@ export function useHeld(): HeldView {
 export function useWaitingInvitations(): number {
   const book = useHeldBook()
   return useSyncExternalStore(book.subscribe, () => waitingOffers(book.snapshot()).length)
+}
+
+/** The identity of each invitation that waits for the phone's answer, for as long as the caller is shown. */
+export function useWaitingInvitationKeys(): readonly string[] {
+  const book = useHeldBook()
+  const view = useSyncExternalStore(book.subscribe, book.snapshot)
+  return useMemo(() => waitingOffers(view).map((offer) => `invitation|${offer.invitation_id}`), [view])
 }
 
 /** Tells the book where the connection stands, each time the shell hears of a change. */

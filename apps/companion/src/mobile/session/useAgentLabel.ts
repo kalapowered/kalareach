@@ -1,0 +1,42 @@
+/**
+ * The name that the page shows for a bound agent: the label of the control that starts that agent.
+ *
+ * The launch surface gives each agent that the host can start a label, and the start control says it
+ * (`chipName`). This reads the surface once for the agent that is bound and takes the label of the offer
+ * that its package made. There is one source of the name; a session whose surface does not name the agent
+ * has no name, and the page says `Commands` without one.
+ */
+
+import { useEffect, useState } from 'react'
+
+import type { HostPort } from '../../host/port'
+import { ask } from '../model/call'
+
+/** The agent's name for `sessionId`'s instance recognised by `pluginId`, or null where the page has none. */
+export function useAgentLabel(
+  port: HostPort,
+  sessionId: string,
+  pluginId: string | null,
+  wanted: boolean
+): string | null {
+  const key = `${sessionId}\n${pluginId ?? ''}`
+  const [found, setFound] = useState<{ readonly key: string; readonly label: string | null } | null>(null)
+  useEffect(() => {
+    if (!wanted || pluginId === null) return undefined
+    let current = true
+    ask(() => port.launchSurface({ session_id: sessionId })).then(
+      (reading) => {
+        if (!current) return
+        const offer = reading.state === 'served' ? reading.surface.offers.find((each) => each.plugin_id === pluginId) : undefined
+        setFound({ key, label: offer?.label ?? null })
+      },
+      () => {
+        if (current) setFound({ key, label: null })
+      }
+    )
+    return () => {
+      current = false
+    }
+  }, [port, sessionId, pluginId, wanted, key])
+  return pluginId === null || found?.key !== key ? null : found.label
+}

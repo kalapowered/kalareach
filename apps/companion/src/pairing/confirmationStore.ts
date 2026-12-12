@@ -17,7 +17,7 @@ export interface ConfirmationSnapshot {
   /** The requests to show: every one published, less those set aside. */
   readonly shown: readonly ConfirmationRequest[]
   /** The request a "Review" asked for, until its row has taken focus. */
-  readonly focusing: string | null
+  readonly focusing: ConfirmationRequest | null
 }
 
 /**
@@ -27,7 +27,7 @@ export interface ConfirmationSnapshot {
 export type Announce = (
   arrived: readonly ConfirmationRequest[],
   waiting: number,
-  review: () => void
+  review: () => boolean
 ) => void
 
 export class ConfirmationStore {
@@ -37,7 +37,10 @@ export class ConfirmationStore {
   private readonly aside = new Map<string, number>()
   /** The requests already announced, each until it expires. */
   private readonly announced = new Map<string, number>()
-  private focusing: string | null = null
+  // A native reference can return after a disconnect. Only the original notice can ask for focus.
+  private target: ConfirmationRequest | null = null
+  private focusing: ConfirmationRequest | null = null
+  private expiry: ReturnType<typeof setTimeout> | undefined
   private readonly listeners = new Set<() => void>()
   /** Which watch is current: a registration that completes after its watch ended is let go. */
   private generation = 0
@@ -67,21 +70,44 @@ export class ConfirmationStore {
   /** Sets `request` aside until it expires. Nothing is answered: the host keeps asking. */
   setAside(request: ConfirmationRequest): void {
     this.aside.set(request.reference, request.expires_at_ms)
+    if (this.focusing?.reference === request.reference) this.clearFocus()
     this.publish()
   }
 
-  /** Brings the request `reference` names back, if it was set aside, and asks for its row. */
-  review(reference: string): void {
-    this.aside.delete(reference)
-    this.focusing = reference
-    this.publish()
+  private live(request: ConfirmationRequest): boolean {
+    return request.expires_at_ms > Date.now() && this.view?.requests.some(
+      (item) => item.reference === request.reference && item.expires_at_ms === request.expires_at_ms
+    ) === true
   }
 
-  /** Says the row a review asked for has taken focus. */
-  focused(): void {
-    if (this.focusing === null) return
+  private review(request: ConfirmationRequest, generation: number): boolean {
+    if (generation !== this.generation || this.target !== request || !this.live(request)) return false
+    this.target = null
+    this.aside.delete(request.reference)
+    this.clearFocus()
+    this.focusing = request
+    this.expiry = setTimeout(() => this.cancelFocus(), request.expires_at_ms - Date.now())
+    this.publish()
+    return true
+  }
+
+  private clearFocus(): void {
+    clearTimeout(this.expiry)
     this.focusing = null
+  }
+
+  cancelFocus(): void {
+    if (this.focusing === null) return
+    this.clearFocus()
     this.publish()
+  }
+
+  /** Check again when the row mounts. The host may have withdrawn it since the press. */
+  takeFocus(request: ConfirmationRequest): boolean {
+    if (this.focusing !== request) return false
+    const live = this.live(request)
+    this.cancelFocus()
+    return live
   }
 
   private watch(): void {
@@ -111,6 +137,8 @@ export class ConfirmationStore {
 
   private unwatch(): void {
     this.generation++
+    this.target = null
+    this.cancelFocus()
     this.stop?.()
     this.stop = null
   }
@@ -123,14 +151,19 @@ export class ConfirmationStore {
         if (expires <= now) kept.delete(reference)
       }
     }
-    const arrived = next.requests.filter((request) => !this.announced.has(request.reference))
+    if (this.target && !this.live(this.target)) this.target = null
+    if (this.focusing && !this.live(this.focusing)) this.clearFocus()
+    const arrived = next.requests.filter(
+      (request) => request.expires_at_ms > now && !this.announced.has(request.reference)
+    )
     for (const request of arrived) this.announced.set(request.reference, request.expires_at_ms)
-    this.publish()
     const [first] = arrived
-    if (first === undefined) return
-    this.announce(arrived, this.snapshot.shown.length, () => {
-      this.review(first.reference)
-    })
+    if (first) this.target = first
+    const generation = this.generation
+    this.publish()
+    if (first && this.target === first) {
+      this.announce(arrived, this.snapshot.shown.length, () => this.review(first, generation))
+    }
   }
 
   private publish(): void {

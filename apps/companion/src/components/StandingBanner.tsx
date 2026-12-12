@@ -9,14 +9,21 @@
  * The banner arrives with a change of opacity over the interface's state duration. A request for
  * less motion, and a keyboard press, have it arrive at once; the stylesheet decides both. The
  * change is announced once, through a status region that is always there, so a screen reader hears
- * it however the banner arrives. Focus stays where it is, unless the control it is on has just been turned off: then it
+ * it however the banner arrives. The region is drawn in the place that the stack of notices keeps for
+ * it, outside the part of the stack that the closed row hides and that is inert where the stack has no
+ * room: a region inside that part would say nothing there, and no other region says these words.
+ * Focus stays where it is, unless the control it is on has just been turned off: then it
  * moves to the banner, so a keyboard or screen-reader user is not left on nothing.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 
 import { Button } from './ui'
 import { announcementFor, wordsFor, type OpeningRecord } from '../model/openings'
+
+/** Where the stack of notices draws the status of a standing notice, once the stack has drawn that place. */
+export const StandingStatusPlace = createContext<HTMLElement | null>(null)
 
 /** Whether an element is a control that no longer takes the person's input. */
 function turnedOff(element: Element | null): boolean {
@@ -54,6 +61,7 @@ export function StandingBanner({
 }): ReactNode {
   const words = record === undefined ? null : wordsFor(record)
   const over = words !== null
+  const place = useContext(StandingStatusPlace)
   const banner = useRef<HTMLDivElement | null>(null)
   const [shown, setShown] = useState(false)
   // What the person had focused inside the screen, kept as it changes, because a browser may drop
@@ -100,9 +108,22 @@ export function StandingBanner({
 
   return (
     <>
-      <p className="visually-hidden" role="status" aria-live="polite" data-testid="standing-status">
-        {announcementFor(record)}
-      </p>
+      {place === null
+        ? null
+        : createPortal(
+            // Set at the corner of its containing block, as the stack's own region is: left where it would fall, it
+            // would make a scrolling stack scroll to it.
+            <p
+              className="visually-hidden"
+              style={{ insetBlockStart: 0, insetInlineStart: 0 }}
+              role="status"
+              aria-live="polite"
+              data-testid="standing-status"
+            >
+              {announcementFor(record)}
+            </p>,
+            place
+          )}
       {words === null ? null : (
         <div
           ref={banner}

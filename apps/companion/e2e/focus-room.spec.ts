@@ -551,6 +551,10 @@ test.describe('keyboard focus below the sticky top bar', () => {
   test('keeps the room under the top bar above a control that takes focus in every view, in a narrow window and in no wide one', async ({
     context
   }) => {
+    // Eleven views, each on a page of its own and each read at three widths and three text sizes: opening
+    // one view takes about as long as a whole case of this spec (two to three seconds), so the default
+    // time of a case does not reach the end of the walk.
+    test.setTimeout(180_000)
     const found: string[] = []
     // Each view is opened on a page of its own: the kept drafts' fixture is set before a page loads.
     let page = await context.newPage()
@@ -716,7 +720,18 @@ test.describe('keyboard focus below the sticky top bar', () => {
           }
         })
       // The person is on the button that stops a fetch, which is further down the card than its first control.
-      await card.getByTestId('setup-model-download').focus()
+      // WebKit can finish scrolling to a distant focus target after Enter changes the same button to Cancel.
+      const download = card.getByTestId('setup-model-download')
+      await download.evaluate((button) => button.scrollIntoView({ block: 'center', behavior: 'instant' }))
+      await download.focus()
+      const ready = await answered(page, {
+        site: 'the download button before Enter',
+        read: () => focusedStop(page),
+        figures: stopFigures,
+        findingsOf: () => []
+      })
+      expect(ready.found, 'the download button must be at rest before Enter').toEqual([])
+      await expect(download).toBeFocused()
       await page.keyboard.press('Enter')
       const cancel = card.getByRole('button', { name: 'Cancel the download' })
       await expect(cancel).toBeFocused()

@@ -6,18 +6,25 @@
  * sideways where its controls are wider than the screen. A launch the host refuses is explained in a
  * message in passing, which does not depend on the row being there: a launch takes the row away.
  *
- * The terminal's room comes first. The row is an offer: while a software keyboard stands over the page
- * it is not drawn, on every phone, and where the window is a phone's made short it is not drawn when
- * the terminal with it would keep fewer rows than it must. It is not in the tree while it gives way,
- * and it is back when the keyboard goes or the room is.
+ * The row follows control. Where the reading says that taking control would bring it, it stands in its
+ * place before control too, with the same controls at the same size, dimmed and disabled, each described
+ * by the words of the switch that gives the control. The take then changes no height and moves nothing:
+ * the controls go live where they stand.
+ *
+ * The terminal's room comes first. The row is an offer, and the first part of the foot to go: while a
+ * software keyboard stands over the page it is not drawn, on every phone, nor while the session is in
+ * its low-room state, and where the window is a phone's made short it is not drawn when the terminal
+ * with it would keep fewer rows than it must. It is not in the tree while it gives way, and it is back
+ * when the keyboard goes or the room is.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CommitButton } from '../../components/ui'
 import { CHIPS_NAME, chipName } from './launch-chips'
 import { rowGivesWay } from './launch-room'
-import { useLaunchChips, type LaunchChipsInput } from './useLaunchChips'
+import type { LaunchChipsState } from './useLaunchChips'
+import { useStartPress, type RowStands } from './useStartPress'
 import './launch-chips.css'
 
 /** The room a control has, in points, at the least. */
@@ -53,7 +60,10 @@ const PEEK = 16
  * Where the controls are wider than the row, makes the row's edge cut one of them part way, so that
  * what is in sight says more follow. An edge that falls in the gap between two controls, or within
  * `PEEK` of a control's end, reads as the end of the row: the control it falls at is given room to
- * reach `PEEK` past the edge, added after its words so that the words stay where they were.
+ * reach `PEEK` past the edge, added after its words so that the words stay where they were. A control that
+ * the peek would make wider than the row's own box is given none, whether it fills the row or ends near its
+ * edge (any first control that ends less than the gap and `PEEK` short of the edge, or less than `PEEK` past it): a
+ * least width beats the cap that keeps a control inside the row, and the control would reach out of the row.
  */
 function showThatMoreFollow(row: HTMLElement): void {
   const controls = Array.from(row.children).filter((child): child is HTMLElement => child instanceof HTMLElement)
@@ -71,6 +81,7 @@ function showThatMoreFollow(row: HTMLElement): void {
     // The edge already cuts this control part way.
     if (room <= end - PEEK) return
     const more = room + PEEK - end
+    if (control.offsetWidth + more > room) return
     control.style.minInlineSize = `${String(control.offsetWidth + more)}px`
     control.style.paddingInlineEnd = `${String(parseFloat(getComputedStyle(control).paddingInlineEnd) + more)}px`
     return
@@ -79,19 +90,29 @@ function showThatMoreFollow(row: HTMLElement): void {
 
 /** The row of controls that start an agent, or nothing where the row has no place. */
 export function LaunchChips({
+  chips,
+  controlNumber,
+  typing,
   target,
   keyboardUp,
-  terminalRoom,
-  ...input
-}: LaunchChipsInput & {
+  lowRoom,
+  terminalRoom
+}: {
+  /** The row's state: one owner for it and for the conversation's palette (`useLaunchChips`). */
+  readonly chips: LaunchChipsState
+  /** The number of the control request that the screen shows, or null where there is none. */
+  readonly controlNumber: number | null
+  /** Whether this screen lets the person type to the program now. */
+  readonly typing: boolean
   /** The size of a target on this platform, in points. */
   readonly target: number
   /** Whether a software keyboard stands over the page. */
   readonly keyboardUp: boolean
+  /** Whether the session is in its low-room state, with no keyboard over it: the row is the first part of the foot to go. */
+  readonly lowRoom: boolean
   /** The terminal's room now, or nothing while it cannot be measured. */
   readonly terminalRoom: () => TerminalRoom | null
 }): ReactNode {
-  const chips = useLaunchChips(input)
   const { drawing } = chips
   const row = useRef<HTMLDivElement | null>(null)
   // Whether the row gives way to the terminal's room, what it took of it when it last stood (in pixels,
@@ -99,8 +120,24 @@ export function LaunchChips({
   const [gives, setGives] = useState(false)
   const took = useRef(0)
   const screen = useRef<HTMLElement | null>(null)
-  const wanted = drawing.kind === 'row'
-  // The row is weighed at a change of layout: a keyboard, a resize, a text size, the row's own content.
+  // The row follows control: before control (and after it is given back) it stands in its place, dimmed, with the
+  // controls it will have, so that the take changes no height. `offers` is what the controls are, or null.
+  const needsControl = drawing.kind !== 'row' && chips.place !== null
+  const offers = drawing.kind === 'row' ? drawing.offers : chips.place
+  const wanted = offers !== null
+  // What stands in the row's place now decides the settle time of a press and what a press must meet again at its
+  // release: see `useStartPress`.
+  const wordsId = useId()
+  const stands: RowStands = offers === null || gives ? 'none' : needsControl ? 'place' : 'row'
+  const guard = useStartPress({
+    stands,
+    live: stands === 'row' && chips.lit,
+    controlNumber,
+    drawing,
+    offers
+  })
+  // The row is weighed at a change of layout: a keyboard, a resize, a text size, the row's own content, the pane's
+  // height (the notices above the body change it with no change of the session's box or of the row's).
   // While a keyboard stands it gives way. With none, only a short window weighs the room: the answer
   // comes from the heights in pixels of the terminal's pane, the row's take and one terminal row, and
   // is the same whether the row is drawn or not.
@@ -109,7 +146,7 @@ export function LaunchChips({
     const weigh = (): void => {
       const element = row.current
       screen.current = element?.closest<HTMLElement>('.m-session') ?? screen.current
-      if (!keyboardUp && !shortWindow()) {
+      if (!keyboardUp && !lowRoom && !shortWindow()) {
         setGives(false)
         return
       }
@@ -117,6 +154,7 @@ export function LaunchChips({
       const terminal = terminalRoom()
       const answer = rowGivesWay({
         keyboardUp,
+        lowRoom,
         standing: element !== null,
         room:
           terminal === null || terminal.rowHeight <= 0 || took.current <= 0
@@ -131,7 +169,11 @@ export function LaunchChips({
     }
     weigh()
     const watching = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(weigh)
-    if (screen.current !== null) watching?.observe(screen.current)
+    if (screen.current !== null) {
+      watching?.observe(screen.current)
+      const pane = screen.current.querySelector('.m-pane')
+      if (pane !== null) watching?.observe(pane)
+    }
     if (row.current !== null) watching?.observe(row.current)
     const media = typeof window.matchMedia === 'function' ? window.matchMedia(SHORT_WINDOW) : null
     media?.addEventListener('change', weigh)
@@ -139,7 +181,7 @@ export function LaunchChips({
       watching?.disconnect()
       media?.removeEventListener('change', weigh)
     }
-  }, [wanted, gives, keyboardUp, terminalRoom])
+  }, [wanted, gives, keyboardUp, lowRoom, terminalRoom])
   // The session screen that a pressed control had the focus in, when the press took the row away.
   const owed = useRef<Element | null>(null)
   // A launch takes the whole row with it, the pressed control too, and the focus it held would fall to
@@ -151,7 +193,6 @@ export function LaunchChips({
     screen.querySelector<HTMLElement>('[data-program-keyboard]')?.focus()
   })
   // The row's edge says more follow whenever the controls are wider than the row, at every width and text size.
-  const offers = drawing.kind === 'row' ? drawing.offers : null
   useLayoutEffect(() => {
     const element = row.current
     if (element === null) return undefined
@@ -167,16 +208,20 @@ export function LaunchChips({
       watching.disconnect()
     }
   }, [offers, gives])
-  if (drawing.kind !== 'row' || gives) return null
+  if (offers === null || gives) return null
   const size = Math.max(LEAST_TARGET, target)
+  // A dimmed start says what it waits for, in the words of the switch that gives the control, where control is not held.
+  const waits = needsControl && !typing
   return (
-    <div className="launch-chips" data-testid="launch-chips">
+    <div className="launch-chips" data-testid="launch-chips" data-needs-control={needsControl ? '' : undefined}>
       <div className="launch-chips-row" role="group" aria-label={CHIPS_NAME} ref={row}>
-        {drawing.offers.map((offer) => (
+        {offers.map((offer) => (
           <CommitButton
             key={offer.plugin_id}
             data-offer={offer.plugin_id}
-            disabled={!chips.lit}
+            disabled={!chips.lit || needsControl}
+            guard={guard}
+            aria-describedby={waits ? wordsId : undefined}
             style={{ minBlockSize: size }}
             onCommit={() => {
               const held = row.current?.contains(document.activeElement) === true
@@ -187,6 +232,11 @@ export function LaunchChips({
           </CommitButton>
         ))}
       </div>
+      {waits ? (
+        <span className="visually-hidden" id={wordsId}>
+          Take control
+        </span>
+      ) : null}
     </div>
   )
 }

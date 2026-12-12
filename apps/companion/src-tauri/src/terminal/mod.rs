@@ -452,7 +452,10 @@ mod tests {
     }
 
     fn take() -> Input {
-        Input::Take { number: 1 }
+        Input::Take {
+            number: 1,
+            only_if_free: false,
+        }
     }
 
     /// A view's task that ends with an input taken from its commands but never answered drops the

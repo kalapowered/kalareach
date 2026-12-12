@@ -577,9 +577,9 @@ describe('the raw terminal on a touch screen (KR-REQ-13.18, 13.17)', () => {
     expect(describeMode(controlling, 'reaches')).toBe(
       'Control: your keys and drags go to the program in this terminal.'
     )
-    expect(describeMode(controlling, 'unreported')).toBe(
-      'Control: your keys go to the program, which is not using the wheel. Turn control off to scroll.'
-    )
+    // A program that reports no mouse leaves the drag to the window: the tip that sent the person
+    // to turn control off is gone.
+    expect(describeMode(controlling, 'unreported')).toBe('Control: your keys go to the program in this terminal.')
     expect(describeMode(controlling, 'unwritable')).toBe(
       'Control: your keys go to the program, which asks for the wheel in a form this view cannot send. Turn control off to scroll.'
     )
@@ -721,7 +721,7 @@ describe('recovery after suspension, termination and a network change (KR-ACC-01
 
   it('treats a suspension and a network change as a lost connection, not a restart', () => {
     const store = memoryStore()
-    const current = { submissions: [submission] }
+    const current = { submissions: [submission], outAtBreak: [] }
     for (const resumption of ['suspended', 'network_changed'] as const) {
       const after = onResume(resumption, current, store)
       expect(after.submissions[0]?.state).toBe('sent')
@@ -783,7 +783,46 @@ describe('recovery after suspension, termination and a network change (KR-ACC-01
   it('says nothing when there is nothing to recover', () => {
     expect(recoveryBanner('cold_start', summarise(EMPTY_DURABLE_STATE, []))).toBeNull()
     // A draft written in this run is a draft, not a consequence of a break.
-    expect(recoveryBanner('cold_start', summarise({ submissions: [] }, [draft]))).toBeNull()
+    expect(recoveryBanner('cold_start', summarise({ submissions: [], outAtBreak: [] }, [draft]))).toBeNull()
+  })
+
+  describe('what the recovery banner counts as an action with no confirmed outcome', () => {
+    const onItsWay = [sent(queued('s2', 'next', 1), 'a2')]
+
+    it('counts nothing for a send on its way over a live connection, whatever the run began as', () => {
+      const state = { submissions: onItsWay, outAtBreak: [] }
+      expect(summarise(state, []).unresolvedActions).toBe(0)
+      for (const resumption of ['cold_start', 'restarted'] as const) {
+        expect(recoveryBanner(resumption, summarise(state, []))).toBeNull()
+      }
+    })
+
+    it('says it once, with the count, for the action an earlier run left out', () => {
+      const store = memoryStore()
+      persist(store, { submissions: [submission] })
+      const restored = restore(store)
+      const banner = recoveryBanner('cold_start', summarise(restored, []))
+      expect(banner?.title).toBe('Started')
+      expect(banner?.detail).toBe('1 action with no confirmed outcome. Nothing was sent again.')
+      // A send made after the start is on its way, and is not added to the count.
+      const later = { ...restored, submissions: [...restored.submissions, ...onItsWay] }
+      expect(summarise(later, []).unresolvedActions).toBe(1)
+    })
+
+    it('counts the action that was out when the run was suspended or its network changed, and no later one', () => {
+      const store = memoryStore()
+      for (const resumption of ['suspended', 'network_changed'] as const) {
+        const stopped = onResume(resumption, { submissions: [submission], outAtBreak: [] }, store)
+        expect(stopped.outAtBreak).toEqual([submission.localId])
+        const banner = recoveryBanner(resumption, summarise(stopped, []))
+        expect(banner?.detail).toBe('1 action with no confirmed outcome. Nothing was sent again.')
+        const later = { ...stopped, submissions: [...stopped.submissions, ...onItsWay] }
+        expect(summarise(later, []).unresolvedActions).toBe(1)
+        // A second stop with nothing new out keeps the same state, and adds only what is out then.
+        expect(onResume(resumption, stopped, store)).toBe(stopped)
+        expect(onResume(resumption, later, store).outAtBreak).toEqual([submission.localId, 's2'])
+      }
+    })
   })
 })
 

@@ -1,0 +1,259 @@
+/**
+ * Where the reader is in the conversation, and keeping them there.
+ *
+ * The stream opens at its end and follows it while the reader is there. A finger on the pane, or the
+ * first scroll away from the end, stops it following; the window of rows then keeps its start, so no
+ * row above the reader leaves and none that arrives moves them. Before anything changes the place is
+ * held as the first row that reaches into the pane and how far its top lies from the pane's top, and
+ * after layout it is put back, wherever the change came from: rows above that grew, rows added above,
+ * the pane resized by a keyboard. WebKit has no scroll anchoring and Chromium's is switched off for
+ * the pane, so the place is held by hand in both and proved in both.
+ */
+
+import { useLayoutEffect, useRef, type RefObject } from 'react'
+
+import { anchorOf, atLogEnd, freshOf, pin, scrollFor, unpin, type Placed, type View } from '../model/stream'
+import type { Keeper } from './stream-keeper'
+
+/** The pane that scrolls the stream. */
+function paneOf(root: HTMLElement | null): HTMLElement | null {
+  return root?.closest<HTMLElement>('.m-pane') ?? null
+}
+
+/** Where each row lies on the page now. */
+function placed(root: HTMLElement): Placed[] {
+  return Array.from(root.querySelectorAll<HTMLElement>('[data-row][data-id]'), (row) => {
+    const box = row.getBoundingClientRect()
+    return { id: row.getAttribute('data-id') ?? '', top: box.top, bottom: box.bottom }
+  })
+}
+
+/** The top of the pane's scrolling box. */
+function topOf(pane: HTMLElement): number {
+  return pane.getBoundingClientRect().top + pane.clientTop
+}
+
+/** Whether the pane shows the end of the log: the bottom of what is drawn, with no row behind the window. */
+function atTheEnd(pane: HTMLElement, ids: readonly string[], view: View): boolean {
+  return atLogEnd(ids, view, pane.scrollTop, pane.clientHeight, pane.scrollHeight)
+}
+
+/** Whether a change of the rows or of the size takes the reader to the end: not while they have left an empty log. */
+function takesToEnd(now: { readonly ids: readonly string[]; readonly following: boolean; readonly keepTop: boolean }, away: boolean): boolean {
+  return now.following && !now.keepTop && !(now.ids.length === 0 && away)
+}
+
+export function useReaderPlace({
+  root,
+  keeper,
+  ids,
+  messages,
+  sendCount,
+  keepTop = false,
+  rowsKey,
+  scope
+}: {
+  readonly root: RefObject<HTMLElement | null>
+  readonly keeper: Keeper
+  /** Every host row of the log, oldest first. */
+  readonly ids: readonly string[]
+  /** Which of those rows are messages of the agent, the only rows that 'New messages' counts. */
+  readonly messages: ReadonlySet<string>
+  /** How many sends this device has made: a send brings its maker to the end. */
+  readonly sendCount: number
+  /** A ready launcher opens at its first action and keeps any subsequent manual scroll. */
+  readonly keepTop?: boolean
+  /** Changes when the rows that are drawn change. */
+  readonly rowsKey: string
+  /** The log that is read: the opening's token, or the session's identifier where there is no opening. */
+  readonly scope: string
+}): {
+  /** How many messages arrived while the reader was away from the end. */
+  readonly fresh: number
+  /** Takes the reader to the end and has the stream follow it again. */
+  readonly toEnd: () => void
+  /** Holds the reader's place before a change that the reader asked for, as a row's opening is. */
+  readonly hold: () => void
+} {
+  const { view, setView, setKnown, setAnchor, known } = keeper
+  const following = view.pinned === null
+  const latest = useRef({ ids, view, following, keepTop })
+  // Whether the reader has left the end of a log that holds no row. A window with no row to pin stays following, since
+  // `pin` has no first row to keep, and with no row there is none for the place to be held by either: the reader is kept
+  // where they scrolled to until a row arrives, and no change of size takes them back to the end.
+  const awayFromEmpty = useRef(false)
+  useLayoutEffect(() => {
+    latest.current = { ids, view, following, keepTop }
+    if (ids.length > 0) awayFromEmpty.current = false
+  })
+  // The mark belongs to one log: it goes with a change of scope (the first row and a scroll clear it too).
+  useLayoutEffect(() => {
+    awayFromEmpty.current = false
+  }, [scope])
+  // Where the page itself last put the pane. The scroll event that follows is the page's own: it tells nothing of the
+  // reader, and the place that was held must not be taken again from it, since a row above may still grow (a long row
+  // that is found cut only after the first layout) and the place would then be taken from a layout that has moved it.
+  const put = useRef<number | null>(null)
+
+  // Offers can arrive after the loading view has already scrolled to its end. Place the
+  // choices once on arrival. Leave later scrolls and keyboard focus to the reader.
+  useLayoutEffect(() => {
+    if (!keepTop || awayFromEmpty.current) return
+    const pane = paneOf(root.current)
+    if (pane === null || root.current?.contains(document.activeElement)) return
+    pane.scrollTop = 0
+    put.current = pane.scrollTop
+  }, [keepTop, root, scope])
+
+  /** Takes the place down, and has the window stop at the row that is first now. */
+  const hold = () => {
+    const element = root.current
+    const pane = paneOf(element)
+    if (element === null || pane === null) return
+    setAnchor(anchorOf(placed(element), topOf(pane)))
+    if (!latest.current.following) return
+    setKnown(latest.current.ids.length)
+    setView((current) => pin(latest.current.ids, current))
+  }
+
+  const toEnd = () => {
+    setView((current) => unpin(current))
+    const pane = paneOf(root.current)
+    if (pane !== null) pane.scrollTop = pane.scrollHeight
+  }
+
+  // After a change of the rows or of the window: the end for a reader who follows it, the held row where it was for one
+  // who does not. This is also the first placing, as the stream opens.
+  useLayoutEffect(() => {
+    const element = root.current
+    const pane = paneOf(element)
+    if (element === null || pane === null) return
+    settle(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put)
+  }, [root, rowsKey, following, keeper])
+
+  // A change of size anywhere in the stream (a row above that grew, the pane that a keyboard shrank) puts the place back.
+  useLayoutEffect(() => {
+    const element = root.current
+    const pane = paneOf(element)
+    if (element === null || pane === null) return
+    if (typeof ResizeObserver === 'undefined') return
+    const watch = new ResizeObserver(() => {
+      settle(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put)
+    })
+    watch.observe(pane)
+    watch.observe(element)
+    for (const row of element.querySelectorAll('[data-row]')) watch.observe(row)
+    return () => {
+      watch.disconnect()
+    }
+  }, [root, rowsKey, keeper])
+
+  // The reader's own movements: a scroll away from the end stops the following, a return to it starts it again, and a
+  // finger on the pane stops it for as long as the finger is down.
+  useLayoutEffect(() => {
+    const element = root.current
+    const pane = paneOf(element)
+    if (element === null || pane === null) return
+    let frame = 0
+    // The fingers that are down on the pane. A touch that the browser takes up as a pan ends its pointer with a cancel
+    // while the finger stays down, so the touches themselves are counted too.
+    const down = new Set<number>()
+    let touching = 0
+    const fingerDown = () => down.size > 0 || touching > 0
+    const onScroll = () => {
+      const ours = put.current !== null && Math.abs(pane.scrollTop - put.current) < 1
+      put.current = null
+      if (ours) return
+      const end = atTheEnd(pane, latest.current.ids, latest.current.view)
+      awayFromEmpty.current = latest.current.ids.length === 0 && !end
+      if (end && !latest.current.following && !fingerDown()) {
+        setView((current) => unpin(current))
+      } else if (!end && latest.current.following) {
+        // Where the reader is, before the window stops: the row they hold stays where it is.
+        setAnchor(anchorOf(placed(element), topOf(pane)))
+        setKnown(latest.current.ids.length)
+        setView((current) => pin(latest.current.ids, current))
+      }
+      if (frame === 0) {
+        frame = requestAnimationFrame(() => {
+          frame = 0
+          if (!latest.current.following) setAnchor(anchorOf(placed(element), topOf(pane)))
+        })
+      }
+    }
+    const onDown = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse') return
+      // The first finger of a touch has no other finger down: a pointer whose end was never heard is forgotten here.
+      if (event.isPrimary) down.clear()
+      down.add(event.pointerId)
+      if (!latest.current.following) return
+      setAnchor(anchorOf(placed(element), topOf(pane)))
+      setKnown(latest.current.ids.length)
+      setView((current) => pin(latest.current.ids, current))
+    }
+    // At the release of the last finger the rule for the end decides: at the end, the stream follows again.
+    const release = () => {
+      if (fingerDown() || latest.current.following) return
+      if (atTheEnd(pane, latest.current.ids, latest.current.view)) setView((current) => unpin(current))
+    }
+    const onUp = (event: PointerEvent) => {
+      down.delete(event.pointerId)
+      release()
+    }
+    const onTouch = (event: TouchEvent) => {
+      touching = event.touches.length
+      release()
+    }
+    pane.addEventListener('scroll', onScroll, { passive: true })
+    pane.addEventListener('pointerdown', onDown, { passive: true })
+    pane.addEventListener('pointerup', onUp, { passive: true })
+    pane.addEventListener('pointercancel', onUp, { passive: true })
+    pane.addEventListener('touchstart', onTouch, { passive: true })
+    pane.addEventListener('touchend', onTouch, { passive: true })
+    pane.addEventListener('touchcancel', onTouch, { passive: true })
+    return () => {
+      pane.removeEventListener('scroll', onScroll)
+      pane.removeEventListener('pointerdown', onDown)
+      pane.removeEventListener('pointerup', onUp)
+      pane.removeEventListener('pointercancel', onUp)
+      pane.removeEventListener('touchstart', onTouch)
+      pane.removeEventListener('touchend', onTouch)
+      pane.removeEventListener('touchcancel', onTouch)
+      if (frame !== 0) cancelAnimationFrame(frame)
+    }
+  }, [root, setAnchor, setKnown, setView])
+
+  // What the person sends brings them to the end, where it now stands.
+  const sent = useRef(sendCount)
+  useLayoutEffect(() => {
+    if (sendCount > sent.current) {
+      setView((current) => unpin(current))
+      const pane = paneOf(root.current)
+      if (pane !== null) pane.scrollTop = pane.scrollHeight
+    }
+    sent.current = sendCount
+  }, [sendCount, root, setView])
+
+  return { fresh: following ? 0 : freshOf(ids, messages, known), toEnd, hold }
+}
+
+/**
+ * Puts the reader where they were: at the end, or with the row they held at the offset they held it. Where it moves the
+ * pane it notes in `put` where the pane stands, for the scroll event that follows.
+ */
+function settle(root: HTMLElement, pane: HTMLElement, following: boolean, keeper: Keeper, put: { current: number | null }): void {
+  const before = pane.scrollTop
+  if (following) {
+    pane.scrollTop = pane.scrollHeight
+  } else {
+    const anchor = keeper.getAnchor()
+    if (anchor === null) return
+    const delta = scrollFor(anchor, placed(root), topOf(pane))
+    if (delta === null || Math.abs(delta) < 0.5) return
+    pane.scrollTop += delta
+  }
+  put.current = pane.scrollTop
+  // A resize can restore the reader after the shell has measured its controls.
+  // The browser may deliver the scroll event only after the next paint.
+  if (put.current !== before) pane.dispatchEvent(new Event('readerplacechange', { bubbles: true }))
+}

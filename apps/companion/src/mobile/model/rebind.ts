@@ -12,6 +12,7 @@ import type { HostPort } from '../../host/port'
 import { failureCode } from '../../host/port'
 import type { Draft, DraftTarget } from '../../model/drafts'
 import { liveInstance, subjectOf } from '../../model/agent'
+import type { SessionAnswers } from '../../model/session-answers'
 import type { ObservedTarget } from './lifecycle'
 
 /** The code the host answers a read of a session it does not hold with. */
@@ -66,14 +67,20 @@ export function targetsOf(
  * first: a page that was hidden or closed since starts no further call for an answer it will not
  * use. An observation that was given up, or whose read failed for any reason but the host not
  * knowing the session, reports undefined, and the drafts of that session stay as they were.
+ *
+ * What the first read answers is posted to `answers`, where the bar of the session on screen takes
+ * it instead of reading the session again. This never reads from there.
  */
 export async function observeSession(
   port: HostPort,
   sessionId: string,
-  wanted: () => boolean
+  wanted: () => boolean,
+  answers: SessionAnswers
 ): Promise<Standing | undefined> {
   try {
+    const askedAt = Date.now()
     const read = await port.sessionRead({ session_id: sessionId })
+    answers.post(sessionId, { read, askedAt })
     // A host keeps the record of a session that closed and answers a read of it with that record.
     // Its worker has stopped, so nothing is left to ask about the agents: the session has gone.
     if (read.session.state === 'closed') return null

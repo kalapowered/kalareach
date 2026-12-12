@@ -14,6 +14,8 @@ import { onBackButtonPress } from '@tauri-apps/api/app'
 import { Channel, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
+import type { AgentConversationResult } from '@kalareach/protocol'
+
 import { detectSurface } from '../mobile/platform'
 import type {
   AccountView,
@@ -52,6 +54,8 @@ import type {
   RecoveryArchive,
   OpenRequest,
   OtherHost,
+  SetupList,
+  SetupStatus,
   OwnerView,
   PairingOrigin,
   PairingUnavailable,
@@ -507,9 +511,11 @@ export function tauriPort(): HostPort {
     // its own parameters, and native code builds its envelope from exactly those.
     sessionAgents: (sessionId, opening) =>
       call<SessionAgents>('session_agents', { sessionId, opening }),
+    sessionConversation: (sessionId, opening) =>
+      call<AgentConversationResult>('session_conversation', { sessionId, opening }),
     agentCapabilities: (params, opening) => readIn('agent_capabilities', params, opening),
     agentSnapshot: (params, opening) => readIn('agent_snapshot', params, opening),
-    agentCommands: (params, opening) => readIn('agent_commands', params, opening),
+    agentTerminalCommands: (params, opening) => readIn<unknown>('agent_terminal_commands', params, opening),
     sessionImages: (params, opening) => readIn('session_images', params, opening),
     approvalInspect: (params, opening) => readIn('agent_approval_inspect', params, opening),
     composerSubmit: (params, opening, supersedes, mark) =>
@@ -709,6 +715,11 @@ export function tauriPort(): HostPort {
     pairingStop: () => call<undefined>('pairing_stop', {}),
     onPairing: (listener) => listening<PairingView | PairingUnavailable>(PAIRING_EVENT, listener),
 
+    setupList: (sessionId, opening) =>
+      call<SetupList>('setup_list', { request: { session_id: sessionId, opening } }),
+    setupAsk: (reference) => call<OwnerView>('setup_ask', { request: { reference } }),
+    setupFinish: (reference) => call<SetupStatus>('setup_finish', { request: { reference } }),
+    setupCancel: (visit) => call<void>('setup_cancel', { request: { visit } }),
     ownerConfirmations: () => call<OwnerView>('owner_confirmations', {}),
     ownerConfirmationReview: (reference) =>
       call<ReviewOutcome>('owner_confirmation_review', { request: { reference } }),

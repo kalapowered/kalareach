@@ -11,6 +11,7 @@ import type { Locator } from '@playwright/test'
 
 import { expect, test, type Page } from './page-errors'
 
+import { SETTLE_MS } from '../src/mobile/session/settle'
 import { overrunning } from './layout'
 import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
@@ -45,6 +46,16 @@ async function openInControl(page: Page, surface: Surface, size: Size, agents: n
   await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
 }
 
+/**
+ * Waits until a control of the row is live and its settle time is over. A row's place that comes where nothing of it
+ * stood takes no press that begins within the settle time after it came, and the place came before the controls went
+ * live, so a press that begins after this is taken.
+ */
+async function expectPressable(control: Locator): Promise<void> {
+  await expect(control).toBeEnabled()
+  await control.page().waitForTimeout(SETTLE_MS + 100)
+}
+
 /** What a touch at the centre of a control finds: its size, and whether the touch reaches it. */
 async function reach(control: Locator): Promise<{ width: number; height: number; reached: boolean }> {
   return control.evaluate((node) => {
@@ -67,36 +78,83 @@ async function expectReached(control: Locator, least: number): Promise<void> {
   expect(width, 'the control’s width').toBeGreaterThanOrEqual(least)
 }
 
+/**
+ * Whether the session says it is in its low-room state, as the case expects of its size. The row of agent starts leaves
+ * IN the low-room state, not at a size: the state is the session's own measure (the room it has, in lines of its
+ * composer field's text), so a case that expects the row gone says first that the session is low on room.
+ */
+async function expectRoomState(page: Page, low: boolean): Promise<void> {
+  const session = page.locator('.m-session')
+  if (low) await expect(session, 'the session is in its low-room state').toHaveAttribute('data-low-room', '')
+  else await expect(session, 'the session is not in its low-room state').not.toHaveAttribute('data-low-room')
+}
+
 /** Each size on each surface. */
 const CASES = SURFACES.flatMap((surface) => SIZES.map((size) => ({ ...size, surface })))
 
 for (const size of CASES) {
   const { surface } = size
+  // The narrowest phone at the largest text is the session's low-room state: there the row of agent starts is
+  // the first part of the foot to go, before any control of the composer, and the close control stays in the bar.
+  const lowRoom = size.text !== TEXTS[0]
   test.describe(`the controls inside a session, ${labelOf(surface, size)}`, () => {
-    test('with two agents offered and a ready prompt, both controls are reached and no line passes the edge', async ({
+    test('with two agents offered and a ready prompt, both controls are reached at rest and the row is gone in the low-room state, and no line passes the edge', async ({
       page
     }) => {
       await openInControl(page, surface, size, 2)
+      await expectRoomState(page, lowRoom)
       const row = page.getByRole('group', { name: 'Start an agent' })
-      await expect(row).toBeVisible()
-      await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
-      for (const name of ['Start Claude Code', 'Start Codex CLI']) {
-        await expectReached(row.getByRole('button', { name }), TARGET[surface])
+      if (lowRoom) {
+        await expect(row, 'the row is not drawn in the low-room state').toHaveCount(0)
+      } else {
+        await expect(row).toBeVisible()
+        await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+        for (const name of ['Start Claude Code', 'Start Codex CLI']) {
+          await expectReached(row.getByRole('button', { name }), TARGET[surface])
+        }
+        expect(await overrunning(page, '.launch-chips'), 'lines past the screen’s edge in the row').toEqual([])
       }
-      expect(await overrunning(page, '.launch-chips'), 'lines past the screen’s edge in the row').toEqual([])
-      expect(await overrunning(page, '.ms-pane-bar'), 'lines past the screen’s edge in the bar').toEqual([])
+      expect(await overrunning(page, '.m-sessionbar'), 'lines past the screen’s edge in the bar').toEqual([])
     })
 
     test('a press launches once and the row goes', async ({ page }) => {
+      test.skip(lowRoom, 'the row is not drawn in the low-room state')
       await openInControl(page, surface, size, 2)
+      await expectRoomState(page, false)
       const row = page.getByRole('group', { name: 'Start an agent' })
       await expect(row).toBeVisible()
-      await row.getByRole('button', { name: 'Start Claude Code' }).click()
+      const chip = row.getByRole('button', { name: 'Start Claude Code' })
+      await expectPressable(chip)
+      await chip.click()
       await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
       const launches = await page.evaluate(
         () => window.krTestHost?.launches.map((launch) => launch.command) ?? []
       )
       expect(launches).toEqual([{ arguments: ['claude'] }])
+    })
+
+    test('the sheet of actions, drawn at the page’s top level, keeps its footer above the bottom inset', async ({ page }) => {
+      await openInControl(page, surface, size, 2)
+      // A stand-in for the home indicator's inset: the page's own variable, which the shell's rule for a sheet reads.
+      await page.evaluate(() => {
+        document.documentElement.style.setProperty('--safe-bottom', '34px')
+      })
+      await page.getByRole('button', { name: 'Session actions' }).click()
+      const list = page.getByRole('dialog', { name: 'Session actions' })
+      await expect(list).toBeVisible()
+      const action = list.getByRole('button', { name: 'Close session', exact: true })
+      await action.click()
+      const question = page.getByRole('dialog', { name: 'Close this session?' })
+      await expect(question).toBeVisible()
+      // The question's Cancel control has a place on the screen (below the top edge), which a question that is not laid
+      // out yet has not. The poll does not say that the sheet stopped moving: the footer's edge is read at once after.
+      await expect.poll(async () => (await question.getByRole('button', { name: 'Cancel', exact: true }).boundingBox())?.y).toBeGreaterThan(0)
+      const edges = await page.evaluate(() => {
+        const footer = document.querySelector('body > .sheet-layer .dialog-footer')
+        const height = document.documentElement.clientHeight
+        return { footer: footer === null ? Number.NaN : footer.getBoundingClientRect().bottom, height }
+      })
+      expect(edges.footer, 'the footer ends above the inset').toBeLessThanOrEqual(edges.height - 34 + 1)
     })
 
     test('the close is asked, done and leads back to the list', async ({ page }) => {
@@ -171,8 +229,10 @@ for (const size of CASES) {
     })
 
     test('a launch pressed from the keyboard leaves the focus on the terminal’s own keyboard', async ({ page }) => {
+      test.skip(lowRoom, 'the row is not drawn in the low-room state')
       await openInControl(page, surface, size, 2)
       const chip = page.getByRole('group', { name: 'Start an agent' }).getByRole('button', { name: 'Start Claude Code' })
+      await expectPressable(chip)
       await chip.focus()
       await page.keyboard.press('Enter')
       await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
@@ -180,3 +240,42 @@ for (const size of CASES) {
     })
   })
 }
+
+test('a session whose host serves no conversation has its close control in its bar, beside the switch row', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  // A session in which no conversation is served: it opens on its conversation and draws the switch row.
+  const working = await page.evaluate(() => {
+    const added = window.krTestHost?.addWorkingSession() ?? ''
+    document.dispatchEvent(new Event('visibilitychange'))
+    return added
+  })
+  expect(working).not.toBe('')
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+  await page.locator(`.pl-row[data-session="${working}"]`).click()
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+  await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(1)
+  await expectReached(page.locator('.m-sessionbar').getByRole('button', { name: 'Session actions' }), TARGET.ios)
+})
+
+// An applied close leads where Back leads. The case above, in which the session was opened by its address, ends on
+// Sessions; a session that was opened from Needs you ends on Needs you.
+test('a session opened from Needs you leads back to Needs you once its close is applied', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  await page.getByRole('button', { name: /^Open terminal/ }).first().click()
+  await expect(page.locator('.m-session')).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Back to Needs you/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Session actions' }).click()
+  await page
+    .getByRole('dialog', { name: 'Session actions' })
+    .getByRole('button', { name: 'Close session', exact: true })
+    .click()
+  const question = page.getByRole('dialog', { name: 'Close this session?' })
+  await expect(question).toBeVisible()
+  await question.getByRole('button', { name: 'Close session', exact: true }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Needs you' })).toBeVisible()
+  await expect(page.locator('.m-session')).toHaveCount(0)
+})

@@ -21,8 +21,7 @@ import type {
   AgentCancelParams,
   AgentCapabilitiesParams,
   AgentCapabilitiesResult,
-  AgentCommandsParams,
-  AgentCommandsResult,
+  AgentConversationResult,
   AgentInstanceList,
   AgentMutationResult,
   AgentPromptParams,
@@ -1202,6 +1201,28 @@ export interface ConfirmationRequest {
   readonly reading: string | null
   readonly expires_at_ms: number
   readonly checkable: boolean
+}
+
+export type SetupStatus =
+  | 'available'
+  | 'pending'
+  | 'unknown'
+  | 'refused'
+  | 'completed'
+  | 'excluded'
+
+export interface SetupRow {
+  readonly plugin_id: string
+  readonly label: string
+  readonly status: SetupStatus
+  readonly reference: string | null
+}
+
+export interface SetupList {
+  readonly visit: string
+  readonly host_device_id: string
+  readonly environment_id: string
+  readonly rows: readonly SetupRow[]
 }
 
 /** The confirmations this computer's hosts ask for. */
@@ -2489,6 +2510,14 @@ export interface HostPort {
    * instances and the requests, never parts of two states.
    */
   sessionAgents(sessionId: string, opening?: string): Promise<SessionAgents>
+  /**
+   * Whether the host serves a conversation in a session. The answer holds a state and no text: a
+   * session is `served` once a qualified package routes an agent's own words for one of its
+   * instances, and `absent` for a shell, an agent in a terminal alone and the time before an agent
+   * starts. A refusal, including a worker of an earlier release that does not serve the method, is
+   * no answer and is never read as `absent`.
+   */
+  sessionConversation(sessionId: string, opening?: string): Promise<AgentConversationResult>
   /** What one agent instance can do now, with the evidence behind each capability. */
   agentCapabilities(
     params: AgentCapabilitiesParams,
@@ -2499,8 +2528,13 @@ export interface HostPort {
    * as this device's authority requires.
    */
   agentSnapshot(params: AgentSnapshotParams, opening?: string): Promise<AgentSnapshotResult>
-  /** The commands an agent instance advertises. */
-  agentCommands(params: AgentCommandsParams, opening?: string): Promise<AgentCommandsResult>
+  /**
+   * What an agent instance says of its own terminal commands: the commands that a person types at the
+   * agent's input line, listed for a build that the agent's package is qualified for. The answer is the
+   * host's document, which the page reads with `readTerminalCommands` and takes nothing from where it is
+   * outside the shape. It is the same right and the same link as the capabilities read.
+   */
+  agentTerminalCommands(params: AgentCapabilitiesParams, opening?: string): Promise<unknown>
   /**
    * What an installed decoder read of one approval request and the decisions it offered, with the
    * request's original bytes.
@@ -3002,6 +3036,11 @@ export interface HostPort {
    */
   onPairing(listener: (view: PairingView | PairingUnavailable) => void): Promise<() => void>
 
+  setupList(sessionId: string, opening: string): Promise<SetupList>
+  setupAsk(reference: string): Promise<OwnerView>
+  setupFinish(reference: string): Promise<SetupStatus>
+  setupCancel(visit: string): Promise<void>
+
   /** The confirmations this computer's hosts ask for. */
   ownerConfirmations(): Promise<OwnerView>
   /**
@@ -3488,10 +3527,13 @@ export type TerminalWheel = 'reaches' | 'unreported' | 'unwritable'
 /**
  * What the page tells a view of the person: taking control or giving it back, numbered in the order
  * the page asks, or a turn of the program's wheel at a cell of the session's grid, a key, text or a
- * paste, each made under the page's take `take`. `turns` go towards the person when positive.
+ * paste, each made under the page's take `take`. `turns` go towards the person when positive. A take that
+ * names `only_if_free` is made only where native code's own read, on the view's link, shows no holder of the
+ * input: it quotes that read's epoch, so a holder that came in since makes the host refuse it. A take that
+ * leaves it out takes the input from whoever holds it.
  */
 export type TerminalInput =
-  | { readonly kind: 'take'; readonly number: number }
+  | { readonly kind: 'take'; readonly number: number; readonly only_if_free?: true }
   | { readonly kind: 'release'; readonly number: number }
   | ({ readonly take: number } & ProgramInput)
 

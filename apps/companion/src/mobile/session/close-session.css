@@ -1,48 +1,8 @@
 /*
- * The session screen's pane row and the sheet that closes a session. The control for the session's
- * actions stands at the trailing end of the row that holds the view switch, so that it costs the
- * screen no line of its own while both fit one line.
+ * The sheet that closes a session. The control for the session's actions stands in the trailing group
+ * of the session's own bar, before the settings, so that every session has it and it costs the screen
+ * no line of its own.
  */
-
-/*
- * Where the view switch with its whole width and the control do not fit one line (a larger text size
- * on a narrow screen), the control gives way, not the tabs: it wraps to a line of its own at the
- * row's end, and the switch keeps the full width that lays each tab's label out whole.
- */
-.ms-pane-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: var(--gap-2, 8px);
-  row-gap: var(--gap-1, 4px);
-  min-inline-size: 0;
-}
-
-/* The view switch takes what the control leaves, and the whole line where the control wraps. */
-.ms-pane-bar > :first-child {
-  flex: 1 1 auto;
-  min-inline-size: 0;
-}
-
-.ms-pane-bar > .icon-btn {
-  flex: 0 0 auto;
-  margin-inline-start: auto;
-}
-
-/*
- * Where the view switch gives up its room (a keyboard is up at the dock, or the window is low), the
- * control gives up its own, as the switch does, and is there again with the keyboard down or while a
- * key has the focus on it.
- */
-.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) .ms-pane-bar > .icon-btn:not(:focus-visible) {
-  display: none;
-}
-
-@media (max-height: 530px) and (max-width: 480px) {
-  .m-session[data-pane='terminal']:has(.ms-dock) .ms-pane-bar > .icon-btn:not(:focus-visible) {
-    display: none;
-  }
-}
 
 .close-session-body {
   display: grid;

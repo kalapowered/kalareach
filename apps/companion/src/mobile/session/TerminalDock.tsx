@@ -1,11 +1,11 @@
 /**
- * What stands under the terminal: one thin line that shows only when it matters, the one switch
- * that takes control, and one row of keys. Where the view switch above the terminal has no room (a
- * keyboard is up, or the window is short), a control beside the switch goes back to the conversation.
+ * What stands at the foot of the terminal view, under the status line and the composer's short form: one
+ * row that is the keys, which scroll sideways, and at its trailing end the control that opens the tray
+ * and the switch that takes control, which stay where they are whatever the keys do.
  *
  * The switch shows what the host says. It is on only while the host has granted this device the
  * control; while the control is only asked for it is off and busy, and while another party holds it
- * or the session does not allow typing it is off, with the reason beside it. Turning it on and off
+ * or the session does not allow typing it is off, with the reason as its description. Turning it on and off
  * calls what the terminal view offers for taking control and for looking around; nothing here
  * decides who may type. The keys are off whenever this device does not hold the control.
  *
@@ -14,12 +14,63 @@
  * not resize the terminal and tell the host a new size.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode
+} from 'react'
 
 import { BACK_LAYER, useBackItem } from '../../components/back-stack'
 import { AccessoryRow } from '../components/keys'
-import { MORE_KEYS, ROW_KEYS, type AccessoryKey, type Latch } from '../model/accessory'
+import { MORE_KEYS, ROW_KEYS, type AccessoryKey, type Latch, type PressOrigin } from '../model/accessory'
+import { dismissByDrag, dragOffset, ignoresPointer, speedOf, type Sample } from '../model/tray-drag'
 import type { Surface } from '../platform'
+
+/** How many of the finger's latest positions the release reads its speed from. */
+const SAMPLES_KEPT = 8
+
+/** The finger that drags the tray: where it began, its latest positions and how far the tray has been drawn. */
+interface Drag {
+  readonly pointer: number
+  readonly start: number
+  readonly samples: Sample[]
+  offset: number
+}
+
+/**
+ * Takes the rest of a held Escape, its repeats and its release, so that none of it reaches the program.
+ * A new press of Escape ends it (the release of the old one was lost, the page having lost the focus
+ * between) and goes its way. Returns the end of it.
+ */
+function consumeHeldEscape(): () => void {
+  function end(): void {
+    document.removeEventListener('keydown', down, true)
+    document.removeEventListener('keyup', up, true)
+    window.removeEventListener('blur', end)
+  }
+  function down(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') return
+    if (!event.repeat) {
+      end()
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  function up(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    end()
+  }
+  document.addEventListener('keydown', down, true)
+  document.addEventListener('keyup', up, true)
+  window.addEventListener('blur', end)
+  return end
+}
 
 export interface ControlSwitch {
   readonly id: string
@@ -31,7 +82,6 @@ export interface ControlSwitch {
   /** Why typing is off, or what the control is, in one line. */
   readonly reason: string | null
   readonly reasonId: string
-  readonly reasonTestId: string | null
   readonly onTake: () => void
   readonly onRelease: () => void
 }
@@ -40,11 +90,10 @@ export function TerminalDock({
   surface,
   latch,
   keysOff,
+  origin,
   onKey,
   control,
   stop,
-  thin,
-  onConversation,
   trayId,
   trayOpen,
   onTray,
@@ -54,14 +103,17 @@ export function TerminalDock({
   readonly latch: Latch
   /** True while this device does not hold the control: no key is on. */
   readonly keysOff: boolean
-  readonly onKey: (key: AccessoryKey, locks: { readonly capsLock: boolean; readonly numLock: boolean }) => void
+  /** What a press that begins now begins under: the session and its control. */
+  readonly origin: () => PressOrigin
+  /** A key was tapped, with the locks that were on and what its press began under (null where no pointer began it). */
+  readonly onKey: (
+    key: AccessoryKey,
+    locks: { readonly capsLock: boolean; readonly numLock: boolean },
+    began: PressOrigin | null
+  ) => void
   readonly control: ControlSwitch
-  /** The control that stops the agent's turn, present only while the host says the agent works. */
+  /** The control that stops the agent's turn, present only while the host says the agent works: the tray's first item. */
   readonly stop: ReactNode
-  /** The one thin line, or null when nothing needs saying. */
-  readonly thin: ReactNode
-  /** Shows the conversation: the way back where the view switch has no room. Without it the dock draws no such control. */
-  readonly onConversation?: () => void
   readonly trayId: string
   readonly trayOpen: boolean
   readonly onTray: (open: boolean) => void
@@ -71,10 +123,79 @@ export function TerminalDock({
   const labelId = `${control.id}-label`
   const more = useRef<HTMLButtonElement | null>(null)
   const dock = useRef<HTMLDivElement | null>(null)
+  const trayBox = useRef<HTMLDivElement | null>(null)
+  const dragging = useRef<Drag | null>(null)
+
+  // A tray that is shut goes over the press duration, from where it is (a drag leaves it somewhere): the page has
+  // already dropped the tray, so a copy of it, with no id and out of the reading order, stays until that has run.
+  useLayoutEffect(() => {
+    const box = trayBox.current
+    const parent = box?.parentElement
+    if (!trayOpen || box === null || parent === null || parent === undefined) return undefined
+    return () => {
+      dragging.current = null
+      if (box.isConnected || !parent.isConnected || typeof box.getAnimations !== 'function') return
+      const leaving = box.cloneNode(true) as HTMLElement
+      leaving.removeAttribute('id')
+      leaving.setAttribute('aria-hidden', 'true')
+      leaving.setAttribute('inert', '')
+      leaving.setAttribute('data-leaving', '')
+      parent.appendChild(leaving)
+      const gone = () => {
+        leaving.remove()
+      }
+      const running = leaving.getAnimations()
+      if (running.length === 0) gone()
+      else void Promise.all(running.map((one) => one.finished)).then(gone, gone)
+    }
+  }, [trayOpen])
+
+  // The tray follows a finger that drags down from its grip, and a second finger changes nothing; the release
+  // closes it for a quick flick or a long drag and lets it back to its place otherwise.
+  const grab = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragging.current !== null || trayBox.current === null) return
+    event.currentTarget.setPointerCapture(event.pointerId)
+    dragging.current = {
+      pointer: event.pointerId,
+      start: event.clientY,
+      samples: [{ y: event.clientY, t: event.timeStamp }],
+      offset: 0
+    }
+    trayBox.current.style.transition = 'none'
+  }
+  const follow = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragging.current
+    if (drag === null || ignoresPointer(drag.pointer, event.pointerId) || trayBox.current === null) return
+    drag.samples.push({ y: event.clientY, t: event.timeStamp })
+    if (drag.samples.length > SAMPLES_KEPT) drag.samples.shift()
+    drag.offset = dragOffset(drag.start, event.clientY, trayBox.current.offsetHeight)
+    trayBox.current.style.transform = `translateY(${String(drag.offset)}px)`
+  }
+  const release = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragging.current
+    if (drag === null || ignoresPointer(drag.pointer, event.pointerId) || trayBox.current === null) return
+    dragging.current = null
+    const box = trayBox.current
+    box.style.removeProperty('transition')
+    // The speed is read at the moment of release: a finger that stopped before it lifted has none.
+    drag.samples.push({ y: event.clientY, t: event.timeStamp })
+    const closes = dismissByDrag({ offset: drag.offset, height: box.offsetHeight, speed: speedOf(drag.samples) })
+    if (closes) onTray(false)
+    else box.style.removeProperty('transform')
+  }
+  // A pointer that the system takes away (a scroll, a call) decides nothing: the tray goes back to its place.
+  const cancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragging.current
+    if (drag === null || ignoresPointer(drag.pointer, event.pointerId) || trayBox.current === null) return
+    dragging.current = null
+    trayBox.current.style.removeProperty('transition')
+    trayBox.current.style.removeProperty('transform')
+  }
 
   // The tray rises from the dock and lies whole in the window: its greatest height is the smaller of its own limit and
   // the room above the dock, from the top of what a person sees (the window, or the box that clips the page) down to
   // the dock. The room is written for the style sheet (`--tray-room`) and is read again as that room changes.
+  // The tray is a layer that a person opened, so it may rise over the notices stack.
   useLayoutEffect(() => {
     const element = dock.current
     if (!trayOpen || element === null) return undefined
@@ -114,113 +235,122 @@ export function TerminalDock({
     }
   }, [trayOpen])
 
-  // Closing the tray gives the focus back to the control that opened it.
+  // The platform's Back closes the tray and gives the focus back to the control that opened it.
   const closeTray = useCallback(() => {
     onTray(false)
     more.current?.focus()
   }, [onTray])
-
-  // Escape closes the tray, and so does the platform's Back.
   useBackItem(BACK_LAYER.page, trayOpen, closeTray)
+
+  // Escape closes the tray and nothing else: the tray takes the key before the program's field would
+  // send it to the program. The focus goes back to the control that opened the tray only where it was
+  // inside the tray; a field that has it keeps it, and the keyboard stays up.
+  // The Escape that closed the tray stays the tray's until it is released: its repeats come after the
+  // tray's listener is gone, and would reach the program's field.
+  const heldEscape = useRef<(() => void) | null>(null)
+  useEffect(
+    () => () => {
+      heldEscape.current?.()
+      heldEscape.current = null
+    },
+    []
+  )
   useEffect(() => {
     if (!trayOpen) return undefined
     const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeTray()
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      const inside = dock.current?.querySelector('.ms-tray')?.contains(document.activeElement) ?? false
+      heldEscape.current?.()
+      heldEscape.current = consumeHeldEscape()
+      onTray(false)
+      if (inside) more.current?.focus()
     }
-    document.addEventListener('keydown', close)
+    document.addEventListener('keydown', close, true)
     return () => {
-      document.removeEventListener('keydown', close)
+      document.removeEventListener('keydown', close, true)
     }
-  }, [trayOpen, closeTray])
+  }, [trayOpen, onTray])
 
   return (
     <div ref={dock} className="ms-dock" data-held={control.held ? '' : undefined}>
-      {/* Mounted before it has words, so a screen reader that watches it hears them when they come. */}
-      <p className="ms-thin" role="status">
-        {thin}
+      {/* The switch's description, which a screen reader reads with it; the status line above says what a person reads first. */}
+      <p id={control.reasonId} className="ms-control-reason">
+        {control.reason}
       </p>
-      <div className="ms-control">
-        {/* Drawn only where the view switch above has no room (a keyboard is up, or the window is short). */}
-        {onConversation === undefined ? null : (
+      <div className="ms-keyrow">
+        <AccessoryRow
+          keys={ROW_KEYS}
+          label="Terminal keys"
+          surface={surface}
+          latch={latch}
+          disabled={keysOff}
+          origin={origin}
+          onKey={onKey}
+          trailing={
+            <button
+              ref={more}
+              type="button"
+              className="ms-key ms-key-more"
+              aria-label="More keys and options"
+              aria-expanded={trayOpen}
+              aria-controls={trayOpen ? trayId : undefined}
+              onMouseDown={(event) => {
+                event.preventDefault()
+              }}
+              onClick={() => {
+                onTray(!trayOpen)
+              }}
+            >
+              <span aria-hidden="true">&middot;&middot;&middot;</span>
+            </button>
+          }
+        />
+        <div className="ms-take">
+          {/* One control whose state changes, so the focus stays on it through the take. */}
           <button
             type="button"
-            className="ms-view-back"
-            data-testid="show-conversation"
-            aria-label="Show the conversation"
-            onClick={onConversation}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" focusable="false">
-              <path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-        )}
-        <div className="ms-control-words">
-          <span id={labelId} className="ms-control-label">
-            Take control
-          </span>
-          <span
-            id={control.reasonId}
-            className="ms-control-reason"
-            data-testid={control.reasonTestId ?? undefined}
-          >
-            {control.reason}
-          </span>
-        </div>
-        {stop}
-        {/* One control whose state changes, so the focus stays on it through the take. */}
-        <button
-          type="button"
-          role="switch"
-          id={control.id}
-          className="switch-control ms-switch"
-          aria-checked={control.held}
-          aria-labelledby={labelId}
-          aria-describedby={control.reason === null ? undefined : control.reasonId}
-          aria-busy={control.asking || undefined}
-          disabled={control.disabled}
-          onClick={() => {
-            if (control.held || control.asking) control.onRelease()
-            else control.onTake()
-          }}
-        >
-          <span className="switch-thumb" />
-        </button>
-      </div>
-      <AccessoryRow
-        keys={ROW_KEYS}
-        label="Terminal keys"
-        surface={surface}
-        latch={latch}
-        disabled={keysOff}
-        onKey={onKey}
-        trailing={
-          <button
-            ref={more}
-            type="button"
-            className="ms-key ms-key-more"
-            aria-label="More keys and options"
-            aria-expanded={trayOpen}
-            aria-controls={trayOpen ? trayId : undefined}
-            onMouseDown={(event) => {
-              event.preventDefault()
-            }}
+            role="switch"
+            id={control.id}
+            className="switch-control ms-take-switch"
+            aria-checked={control.held}
+            aria-labelledby={labelId}
+            aria-describedby={control.reason === null ? undefined : control.reasonId}
+            aria-busy={control.asking || undefined}
+            disabled={control.disabled}
             onClick={() => {
-              onTray(!trayOpen)
+              if (control.held || control.asking) control.onRelease()
+              else control.onTake()
             }}
           >
-            <span aria-hidden="true">&middot;&middot;&middot;</span>
+            <span className="switch-thumb" />
           </button>
-        }
-      />
+          <label id={labelId} htmlFor={control.id} className="ms-take-label">
+            Take control
+          </label>
+        </div>
+      </div>
       {/* After the control that opens it in the page, so Tab and a screen reader meet that control first; the style puts it above. */}
       {trayOpen ? (
-        <div className="ms-tray" id={trayId}>
+        <div ref={trayBox} className="ms-tray" id={trayId}>
+          <div
+            className="ms-tray-grab"
+            onPointerDown={grab}
+            onPointerMove={follow}
+            onPointerUp={release}
+            onPointerCancel={cancel}
+          >
+            <span className="ms-tray-grip" aria-hidden="true" />
+          </div>
+          {stop === null ? null : <div className="ms-tray-stop">{stop}</div>}
           <AccessoryRow
             keys={MORE_KEYS}
             label="More terminal keys"
             surface={surface}
             latch={latch}
             disabled={keysOff}
+            origin={origin}
             onKey={onKey}
           />
           {tray}

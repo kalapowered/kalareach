@@ -8,14 +8,19 @@
  * returns with a file (the caller closes it); a pick that is cancelled leaves it open, and so does a
  * camera that was refused, whose notice is drawn inside it. Only a press on this control opens it.
  *
- * The control is not re-made when another session is shown, so the picker and its file fields stay in
- * the page while the system's picker is open. What it holds is the session that its sheet was opened for:
+ * The control is not re-made when another session is shown, and the file fields go with the sheet. What
+ * it holds is the session that its sheet was opened for:
  * the sheet is shut in the drawing that shows another session, and the focus does not go back to the
  * control that opened it, since that control now belongs to the next session. The session that asked is
  * known to whoever takes a file that returns, so that a file never goes to another session's draft.
  *
  * Opening takes the focus from the field, so no keyboard stands over the sheet. At the close the focus
  * goes to this control, never back to the field.
+ *
+ * The caller says whether the control is offered in the screen (`drawn`). While its own sheet is open it
+ * stays drawn whatever the caller says, since a control that is taken out of the page with its sheet open
+ * can lose the file that the picker returns. Nothing else keeps it drawn: once the sheet is shut and the
+ * caller draws no control, it goes.
  */
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -27,6 +32,7 @@ const TITLE = 'Attach a photo or file'
 
 export function AttachControl({
   session,
+  drawn,
   disabled,
   target,
   leaveField,
@@ -36,6 +42,8 @@ export function AttachControl({
 }: {
   /** The session that is shown: the sheet belongs to the one that it was opened for. */
   readonly session: string
+  /** Whether the screen offers the control; an open sheet keeps it drawn where this is false. */
+  readonly drawn: boolean
   readonly disabled: boolean
   readonly target: number
   /** Called at the start of every press on this control, before the focus leaves the field. */
@@ -64,6 +72,7 @@ export function AttachControl({
     setOpenFor(null)
   }
 
+  if (!drawn && !open) return null
   return (
     <div className="ms-attach">
       <button

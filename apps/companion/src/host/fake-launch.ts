@@ -48,6 +48,11 @@ export interface InstalledLaunch {
 /** Refuses as the host does: with a protocol code and words. */
 type Refuse = (code: string, message: string) => never
 
+/** What a view's own link keeps: whether the view took the session's input and no reading has answered the take yet. */
+export interface LinkState {
+  unproved: boolean
+}
+
 /** The test host's launch surface. */
 export class ScriptedLaunching {
   /** What the host answers now. */
@@ -58,6 +63,26 @@ export class ScriptedLaunching {
   refusal: { readonly code: string; readonly message: string } | null = null
   /** How many of the agents the host has a package for it offers; null offers all of them. */
   offered: number | null = null
+  /**
+   * Whether the computer's own window holds the session's input until a view of the phone takes it. A take
+   * ends the hold, and the computer holds again only where a test says so.
+   */
+  computerHolds = false
+  /** Whether the computer's prompt is not verified while it holds the input: the reader has proved no fence for it. */
+  computerUnverified = false
+  /**
+   * Whether the session's own link reads the input as held elsewhere while a view of the phone holds it and has not
+   * closed, as the host does: the view's lease stands until its close ends. Off by default, so that a read on the
+   * session's link answers as it did before a case asks for it.
+   */
+  namesViewAsHolder = false
+  /**
+   * Whether a view that holds the input keeps no verified prompt until a test lets it go: the reader has proved no
+   * fence for it. Without it, only the first reading after a take says so.
+   */
+  fenceHeld = false
+  /** How many readings said that a view holds the input and has no verified prompt. */
+  unprovedReads = 0
   /** The generation of the prompt the reader is at. */
   generation = 7
   /** The revision of its buffer. */
@@ -74,16 +99,40 @@ export class ScriptedLaunching {
   }
 
   /**
+   * A view took the session's input, by the lease that native code grants it. The computer's hold ends there,
+   * whether or not anything was read since, and the first reading of the view after it says that it has no
+   * verified prompt.
+   */
+  took(link: LinkState): void {
+    link.unproved = true
+    this.computerHolds = false
+    this.computerUnverified = false
+  }
+
+  /**
    * What a link reads of `sessionId`'s launch surface. `controls` is whether the link is a view
    * that holds the session's input, which only such a link reads as held here. `stockShell` is the
-   * shell a stock shell session runs, or null for a managed session.
+   * shell a stock shell session runs, or null for a managed session. `link` is the view's own link;
+   * a read with none is made by no view. `viewHolds` is whether a view of the phone holds the session's input and has
+   * not closed: the read of a link that does not control the program then reads it as held elsewhere, where
+   * `namesViewAsHolder` is on.
+   *
+   * The host answers in the order of native code. At every take (`took`) the first reading of the view that
+   * took the input says it holds the input and has no verified prompt (the reader proves the fence a moment
+   * later), and the readings after it are verified. A computer's hold has a verified prompt, or an unverified
+   * one (`computerUnverified`), and is not named again by itself once a view has taken the input from it.
    */
   read(
     sessionId: string,
     controls: boolean,
-    stockShell: LaunchShell | null
+    stockShell: LaunchShell | null,
+    link?: LinkState,
+    viewHolds = false
   ): LaunchSurfaceReading {
     if (this.scenario === 'not_served') return { state: 'not_served' }
+    const unproved = controls && (this.fenceHeld || link?.unproved === true)
+    // The first reading that a view holding the input makes answers its take.
+    if (controls && link !== undefined) link.unproved = false
     const state: RecordedLaunchState =
       this.scenario !== 'follow'
         ? this.scenario
@@ -92,9 +141,23 @@ export class ScriptedLaunching {
           : !this.atPrompt
             ? 'not_at_prompt'
             : controls
-              ? 'verified_held_here'
-              : 'free_no_fence'
+              ? unproved
+                ? 'free_no_fence'
+                : 'verified_held_here'
+              : (this.computerHolds && !this.computerUnverified) || (this.namesViewAsHolder && viewHolds)
+                ? 'verified_held_elsewhere'
+                : 'free_no_fence'
     const surface = structuredClone(recorded[state]) as unknown as ShellLaunchSurfaceResult
+    // The recorded answer for no fence has the input free. A view that holds the input while the reader has proved no
+    // fence yet has it held by this view; the computer's window that holds it with no fence proved has it held elsewhere.
+    if (this.scenario === 'follow' && state === 'free_no_fence') {
+      if (controls) {
+        surface.input = 'held_here'
+        this.unprovedReads += 1
+      } else if (this.computerHolds) {
+        surface.input = 'held_elsewhere'
+      }
+    }
     const moved: ShellLaunchSurfaceResult = {
       ...surface,
       session_id: sessionId,

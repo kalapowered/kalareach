@@ -109,7 +109,7 @@
    "number": 1,
    "extra": 1
   },
-  "words": "unknown field `extra`, expected `number`"
+  "words": "unknown field `extra`, expected `number` or `only_if_free`"
  },
  {
   "input": {
@@ -718,7 +718,7 @@
    "number": -1,
    "extra": 1
   },
-  "words": "unknown field `extra`, expected `number`"
+  "words": "unknown field `extra`, expected `number` or `only_if_free`"
  },
  {
   "input": {
@@ -726,7 +726,7 @@
    "extra": 1,
    "number": -1
   },
-  "words": "unknown field `extra`, expected `number`"
+  "words": "unknown field `extra`, expected `number` or `only_if_free`"
  },
  {
   "input": {
@@ -765,7 +765,7 @@
   "input": [
    "take"
   ],
-  "words": "invalid length 0, expected struct variant Input::Take with 1 element"
+  "words": "invalid length 0, expected struct variant Input::Take with 2 elements"
  },
  {
   "input": [
@@ -798,7 +798,48 @@
    1,
    2
   ],
-  "words": "invalid length 2, expected 1 element in sequence"
+  "words": "invalid type: integer `2`, expected a boolean"
+ },
+ {
+  "input": [
+   "take",
+   1,
+   true,
+   2
+  ],
+  "words": "invalid length 3, expected 2 elements in sequence"
+ },
+ {
+  "input": [
+   "take",
+   1,
+   true
+  ],
+  "words": null
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": true
+  },
+  "words": null
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": null
+  },
+  "words": "invalid type: null, expected a boolean"
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": "yes"
+  },
+  "words": "invalid type: string \"yes\", expected a boolean"
  },
  {
   "input": [

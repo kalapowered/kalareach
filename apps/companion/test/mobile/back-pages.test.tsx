@@ -673,10 +673,10 @@ describe('the terminal’s key tray', () => {
           surface="android"
           latch={NO_LATCH}
           keysOff={false}
+          origin={() => ({ session: 'session', take: 1 })}
           onKey={() => undefined}
           control={control}
           stop={null}
-          thin={null}
           trayId="tray"
           trayOpen={trayOpen}
           onTray={onTray}

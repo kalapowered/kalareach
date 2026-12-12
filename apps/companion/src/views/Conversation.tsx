@@ -29,7 +29,6 @@ import {
 } from 'react'
 
 import type { DocumentNode } from '@kalareach/plugin-sdk'
-import type { AgentCommand } from '@kalareach/protocol'
 import { promptTextProblem } from '@kalareach/protocol'
 
 import { Badge, Banner, Button, Card, CommitButton, IconButton } from '../components/ui'
@@ -62,7 +61,6 @@ import {
   drawnUnder,
   hasUnreadRequest,
   invocationOf,
-  slashCommandsFor,
   subjectOf,
   targetOf,
   withheldTotal,
@@ -115,6 +113,7 @@ import {
   leavesOutcomeUnknown,
   outcomeMessage,
   outcomeTone,
+  outWhileLost,
   queued,
   reconnectBanner,
   SEND_ANYWAY_WORDS,
@@ -729,7 +728,12 @@ export function Conversation({
   useEffect(() => watch([port.onFilesDropped(dropped)]).stop, [port, dropped])
 
 
-  const banner = reconnectBanner(connected, state.submissions)
+  // What was out while the connection stood lost, kept from one render to the next: the banner that
+  // says the connection is back speaks of those and of no send made since.
+  const [outAtLoss, setOutAtLoss] = useState<ReadonlySet<string>>(() => new Set())
+  const nowOut = outWhileLost(outAtLoss, connected, state.submissions)
+  if (nowOut !== outAtLoss) setOutAtLoss(nowOut)
+  const banner = reconnectBanner(connected, state.submissions, null, false, nowOut)
   const rendered = useMemo(() => visibleNodes(state.conversation), [state.conversation])
   const hidden = nodesAbove(state.conversation)
 
@@ -1034,7 +1038,6 @@ export function Conversation({
         connected={connected}
         held={unconfirmed}
         offers={offers}
-        commands={agent.commands}
         insertion={insertion}
         onChange={(next) => {
           changeDraft((current) => edit(againstCurrent(current, currentTarget), next, Date.now()))
@@ -1555,7 +1558,6 @@ function Composer({
   connected,
   held,
   offers,
-  commands,
   insertion,
   onChange,
   onRetarget,
@@ -1573,7 +1575,6 @@ function Composer({
   /** Why nothing is sent for now, when an earlier action has no confirmed outcome. */
   readonly held: string | null
   readonly offers: ComposerOffers
-  readonly commands: readonly AgentCommand[]
   readonly insertion: string | null
   readonly onChange: (text: string) => void
   /** Sends a conflicted draft to the conversation the agent is in now, or null while none is. */
@@ -1585,9 +1586,7 @@ function Composer({
   /** Sends the draft as a new action though an earlier one has no confirmed outcome. */
   readonly onSendAnyway: () => void
 }): ReactNode {
-  const [showCommands, setShowCommands] = useState(false)
   const reasonId = useId()
-  const offered = slashCommandsFor(commands, draft.text)
   // Why the agent cannot take a message at all comes first, for every draft, an empty one included.
   // The draft's own reason follows it: a detached, conflicted or empty draft says so.
   const reasons = [offers.submit.offered ? null : offers.submit.reason, notSubmittableBecause(draft, false, connected)].filter(
@@ -1669,12 +1668,9 @@ function Composer({
           value={draft.text}
           data-testid="composer-input"
           aria-describedby={reason === null ? undefined : reasonId}
-          placeholder={
-            commands.length > 0 ? 'Ask for something, or press / for a command' : 'Ask for something'
-          }
+          placeholder="Ask for something"
           onChange={(event) => {
             onChange(event.target.value)
-            setShowCommands(event.target.value.startsWith('/'))
           }}
           onPaste={(event) => {
             // A pasted file is an attachment; pasted text is text, and the field takes it as it is.
@@ -1691,28 +1687,6 @@ function Composer({
           }}
         />
       </label>
-
-      {showCommands && offered.length > 0 ? (
-        <ul className="slash-commands" data-testid="slash-commands">
-          {offered.map((command) => (
-            <li key={command.name}>
-              <button
-                type="button"
-                className="text-link"
-                onClick={() => {
-                  onChange(`/${command.name} `)
-                  setShowCommands(false)
-                }}
-              >
-                <code>
-                  <TechnicalWord text={`/${command.name}`} />
-                </code>
-                <span className="faint">{command.summary}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
 
       <div className="composer-note between">
         <span className="composer-why">

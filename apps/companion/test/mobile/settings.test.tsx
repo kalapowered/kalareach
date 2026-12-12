@@ -89,7 +89,8 @@ describe('settings without leaving a live session', () => {
       // Behind the sheet the session is as it was, with what was typed.
       expect(field).toBeInTheDocument()
       expect(field.value).toBe('a draft the sheet must not take')
-      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Session')
+      // The bar names the session as the list named it that the person opened it from.
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('kalareach')
     })
   }
 
@@ -122,7 +123,7 @@ describe('settings without leaving a live session', () => {
           expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
         })
         expect(screen.getByLabelText('Message this session'), where).toBeInTheDocument()
-        expect(screen.getByRole('heading', { level: 1 }), where).toHaveTextContent('Session')
+        expect(screen.getByRole('heading', { level: 1 }), where).toHaveTextContent('kalareach')
         // Only Android has a system Back: its next press leaves the session, as it always did.
         if (surface === 'android') {
           pressBack(controls)

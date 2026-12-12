@@ -599,7 +599,6 @@ describe("the phone's list of a session's pictures", () => {
           sessionId={S}
           surface="ios"
           lifecycle={lifecycle}
-          initialPane="semantic"
           connected={true}
           onBack={() => undefined}
         />
