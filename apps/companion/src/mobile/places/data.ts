@@ -59,12 +59,15 @@ export function usePairedComputers(): PairedComputers {
   useEffect(() => {
     let watching = true
     let stop: (() => void) | null = null
-    // The state is read once the listener is registered, so no change can fall between the two.
-    // An event heard before the read answers is at least as new, so the read is let go then.
-    let heard = false
+    // The state is read once the listener is registered, so no change can fall between the two. The
+    // events heard are counted, and the count is taken when the read begins: an event heard after
+    // that is newer than the read's answer, so the answer is let go then. An event heard before the
+    // read began is older, and the answer stands over it.
+    let events = 0
+    let began = 0
     port
       .onPairing((next) => {
-        heard = true
+        events += 1
         if (!watching) return
         setComputers('unavailable' in next ? UNAVAILABLE : computersOf(next))
       })
@@ -74,11 +77,12 @@ export function usePairedComputers(): PairedComputers {
           return
         }
         stop = unlisten
+        began = events
         const current = await port.pairingView()
-        if (watching && !heard) setComputers(computersOf(current))
+        if (watching && events === began) setComputers(computersOf(current))
       })
       .catch(() => {
-        if (watching && !heard) setComputers(UNAVAILABLE)
+        if (watching && events === began) setComputers(UNAVAILABLE)
       })
     return () => {
       watching = false

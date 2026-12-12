@@ -49,12 +49,15 @@ function usePairedHosts(): Hosts {
   useEffect(() => {
     let watching = true
     let stop: (() => void) | null = null
-    // The list is read once the listener is registered, so no change can fall between the two. An
-    // event heard before the read answers is at least as new, so the read is let go then.
-    let heard = false
+    // The list is read once the listener is registered, so no change can fall between the two. The
+    // events heard are counted, and the count is taken when the read begins: an event heard after
+    // that is newer than the read's answer, so the answer is let go then. An event heard before the
+    // read began is older, and the answer stands over it.
+    let events = 0
+    let began = 0
     port
       .onPairing((next) => {
-        heard = true
+        events += 1
         if (watching) setHosts((held) => afterAnswer(held, next))
       })
       .then(async (unlisten) => {
@@ -63,11 +66,12 @@ function usePairedHosts(): Hosts {
           return
         }
         stop = unlisten
+        began = events
         const current = await port.pairingView()
-        if (watching && !heard) setHosts((held) => afterAnswer(held, current))
+        if (watching && events === began) setHosts((held) => afterAnswer(held, current))
       })
       .catch(() => {
-        if (watching && !heard) setHosts((held) => held ?? 'unread')
+        if (watching && events === began) setHosts((held) => held ?? 'unread')
       })
     return () => {
       watching = false

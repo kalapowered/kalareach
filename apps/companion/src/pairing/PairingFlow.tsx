@@ -312,16 +312,19 @@ export function PairingFlow({
   useEffect(() => {
     let watching = true
     let stop: (() => void) | null = null
-    // The state is read once the listener is registered, so no change can fall between the two.
-    // An event heard before the read answers is at least as new, so the read is let go then.
-    let heard = false
+    // The state is read once the listener is registered, so no change can fall between the two. The
+    // events heard are counted, and the count is taken when the read begins: an event heard after
+    // that is newer than the read's answer, so the answer is let go then. An event heard before the
+    // read began is older, and the answer stands over it.
+    let events = 0
+    let began = 0
     const shown = (next: PairingView) => {
       setView(next)
       if (spends(next)) setCode('')
     }
     port
       .onPairing((next) => {
-        heard = true
+        events += 1
         if (!watching) return
         // The records are still not open, for a reason that has changed: the words follow it.
         if ('unavailable' in next) setFailure(next.unavailable)
@@ -333,13 +336,14 @@ export function PairingFlow({
           return
         }
         stop = unlisten
+        began = events
         const current = await port.pairingView()
-        if (watching && !heard) shown(current)
+        if (watching && events === began) shown(current)
       })
       .catch((error: unknown) => {
-        // The read's failure is let go as its answer is when an event was heard: the event is at
-        // least as new, and its words are the ones that stand.
-        if (watching && !heard) setFailure(failureMessage(error))
+        // The read's failure is let go as its answer is when an event was heard after the read began:
+        // the event is newer, and its words are the ones that stand.
+        if (watching && events === began) setFailure(failureMessage(error))
       })
     return () => {
       watching = false
