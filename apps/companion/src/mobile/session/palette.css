@@ -123,9 +123,9 @@
   min-block-size: max(44px, var(--target));
 }
 
-.m-setup .btn[data-pressed],
-.m-setup-review .btn[data-pressed] {
-  background-image: linear-gradient(color-mix(in srgb, currentColor 12%, transparent) 0 100%);
+:is(.m-setup, .m-setup-review) .btn[data-command][data-pressed]:enabled {
+  --setup-press: color-mix(in srgb, currentColor 12%, transparent);
+  background-image: linear-gradient(var(--setup-press), var(--setup-press));
 }
 
 .m-setup-review {
@@ -165,8 +165,12 @@
 
 @media (max-height: 400px) {
   /* Leave the switch in place and scroll the choices in the space below it. */
+  .m-session[data-pane='semantic'] > .ms-body:has(.m-setup) > .ms-switch {
+    padding-block-end: 0;
+  }
+
   .m-session[data-pane='semantic'] > .ms-body > .ms-view:has(.m-setup) {
-    min-block-size: var(--target);
+    min-block-size: calc(var(--target) + 12px);
   }
 
   .sheet:has(.m-setup-review) .dialog-header {
@@ -177,7 +181,7 @@
   .m-setup .btn {
     font-size: calc(0.625rem + 6px);
     line-height: 1.1;
-    padding-block: 1px;
+    padding-block: 0;
   }
 }
 

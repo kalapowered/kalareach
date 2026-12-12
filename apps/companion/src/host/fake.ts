@@ -3628,8 +3628,12 @@ export function fakeHost(
         rows: setup.rows.map((row) =>
           row.reference === reference && setupResult !== 'not_sent'
             ? {
-                ...row, reference: null, status: setupResult,
-                previous: setupResult === 'completed' || setupResult === 'refused' ? setupResult : row.previous
+                ...row,
+                reference: null,
+                attempt: null,
+                previous_attempt: row.attempt,
+                status: setupResult,
+                previous: setupResult === 'completed' || setupResult === 'refused' ? setupResult : null
               }
             : row
         )

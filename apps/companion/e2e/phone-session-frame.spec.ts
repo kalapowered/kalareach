@@ -97,8 +97,13 @@ test('the system’s back on Android leads where the way back leads', async ({ p
   await page.goto('/harness.html?surface=android&tab=sessions')
   await page.getByRole('button', { name: /Session 1/ }).click()
   await expect(page.locator('.m-session')).toBeVisible()
-  await page.goBack()
+  await expect(page.getByRole('button', { name: /^Back to sessions/ })).toBeVisible()
+  await page.evaluate(() => {
+    window.krTestHost?.pressBack()
+  })
   await expect(page.getByRole('heading', { level: 1, name: 'Sessions' })).toBeVisible()
+  await expect(page.locator('.m-session')).toHaveCount(0)
+  expect(await page.evaluate(() => window.krTestHost?.appLeft.count)).toBe(0)
 })
 
 for (const surface of ['ios', 'android'] as const) {

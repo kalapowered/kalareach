@@ -624,9 +624,15 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
             }
           }
           await expect(button).toBeFocused()
-          await page.keyboard.press('Enter')
+          await page.keyboard.down('Enter')
+          await expect(button).toHaveAttribute('data-pressed', 'true')
+          expect(await button.evaluate((node) => getComputedStyle(node).backgroundImage)).not.toBe(resting)
+          expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual([])
+          await page.keyboard.up('Enter')
         }
         await expect(page.getByText('OpenCode: Previous request: Setup complete')).toBeVisible()
+        expect(await page.evaluate(() => window.krTestHost?.setupCalls.filter((call) => call.startsWith('finish:'))))
+          .toEqual(['finish:offer'])
         if (!landscape) await expect(page.getByTestId('palette')).toBeVisible()
         const reason = page.getByTestId('attach-reason')
         await expect(reason).toHaveCount(1)
