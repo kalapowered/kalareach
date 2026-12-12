@@ -307,6 +307,91 @@ fn a_settled_receipts_content_is_removed_and_its_metadata_is_kept() {
 }
 
 #[test]
+fn a_refused_application_removal_rolls_back_the_privacy_generation() {
+    let (temp, mut session) = session_on_disk();
+    session.set_application(Some("assistant".to_owned()));
+    let path = temp.environment().journal_database(session.id());
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    store
+        .execute_batch(
+            "CREATE TRIGGER refuse_removal BEFORE DELETE ON session_application
+         BEGIN SELECT RAISE(ABORT, 'refused removal'); END;",
+        )
+        .expect("the store refuses the deletion");
+    let result = session.enable_privacy(PrivacyGeneration::new(1), &mut []);
+    assert!(
+        result.is_err(),
+        "privacy committed without removing the name"
+    );
+    assert!(!session.privacy().is_enabled());
+    assert_eq!(session.summary().application.as_deref(), Some("assistant"));
+    assert_eq!(
+        session.published().latest().application,
+        session.summary().application
+    );
+    let journal = kr_worker::journal::Journal::open_read_only(&path).expect("reopens");
+    let recorded = journal.read_privacy().expect("reads").expect("generation");
+    assert_eq!((recorded.generation, recorded.enabled), (0, false));
+    assert_eq!(
+        journal
+            .read_session(session.id())
+            .expect("reads")
+            .expect("summary")
+            .application,
+        session.summary().application
+    );
+}
+
+#[test]
+fn a_recovered_private_session_cannot_vouch_for_a_stored_application_name() {
+    let (temp, mut session) = session_on_disk();
+    let id = session.id();
+    let path = temp.environment().journal_database(id);
+    let recovered = || {
+        kr_worker::journal::Journal::open_read_only(&path)
+            .expect("reopens")
+            .read_session(id)
+            .expect("reads")
+            .expect("summary")
+    };
+    session.set_application(Some("assistant".to_owned()));
+    let mut summary = recovered();
+    assert_eq!(summary.application.take().as_deref(), Some("assistant"));
+    let store = rusqlite::Connection::open(&path).expect("the same database");
+    let old: Vec<u8> = store
+        .query_row("SELECT application FROM session_application", [], |row| {
+            row.get(0)
+        })
+        .expect("stored name");
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    let count: u64 = store
+        .query_row("SELECT COUNT(*) FROM session_application", [], |row| {
+            row.get(0)
+        })
+        .expect("counts");
+    assert_eq!(count, 0, "privacy retained the application row");
+    assert_eq!(recovered(), summary);
+    // An older writer could leave a name beside its private generation.
+    store
+        .execute(
+            "INSERT INTO session_application VALUES (?1, ?2)",
+            rusqlite::params![id.get().as_bytes().as_slice(), old],
+        )
+        .expect("old name");
+    assert_eq!(recovered(), summary);
+    session.set_application(Some("sh".to_owned()));
+    assert_eq!(session.summary().application.as_deref(), Some("sh"));
+    assert_eq!(recovered(), summary);
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+    session.set_application(Some("editor".to_owned()));
+    assert_eq!(recovered().application.as_deref(), Some("editor"));
+}
+
+#[test]
 fn a_privacy_generation_this_host_cannot_record_is_not_one_it_claims_to_be_in() {
     // The durable write comes first, so a store that refuses it leaves privacy mode off rather
     // than on with a boundary a restart cannot see.

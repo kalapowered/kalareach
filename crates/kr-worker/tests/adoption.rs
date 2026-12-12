@@ -3624,6 +3624,114 @@ fn the_sessions_foreground(typing: &Typing, started: &Started) -> Foreground {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn privacy_forgets_a_script_while_it_still_holds_the_terminal() {
+    use kr_worker::application::{Following, Producer};
+    use kr_worker::privacy::PrivacyGeneration;
+
+    let setup = Setup::new();
+    let script = setup.host.root().join("assistant");
+    kr_ipc::testing::place_script(&script, "#!/bin/sh\nsleep 60\ntrue\n");
+    let typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
+    let producer = Producer::new(Arc::downgrade(&typing.runtime));
+    let mut following = Following::new(Arc::clone(&producer), agents());
+    the_shell_runs(&typing, 1, &script);
+    let started = setup.start_script(&script);
+    let original = the_sessions_foreground(&typing, &started);
+    let image = look_until_named(
+        &mut following,
+        &producer,
+        &Foreground {
+            answered: Vec::new(),
+            ..original.clone()
+        },
+    );
+    assert_ne!(image, "assistant");
+    look_until_name(&mut following, &producer, &original, |name| {
+        name == "assistant"
+    });
+    for generation in 1..=3 {
+        {
+            let mut session = typing.runtime.session();
+            let next = PrivacyGeneration::new(generation);
+            if generation == 2 {
+                session.disable_privacy(next).expect("off");
+            } else {
+                session.enable_privacy(next, &mut []).expect("on");
+            }
+            assert_eq!(
+                session.summary().application,
+                None,
+                "old name in live summary"
+            );
+            let held = typing.runtime.published().answer(typing.runtime.input());
+            assert_eq!(held.summary.application, None, "old name in held summary");
+            assert_eq!(producer.application().name, None);
+        }
+        // A delayed look still holds the exact answer, group and process from before the change.
+        following.look(Some(&original));
+        following.look(Some(&original));
+        producer.settle();
+        assert_eq!(producer.application().name, None);
+        let now = the_sessions_foreground(&typing, &started);
+        assert!(now.private);
+        following.look(Some(&now));
+        producer.settle();
+        assert_eq!(producer.application().name, None);
+        following.look(Some(&now));
+        producer.settle();
+        assert_eq!(producer.application().name.as_deref(), Some(image.as_str()));
+        assert_eq!(
+            typing.runtime.session().summary().application.as_deref(),
+            Some(image.as_str())
+        );
+        assert_eq!(
+            typing.runtime.published().latest().application.as_deref(),
+            Some(image.as_str())
+        );
+    }
+    started.end();
+    typing.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delayed_publication_cannot_restore_a_private_name() {
+    use kr_worker::application::{Holder, Producer};
+    use kr_worker::privacy::PrivacyGeneration;
+
+    let setup = Setup::new();
+    let typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
+    let producer = Producer::new(Arc::downgrade(&typing.runtime));
+    let (arrived, resume) = producer.pause_before_the_send();
+    producer.observe_holder(Holder::Program(Some("assistant".to_owned())));
+    tokio::time::timeout(LIVENESS, arrived)
+        .await
+        .expect("bounded")
+        .expect("before send");
+    {
+        let mut session = typing.runtime.session();
+        assert_eq!(session.summary().application.as_deref(), Some("assistant"));
+        session
+            .enable_privacy(PrivacyGeneration::new(1), &mut [])
+            .expect("on");
+        session
+            .disable_privacy(PrivacyGeneration::new(2))
+            .expect("off");
+    }
+    resume.send(()).expect("resume publication");
+    producer.settle();
+    assert_eq!(
+        producer.application().name,
+        None,
+        "late publication restored name"
+    );
+    producer.observe_broker(true, false);
+    producer.settle();
+    assert_eq!(typing.runtime.session().summary().application, None);
+    assert_eq!(producer.application().name, None);
+    typing.close().await;
+}
+
 /// While the session keeps no content, the answers the shell gave for a line name no program: a
 /// script started under privacy mode is named by its image, in the session's summary as well, and
 /// it stays named so when it still holds the terminal after privacy mode is off. The answers still
