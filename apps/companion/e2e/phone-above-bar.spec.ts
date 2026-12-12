@@ -502,3 +502,97 @@ test.describe('short session sheets', () => {
     })
   }
 })
+
+/** A whole line must fit between the fixed header and footer, with no other layer over it. */
+async function visibleLines(words: Locator) {
+  return words.evaluate((node) => {
+    const body = node.closest('.dialog-body')
+    if (!body) throw new Error('missing sheet body')
+    const clip = body.getBoundingClientRect()
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const lines = Array.from(range.getClientRects()).filter((box) => box.width > 0)
+    const visible = lines.map((box) =>
+      box.top >= clip.top - 0.5 && box.bottom <= clip.bottom + 0.5 &&
+      box.left >= clip.left && box.right <= clip.right &&
+      node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+    )
+    return { visible, font: parseFloat(getComputedStyle(node).fontSize), height: clip.height }
+  })
+}
+
+async function aboveInset(control: Locator, inset: number) {
+  await expect(control).toBeInViewport({ ratio: 1 })
+  expect(await control.evaluate((node, bottom) => {
+    const box = node.getBoundingClientRect()
+    return box.bottom <= innerHeight - bottom + 0.5 &&
+      node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+  }, inset), 'the control takes a press above the inset').toBe(true)
+}
+
+test.describe('reading session sheets', () => {
+  test.use({ hasTouch: true })
+  const combo: Combo = { screen: SCREENS[1], text: TEXTS[1], inset: 34 }
+
+  for (const surface of SURFACES) {
+    for (const scene of SCENES.filter(({ name }) => name === 'new-session' || name === 'close-question')) {
+      test(`read the ${scene.name} sheet at the largest text size on ${surface}`, async ({ page, browserName }) => {
+        await begin(page, surface, combo, scene.query)
+        await scene.open(page)
+        await atRest(page)
+        const sheet = page.locator(OPEN)
+        const close = scene.name === 'close-question'
+        const words = page.getByTestId(close ? 'close-session-words' : 'new-session-computer')
+        const action = sheet.getByRole('button', { name: close ? 'Close session' : 'Start', exact: true })
+        const safe = sheet.getByRole('button', { name: close ? 'Cancel' : 'Close new session', exact: true })
+        await expect(safe).toBeFocused()
+        await aboveInset(safe, combo.inset)
+        await aboveInset(action, combo.inset)
+        const first = await visibleLines(words)
+        expect(first.font, 'the body keeps the requested text size').toBeGreaterThanOrEqual(43)
+        await page.screenshot({ path: screenshotPath(pictureOf(scene.name + '-opening', surface, combo)) })
+        if (close) {
+          await expect(words).toHaveText(/Its terminal on .+ ends\. .+ stops[,.]/)
+          expect(first.visible.slice(0, 3), 'the opening shows three whole warning lines').toEqual([true, true, true])
+          const read = [...first.visible]
+          const touch = browserName === 'chromium' ? await page.context().newCDPSession(page) : null
+          try {
+            for (let step = 0; step < 24 && !read.every(Boolean); step++) {
+              await scrollSession(page, touch, 90)
+              const next = await visibleLines(words)
+              expect(next.visible).toHaveLength(read.length)
+              next.visible.forEach((seen, index) => {
+                if (seen) read[index] = true
+              })
+            }
+          } finally {
+            await touch?.detach()
+          }
+          expect(read, 'scrolling reveals every warning line').toEqual(first.visible.map(() => true))
+          await expect(safe).toBeFocused()
+        } else {
+          expect(first.height, 'the new session choices have four lines of room').toBeGreaterThanOrEqual(first.font * 6)
+          expect(first.visible.every(Boolean)).toBe(true)
+          await page.keyboard.press('Shift+Tab')
+          await expect(action).toBeFocused()
+          await page.keyboard.press('Shift+Tab')
+          const toggle = sheet.getByRole('switch', { name: 'Window on the computer' })
+          await expect(toggle).toBeFocused()
+          await aboveInset(toggle, combo.inset)
+        }
+        await page.screenshot({ path: screenshotPath(pictureOf(scene.name + '-end', surface, combo)) })
+        await page.keyboard.press(close ? 'Shift+Tab' : 'Tab')
+        await expect(action).toBeFocused()
+        await aboveInset(action, combo.inset)
+        await page.keyboard.press('Tab')
+        await expect(safe).toBeFocused()
+        await aboveInset(safe, combo.inset)
+        await page.keyboard.press('Enter')
+        await expect(sheet).toHaveCount(0)
+        await expect(page.getByTestId(close ? 'session-actions' : 'new-session-control')).toBeFocused()
+        expect(await page.evaluate(() => window.krTestHost?.standings.carried.filter((call) => call.command === 'sessionClose'))).toEqual([])
+        expect(await page.evaluate(() => window.krTestHost?.sessionCreates)).toEqual([])
+      })
+    }
+  }
+})
