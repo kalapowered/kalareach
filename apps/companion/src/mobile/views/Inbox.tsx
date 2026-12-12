@@ -299,9 +299,9 @@ export function Inbox({
   const everyInboxHeld = others.contacts.every(
     (other) => others.hosts?.some((visit) => visit.reference === other.reference) ?? false
   )
-  // It is a claim about the requests that wait to be confirmed here too, and the owner's visit that
-  // could not read the list of hosts shows none of them.
-  const confirmationsRead = useConfirmations()?.hosts_known !== false
+  // It is a claim about the requests that wait to be confirmed here too: it waits for a view of the
+  // owner, and the owner's visit that could not read the list of hosts shows none of them.
+  const confirmationsRead = useConfirmations()?.hosts_known === true
   const whereOf = (entry: HostedRow): string => {
     const sessionId = entry.row.item.session_id
     const named = several ? `${entry.host.name} · ` : ''

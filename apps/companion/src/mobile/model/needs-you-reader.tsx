@@ -272,13 +272,14 @@ export function useNeedsYouRead(): NeedsYouRead {
 /**
  * How many things need the person: every actionable item the inbox holds, plus the invitations and
  * the owed confirmations that stand above the list. The chip 'Needs you' and the bar's badge both
- * show this one number. It is null where it would be none and the owner's visit could not read the
- * list of hosts: none there says that nothing waits, which that read did not show.
+ * show this one number. It is null where it would be none and no view of the owner shows that a
+ * visit read the list of hosts, because the page holds none yet or because the visit could not read
+ * the list: none there says that nothing waits, which no read showed.
  */
 export function useNeedsYouCount(): number | null {
   const { actionable } = useNeedsYouRead()
   const invitations = useWaitingInvitations()
   const owner = useConfirmations()
   const count = actionable + invitations + (owner?.requests.length ?? 0)
-  return count === 0 && owner?.hosts_known === false ? null : count
+  return count === 0 && owner?.hosts_known !== true ? null : count
 }
