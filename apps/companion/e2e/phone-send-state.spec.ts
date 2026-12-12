@@ -1,8 +1,9 @@
 /**
  * The line that says what became of the newest send, in the conversation. It stands in the flow, in the group above the
  * composer's line (the field with Send and Stop), so that nothing a person can press moves when it comes: the field's
- * row and the control in Send's place keep their top, their bottom and their height, and the conversation above gets
- * shorter by the line. In the short form at most one line stands above the row: where a reason stands there, or where
+ * row keeps its bottom and the control in Send's place keeps its box (top, bottom and height), the row's top and height
+ * staying within half a pixel, and the conversation above gets shorter by the line. In the short form at most one line
+ * stands above the row: where a reason stands there, or where
  * the window has little room, the line is not drawn, and its words stay in the page for a screen reader.
  */
 
@@ -169,7 +170,7 @@ function newestRowSeen(page: Page): Promise<Box | null> {
 }
 
 for (const place of PLACES) {
-  test(`the field's row and the control keep their top, bottom and height while the state line stands, and the line is drawn above the row where there is room, on ${place.label}`, async ({
+  test(`the field's row keeps its bottom and the control keeps its box, the row's top and height within half a pixel, while the state line stands, and the line is drawn above the row where there is room, on ${place.label}`, async ({
     page
   }) => {
     await openSession(page, place)
@@ -411,7 +412,7 @@ test('the state line is drawn above the row in the short form where no reason st
   expect(where.y + where.height, "the state line's foot against the top of the field's row, in pixels").toBeLessThanOrEqual(row.y + 0.5)
 })
 
-test("the field's row and the control keep their top, bottom and height in the short form with the keyboard up while the state line stands, on 390 by 844 with the default text", async ({
+test("the field's row keeps its bottom and the control keeps its box, the row's top and height within half a pixel, in the short form with the keyboard up while the state line stands, on 390 by 844 with the default text", async ({
   page
 }) => {
   const place = PLACES[0]
