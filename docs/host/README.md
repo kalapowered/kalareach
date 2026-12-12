@@ -2140,13 +2140,18 @@ that its connector's table names the start and the end of; a program with no tur
 table, such as one whose hooks give no turn boundary, is never reported as at work, because the
 worker does not know that it is. A program that holds the terminal, with none of these, has no state
 of its own, and the shell at its prompt is ready; where the foreground is not read, which is on
-Windows, the shell is taken to hold the terminal. The program's name is the `application` member
-of the session's summary, and a session that has closed carries none. It is the file name of the
-command the shell integration answered for when it answered for exactly one and the foreground
-process group's leader is running it, and otherwise of the executable the leader runs, once two
-looks in a row have found the same group. The leader runs the command when it is the command's own
-file, or when the command is a script and the leader is the interpreter that the script's first line
-names, started with the script as the argument after the interpreter's own. The leader is that
+Windows, the shell is taken to hold the terminal.
+
+It’s possible for there to be no `application` field even if the program has the terminal. The
+worker needs to see the same foreground group and name twice in a row to set it and it’s also
+limited in the name it can use in [privacy mode](#privacy-mode).
+
+The program's name is the file name of the command the shell integration answered for when the
+worker kept the line, the shell answered for exactly one command and the foreground process
+group's leader is running it, and otherwise of the executable the leader runs. The leader runs
+the command when it is the command's own file, or when the command is a script and the leader
+is the interpreter that the script's first line names, started with the script as the argument
+after the interpreter's own. The leader is that
 interpreter when the executable it runs is the interpreter's file, and also when its first argument
 names the same file as the script's first line does. Both are judged by device and inode, and a
 relative first argument is read from the leader's working directory. The second case is there for
@@ -2156,7 +2161,7 @@ about authority is decided from it. A program that only has the script's path am
 as `tail` has when it reads one, does not run it. A wrapper
 that replaces itself with another program is therefore named for the program, and a program run
 through an interpreter that was given no script to name is named by the interpreter. A session that
-has closed reports no state.
+has closed reports no state or application name.
 
 Following all of this costs a session with no question open and no approval waiting on a
 deadline nothing it would not cost without it. The worker reads the broker and the question ledger
@@ -5989,18 +5994,59 @@ read before privacy mode was turned on, and has not yet been written to the read
 written without its bytes, as a range that is gone. A `privacy.set` that turns privacy mode on runs
 the removal before it answers, so the answer says where it stands.
 
-The worker also removes the command records it keeps for a session (each holds the line a person
-typed, its directory, its times and its status) in the same step, and keeps none while privacy mode
-is on. `session.read` then answers a null `last_command_block`. What the worker keeps in their place
-holds numbers and marks alone: the shell's counter of the newest line it took, whether that line
+Every time the current worker toggles privacy mode, it clears the name of the foreground
+application in its session while keeping any pinned title and forgetting any cached arguments
+and command it used to identify the application. This is to ensure that the name is not set by a
+delayed observation or publication attempt even when it recovers with the same generation.
+
+It also deletes the row for the application as part of the transaction that writes the privacy
+mode change into the session journal. If the deletion fails, the transaction rolls back. The
+worker can later record a fresh executable name while privacy mode is on but the journal will
+only return the name if the privacy record says the mode is off. If the worker clears the live
+name on recovery without writing a new generation, it may leave a name for the executable on
+disk. When the archive cleans a closed session, it also clears a name an old worker left behind
+with a current privacy mode record.
+
+When privacy mode comes on, the worker also removes the command records it keeps for a session
+(each holds the line a person typed, its directory, its times and its status) and keeps none while
+the mode is on. `session.read` then answers a null `last_command_block`. What the worker keeps
+in their place holds numbers and marks alone: the shell's counter of the newest line it took, whether that line
 ended and whether it was left out; no text and no folder. The foreground read is another thing. It
 gives the adoption watch the executable paths and the bypass values the shell's question was given
 for the line it runs, so a program adopted under privacy mode keeps its bypass, and the answers
 given for the line before the turn-on are removed at the turn-on. While the session keeps no
 content, and while the line is one the records marked as left out, those answers name no program:
-a program is named by its image. A kept line that still runs at the turn-on is marked at once, so
-it keeps the image's name after privacy mode is turned off, for as long as it is the line the shell
-runs. After privacy mode is turned off the worker keeps a command only when
+a program is named by its image.
+
+On macOS and Linux, the worker can still identify the executable of the program even in privacy
+mode (for example, it might identify a Python script as `python`). A command still running when
+privacy mode starts keeps that rule for the rest of the line even after you turn privacy mode
+off. The terminal stays live.
+
+After the first privacy mode change, the daemon checks whether the worker has already confirmed
+completion for the current generation and mode before it requests a session summary. Until the
+worker has done so, the daemon will not include the name of the foreground application or the
+last command run in the session. It will also not include the last command while in privacy
+mode. After that first change, the daemon will only include the application name if the worker
+matches the daemon's exact build and current protocol level, even when privacy mode is off
+again. An older worker will continue using its own behaviour until it exits. The daemon cannot
+change what the owner reads directly from that worker.
+
+When the daemon writes a `session.list` or `session.read` reply, either locally or to a paired
+device, or when it writes the session summary to a paired device in `session.open`, it checks if
+the privacy generation has changed since the read began. If so, before the first write it omits
+the foreground names and sets `last_command_block` to null in `session.read`, even if privacy
+mode is off again. If it has already written part of a reply that carries those fields, it can
+close the connection before writing the rest of it. It has no way to recall bytes that it has
+already sent.
+
+When the daemon caches the description of a closing session, it will not include the name of the
+foreground application. Current workers will also not include it when they answer
+`events.snapshot` or accept `session.close`. When the daemon sends an event snapshot to a paired
+device or returns a close result, even if it is a saved result, it filters out foreground names
+from older workers.
+
+After privacy mode is turned off the worker keeps a command only when
 the shell stamped its start after the moment the worker resumed keeping records, and not later than
 the worker's own clock. A command that began before privacy mode turned on, or under it, is
 therefore not kept by its start or its ending, however late either report comes, and the
@@ -6018,6 +6064,20 @@ off output retention before launching the shell. If it can't write the generatio
 When the tick's first notice reaches the worker, it already has the generation, and the attention
 store joins at that notice. If privacy mode has changed after the specification was read, the worker
 learns about it the same way it does for any other session, via the tick.
+
+When a current worker creates a fresh journal and output spool, it records the launch generation
+before starting the shell, even if privacy mode is off. If it recovers the session with a
+matching off record, it will keep the existing history for the session. If the launch and the
+record both say privacy mode is off but have different generations, the worker will not start
+the shell. If it cannot read the record and the launch says privacy mode is off, it can start
+the shell with retained content withheld.
+
+If a running worker already has privacy mode off and receives a newer off generation, it cannot
+confirm what happened in between. It will stop retaining output and withhold output history and
+the content of receipts. It will keep the generation that it has recorded but it will not erase
+its previous history on the strength of that gap. A repaired record that matches the expected
+off generation can make earlier history available again. When the worker receives a valid
+request to enable privacy mode later, it will perform the usual steps to clean up the session.
 
 The report says complete only when every subsystem has nothing outstanding and every obligation has
 ended. A step a store refused is owed, with the store's reason, and the tick tries it again on a
@@ -6067,10 +6127,13 @@ and the result the action produced) is taken out of the journal while the receip
 stays, its error message with it (the last list in this section says so). The semantic history each
 agent instance keeps in the worker goes too, and none is recorded while privacy mode is on; what is
 kept after it is turned off begins at that moment, and a reader that asks for earlier history is
-told there is a gap. A report a hook made over a connection admitted while privacy mode was on, or
-before it last changed, is not kept either, though a hook that started in privacy mode and
-connected after it ended is, because the platform's record of when a hook started is on a clock
-that has no reading of now to compare it with.
+told there is a gap.
+
+The worker will only record a report from a hook in the history or use it for the description of
+the session if privacy mode has stayed off since before the worker's first read on that
+connection. A late report can still update the binding in the live session. If a hook starts
+while privacy mode is on, its report can still qualify if the worker first reads the connection
+after privacy mode ends.
 
 A receipt that has *not* settled keeps its envelope, because recovery reads it and a retry of
 an action this host may already have performed is answered from it. It loses its content in the
@@ -6436,29 +6499,19 @@ what it removes is exactly the thing a person cannot check for themselves.
 * **A receipt keeps its error message.** Cleanup takes out a settled receipt's intent envelope and
   result and leaves the message of its error, which can quote the upstream or the session. A device
   is shown that message withheld, and the local owner reads the message of its own receipts.
-* **An answer to a read that began before the change can still be written after it.** `session.read`
-  copies the session's last command record while it holds the session, and the answer then waits for
-  its connection and for the daemon's pass. No step asks for the privacy state again before the
-  answer is written, so a record removed by a turn-on that finishes in between can still be sent.
-  The daemon's two doors for `session.read` hold no release rule for it.
 * **The launch profiles of agent commands on disk keep their words.** The broker's ledger in the
   session's journal stores the profile of each integrated launch and of each adopted program, with
   the words that were typed, the flags the host added and the program's own argument vector. Privacy
   mode removes none of it, and the profile is read back when the session opens. The ledger is not one
   of the subsystems privacy mode takes through its steps.
-* **A retired command backend, a program that has gone and the shell's answers keep what they ran
-  with in memory.** The typed words, the arguments, the directory and the executable of an
-  integrated invocation stand in the session's memory until the end of the next line. The worker's
-  reading of what the program in the foreground ran with (its process, its image, its arguments and
-  the command the shell answered for) stands until the foreground returns to the shell: it is built
-  only for a line the worker kept, so a program that ran before the turn-on leaves one that stays
-  through privacy mode until then, and a program started under privacy mode leaves none. The
-  executable paths and bypass values the shell's questions were given for the newest line (at most
-  sixteen) are kept for a line accepted under privacy mode too, until a question of another line
-  replaces them or the next turn-on removes them. The adoption watch reads the answers, for a
-  program's bypass, and the worker's own naming of the foreground program reads them too, for a
-  kept line (for a line left out it reads none), and only that naming reads what the program ran
-  with. No read of the session serves either, and none is written to disk.
+* **A retired command backend and the shell's answers keep what they ran with in memory.**
+  The typed words, the arguments, the directory and the executable of an integrated invocation
+  stand in the session's memory until the end of the next line. The executable paths and bypass
+  values the shell's questions were given for the newest line (at most sixteen) are kept for a line
+  accepted under privacy mode too, until a question of another line replaces them or the next
+  turn-on removes them. The adoption watch reads the answers, for a program's bypass,
+  and the worker's own naming of the foreground program reads them too, for a kept line (for a
+  line left out it reads none). No read of the session serves those answers.
 * **The files that mark a host's claim stay.** A claim is marked by an empty file in the state root
   whose name is a digest of a word of the conversation, taken from a typed command. Privacy mode
   removes none of them.

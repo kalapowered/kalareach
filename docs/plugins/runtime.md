@@ -713,9 +713,11 @@ for one binding, and at most 8 MiB for the windows of all bindings together with
 pump holds. When a budget is passed the oldest ordinary entry goes first, terminal output before an
 upstream frame and a request the upstream waits on last. What the window does not hold is a hole,
 which keeps the sequence numbers of the entries it covers: an entry that was evicted, that was too
-large, that the lane lost or that was made or taken while privacy mode stood. A binding keeps 64
-holes; past that the two oldest of one source are merged into one that covers both. The windows are
-dropped when the connection falls back to the third protocol.
+large, that the lane lost or that was made or taken while privacy mode stood. An observation
+that waits in the queue through a privacy change also leaves a hole, even if privacy mode is off
+when the pump takes it. A binding keeps 64 holes; past that the two oldest of one source are
+merged into one that covers both. The windows are dropped when the connection falls back to the
+third protocol.
 
 A binding that was offered something is asked for a checkpoint after two seconds without an offer,
 and at least once a minute while offers go on, never while privacy mode stands. The worker holds the
