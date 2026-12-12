@@ -33,6 +33,7 @@ use companion_tauri::push::{
     PushState, PushView, Reach, Registrar, RegistrationRead, Wiring,
 };
 use futures_util::FutureExt as _;
+use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::paired::PairedHost;
 use kr_client::services::relay::{ServiceHeader, ServiceHttp, ServiceHttpAnswer};
 use kr_client::services::{ManagedService, PushService, ServiceFuture, push};
@@ -48,6 +49,7 @@ use kr_protocol::rights::ActionRight;
 use net_support::Host;
 use serde_json::{Value, json};
 use support::{LinkControl, WATCHDOG, pair, phone_paired_with, unpaired_phone_controlled};
+use tauri::Manager as _;
 
 const VECTORS: &str = include_str!("../../../../fixtures/push/push.json");
 
@@ -601,6 +603,39 @@ impl Desk {
         let mut views = self.view().hosts;
         views.reverse();
         views.into_iter().map(|host| host.reference).collect()
+    }
+
+    // Automatic take-up can still be writing the choice after pairing.
+    // The command takes the same gate and settles the saved choice.
+    async fn use_host(&self, host: &PairedHost) {
+        self._phone
+            .companion
+            .call_within(
+                "hosts_use",
+                json!({ "reference": companion_tauri::device::hosts::reference_of(host) }),
+                WATCHDOG,
+            )
+            .await
+            .expect("the host in use");
+        assert_eq!(self.device.remembered_in_use(), Some(PairingId::of(host)));
+    }
+
+    // Remove the pairing under the choice gate. Each case decides when
+    // the separate push desk learns of the removal.
+    async fn remove_pairing(&self, host: kr_protocol::ids::DeviceId) {
+        let app = self._phone.companion.app.handle().clone();
+        let device = Arc::clone(&self.device);
+        let removed = support::on_thread(move || {
+            app.state::<AppState>()
+                .forget_host(host, "the host was forgotten", || device.forget_host(host))
+                .act
+        });
+        let unproved = tokio::time::timeout(WATCHDOG, removed)
+            .await
+            .expect("the removal finishes")
+            .expect("the removal task ran")
+            .expect("the pairing is forgotten");
+        assert!(unproved.is_none(), "the removal is durable");
     }
 
     /// Waits until the first host's words contain `wanted`.
@@ -2288,7 +2323,7 @@ enum Step {
 /// the host does: then the run has ended before the step is let go, and not only after.
 async fn the_host_is_forgotten_while(
     step: Step,
-    forgets: impl FnOnce(&Desk, &PairedHost) -> bool,
+    forgets: impl AsyncFnOnce(&Desk, &PairedHost) -> bool,
 ) -> Desk {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
@@ -2340,7 +2375,7 @@ async fn the_host_is_forgotten_while(
         .list()
         .expect("the paired hosts")
         .remove(0);
-    let ended_where_it_waited = forgets(&phone, &paired);
+    let ended_where_it_waited = forgets(&phone, &paired).await;
     // A run holds the desk for as long as its task lives, so only the test's handle is left when
     // the run has ended.
     if ended_where_it_waited {
@@ -2369,7 +2404,7 @@ fn sent(phone: &Desk) -> (usize, usize, usize) {
 /// host is told nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_host_forgotten_while_the_gateway_issues_for_it_is_told_nothing() {
-    let phone = the_host_is_forgotten_while(Step::GatewayIssue, |phone, paired| {
+    let phone = the_host_is_forgotten_while(Step::GatewayIssue, async |phone, paired| {
         phone.desk.forgotten(paired.host_device_id);
         true
     })
@@ -2381,11 +2416,8 @@ async fn a_host_forgotten_while_the_gateway_issues_for_it_is_told_nothing() {
 /// the two is not wanted either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_host_unpaired_while_the_gateway_issues_for_it_is_told_nothing() {
-    let phone = the_host_is_forgotten_while(Step::GatewayIssue, |phone, paired| {
-        phone
-            .device
-            .forget_host(paired.host_device_id)
-            .expect("the pairing is forgotten");
+    let phone = the_host_is_forgotten_while(Step::GatewayIssue, async |phone, paired| {
+        phone.remove_pairing(paired.host_device_id).await;
         false
     })
     .await;
@@ -2506,7 +2538,7 @@ async fn a_choice_that_cannot_reach_the_host_does_not_say_it_may_be_unable_to_no
 /// nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_host_forgotten_while_it_is_connected_to_is_told_nothing() {
-    let phone = the_host_is_forgotten_while(Step::Connection, |phone, paired| {
+    let phone = the_host_is_forgotten_while(Step::Connection, async |phone, paired| {
         phone.desk.forgotten(paired.host_device_id);
         true
     })
@@ -2517,7 +2549,7 @@ async fn a_host_forgotten_while_it_is_connected_to_is_told_nothing() {
 /// The person forgets the host while it answers the registration: the preview key is not sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_host_forgotten_while_it_answers_the_registration_is_sent_no_preview_key() {
-    let phone = the_host_is_forgotten_while(Step::HostAnswer, |phone, paired| {
+    let phone = the_host_is_forgotten_while(Step::HostAnswer, async |phone, paired| {
         phone.desk.forgotten(paired.host_device_id);
         true
     })
@@ -3199,7 +3231,7 @@ async fn a_look_beside_a_run_reaches_its_host_and_the_run_keeps_its_connection()
             .expect("the list is read")
             .expect("a paired host")
     };
-    phone.device.use_host(&host(0)).expect("the host in use");
+    phone.use_host(&host(0)).await;
     let visited_host = host(2);
     let holding = |held: bool| {
         phone
@@ -3278,7 +3310,7 @@ async fn a_look_reaches_a_host_beside_the_one_in_use_and_the_one_in_use_keeps_an
             .expect("the list is read")
             .expect("a paired host")
     };
-    phone.device.use_host(&host(0)).expect("the host in use");
+    phone.use_host(&host(0)).await;
 
     // The person turns notifications on for the host beside the host in use.
     phone
@@ -3360,7 +3392,7 @@ async fn a_forgotten_host_that_never_answers_ends_its_run_and_a_host_on_its_rela
             .expect("the list is read")
             .expect("a paired host")
     };
-    phone.device.use_host(&host(0)).expect("the host in use");
+    phone.use_host(&host(0)).await;
     let (silent_host, other_host) = (host(1), host(2));
     phone.registered.lock().expect("what was sent").hold_answer = true;
 
@@ -3385,10 +3417,7 @@ async fn a_forgotten_host_that_never_answers_ends_its_run_and_a_host_on_its_rela
     assert!(answers(&before).await, "the other host answers");
 
     // The person forgets it, as the application does: the pairing, then the desk.
-    phone
-        .device
-        .forget_host(silent_host.host_device_id)
-        .expect("the pairing is forgotten");
+    phone.remove_pairing(silent_host.host_device_id).await;
     phone.desk.forgotten(silent_host.host_device_id);
 
     eventually("the run ended", || Arc::strong_count(&phone.desk) == 1).await;
@@ -3466,10 +3495,7 @@ async fn the_receivers_hold_the_keys_of_the_paired_hosts_and_nothing_of_a_forgot
         .list()
         .expect("the paired hosts");
     for (position, host) in paired.iter().enumerate() {
-        phone
-            .device
-            .forget_host(host.host_device_id)
-            .expect("the pairing is forgotten");
+        phone.remove_pairing(host.host_device_id).await;
         phone.desk.forgotten(host.host_device_id);
         let remaining = 1 - position;
         eventually("the receivers follow the forgotten host", || {
@@ -3530,10 +3556,7 @@ async fn an_older_set_of_keys_is_never_filed_after_a_newer_one() {
         state.keys_hold = Some(asked + 1);
         state.keys_released = false;
     });
-    phone
-        .device
-        .forget_host(paired[0].host_device_id)
-        .expect("the pairing is forgotten");
+    phone.remove_pairing(paired[0].host_device_id).await;
     let slow_look = {
         let desk = Arc::clone(&phone.desk);
         tokio::spawn(async move { desk.refresh().await })
@@ -3548,10 +3571,7 @@ async fn an_older_set_of_keys_is_never_filed_after_a_newer_one() {
             == asked + 1
     })
     .await;
-    phone
-        .device
-        .forget_host(paired[1].host_device_id)
-        .expect("the pairing is forgotten");
+    phone.remove_pairing(paired[1].host_device_id).await;
     phone.desk.forgotten(paired[1].host_device_id);
     phone.receiver.with(|state| state.keys_released = true);
     slow_look.await.expect("the look ended").expect("a look");
@@ -4143,10 +4163,7 @@ async fn a_start_drops_what_the_record_kept_of_a_host_no_longer_paired() {
         .list()
         .expect("the paired hosts")
         .remove(0);
-    phone
-        .device
-        .forget_host(paired.host_device_id)
-        .expect("the pairing is forgotten");
+    phone.remove_pairing(paired.host_device_id).await;
     let file = find(phone._phone.data.path(), "push.json").expect("the record");
     let kept: Value =
         serde_json::from_slice(&std::fs::read(&file).expect("the record")).expect("json");
