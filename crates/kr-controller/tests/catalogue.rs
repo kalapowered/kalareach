@@ -5895,7 +5895,9 @@ mod native_bridges {
     /// repairs: the tester catalogue the seed made, which nothing pins, is repaired by a newer build
     /// that carries a newer catalogue; once the owner pins it to the generation in use, a newer
     /// build leaves it as it is, and the advice says that neither this build nor an update repairs
-    /// it. The words come from the real catalogue, through the evidence the controller reads.
+    /// it. The case builds the evidence by its own hand, in the form the rounds give it, from
+    /// the real catalogue's repositories; it does not go through the controller's own reader of
+    /// that evidence.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_doctor_promises_no_update_for_the_unreadable_index_of_a_pinned_tester_catalogue() {
