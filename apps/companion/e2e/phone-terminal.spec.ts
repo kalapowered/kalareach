@@ -1050,9 +1050,10 @@ test.describe('the foot under a thumb', () => {
   })
 
   // The session of this harness has a composer field, so the window must show more than 17 lines of the field's text for
-  // the foot to draw its starts (`--composer-low-room`): at 320 by 568 at the largest text it shows about 467 px of the 1113
-  // that 17 lines take, the session is in its low-room state and the foot draws no starts. At 2.6 times the text the lines
-  // take 928 px and a window 1400 px tall shows more than that. The first start's words are wider than the row's 272 px there
+  // the foot to draw its starts (`--composer-low-room`). A line of the field is 1rem times a leading of 1.45, 23.2 px, times
+  // the text scale. At 320 by 568 at the largest text (3.12) the session shows about 467 px of the 1231 that 17 lines take
+  // (17 * 23.2 * 3.12), so it is in its low-room state and the foot draws no starts. At 2.6 times the text the lines take
+  // 17 * 23.2 * 2.6 = about 1025 px and a window 1400 px tall shows more than that. The first start's words are wider than the row's 272 px there
   // (243 px at twice the text, in a session with no composer), so they wrap to the row's width and it is as wide as the row.
   const WIDE_TEXT = 2.6
   const TALL_WINDOW = 1400
