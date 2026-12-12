@@ -1195,10 +1195,16 @@ test.describe('the foot under a thumb', () => {
     console.log(
       `FOOT-STARTS ${test.info().project.name}, ${String(page.viewportSize()?.width ?? 0)}x${String(TALL_WINDOW)}, text at ${String(WIDE_TEXT)}: ${JSON.stringify(widths)}`
     )
+    // The precondition is held from the probe's measure: the row here less the first start's natural width. The live
+    // start is judged by the assertions that follow, so that a start that the row's peek made wider than the row fails at
+    // the assertion that shows it (how far it reaches past the row) and not here. Its live width is held last.
+    const roomAtNatural = (widths[0]?.row ?? Number.NaN) - natural.start
+    expect(roomAtNatural, 'the row stands 5 to 15 px wider than the first start’s natural width: the row less that width, at least 5').toBeGreaterThanOrEqual(5)
+    expect(roomAtNatural, 'the row stands 5 to 15 px wider than the first start’s natural width: the row less that width, at most 15').toBeLessThanOrEqual(15)
+    await expectStartsInTheRow(page)
     const short = (widths[0]?.row ?? Number.NaN) - (widths[0]?.start ?? Number.NaN)
     expect(short, 'a first start 5 to 15 px short of the row stands: the row less the first start, at least 5').toBeGreaterThanOrEqual(5)
     expect(short, 'a first start 5 to 15 px short of the row stands: the row less the first start, at most 15').toBeLessThanOrEqual(15)
-    await expectStartsInTheRow(page)
   })
 
   test('keeps the control under a held pointer where it is while a focus change asks for the other row', async ({ page }) => {
