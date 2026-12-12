@@ -410,8 +410,10 @@ test('reaches both ways on under the words of an ended terminal at the largest t
   const view = page.locator('.m-session[data-pane="terminal"] .ms-view')
   const seen = await view.evaluate((node) => {
     const style = getComputedStyle(node)
-    const lines = Array.from(node.querySelectorAll('[data-testid="mobile-terminal-line"]'))
-    const pitch = (lines[1]?.getBoundingClientRect().top ?? 0) - (lines[0]?.getBoundingClientRect().top ?? 0)
+    // The rows' own pitch is the grid's line height, not the distance between the tops of two drawn lines: at this size
+    // the host is told one row, so the last screen holds one line and the second is not there.
+    const grid = node.querySelector('.m-terminal-grid')
+    const pitch = grid === null ? Number.NaN : parseFloat(getComputedStyle(grid).lineHeight)
     // Each way on can be brought whole into the view by some place of the scroll: it is no taller than the view and
     // ends within what the view holds.
     const ways = [
@@ -424,6 +426,7 @@ test('reaches both ways on under the words of an ended terminal at the largest t
       touchAction: style.touchAction,
       client: node.clientHeight,
       scroll: node.scrollHeight,
+      pitch,
       screenRoom: (node.querySelector('.m-terminal')?.getBoundingClientRect().height ?? 0) - 4 * pitch,
       reached: ways.map((way) => {
         if (way === null || way === undefined) return false
@@ -437,6 +440,8 @@ test('reaches both ways on under the words of an ended terminal at the largest t
   expect(seen.scroll, `the view holds more than it shows: ${said}`).toBeGreaterThan(seen.client)
   expect(seen.overflowY, `the view scrolls: ${said}`).toBe('auto')
   expect(seen.touchAction, `a finger may pan the view up and down: ${said}`).toBe('pan-y')
+  // A pitch of no size would leave the four rows no size, and the check below would pass for any box.
+  expect(seen.pitch, `the pitch of the rows: ${said}`).toBeGreaterThan(0)
   expect(seen.screenRoom, `the last screen keeps at least its four rows: ${said}`).toBeGreaterThanOrEqual(0)
   expect(seen.reached, `both ways on can be brought whole into the view: ${said}`).toEqual([true, true])
 
