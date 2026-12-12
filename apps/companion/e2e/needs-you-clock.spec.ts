@@ -269,23 +269,34 @@ test('a keyboard of another height under a question: a press on Send answer insi
   await showAnswer(page, send)
   await noteForm(page, 'fits')
 
-  // Measure the move on the page's frame clock. No form checks or locator
-  // round trips stand between the end of the interval and the pointer.
-  const point = await send.evaluate(async (button, inside) => {
+  // A click with a hold first waits for a pointer move. Park the pointer at
+  // the future centre before the keyboard grows, then verify the actual hit.
+  const rise = 60
+  const point = await send.evaluate((button, delta) => {
+    const box = button.getBoundingClientRect()
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 - delta }
+  }, rise)
+  await page.mouse.move(point.x, point.y)
+  const timing = await send.evaluate(async (button, { inside, rise, point }) => {
     const { seen } = window as unknown as { seen: SeenRoom }
     const before = button.getBoundingClientRect().top
     const root = document.documentElement
     if (root.style.getPropertyValue('--keyboard') !== '200px') throw new Error('The first keyboard moved')
-    root.style.setProperty('--keyboard', '260px')
-    const frame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve))
-    const moved = await frame()
+    const changed = performance.now()
+    root.style.setProperty('--keyboard', `${String(200 + rise)}px`)
+    const moved = await new Promise<number>((resolve) => requestAnimationFrame(resolve))
     const top = button.getBoundingClientRect().top
-    if (Math.abs(before - top - 60) > 1) throw new Error(`Send moved from ${before} to ${top}`)
-    let now = moved
-    for (let count = 0; count < 60 && now - moved < inside; count++) now = await frame()
+    if (Math.abs(before - top - rise) > 1) throw new Error(`Send moved from ${before} to ${top}`)
+
+    // A slow frame can already account for the whole interval. Waiting for
+    // another frame would make a late press indistinguishable from a bad guard.
+    const remaining = Math.ceil(moved + inside - performance.now())
+    if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining))
     const box = button.getBoundingClientRect()
-    if (now - moved < inside || box.top !== top || !seen.whole(button) || !seen.found(button)) {
-      throw new Error('Send did not stay in place above the second keyboard')
+    if (box.top !== top || !seen.whole(button) || !seen.found(button) ||
+        Math.abs(box.left + box.width / 2 - point.x) > 1 || Math.abs(box.top + box.height / 2 - point.y) > 1 ||
+        !button.contains(document.elementFromPoint(point.x, point.y))) {
+      throw new Error('Send did not stay under the pointer above the second keyboard')
     }
     button.addEventListener('pointerdown', (event) => {
       const sheet = document.querySelector('[data-testid="needs-you-sheet"]')
@@ -295,14 +306,16 @@ test('a keyboard of another height under a question: a press on Send answer insi
         top: button.getBoundingClientRect().top
       } })
     }, { once: true, capture: true })
-    return { x: box.left + box.width / 2, y: top + box.height / 2, top }
-  }, INSIDE)
-  await page.mouse.click(point.x, point.y, { delay: TAP })
+    return { changed, moved, top, ready: performance.now() }
+  }, { inside: INSIDE, rise, point })
+  await page.mouse.down()
+  await page.waitForTimeout(TAP)
+  await page.mouse.up()
   const press = await page.evaluate(() => (window as unknown as {
     answerPress: { moved: number; stamp: number; received: number; trusted: boolean; form: string; settled: string; top: number }
   }).answerPress)
-  console.log('Send answer timing', press)
-  expect(press).toMatchObject({ trusted: true, form: 'fits', top: point.top })
+  console.log('Send answer timing', { ...timing, ...press })
+  expect(press).toMatchObject({ trusted: true, form: 'fits', top: timing.top })
   expect(press.stamp - press.moved).toBeGreaterThanOrEqual(INSIDE)
   expect(press.stamp - press.moved, 'pointer down before the 500 ms settle time').toBeLessThan(500)
   expect(press.received - press.moved, 'the page received the press inside the time').toBeLessThan(500)
