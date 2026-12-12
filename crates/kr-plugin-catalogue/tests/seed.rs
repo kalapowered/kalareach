@@ -526,23 +526,38 @@ async fn the_committed_bundle_seeds_a_fresh_store() {
     }
 }
 
-/// The bundle that a build with the tester feature compiles in is the tester bundle: it seeds a
-/// fresh store under the compiled tester trust, with or without debug assertions, and each package
-/// is installed and enabled with nothing granted.
+/// The bundle that a build with the tester feature compiles in is the tester bundle: it holds the
+/// two agents' packages, named here by their identifiers, and seeds a fresh store under the compiled
+/// tester trust, with or without debug assertions. The seed installs exactly those two packages, each
+/// enabled with nothing granted, and its enrolment is the tester's.
 #[cfg(feature = "tester-trust")]
 #[tokio::test]
 async fn the_embedded_tester_bundle_seeds_a_fresh_store() {
     let home = tempfile::tempdir().expect("a temporary directory");
     let mut catalogue = offline(home.path());
     let bundle = SeedBundle::embedded().expect("the embedded tester bundle is whole");
+    let mut named: Vec<String> = AGENT_IDS.iter().map(|id| (*id).to_owned()).collect();
+    named.sort();
+    let mut held: Vec<String> = bundle
+        .packages()
+        .iter()
+        .map(|package| package.plugin_id.to_string())
+        .collect();
+    held.sort();
+    assert_eq!(
+        held, named,
+        "the embedded bundle holds the two agents and no other package"
+    );
 
     let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
 
     assert!(outcome.failure.is_none(), "{}", outcome.report());
+    let mut installed: Vec<String> = outcome.installed.iter().map(ToString::to_string).collect();
+    installed.sort();
     assert_eq!(
-        outcome.installed.len(),
-        bundle.packages().len(),
-        "{}",
+        installed,
+        named,
+        "the seed installs the two agents and no other package: {}",
         outcome.report()
     );
     for package in bundle.packages() {
@@ -553,6 +568,12 @@ async fn the_embedded_tester_bundle_seeds_a_fresh_store() {
         assert!(installation.enabled);
         assert!(installation.grant.capabilities().is_empty());
     }
+    assert!(
+        catalogue
+            .is_tester_enrolment(&seeded_record(&catalogue).0)
+            .expect("records"),
+        "the enrolment of the seed is the tester's"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
