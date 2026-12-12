@@ -375,7 +375,9 @@ async fn a_retained_link_cannot_negotiate_an_unknown_revocation() {
     assert_eq!(reply[0].frame, next);
     let releases = host.service.plugin_admissions().releases();
     assert_eq!(releases.len(), 1);
-    assert!(!releases[0].revocation_unknown);
+    let mut expected = partial.releases[0].clone();
+    expected.ends_at_next_boundary = true;
+    assert_eq!(releases, [expected]);
 }
 
 /// Only a worker that states support on this connection can receive an unknown revocation.
@@ -457,19 +459,12 @@ async fn the_current_hello_decides_which_release_states_the_worker_can_read() {
         let parts = partial
             .parts(host.environment_id, next, recipient)
             .expect("parts");
+        let mut ending = cap.clone();
+        ending.ends_at_next_boundary = true;
+        assert_eq!(parts.len(), 1);
         assert!(parts[0].packages.is_empty(), "no replacement candidates");
-        assert_eq!(parts[0].releases[1], known, "the other cap is unchanged");
-        let ending = &parts[0].releases[0];
-        assert!(ending.ends_at_next_boundary && ending.grant_cap.is_empty());
-        assert!(!ending.revocation_unknown && !ending.revocation.is_present());
-        let legacy = ControlFrame::PluginAdmissions(Box::new(parts[0].clone()));
-        let limits = kr_cbor::Limits::DEFAULT;
-        let bytes = Level::this().encode(&legacy, &limits).expect("frame");
-        assert_eq!(retained.encode(&legacy, &limits).expect("old frame"), bytes);
-        assert_eq!(
-            retained.decode(&bytes, &limits).expect("old reader"),
-            legacy
-        );
+        assert_eq!(parts[0].releases, [ending, known.clone()]);
+        check_retained_frame(&parts[0]);
         let reply = older
             .exchange_admissions(parts, PER_PART)
             .await
@@ -482,6 +477,109 @@ async fn the_current_hello_decides_which_release_states_the_worker_can_read() {
         .expect("repair");
     assert_eq!(repaired[0].packages, partial.packages);
     assert_eq!(repaired[0].releases, partial.releases);
+}
+
+fn check_retained_frame(part: &PluginAdmissions) {
+    use kr_protocol::retained::{Level, RETAINED};
+
+    let legacy = ControlFrame::PluginAdmissions(Box::new(part.clone()));
+    let limits = kr_cbor::Limits::DEFAULT;
+    let bytes = Level::this().encode(&legacy, &limits).expect("frame");
+    for level in &RETAINED {
+        let retained = Level::retained(level);
+        assert_eq!(retained.encode(&legacy, &limits).expect("old frame"), bytes);
+        assert_eq!(
+            retained.decode(&bytes, &limits).expect("old reader"),
+            legacy
+        );
+    }
+}
+
+/// A move can leave several live bindings of the same package under different grants.
+#[test]
+fn a_legacy_end_preserves_each_recorded_cap_and_known_revocation() {
+    use kr_controller::catalogue::admissions::{Recipient, Snapshot};
+    use kr_worker::broker::catalogue::testing;
+
+    let root = tempfile::tempdir().expect("store");
+    let candidate = testing::admitted(&package(root.path()));
+    let record = |key: u8, grants: &[&str], ended| {
+        let mut state = testing::release_of(&candidate);
+        state.origin.enrolment_key = format!("{key:032x}");
+        state.grant_cap = grants.iter().map(|grant| (*grant).to_owned()).collect();
+        state.ends_at_next_boundary = ended;
+        state
+    };
+    let installed = record(
+        1,
+        &["approval.decode", "approval.respond", "upstream.action"],
+        false,
+    );
+    let withdrawn = record(2, &["approval.decode"], false);
+    let excluded = record(3, &[], true);
+    let missing = record(4, &[], false);
+    let mut revoked = record(5, &["upstream.action"], false);
+    revoked.revocation = Nullable::some(AdmissionRevocation {
+        reason: "compromised".into(),
+        revoked_at: kr_protocol::scalars::TimestampMs::new(5),
+        statement: "Do not run this release.".into(),
+    });
+    let mut partial = Snapshot::nothing(7);
+    partial.releases = vec![installed, withdrawn, excluded, missing];
+    partial.withheld = partial.covered();
+    let mut endings = partial.releases.clone();
+    for state in &mut endings {
+        state.ends_at_next_boundary = true;
+    }
+    let known = vec![revoked, testing::release_of(&candidate)];
+    endings.extend(known.clone());
+    partial.releases.extend(known.clone());
+    partial.packages.push(candidate);
+
+    let environment = EnvironmentId::new(kr_protocol::scalars::Uuid::NIL);
+    let next = frame(1, 7, 1);
+    for policy in [
+        RevocationPolicy::WarnOnly,
+        RevocationPolicy::DisableAtNextAdmission,
+        RevocationPolicy::DisableAtOnce,
+    ] {
+        partial.policy = policy;
+        let parts = partial
+            .parts(environment, next, Recipient::Legacy)
+            .expect("legacy");
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].policy, policy);
+        assert!(parts[0].packages.is_empty());
+        assert_eq!(parts[0].releases, endings);
+        check_retained_frame(&parts[0]);
+
+        let launch = partial
+            .parts(environment, next, Recipient::Launch)
+            .expect("launch");
+        assert_eq!(launch.len(), 1);
+        assert_eq!(launch[0].releases, known);
+        assert_eq!(launch[0].packages, partial.packages);
+        let explicit = partial
+            .parts(environment, next, Recipient::Explicit)
+            .expect("current");
+        let mut expected = partial.releases.clone();
+        for state in &mut expected[..partial.withheld.len()] {
+            state.revocation_unknown = true;
+        }
+        assert_eq!(explicit.len(), 1);
+        assert_eq!(explicit[0].releases, expected);
+        assert_eq!(explicit[0].packages, partial.packages);
+
+        let mut whole = partial.clone();
+        whole.withheld.clear();
+        let repaired = whole
+            .parts(environment, next, Recipient::Legacy)
+            .expect("whole");
+        assert_eq!(repaired.len(), 1);
+        assert_eq!(repaired[0].releases, whole.releases);
+        assert_eq!(repaired[0].packages, whole.packages);
+        check_retained_frame(&repaired[0]);
+    }
 }
 
 /// Start with a known release so a rejected snapshot must report the previous frame.
