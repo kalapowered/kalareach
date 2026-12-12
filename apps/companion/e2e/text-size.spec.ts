@@ -1568,6 +1568,62 @@ const REQUEST = {
   ]
 }
 
+async function expectHeldUpload(page: Page, name: string, outcome: 'Uploaded' | 'Failed'): Promise<void> {
+  const toast = page.locator('.m-shell > .toast[data-held]')
+  const detail = toast.locator('.toast-detail')
+  if (outcome === 'Uploaded') await expect(detail).toHaveText(`${name} is uploaded and kept with this draft.`)
+  else await expect(detail).toContainText(`${name} was not uploaded:`)
+  const result = toast.locator('.toast-result')
+  await expect(result).toHaveText(outcome)
+  await expect(result).toBeInViewport({ ratio: 1 })
+  const visible = await result.evaluate((node) => {
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const ink = range.getBoundingClientRect()
+    const words = node.closest('.toast-text')?.getBoundingClientRect()
+    const dismiss = node.closest('.toast')?.querySelector('button')?.getBoundingClientRect()
+    return words && dismiss && ink.width > 0 && ink.height > 0 &&
+      ink.left >= words.left && ink.right <= Math.min(words.right, dismiss.left) &&
+      ink.top >= words.top - 1 && ink.bottom <= words.bottom + 1
+  })
+  expect(visible).toBe(true)
+  await expectNoticeRoom(page)
+}
+
+for (const [surface, outcome] of [
+  ['ios', 'Uploaded'],
+  ['android', 'Uploaded'],
+  ['ios', 'Failed']
+] as const) {
+  test(`a held notice keeps the upload result ahead of a long name on ${surface}, ${outcome}`, async ({ page }) => {
+    await withSystemTextScale(page, LARGEST)
+    await withWideFace(page)
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+    await page.getByRole('tab', { name: 'Chat' }).click()
+    const name = `${'a-long-file-name-'.repeat(8)}.png`
+    const opened = page.waitForEvent('filechooser')
+    await chooseFiles(page)
+    if (outcome === 'Failed') {
+      await page.evaluate(() => {
+        File.prototype.arrayBuffer = () => Promise.reject(new Error('File unavailable'))
+      })
+    }
+    await (await opened).setFiles({ name, mimeType: 'image/png', buffer: Buffer.from('a picked file') })
+    const toast = page.locator('.m-shell > .toast')
+    await expect(toast.locator('.toast-detail')).toContainText(name)
+    await toast.hover()
+    await raiseKeyboard(page, 336)
+    await expectHeldUpload(page, name, outcome)
+    await page.screenshot({ path: screenshotPath(`kr-held-file-${surface}-${outcome}-${test.info().project.name}`) })
+    await toast.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(toast).toHaveCount(0)
+    await expect(page.getByLabel('Message this session')).toBeFocused()
+    await expect(page.getByTestId('draft-attachments')).toContainText(name)
+    expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
+  })
+}
+
 // KR-REQ-13.19: a short screen still shows a line of the file notice and a full Dismiss target.
 test.describe('a passing message on a short phone with a keyboard up', () => {
   for (const surface of ['ios', 'android'] as const) {
@@ -1617,6 +1673,7 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
       const now = await read()
       expect(now?.words ?? 0, 'at least a line of the words shows').toBeGreaterThanOrEqual((now?.line ?? 0) - 1)
       expect(now?.held, 'with no room for it above the keyboard the message is held').toBe(true)
+      await expectHeldUpload(page, 'notes.png', 'Uploaded')
       await expectNoticeRoom(page)
       expect(now?.top ?? -1, 'the message is not above the screen').toBeGreaterThanOrEqual(0)
       expect(now?.words ?? 0, 'held, its words are at one line').toBeLessThanOrEqual((now?.line ?? 0) + 1)
@@ -1649,6 +1706,7 @@ test.describe('a held file notice with a keyboard up', () => {
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
       await raiseKeyboard(page, 336)
       await expect(toast, 'the message is held under the top bar').toHaveAttribute('data-held', '')
+      await expectHeldUpload(page, 'notes.png', 'Uploaded')
       const held = await page.evaluate(() => {
         const message = document.querySelector('.toast')?.getBoundingClientRect()
         const words = document.querySelector<HTMLElement>('.toast-text')
@@ -1704,6 +1762,7 @@ test.describe('a held file notice with a keyboard up', () => {
       await expect(field).toBeFocused()
       await expectNoticeRoom(page)
       await expect(toast, 'the message goes on standing after the press').toContainText('notes.png')
+      await expectHeldUpload(page, 'notes.png', 'Uploaded')
     })
   }
 })

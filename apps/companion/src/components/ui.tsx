@@ -757,6 +757,7 @@ export interface ToastAction {
 /** One passing message, and what it offers to do, if anything. */
 export interface ToastMessage {
   readonly id: number
+  readonly held?: { readonly result: string; readonly file: string }
   readonly text: string
   /**
    * What a screen reader is told in place of `text`, for a message whose written words hold what
@@ -1327,7 +1328,15 @@ function ToastCard({
           role={overflowing ? 'region' : undefined}
           aria-label={overflowing ? 'Message' : undefined}
         >
-          {message.spoken === undefined ? (
+          {message.held && shell ? (
+            <>
+              <span className="toast-detail">{message.text}</span>
+              <span className="toast-file" aria-hidden="true">
+                <span className="toast-result">{message.held.result}</span>
+                <bdi>{message.held.file}</bdi>
+              </span>
+            </>
+          ) : message.spoken === undefined ? (
             message.text
           ) : (
             <>

@@ -108,7 +108,7 @@ interface AppValue {
    */
   readonly say: (
     text: string,
-    tone?: 'success' | 'danger' | 'pending' | 'neutral',
+    presentation?: ToastMessage['tone'] | Pick<ToastMessage, 'tone' | 'held'>,
     action?: ToastAction,
     spoken?: string
   ) => void
@@ -182,14 +182,10 @@ export function AppProvider({
     )
   }, [])
 
-  const say = useCallback(
-    (
-      text: string,
-      tone: 'success' | 'danger' | 'pending' | 'neutral' = 'success',
-      action?: ToastAction,
-      spoken?: string
-    ) => {
-      setToast({ id: Date.now() + Math.random(), text, spoken, tone, action })
+  const say = useCallback<AppValue['say']>(
+    (text, presentation = 'success', action, spoken) => {
+      const { tone, held } = typeof presentation === 'string' ? { tone: presentation, held: undefined } : presentation
+      setToast({ id: Date.now() + Math.random(), text, held, spoken, tone, action })
     },
     []
   )
