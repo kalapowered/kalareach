@@ -26441,8 +26441,8 @@ export interface ProjectionDelta {
    */
   dimensions: Dimensions | null
   /**
-   * Whether rows below `oldest_retained_row` have been evicted. For such a client it is always
-   * false.
+   * Whether rows below `oldest_retained_row` have been evicted. For a client that is not drawn
+   * the rows above the live screen, it is always false.
    */
   evicted: boolean
   /**
@@ -27313,8 +27313,8 @@ export interface ProjectionRowPage {
    */
   buffer: 'primary' | 'alternate'
   /**
-   * Whether rows below `oldest_retained_row` have been evicted. For such a client it is always
-   * false.
+   * Whether rows below `oldest_retained_row` have been evicted. For a client that is not drawn
+   * the rows above the live screen, it is always false.
    */
   evicted: boolean
   /**
@@ -27366,8 +27366,8 @@ export interface ProjectionSnapshot {
   degraded: boolean
   dimensions: Dimensions5
   /**
-   * Whether rows below `oldest_retained_row` have been evicted. For such a client it is always
-   * false.
+   * Whether rows below `oldest_retained_row` have been evicted. For a client that is not drawn
+   * the rows above the live screen, it is always false.
    */
   evicted: boolean
   /**

@@ -32133,7 +32133,7 @@
           "description": "The canonical dimensions, when they changed."
         },
         "evicted": {
-          "description": "Whether rows below `oldest_retained_row` have been evicted. For such a client it is always\nfalse.",
+          "description": "Whether rows below `oldest_retained_row` have been evicted. For a client that is not drawn\nthe rows above the live screen, it is always false.",
           "type": "boolean"
         },
         "hyperlink": {
@@ -32189,7 +32189,7 @@
         },
         "oldest_retained_row": {
           "$ref": "#/$defs/U64",
-          "description": "The oldest row still retained anywhere. For a client that is not drawn the rows above the\nlive screen, this is the live screen's top row."
+          "description": "The oldest row that the buffer that is showing still holds. For a client that is not drawn\nthe rows above the live screen, this is the live screen's top row."
         },
         "palette": {
           "anyOf": [
@@ -32382,7 +32382,7 @@
           "description": "Which buffer they belong to."
         },
         "evicted": {
-          "description": "Whether rows below `oldest_retained_row` have been evicted. For such a client it is always\nfalse.",
+          "description": "Whether rows below `oldest_retained_row` have been evicted. For a client that is not drawn\nthe rows above the live screen, it is always false.",
           "type": "boolean"
         },
         "more": {
@@ -32391,7 +32391,7 @@
         },
         "oldest_retained_row": {
           "$ref": "#/$defs/U64",
-          "description": "The oldest row still retained anywhere. For a client that is not drawn the rows above the\nlive screen, this is the live screen's top row."
+          "description": "The oldest row that this page's buffer still holds. For a client that is not drawn the rows\nabove the live screen, this is the live screen's top row."
         },
         "output_cursor": {
           "$ref": "#/$defs/U64",
@@ -32445,7 +32445,7 @@
           "description": "The canonical dimensions."
         },
         "evicted": {
-          "description": "Whether rows below `oldest_retained_row` have been evicted. For such a client it is always\nfalse.",
+          "description": "Whether rows below `oldest_retained_row` have been evicted. For a client that is not drawn\nthe rows above the live screen, it is always false.",
           "type": "boolean"
         },
         "hyperlink": {
@@ -32480,7 +32480,7 @@
         },
         "oldest_retained_row": {
           "$ref": "#/$defs/U64",
-          "description": "The oldest row still retained anywhere. For a client that is not drawn the rows above the\nlive screen, this is the live screen's top row."
+          "description": "The oldest row that the buffer that is showing still holds. For a client that is not drawn\nthe rows above the live screen, this is the live screen's top row."
         },
         "output_cursor": {
           "$ref": "#/$defs/U64",
