@@ -6045,6 +6045,55 @@ async fn a_session_opened_while_a_choice_is_cleaning_up_survives_the_cleanup() {
     adopted.stop().await;
 }
 
+/// KR-REQ-19.08: an opening that replaces the session's earlier opening ends it as it is admitted,
+/// under the choice gate. A choice that waits before the gate while the second opening is admitted
+/// then finds nothing of the earlier opening to let go of: its link is already closed, and no dial
+/// has followed the admission.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_opening_that_replaces_another_closes_the_earlier_link_as_it_is_admitted() {
+    use companion_tauri::state::testing::ChoicePoint;
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let session = adopted.workers[0].session_id;
+    let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let reference = companion
+        .call("pairing_view", json!({}))
+        .expect("the pairing screen")["hosts"][0]["reference"]
+        .as_str()
+        .expect("a host")
+        .to_owned();
+    let opened = opening_call(companion, session, None, "the-first-opening")
+        .await
+        .expect("the call ran")
+        .expect("the host opens the session");
+    assert_eq!(opened["state"], "open", "{opened}");
+    let closed = control.closed();
+
+    // The choice waits before the gate, so the admission comes before its cleanup.
+    let mut at_the_gate = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    let choosing = companion.start_call("hosts_use", json!({ "reference": reference }));
+    tokio::time::timeout(WATCHDOG, at_the_gate.reached())
+        .await
+        .expect("the choice reaches the gate");
+    let admitted = state
+        .under_the_choice_gate(|| state.paired_links().admit(session, "the-second-opening"))
+        .expect("the second opening is admitted");
+    assert!(
+        control.closed() > closed,
+        "the link of the earlier opening stands after the admission that replaced it"
+    );
+    at_the_gate.release();
+    choosing
+        .await
+        .expect("the call ran")
+        .expect("the choice is made");
+    drop(admitted);
+    adopted.stop().await;
+}
+
 /// The numbers the managed worker's reader reports, as the page quotes them.
 const PROMPT: u64 = net_support::worker::MANAGED_NUMBERS.prompt_generation;
 const BUFFER: u64 = net_support::worker::MANAGED_NUMBERS.buffer_revision;
