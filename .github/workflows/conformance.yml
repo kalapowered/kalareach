@@ -39,7 +39,7 @@ concurrency:
 
 jobs:
   # The landing run's macOS jobs queue behind whatever else holds the five hosted macOS runners,
-  # and the three macOS parts below hold three of them for hours. A nightly run therefore waits here
+  # and the four macOS parts below hold four of them for hours. A nightly run therefore waits here
   # while a landing run (core-ci) is in progress, for at most 340 minutes, and the macOS parts wait
   # for this job. A run started by hand does not wait. The macOS parts run whatever this job came
   # to, so a fault in the wait never costs a night's report. The steps' limits (5, 5 and 345) and
@@ -76,11 +76,11 @@ jobs:
         run: bash scripts/wait-for-core-ci.sh
 
   linux:
-    name: linux part ${{ matrix.part }} of 2
+    name: linux part ${{ matrix.part }} of 4
     # A manual run can leave a job out; the nightly run has all three.
     if: github.event_name != 'workflow_dispatch' || inputs.linux
     runs-on: ubuntu-24.04
-    # The platform's plan is run in two parts, one in each job of the matrix, as the macOS and Windows
+    # The platform's plan is run in four parts, one in each job of the matrix, as the macOS and Windows
     # jobs run theirs: on 21 November the report's 240 minutes ended in its step 32, which had run
     # for 2 minutes (it started 238.1 minutes in), and the workspace's tests alone took 10,630
     # seconds (177 minutes) of them. The plan has no build that opens it on Linux, and its rule puts
@@ -96,12 +96,20 @@ jobs:
     # shows, and the first run of the two parts says it. The report's 240 minutes are the limit of
     # the single job that it was, and the job's own 358 are 18 over the 340 it had before the
     # summary's four steps took 8 minutes of their own and the disk steps 9 more, with 1 minute
-    # over: the steps' limits add up to 353 of the 358.
+    # over: the steps' limits add up to 353 of the 358. On the night of 11 December both parts ended
+    # at the report step's limit: part 1's one step, the workspace's tests, had run 238.5 of its 240
+    # minutes, and part 2 took 63.5 minutes before the end-to-end tests, which took 10,487 seconds
+    # (175 minutes). The plan therefore runs in four parts: the workspace's tests in three steps by
+    # the landing workflow's Linux division, the end-to-end tests in one step for each engine, and
+    # each step with the seconds it took that night as its weight, which the report cuts by: the
+    # parts come to 5,516, 9,031, 7,927 and 6,471 seconds (91.9, 150.5, 132.1 and 107.9 minutes), at
+    # most 62.7 percent of the step's 240 minutes. The workspace's tests were ended by the limit, so
+    # their three weights are lower bounds, and the step limits are as they were.
     timeout-minutes: 358
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3, 4]
     env:
       # No debug information and no incremental artefacts: nothing here reads them, and the disk
       # has to hold a debug build of every test target and a release build for the measurements.
@@ -359,7 +367,7 @@ jobs:
           for name in ${names[@]+"${names[@]}"}; do
             arguments+=(--group "$name")
           done
-          bash scripts/run-conformance.sh --part "$REPORT_PART/2" ${arguments[@]+"${arguments[@]}"}
+          bash scripts/run-conformance.sh --part "$REPORT_PART/4" ${arguments[@]+"${arguments[@]}"}
 
       # The public summary of the report's result, written by the program the job built into a folder
       # of its own beside the evidence and never inside it, which the evidence upload keeps whole.
@@ -493,11 +501,11 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: macos part ${{ matrix.part }} of 3
+    name: macos part ${{ matrix.part }} of 4
     needs: wait-for-core-ci
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.macos) }}
     runs-on: macos-15
-    # The platform's plan is run in three parts, one in each job of the matrix. The whole plan took
+    # The platform's plan is run in four parts, one in each job of the matrix. The whole plan took
     # 286 minutes on 14 November and ran out of its limit of 287 minutes on 15 November in its last
     # step, so it was run in two parts, the workspace's tests by themselves in part 1; on 21
     # November part 1 took 215 minutes of its step (12,906 seconds), and a runner's volume that was
@@ -512,11 +520,18 @@ jobs:
     # programs its suites start from other packages: a set-up step of the plan, which states no
     # weight of its own. Its build is not shared with the package steps, which build with their own
     # feature sets, so a part's time can run above the sum of its weights. A part that fails does
-    # not stop the others.
+    # not stop the others. On the night of 11 December part 2 ended at the report step's limit: its
+    # third step took 5,069 seconds and its fourth, the rest of the workspace's tests, was ended
+    # after 6,836 seconds. The plan therefore runs in four parts, the rest of the workspace's tests
+    # cut by the legs of the landing workflow's macOS division, and the parts come by the weights to
+    # 5,965, 5,591, 6,828 and 5,190 seconds (99.4, 93.2, 113.8 and 86.5 minutes), at most 52 percent
+    # of the step's 220 minutes, before the set-up build of 856 seconds that parts 1 to 3 also run.
+    # The rest's weights are shares of the 6,836 seconds, by the Linux run's own programs of that
+    # night, and the step limits are as they were.
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     # The limits of the steps add up to less than this one, so a step that hangs is ended and the
     # steps after it still report. The job's own limit is under GitHub's six hours.
     timeout-minutes: 355
@@ -701,7 +716,7 @@ jobs:
       # grows with the suites. The whole plan took 207 to 240 minutes on the eleven nights of 30
       # October to 9 November, 282 minutes on 14 November and more than 287 on 15 November, and part
       # 1 of the two parts took 215 minutes of the step on 21 November, which is what the three
-      # parts replace. The limit now comes from the plan's measured weights: the longest part's come
+      # parts replace. The limit came from the plan's weights of 22 November: the longest part's come
       # to 8,562 seconds (142.7 minutes), and that part, part 2, took 8,797 seconds (146.6 minutes)
       # in the run of 22 November. The limit is 220 minutes, 73 minutes (50 percent) over that time,
       # for a slower runner or a suite that has grown; it was 287, which with the other steps' 72
@@ -726,7 +741,7 @@ jobs:
           for name in ${names[@]+"${names[@]}"}; do
             arguments+=(--group "$name")
           done
-          bash scripts/run-conformance.sh --part "$REPORT_PART/3" ${arguments[@]+"${arguments[@]}"}
+          bash scripts/run-conformance.sh --part "$REPORT_PART/4" ${arguments[@]+"${arguments[@]}"}
 
       # The public summary of the report's result, written by the program the job built into a folder
       # of its own beside the evidence and never inside it, which the evidence upload keeps whole.

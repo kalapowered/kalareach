@@ -124,7 +124,7 @@ the macOS and Windows plans against the landing workflow's jobs, so the report c
 them unnoticed.
 
 `.github/workflows/conformance.yml` runs the report on each platform every night, with every group
-the platform runs; the Linux and Windows plans each run as two parts and the macOS plan as three, one in each job of a matrix. A
+the platform runs; the Windows plan runs as two parts and the Linux and macOS plans as four, one in each job of a matrix. A
 run started by hand takes a `groups` input, written as `--group` names separated by spaces, and the
 switches `linux`, `macos` and `windows`, which leave a job out. The macOS parts of a nightly run wait, for at most 340 minutes, while a `core-ci` run is in progress, so that they do not hold runners the landing run needs; a run started by hand does not wait.
 
@@ -169,12 +169,16 @@ in part 1 with the opening builds, and cuts every other step into the remaining 
 plan without that step is cut by count alone. Each part writes its own result: a
 test that another part runs is recorded as not run, with the reason saying that this run is one
 part of the plan, and the result's `run.part` names the part. A group with no step in a part leaves
-that part with nothing to run. The Windows and Linux jobs run their plans as two parts, cut by count
-with the workspace's tests alone in part 1 on Linux, and the macOS job runs its plan as three parts,
-cut by time: the workspace's tests are three steps there (kr-controller; companion-tauri with
-kr-worker; the rest), and every step's weight is the seconds it took in a run of the three parts,
-which its `weighed` names. A suite starts programs that its own package does not build, and a `cargo test -p`
-builds only the programs of the packages it names, so each of the three steps names a set-up step
+that part with nothing to run. The Windows job runs its plan as two parts, cut by count. The Linux
+and macOS jobs run theirs as four parts each, cut by time: on Linux the workspace's tests are three
+steps by the groups of the landing workflow's Linux test division (kr-controller; kr-cli with
+kr-worker; the rest, which names the other two groups' packages as the ones it leaves out) and the
+companion's end-to-end tests are one step for each engine; on macOS the workspace's tests are
+kr-controller; companion-tauri with kr-worker; the first leg of the landing workflow's macOS division
+besides kr-controller; its second leg besides kr-worker; and the rest. Every step's weight is the
+seconds it took in a run, which its `weighed` names, and a case holds the groups' packages to the
+workflow's lists. A suite starts programs that its own package does not build, and a `cargo test -p`
+builds only the programs of the packages it names, so each of the five macOS steps names a set-up step
 in `after` that builds the programs the suites start, by the form of the landing workflow's macOS
 legs: `cargo build --workspace --examples` with each program named, which gives them the features
 of the whole workspace. A set-up step has no weight and is not cut: it runs, in its own place, in
