@@ -20,6 +20,7 @@ import { screenshotPath } from './evidence'
 import { keyboard } from './keyboard'
 import { expectNoticeRoom, installNoticeCheck } from './notice-room'
 import { overrunning, stopWrapping } from './layout'
+import { TARGET } from './phone-sizes'
 
 /**
  * A case that presses a control of a feature this build of the phone leaves out is skipped by the
@@ -591,9 +592,24 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await release.scrollIntoViewIfNeeded()
       await expect(release).toBeInViewport({ ratio: 1 })
       await release.click({ trial: true })
-      for (const action of ['Attach a photo or file', 'Send', 'More ways to send']) {
-        await expect(page.getByRole('button', { name: action, exact: true })).toBeInViewport({ ratio: 1 })
+      // Check the whole group without another scroll. Even disabled Send must have its own space.
+      const controls = []
+      for (const action of ['Pictures in this session', 'I checked; send anyway', 'Attach a photo or file', 'Send', 'More ways to send']) {
+        const button = page.getByRole('button', { name: action, exact: true })
+        await expect(button).toBeInViewport({ ratio: 1 })
+        const area = await button.evaluate((node) => {
+          const { x, y, width, height, bottom } = node.getBoundingClientRect()
+          const hits = [y + 2, y + height / 2, bottom - 2].map((at) =>
+            node.contains(document.elementFromPoint(x + width / 2, at))
+          )
+          return { x, y, width, height, bottom, hits }
+        })
+        controls.push({ action, ...area })
+        expect(area.width, action).toBeGreaterThanOrEqual(TARGET[surface])
+        expect(area.height, action).toBeGreaterThanOrEqual(TARGET[surface])
+        expect(area.hits, action).toEqual([true, true, true])
       }
+      console.log('Held send controls', surface, JSON.stringify(controls))
       const areas = await page.evaluate(() => ['.ms-banners', '.ms-switch', '.ms-view', '.m-images > button',
         '.ms-compose-above', '[data-testid="composer-send-anyway"]', '.ms-field', '.ms-composer-line'].map((selector) => {
         const box = document.querySelector(selector)?.getBoundingClientRect()
