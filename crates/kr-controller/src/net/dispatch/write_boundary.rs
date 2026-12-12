@@ -391,8 +391,9 @@ fn privacy_changes(controller: &Controller, private: bool) {
 
 /// A batch read before privacy mode went on, and held at the writer while it did, is not written
 /// when the writer comes free, for a link that relays the rows above the live screen. Nothing of
-/// it went, so the stream is whole and the batch is decided again, which ends the link. The same
-/// when privacy mode goes off, which is the other direction of the one rule.
+/// it went, so the stream is whole and the batch is decided again, and a decision under the old
+/// generation is refused, which ends the link. The same when privacy mode goes off, which is the
+/// other direction of the one rule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_held_at_the_writer_is_not_written_once_privacy_mode_changes_for_rows_above() {
     for (goes_on, label) in [(true, "on"), (false, "off")] {

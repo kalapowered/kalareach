@@ -874,9 +874,13 @@ impl RemoteOutput {
             // state the same way: the read side is taken without waiting, before the check, and
             // kept until the attempt has handed its bytes over, so a change of privacy mode is
             // published before the check or after the write and never between them. Where the
-            // read side cannot be taken, a change is being published or waits to be, and the link
-            // ends as for a changed generation. The guard is a local of this closure, which is not
-            // async: it is dropped when the attempt returns and is never held across an await.
+            // read side cannot be taken, a change is being published or waits to be, and this
+            // attempt writes nothing: the batch is decided again, up to three times. A change that
+            // publishes moves the generation, and the batch is then refused and the link ends. A
+            // change that is given up publishes nothing, so the state is what it was, the client
+            // may read as before, and the batch goes. The guard is a local of this closure, which
+            // is not async: it is dropped when the attempt returns and is never held across an
+            // await.
             let privacy = self.authority.controller.privacy.state();
             let _privacy_standing = match relaying
                 .as_ref()
