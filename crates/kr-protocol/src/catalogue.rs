@@ -581,6 +581,34 @@ pub struct PluginInstallParams {
     pub owner_confirmation: Nullable<OwnerConfirmationProof>,
 }
 
+/// The exact bundled release and action the owner requests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSetupParams {
+    /// The action that will spend the answer.
+    pub action_id: crate::ids::ActionId,
+    /// The paired device that must sign.
+    pub device_id: crate::ids::DeviceId,
+    /// The device's live grant.
+    pub grant_id: crate::ids::GrantId,
+    /// The authority under which the grant was issued.
+    pub authority_revision: crate::ids::AuthorityRevision,
+    /// The target environment.
+    pub environment_id: EnvironmentId,
+    /// The enrolled catalogue.
+    pub catalogue_id: String,
+    /// The plugin.
+    pub plugin_id: PluginId,
+    /// The exact release.
+    pub version: String,
+    /// The verified manifest hash.
+    pub package_digest: String,
+    /// The expected installation history.
+    pub prior: crate::agent_programs::SetupPrior,
+    /// The exact grant in canonical order.
+    pub grant: Vec<String>,
+}
+
 /// Result of `plugin.install`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -937,6 +937,13 @@ methods! {
     freshness: ActionWindow, confirmation: WhenEnlargingAuthority, idempotency: ACTION,
     doc: "Install a verified package inside the repository's trust ceiling.";
 
+    PluginSetup = "plugin.setup", Plugins,
+    effect: Write, ingress: [PairedDevice], rights: [req(HostManage)],
+    selectors: [Plugin, Catalogue, Environment],
+    history: NotApplicable, capability: cap("plugin.package", PackageHash),
+    freshness: ActionWindow, confirmation: Always, idempotency: ACTION,
+    doc: "Set up a verified bundled plugin with the initiating owner's confirmation.";
+
     PluginRemove = "plugin.remove", Plugins,
     effect: Write, ingress: [LocalIpc, PairedDevice], rights: [req(HostManage)],
     selectors: [Plugin, Environment],
@@ -2402,6 +2409,7 @@ mod tests {
         ("device.revoke", &[ActionRight::HostManage]),
         ("catalogue.add", &[ActionRight::HostManage]),
         ("plugin.install", &[ActionRight::HostManage]),
+        ("plugin.setup", &[ActionRight::HostManage]),
         // Where notifications go: an external destination's credential decides who reads what
         // it delivers.
         ("delivery.destination.configure", &[ActionRight::HostManage]),

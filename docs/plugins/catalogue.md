@@ -216,6 +216,10 @@ for it either: the later generation is a sync's to verify and accept.
 
 ## Two activations, each atomic on its own
 
+With the paired owner's confirmation, `plugin.setup` grants an untouched seed its requested
+permissions or installs and enables a new bundled release. It leaves integration settings
+unchanged and starts no program.
+
 The index is written whole and flushed, and only then does the pointer move to name it. A reader
 sees one generation or the previous one, never a mixture.
 

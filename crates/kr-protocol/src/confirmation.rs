@@ -90,6 +90,8 @@ pub enum ConfirmationSubject {
     /// package hash, the statement of what a native bridge does, so the owner device shows the
     /// publisher's own words and the confirmation covers them. The request carries no proof.
     PluginInstall(Box<crate::catalogue::PluginInstallParams>),
+    /// Granting a bundled release its requested capabilities and enabling it.
+    PluginSetup(Box<crate::catalogue::PluginSetupParams>),
     /// Establishing this host's clock again after it was found to have gone backwards.
     EstablishClock,
     /// Handing a session's control to another device, as this exact `grant.transfer` would.
@@ -302,7 +304,60 @@ pub struct OwnerConfirmationRequestResult {
 /// The parameters of `owner.confirmation.pending`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct OwnerConfirmationPendingParams {}
+pub struct OwnerConfirmationPendingParams {
+    /// This device understands the setup display.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup: bool,
+}
+
+/// Capability both peers select before exchanging setup displays.
+pub const SETUP_CAPABILITY: &str = "plugin.setup/1";
+
+/// A snapshot of the local release and the authority for this action.
+/// The host signs the expiry and nonce in the enclosing challenge.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSetupPlan {
+    /// The request that can spend the answer.
+    pub params: crate::catalogue::PluginSetupParams,
+    /// The host that issued the challenge.
+    pub host_device_id: DeviceId,
+    /// The authenticated principal.
+    pub actor_id: crate::ids::ActorId,
+    /// The repository instance.
+    pub enrolment: String,
+    /// The accepted root.
+    pub root_digest: String,
+    /// The signed index generation.
+    pub generation: crate::scalars::U64,
+    /// The hash of that index.
+    pub index_digest: String,
+    /// The catalogue revision that established the prior state.
+    pub admission_revision: crate::scalars::U64,
+    /// The publisher of the verified release.
+    pub publisher_id: String,
+    /// The repository's additional permissions.
+    pub ceiling: Vec<String>,
+    /// All requested capabilities.
+    pub requested: Vec<String>,
+    /// Publisher statements and host readings.
+    pub grant_statement: Nullable<String>,
+    /// What the grant can do.
+    pub notices: Vec<String>,
+    /// The final enabled state.
+    pub enabled: bool,
+}
+
+impl PluginSetupPlan {
+    /// Binds every display field to this operation alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns the canonical encoding error.
+    pub fn action_digest(&self) -> Result<Digest256, kr_cbor::CborError> {
+        digest_of(&("kr-plugin-setup/1", self))
+    }
+}
 
 /// What an owner is asked to approve, as its device shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -370,6 +425,8 @@ pub enum ConfirmationDisplay {
         /// ceiling.
         ceiling: Vec<String>,
     },
+    /// The exact release, authority and effects of setup.
+    PluginSetup(Box<PluginSetupPlan>),
     /// Installing this release with this grant.
     PluginInstall {
         /// The environment the package is installed in.

@@ -595,6 +595,8 @@ pub fn protocol_schema() -> Value {
         "plugin_grant_result" => PluginGrantResult,
         "plugin_install_params" => PluginInstallParams,
         "plugin_install_result" => PluginInstallResult,
+        "plugin_setup_params" => crate::catalogue::PluginSetupParams,
+        "plugin_setup_result" => PluginInstallResult,
         "plugin_list_params" => PluginListParams,
         "plugin_list_result" => PluginListResult,
         "plugin_pin_params" => PluginPinParams,
