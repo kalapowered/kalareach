@@ -2437,6 +2437,9 @@ mod one_clock_for_every_collection;
 #[cfg(test)]
 mod an_owner_establishes_the_clock;
 
+#[cfg(all(test, feature = "testing"))]
+mod plugin_setup;
+
 /// The establishment of the host's clock, asked again where it commits.
 #[cfg(test)]
 mod the_clock_effect_at_its_commit;

@@ -1,0 +1,268 @@
+use super::*;
+use kr_plugin_catalogue::{
+    Authority, CatalogueResult, Claimed, Effect, ReceiptClaim, ReceiptKey, Transition,
+};
+use kr_protocol::agent_programs::SetupPrior;
+use kr_protocol::catalogue::PluginSetupParams;
+use kr_protocol::confirmation::PluginSetupPlan;
+use kr_protocol::ids::{ActionId, ActorId, DeviceId, GrantId};
+use kr_protocol::receipt::ReceiptState;
+use kr_protocol::scalars::Digest256;
+
+struct Answer {
+    digest: Digest256,
+    confirmed: bool,
+    stand: bool,
+}
+
+impl Authority for Answer {
+    fn check(&self) -> CatalogueResult<()> {
+        Ok(())
+    }
+    fn commit(
+        &self,
+        effect: &Effect,
+        commit: &mut dyn FnMut() -> CatalogueResult<()>,
+    ) -> CatalogueResult<()> {
+        if !self.stand && matches!(effect, Effect::Records) {
+            return Err(CatalogueError::InvalidArgument {
+                detail: "withdrawn".to_owned(),
+            });
+        }
+        commit()
+    }
+    fn owner_confirmed(&self) -> bool {
+        self.confirmed
+    }
+    fn setup_digest(&self) -> Option<Digest256> {
+        Some(self.digest)
+    }
+}
+
+async fn fixture(prior: SetupPrior) -> (tempfile::TempDir, Catalogue, PluginSetupPlan, ReceiptKey) {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(home.path(), agent_spec(1)).await;
+    let trust = support::tester_trust_of(&generation);
+    let bundle = seed_bundle_trusting(&generation, trust.clone());
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(trust);
+    if prior == SetupPrior::NeverInstalled {
+        catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+    }
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    let revision = catalogue.admission_revision().expect("revision");
+    let candidate = catalogue
+        .discovery(environment(), Some(revision))
+        .expect("current")
+        .candidates
+        .pop()
+        .expect("eligible");
+    assert_eq!(candidate.offer.prior, prior);
+    let params = PluginSetupParams {
+        environment_id: environment(),
+        catalogue_id: "official".to_owned(),
+        plugin_id: plugin(),
+        version: candidate.version,
+        package_digest: candidate.digest,
+        prior,
+        grant: candidate.offer.grant,
+        action_id: ActionId::new(Uuid::from_bytes([1; 16])),
+        device_id: DeviceId::new(Uuid::from_bytes([2; 16])),
+        grant_id: GrantId::new(Uuid::from_bytes([3; 16])),
+    };
+    let actor = ActorId::new("device:setup").expect("actor");
+    let plan = catalogue
+        .setup_plan(
+            &params,
+            DeviceId::new(Uuid::from_bytes([4; 16])),
+            &actor,
+            Digest256::from_bytes([5; 32]),
+        )
+        .expect("plan");
+    let key = ReceiptKey::new(actor.as_str(), params.action_id.to_string());
+    let claim = ReceiptClaim {
+        key: key.clone(),
+        digest: vec![6; 32],
+        method: "plugin.setup".to_owned(),
+        method_version: 1,
+        deadline_ms: Some(500),
+    };
+    assert!(matches!(
+        catalogue.claim(&claim, 1).expect("claimed"),
+        Claimed::Fresh
+    ));
+    (home, catalogue, plan, key)
+}
+
+async fn apply(
+    catalogue: &mut Catalogue,
+    plan: &PluginSetupPlan,
+    key: &ReceiptKey,
+    answer: &Answer,
+    render: bool,
+) -> CatalogueResult<()> {
+    let mut settle = |transition: &Transition| {
+        assert!(matches!(transition, Transition::Installed(_)));
+        if !render {
+            return Err(CatalogueError::InvalidArgument {
+                detail: "no result".to_owned(),
+            });
+        }
+        Ok(vec![1, 2, 3])
+    };
+    let mut change = Change::settling(answer, key.clone(), 2, &mut settle);
+    catalogue.setup_with(plan, &mut change).await.map(|_| ())
+}
+
+#[tokio::test]
+async fn setup_settles_one_enabled_installation_and_the_exact_receipt() {
+    for prior in [SetupPrior::NeverInstalled, SetupPrior::UntouchedSeed] {
+        let (_home, mut catalogue, plan, key) = fixture(prior).await;
+        let mut answer = Answer {
+            digest: plan.action_digest().expect("digest"),
+            confirmed: true,
+            stand: true,
+        };
+        let before = installed(&catalogue);
+        let revision = plan.admission_revision.get();
+        assert!(
+            catalogue
+                .setup_with(&plan, &mut Change::new(&answer))
+                .await
+                .is_err()
+        );
+        answer.confirmed = false;
+        assert!(
+            apply(&mut catalogue, &plan, &key, &answer, true)
+                .await
+                .is_err()
+        );
+        answer.confirmed = true;
+        answer.digest = Digest256::from_bytes([0; 32]);
+        assert!(
+            apply(&mut catalogue, &plan, &key, &answer, true)
+                .await
+                .is_err()
+        );
+        answer.digest = plan.action_digest().expect("digest");
+        answer.stand = false;
+        assert!(
+            apply(&mut catalogue, &plan, &key, &answer, true)
+                .await
+                .is_err()
+        );
+        answer.stand = true;
+        assert!(
+            apply(&mut catalogue, &plan, &key, &answer, false)
+                .await
+                .is_err()
+        );
+        assert_eq!(installed(&catalogue), before);
+        assert_eq!(catalogue.admission_revision().expect("revision"), revision);
+        assert_eq!(
+            catalogue
+                .receipt(&key)
+                .expect("read")
+                .expect("receipt")
+                .state,
+            ReceiptState::Dispatching
+        );
+        apply(&mut catalogue, &plan, &key, &answer, true)
+            .await
+            .expect("confirmed setup");
+        let item = installed(&catalogue).expect("installed");
+        assert!(item.enabled);
+        assert_eq!(item.package_digest.to_string(), plan.params.package_digest);
+        assert_eq!(
+            item.grant
+                .capabilities()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            plan.params.grant
+        );
+        assert_eq!(
+            catalogue.admission_revision().expect("revision"),
+            revision + 1
+        );
+        let receipt = catalogue.receipt(&key).expect("read").expect("receipt");
+        assert_eq!(receipt.state, ReceiptState::Applied);
+        assert_eq!(receipt.result, Some(vec![1, 2, 3]));
+        assert!(
+            apply(&mut catalogue, &plan, &key, &answer, true)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            catalogue.admission_revision().expect("revision"),
+            revision + 1
+        );
+        assert_eq!(catalogue.receipt(&key).expect("read"), Some(receipt));
+    }
+}
+
+#[tokio::test]
+async fn setup_refuses_a_different_offer_or_an_intervening_owner_decision() {
+    let (_home, mut catalogue, plan, key) = fixture(SetupPrior::UntouchedSeed).await;
+    let params = &plan.params;
+    for other in [
+        PluginSetupParams {
+            catalogue_id: "another".to_owned(),
+            ..params.clone()
+        },
+        PluginSetupParams {
+            version: "1.0.0".to_owned(),
+            ..params.clone()
+        },
+        PluginSetupParams {
+            package_digest: "0".repeat(64),
+            ..params.clone()
+        },
+        PluginSetupParams {
+            prior: SetupPrior::NeverInstalled,
+            ..params.clone()
+        },
+        PluginSetupParams {
+            grant: vec![],
+            ..params.clone()
+        },
+    ] {
+        assert!(
+            catalogue
+                .setup_plan(
+                    &other,
+                    plan.host_device_id,
+                    &plan.actor_id,
+                    plan.pairing_digest
+                )
+                .is_err()
+        );
+    }
+    let answer = Answer {
+        digest: plan.action_digest().expect("digest"),
+        confirmed: true,
+        stand: true,
+    };
+    catalogue
+        .set_enabled(environment(), &plugin(), false)
+        .await
+        .expect("disable");
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enable");
+    let revision = catalogue.admission_revision().expect("revision");
+    assert!(
+        apply(&mut catalogue, &plan, &key, &answer, true)
+            .await
+            .is_err()
+    );
+    assert_eq!(catalogue.admission_revision().expect("revision"), revision);
+    assert!(
+        installed(&catalogue)
+            .expect("seed")
+            .grant
+            .capabilities()
+            .is_empty()
+    );
+}

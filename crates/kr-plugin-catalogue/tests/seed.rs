@@ -9,6 +9,9 @@
 #[allow(dead_code)]
 mod support;
 
+#[path = "seed/setup_action.rs"]
+mod setup_action;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
