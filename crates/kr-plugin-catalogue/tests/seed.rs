@@ -216,6 +216,7 @@ fn the_committed_development_keys_are_the_ones_the_phrase_derives() {
 
     let bundle = SeedBundle::embedded().expect("the committed bundle is whole");
     let trust = SeedTrust::compiled();
+    assert_eq!(trust.names_a_root(), cfg!(debug_assertions));
     // The committed root's role key is the derived one, so a build with debug assertions trusts it.
     let root = bundle.highest_root();
     let committed: serde_json::Value = serde_json::from_slice(root).expect("a root");
@@ -242,6 +243,18 @@ fn the_committed_development_keys_are_the_ones_the_phrase_derives() {
 fn the_embedded_tester_root_is_the_one_the_build_trusts_as_the_tester_root() {
     let bundle = SeedBundle::embedded().expect("the embedded tester bundle is whole");
     let trust = SeedTrust::compiled();
+    let tester = trust.tester().expect("the tester set");
+    let alone = SeedTrust::named(Vec::new(), 1, None).with_tester(tester.clone());
+    assert!(alone.names_a_root());
+    assert_eq!(
+        alone.permit(bundle.highest_root()).expect("trusted"),
+        Permitted::Tester
+    );
+    let empty = kr_plugin_catalogue::tester::TesterSet::new(Vec::new(), 1, tester.pin().clone());
+    let without_keys = SeedTrust::named(Vec::new(), 1, None).with_tester(empty);
+    assert!(!without_keys.names_a_root());
+    assert!(without_keys.permit(bundle.highest_root()).is_err());
+    assert!(trust.names_a_root());
     assert_eq!(
         trust.permit(bundle.highest_root()).expect("trusted"),
         Permitted::Tester,

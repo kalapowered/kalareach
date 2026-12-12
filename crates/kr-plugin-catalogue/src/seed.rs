@@ -235,12 +235,12 @@ impl SeedTrust {
         Ok(Self::named(Vec::new(), 1, Some(keys)))
     }
 
-    /// Whether this trust names a signing root at all: a production key, or a development key
-    /// where this build holds them. A build that names none installs no package from its compiled
-    /// generation.
+    /// Whether this trust names a signing root at all: a production, tester or development key.
+    /// The bundle still has to pass the root and package checks.
     #[must_use]
     pub fn names_a_root(&self) -> bool {
         !self.production.is_empty()
+            || self.tester().is_some_and(|set| !set.keys().is_empty())
             || self
                 .development
                 .as_ref()
