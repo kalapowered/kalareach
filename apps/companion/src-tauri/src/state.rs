@@ -136,6 +136,12 @@ impl Drop for FileDialogOpen<'_> {
 pub struct FileDialogIsOpen;
 
 impl AppState {
+    /// Withdraws the visit even when the WebView cannot send a cancellation.
+    #[cfg(any(mobile, feature = "testing"))]
+    pub fn background(&self) {
+        self.plugin_setup.clear();
+    }
+
     /// Builds the state of an application that has not connected to anything yet.
     #[must_use]
     pub fn new() -> Self {
@@ -1141,6 +1147,7 @@ pub mod testing {
     /// Every place a step can be paused at.
     #[derive(Debug, Default)]
     pub(super) struct Pauses {
+        pub(super) setup_read: Place,
         pub(super) device_read: Place,
         pub(super) before_gate: Place,
         pub(super) before_start: Place,
@@ -1167,6 +1174,16 @@ pub mod testing {
         #[must_use]
         pub fn hold_the_device_read(&self) -> Hold {
             self.pauses.device_read.set()
+        }
+
+        /// Holds a setup request after its final pairing read, outside the writer.
+        #[must_use]
+        pub fn hold_setup_read(&self) -> Hold {
+            self.pauses.setup_read.set()
+        }
+
+        pub(crate) fn after_setup_read(&self) {
+            self.pauses.setup_read.wait();
         }
 
         /// Pauses the next question of whether a connection was withdrawn that the connection's

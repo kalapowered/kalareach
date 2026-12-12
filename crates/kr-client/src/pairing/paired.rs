@@ -12,6 +12,7 @@
 //! either.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use kr_crypto::connect::PairedPeer;
@@ -371,6 +372,7 @@ crate::debug_as_name!(ForgetOutcome);
 /// The paired-host records and the waiting attempt, in one directory of the application's own.
 pub struct PairedHosts {
     directory: PathBuf,
+    revision: AtomicU64,
     /// Serialises this process's read-modify-write of the records.
     writing: Mutex<()>,
     /// What a case of this crate holds or fails.
@@ -399,6 +401,7 @@ impl PairedHosts {
         Ok(Self {
             directory,
             writing: Mutex::new(()),
+            revision: AtomicU64::new(0),
             #[cfg(any(test, feature = "testing"))]
             seams: seams::Seams::default(),
         })
@@ -425,6 +428,14 @@ impl PairedHosts {
     /// holding a grant this device no longer knows it has.
     pub fn list(&self) -> Result<Vec<PairedHost>, PairingFailure> {
         read_hosts(&self.directory)
+    }
+
+    /// Identifies a stable interval between writes by this store. Sample before a
+    /// read and compare again at dispatch. A write in progress returns no revision.
+    #[must_use]
+    pub fn revision(&self) -> Option<u64> {
+        let revision = self.revision.load(Ordering::Acquire);
+        (revision & 1 == 0).then_some(revision)
     }
 
     /// The paired host whose endpoint is `endpoint_id`, if there is one.
@@ -1004,7 +1015,10 @@ impl PairedHosts {
                 Shown::json(&error)
             ))
         })?;
-        self.write(HOSTS_FILE, &bytes)
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        let result = self.write(HOSTS_FILE, &bytes);
+        self.revision.fetch_add(1, Ordering::Release);
+        result
     }
 
     fn read(&self, name: &'static str) -> Result<Option<Vec<u8>>, PairingFailure> {

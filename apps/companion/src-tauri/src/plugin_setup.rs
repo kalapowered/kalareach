@@ -52,6 +52,16 @@ struct Stamp {
     wall: u64,
 }
 impl Stamp {
+    fn retained_for_month(self, at: Self) -> bool {
+        // After a restart only time since this boot is a proven lower bound.
+        let start = if self.boot == at.boot {
+            self.elapsed
+        } else {
+            0
+        };
+        at.wall.saturating_sub(self.wall) >= RETENTION_MS
+            && at.elapsed.saturating_sub(start) >= RETENTION_MS
+    }
     fn read(clock: &Clock) -> Self {
         Self {
             boot: clock.boot_identity().0,
@@ -105,6 +115,8 @@ pub(crate) struct Page {
 }
 #[derive(Serialize)]
 struct Row {
+    attempt: Option<String>,
+    previous_attempt: Option<String>,
     plugin_id: PluginId,
     label: String,
     status: Status,
@@ -141,6 +153,9 @@ pub(crate) enum Finish {
 
 #[derive(Default)]
 pub(crate) struct Desk {
+    cursor: Mutex<Option<ActionId>>,
+    #[cfg(mobile)]
+    watching: OnceLock<bool>,
     root: OnceLock<PathBuf>,
     visit: Arc<Mutex<Option<Visit>>>,
 }
@@ -184,6 +199,10 @@ struct Waiting {
     _reservation: Reservation,
 }
 impl Desk {
+    #[cfg(mobile)]
+    pub(crate) fn watch(&self, enabled: bool) {
+        let _ = self.watching.set(enabled);
+    }
     pub(crate) fn keep_under(&self, data: &Path) {
         let _ = self.root.set(crate::sharing::kept_in(data));
     }
@@ -193,7 +212,8 @@ impl Desk {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     pub(crate) fn clear(&self) {
-        *self.lock() = None;
+        let old = self.lock().take();
+        drop(old);
     }
     pub(crate) fn cancel(&self, request: Cancel) {
         self.lock().take_if(|v| v.id == request.visit);
@@ -206,19 +226,47 @@ impl Desk {
     fn current(&self, id: &str) -> Result<()> {
         self.with(|v| require(v.id == id))
     }
+    async fn reconcile<F: Future<Output = Option<ActionReadResult>>>(
+        &self,
+        mut records: Vec<&mut Attempt>,
+        mut read: impl FnMut(ActionId) -> Result<F>,
+    ) -> Result<bool> {
+        let after = *self
+            .cursor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(index) = records.iter().position(|r| Some(r.spend) == after) {
+            records.rotate_left(index + 1);
+        }
+        let mut changed = false;
+        for record in records.into_iter().take(4) {
+            *self
+                .cursor
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(record.spend);
+            let pending = read(record.spend)?;
+            if let Ok(Some(result)) = tokio::time::timeout(Duration::from_secs(1), pending).await {
+                record.apply(&result);
+            }
+            changed |= record.status != Phase::Unknown;
+        }
+        Ok(changed)
+    }
     fn permits(&self, id: &str, expires: Option<u64>) -> bool {
-        self.with(|v| {
+        let Ok(held) = self.visit.try_lock() else {
+            return false;
+        };
+        held.as_ref().is_some_and(|v| {
             let at = Stamp::read(&*v.clock);
             let elapsed = at.elapsed.saturating_sub(v.born.elapsed);
             let effective = at.wall.max(v.born.wall.saturating_add(elapsed));
-            require(
-                v.id == id
-                    && expires.is_none_or(|end| end > effective)
-                    && !matches!(v.scope.host.proposed_grant.expiry,
-                    GrantExpiry::At { expires_at_ms } if expires_at_ms.get() <= effective),
-            )
+            v.id == id
+                && v.born.live(at)
+                && tokio::time::Instant::now() < v.deadline
+                && expires.is_none_or(|end| end > effective)
+                && !matches!(v.scope.host.proposed_grant.expiry,
+                    GrantExpiry::At { expires_at_ms } if expires_at_ms.get() <= effective)
         })
-        .is_ok()
     }
 }
 
@@ -270,6 +318,34 @@ fn owner(state: &AppState) -> Result<(PairedHost, EnvironmentId, Arc<Session>, u
     Ok(((**host).clone(), environment, session, link))
 }
 impl Scope {
+    // Read the file before joining the writer queue. The writer sees only the
+    // store revision, live opening and visit. A concurrent write fails closed.
+    fn guard<'a>(&'a self, state: &'a AppState) -> Result<impl Fn() -> bool + Send + Sync + 'a> {
+        let hosts = state.device()?.pairing().hosts.clone();
+        let revision = hosts.revision().ok_or_else(refused)?;
+        let session = self.live(state)?;
+        #[cfg(feature = "testing")]
+        state.after_setup_read();
+        let links = state.paired_links();
+        Ok(move || {
+            links
+                .setup_opening(
+                    self.environment,
+                    self.request.session_id,
+                    &self.request.opening,
+                    self.host.grant_id,
+                )
+                .is_some_and(|worker| worker.ptr_eq(&self.worker))
+                && links.generation() == self.generation
+                && state
+                    .paired_snapshot()
+                    .is_ok_and(|(_, _, installed, link)| {
+                        link == self.link && Arc::ptr_eq(&installed, &session)
+                    })
+                && session.can_write()
+                && hosts.revision() == Some(revision)
+        })
+    }
     fn matches(
         &self,
         host: &PairedHost,
@@ -464,6 +540,11 @@ fn release(catalogue: &str, version: &str, digest: &str) -> Result<[u8; 32]> {
     hash(&(catalogue, version, digest))
 }
 impl Attempt {
+    fn handle(&self) -> Result<String> {
+        use base64::Engine as _;
+        let bytes = hash(&("setup result", self.spend))?;
+        Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    }
     fn new(host: &PairedHost, offer: &Offer, born: Stamp) -> Result<Self> {
         let p = &offer.params;
         Ok(Self {
@@ -528,23 +609,17 @@ impl Attempt {
         require(self.decisions == Some(hash(&decisions)?))?;
         Ok(Phase::Completed)
     }
-    async fn reconcile(&mut self, session: &Session) {
-        if self.status != Phase::Unknown {
-            return;
-        }
-        let Ok(answer) = session
+    async fn receipt(session: &Session, action_id: ActionId) -> Option<ActionReadResult> {
+        session
             .read::<_, ActionReadResult>(
                 Method::ActionRead,
                 &ActionReadParams {
-                    action_id: self.spend,
+                    action_id,
                     session_id: None,
                 },
             )
             .await
-        else {
-            return;
-        };
-        self.apply(&answer);
+            .ok()
     }
     fn apply(&mut self, answer: &ActionReadResult) {
         let receipt = &answer.receipt;
@@ -686,8 +761,7 @@ impl Book {
                 .position(|r| matches!(r.status, Phase::Completed | Phase::Refused))
                 .or_else(|| {
                     records.iter().position(|r| {
-                        r.status == Phase::Unknown
-                            && attempt.born.wall.saturating_sub(r.born.wall) >= RETENTION_MS
+                        r.status == Phase::Unknown && r.born.retained_for_month(attempt.born)
                     })
                 })
                 .ok_or_else(refused)?;
@@ -756,6 +830,8 @@ impl Book {
 
 pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
     let desk = &state.plugin_setup;
+    #[cfg(mobile)]
+    require(desk.watching.get() == Some(&true))?;
     let (host, environment, session, link) = owner(state)?;
     let generation = state.paired_links().generation();
     let id = token();
@@ -799,16 +875,20 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
         waiting: None,
     });
     let mut book = Book::open(state, &scope)?;
-    let mut changed = false;
-    for record in &mut book.journal.records {
-        if record.here(&scope) {
-            let was = record.status;
+    let unresolved = book
+        .journal
+        .records
+        .iter_mut()
+        .rev()
+        .filter(|r| r.here(&scope) && r.status == Phase::Unknown)
+        .collect::<Vec<_>>();
+    let changed = desk
+        .reconcile(unresolved, |spend| {
             desk.current(&id)?;
             scope.live(state)?;
-            record.reconcile(&session).await;
-            changed |= was != record.status;
-        }
-    }
+            Ok(Attempt::receipt(&session, spend))
+        })
+        .await?;
     if changed {
         book.save()?;
     }
@@ -851,6 +931,8 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
                 latest.is_some_and(|r| r.status == Phase::Unknown && Some(r.spend) == challenge);
             let reference = (!live).then(token);
             rows.push(Row {
+                attempt: if live { None } else { Some(next.handle()?) },
+                previous_attempt: latest.map(Attempt::handle).transpose()?,
                 previous: latest.and_then(Attempt::previous),
                 earlier_unknown: history.any(|r| r.status == Phase::Unknown)
                     || (!unresolved && latest.is_some_and(|r| r.status == Phase::Unknown)),
@@ -892,6 +974,8 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
             status = Status::Excluded;
         }
         rows.push(Row {
+            attempt: None,
+            previous_attempt: Some(record.handle()?),
             previous: record.previous(),
             earlier_unknown: book.journal.records.iter().any(|other| {
                 other.same_key(record)
@@ -992,7 +1076,10 @@ async fn dispatch(
     }) else {
         return Dispatch::NotSent;
     };
-    let wanted = || scope.live(state).is_ok() && desk.permits(visit, expires);
+    let Ok(current) = scope.guard(state) else {
+        return Dispatch::NotSent;
+    };
+    let wanted = || current() && desk.permits(visit, expires);
     let answer = match session.send_whole_before(composed, deadline, &wanted).await {
         Ok(wait) => wait.await,
         Err(ClientError::SubmissionUncertain { .. }) => {
@@ -1103,17 +1190,14 @@ pub(crate) async fn review(state: &AppState, reference: &str) -> Result<ReviewOu
             .ok_or_else(refused)?;
         Ok((visit.id.clone(), visit.scope.clone(), waiting))
     })?;
-    scope.live(state)?;
+    let current = scope.guard(state)?;
     let outcome = state
         .owner()?
         .review_listed(
             scope.host.host_device_id,
             &waiting.listed,
             Some(&scope.host),
-            || {
-                desk.permits(&id, Some(waiting.listed.request.expires_at_ms.get()))
-                    && scope.live(state).is_ok()
-            },
+            || current() && desk.permits(&id, Some(waiting.listed.request.expires_at_ms.get())),
         )
         .await?;
     if outcome == ReviewOutcome::Confirmed {

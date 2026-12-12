@@ -274,12 +274,12 @@ async fn ask<R: Runtime>(_app: &AppHandle<R>, _method: &str) -> Result<Scan, Pla
 /// has not left. The platform's half says when the application is in the background and nothing less.
 ///
 /// The listener runs on the system's thread for the notification, so it starts any work of its own
-/// on another. Only iOS needs this; Android's own signal (`onPause`) reaches the window's events.
+/// on another. Android reports a stopped activity, not a pause for a system prompt.
 ///
 /// # Errors
 ///
 /// Returns an error when the native half cannot be asked to listen.
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 pub fn on_background<R: Runtime>(
     app: &AppHandle<R>,
     listener: impl Fn() + Send + Sync + 'static,

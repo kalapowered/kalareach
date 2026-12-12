@@ -3,7 +3,7 @@
  * under what lies over it and over what lies under it. The platform's Back closes it, and a sheet that
  * its own control closes leaves the stack, so that the next Back goes on to what lies under it.
  *
- * The table names the nine sheets that the phone draws, once each. A tenth sheet in the phone's
+ * The table names each sheet that the phone draws. A new sheet in the phone's
  * sources fails the first case until it is named here, and each named sheet is driven through its own
  * component in the second.
  */
@@ -11,7 +11,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { cwd } from 'node:process'
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLayoutEffect, type ReactNode } from 'react'
 import ts from 'typescript'
@@ -22,6 +22,8 @@ import { BACK_LAYER, BackStackProvider, useBackItem } from '../../src/components
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { AgentSetup } from '../../src/mobile/session/AgentSetup'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { AttachControl } from '../../src/mobile/session/AttachControl'
 import { CloseSession } from '../../src/mobile/session/CloseSession'
 import { createPressRecord, SendControl } from '../../src/mobile/session/SendControl'
@@ -122,8 +124,32 @@ function cutRows(): () => void {
   }
 }
 
-/** The nine sheets of the phone. */
 const SHEETS: readonly PhoneSheet[] = [
+  {
+    name: 'the setup review',
+    file: 'session/AgentSetup.tsx',
+    layer: BACK_LAYER.sheet,
+    cross: 'Close setup review',
+    async show({ port, controls, frame }) {
+      controls.setSetup({
+        visit: 'visit', host_device_id: 'studio', environment_id: 'local',
+        rows: [{ plugin_id: 'agent', attempt: 'offered', previous_attempt: null, earlier_unknown: false,
+          previous: null, label: 'OpenCode', reference: 'offer', status: 'available' }]
+      }, {
+        ceremony: 'passcode',
+        requests: [{
+          reference: 'review', host_name: 'Studio', title: 'Set up OpenCode', detail: null, value: null,
+          facts: [], notice: null, placement: null, statement: null, reading: null, checkable: true,
+          expires_at_ms: Date.now() + 60_000
+        }]
+      }, 'completed')
+      render(frame(<AgentSetup port={port} session={SESSION} opening="visit" openings={{ tokenOf: () => 'visit' }} prompt="free" />))
+      const button = await screen.findByRole('button', { name: 'Set up OpenCode' })
+      const press = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 })
+      Object.defineProperty(press, 'timeStamp', { value: performance.now() + SETTLE_MS + 1 })
+      fireEvent(button, press)
+    }
+  },
   {
     name: 'the sheet that starts a session',
     file: 'places/new-session.tsx',
@@ -346,7 +372,7 @@ function phoneSources(): { readonly file: string; readonly text: string }[] {
 }
 
 describe('the sheets that the phone draws', () => {
-  it('are the nine named here, drawn once each, and none of them asks to stand in the stack itself', () => {
+  it('are named here, drawn once each, and none of them asks to stand in the stack itself', () => {
     const drawn = phoneSources().flatMap(({ file, text }) => sheetsIn(text).map((layer) => ({ file, layer })))
     expect(drawn.map(({ file }) => file).sort()).toEqual(SHEETS.map(({ file }) => file).sort())
     for (const sheet of SHEETS) {
