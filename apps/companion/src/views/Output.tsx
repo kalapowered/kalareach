@@ -178,14 +178,17 @@ export function RetainedOutput({
     [openings, sessionId, token]
   )
   const output = state.output
+  // The text each page draws, which a window that does not begin at the start of the output cuts.
+  const begins = reachedStart(output)
+  const texts = useMemo(() => textOfPages(output.pages, begins), [output.pages, begins])
   const scroller = useRef<HTMLDivElement | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   // The window as the reads below see it, which is the store's own: a read that answers after
   // another changed it builds on what is there now.
   const now = useCallback(() => sessions.get(sessionId).output, [sessions, sessionId])
-  // The character the reader was at before pages came or went, put back where it was once they have
-  // been laid out.
-  const keep = useRef<Mark | null>(null)
+  // The place the reader was at before an answer came in, with the window it was taken from, put back
+  // once the answer's text has been laid out. It is used once.
+  const keep = useRef<Kept | null>(null)
   // One read at a time under an opening: the opening that made it, while one is on its way, and the
   // promise that ends when it has.
   const reading = useRef<{ readonly under: string | undefined; done: Promise<void> } | null>(null)
@@ -392,10 +395,9 @@ export function RetainedOutput({
           pane !== null &&
           overflows(pane) &&
           !(window.following && underFoot(pane) < FOOT_PX)
-        if (fill !== undefined && spent(fill)) {
-          fill.over = true
-          return
-        }
+        // The stop state is read as it is now, before the first request: a check that waited for a read
+        // on its way holds the opening and the budget of the render that made it.
+        if (fill !== undefined && stopped(fill)) return
         if (!mayDrop && !roomForOlder(window, olderBytes(window, pageBytes), windowBytes)) {
           if (fill !== undefined) fill.over = true
           return
@@ -417,11 +419,11 @@ export function RetainedOutput({
         }
         const joins = BigInt(answer.page.next) === upTo
         const fits = mayDrop || roomForOlder(now(), answer.page.bytes.length, windowBytes)
-        const scroll = scroller.current
-        const mark = scroll === null ? null : markOf(scroll)
-        // The reader keeps their place as the page comes in above; at the live end they stay there as
-        // older pages are read to fill the view. A page that does not come in changes no place.
-        if (mark !== null && joins && fits && !(fill !== undefined && now().following)) keep.current = mark
+        // The reader keeps their place as the answer comes in: the character they were at is put back
+        // once the text it changes has been laid out. At the live end they stay there as older pages
+        // are read to fill the view.
+        const before = now()
+        keep.current = fill !== undefined && before.following ? null : keepPlace(scroller.current, before)
         if (
           fill !== undefined &&
           (!joins ||
@@ -436,8 +438,10 @@ export function RetainedOutput({
             ? withOlder(held, answer.page, { oldest: answer.oldest, gap: answer.gap }, windowBytes)
             : { ...held, oldest: answer.oldest, gap: answer.gap ?? held.gap }
         )
+        // An answer that changes nothing leaves no place to put back.
+        if (now() === before) keep.current = null
       }, { read: 'older', by }),
-    [run, span, change, now, current, pageBytes, windowBytes]
+    [run, span, stopped, change, now, current, pageBytes, windowBytes]
   )
 
   /**
@@ -491,9 +495,8 @@ export function RetainedOutput({
         if (from === null) return
         const answer = await page(from, BigInt(pageBytes))
         if (!current()) return
-        const scroll = scroller.current
-        const mark = scroll === null ? null : markOf(scroll)
-        if (mark !== null && !now().following) keep.current = mark
+        const before = now()
+        keep.current = before.following ? null : keepPlace(scroller.current, before)
         change((held) =>
           withNewer(
             held,
@@ -506,6 +509,8 @@ export function RetainedOutput({
             windowBytes
           )
         )
+        // An answer that changes nothing leaves no place to put back.
+        if (now() === before) keep.current = null
       }, { read: 'newer' }),
     [run, page, change, now, current, pageBytes, windowBytes]
   )
@@ -536,20 +541,33 @@ export function RetainedOutput({
     if (block !== null) own.current = placeAt(element, block.offsetTop - initial.anchor.offset)
   }, [initial])
 
+  // After the first layout that follows a read, the place that the read took is put back, once: it is
+  // used by the change of the window that the read made, whatever it changed in the drawn text (a
+  // page, the line cut from the head of the first page, the line that says what the host keeps), and
+  // it is not kept for a later change. Where the character is now, against where it was: the text has
+  // been laid out again, so a line that a page edge joins may have wrapped anew, and only the
+  // character itself says; where it is not in the text, the page's top is kept where it was.
   useLayoutEffect(() => {
     const element = scroller.current
-    if (element === null) return
     const held = keep.current
-    if (held !== null) {
-      keep.current = null
-      // Where the character is now, against where it was: the text has been laid out again, so a
-      // line that a page edge joins may have wrapped anew, and only the character itself says.
-      const now = placeOfMark(element, held)
-      if (now !== null) own.current = placeAt(element, element.scrollTop + now - held.top)
-      return
+    if (element === null || held === null || held.window === output) return
+    keep.current = null
+    const place = placeOfMark(element, held.mark)
+    if (place !== null) own.current = placeAt(element, element.scrollTop + place - held.mark.top)
+    else {
+      const top = placeOfPage(element, held.mark)
+      if (top !== null) own.current = placeAt(element, element.scrollTop + top - held.mark.pageTop)
     }
-    if (output.following) own.current = placeAt(element, element.scrollHeight)
-  }, [output.pages, output.following])
+    // A close after the restore keeps the place after it.
+    if (!output.following) position.current = anchorOf(element)
+  })
+
+  // The live end keeps up with what arrives: the pane stands at the foot of the text it draws.
+  useLayoutEffect(() => {
+    const element = scroller.current
+    if (element === null || !output.following) return
+    own.current = placeAt(element, element.scrollHeight)
+  }, [output.pages, output.following, texts])
 
   // After a layout, while the text does not fill the view, the next older page is read.
   useLayoutEffect(() => {
@@ -563,18 +581,21 @@ export function RetainedOutput({
   })
 
   // A change of the view's size asks the same question again: a view that had no height when its text
-  // came is filled once it has one. The counts and the stops of the reads stay as they are.
+  // came is filled once it has one. The counts and the stops of the reads stay as they are. A pane
+  // that gets shorter while the window follows would leave the newest rows under its foot, so the
+  // view writes the foot again, as one of its own moves: the scroll event it raises is not the reader's.
   useEffect(() => {
     const element = scroller.current
     if (element === null || typeof ResizeObserver === 'undefined') return
     const watching = new ResizeObserver(() => {
+      if (now().following) own.current = placeAt(element, element.scrollHeight)
       void refill.current()
     })
     watching.observe(element)
     return () => {
       watching.disconnect()
     }
-  }, [])
+  }, [now])
 
   // Leaving records where the reader was, in the session's own store.
   useEffect(
@@ -624,8 +645,6 @@ export function RetainedOutput({
     }
   }
 
-  const begins = reachedStart(output)
-  const texts = useMemo(() => textOfPages(output.pages, begins), [output.pages, begins])
   const loaded = output.pages.length > 0 || output.end !== null
   const empty = loaded && output.pages.length === 0
   const lost = output.gap !== null && (empty || reachedStart(output))
@@ -709,6 +728,20 @@ interface Mark {
   readonly character: string
   /** How far its top was from the top of the view. */
   readonly top: number
+  /** How far the top of its page was from the top of the view: where the page stands if it is not in the text. */
+  readonly pageTop: number
+}
+
+/** A mark with the window that was held when it was taken: the one change after that window uses it. */
+interface Kept {
+  readonly mark: Mark
+  readonly window: OutputWindow
+}
+
+/** The place the reader is at in `element`, kept against `window`, or null where there is none to keep. */
+function keepPlace(element: HTMLElement | null, window: OutputWindow): Kept | null {
+  const mark = element === null ? null : markOf(element)
+  return mark === null ? null : { mark, window }
 }
 
 /** Where the text that is scrolled under the view ends: the top of what the reader sees. */
@@ -750,7 +783,13 @@ function markOf(element: HTMLElement): Mark | null {
       } else low = index + 1
     }
     if (found !== null) {
-      return { from, back: node.length - found.index, character: node.data.charAt(found.index), top: found.box.top - top }
+      return {
+        from,
+        back: node.length - found.index,
+        character: node.data.charAt(found.index),
+        top: found.box.top - top,
+        pageTop: block.getBoundingClientRect().top - top
+      }
     }
   }
   return null
@@ -764,6 +803,12 @@ function placeOfMark(element: HTMLElement, mark: Mark): number | null {
   if (index < 0 || node.data.charAt(index) !== mark.character) return null
   const box = boxOf(node, document.createRange(), index)
   return box === null ? null : box.top - viewTop(element)
+}
+
+/** How far from the top of the view the marked page's top is now, or null where the page is gone. */
+function placeOfPage(element: HTMLElement, mark: Mark): number | null {
+  const block = element.querySelector<HTMLElement>(`[data-from="${mark.from}"]`)
+  return block === null ? null : block.getBoundingClientRect().top - viewTop(element)
 }
 
 /** Moves the scroller to `top` and says where it stands, which is not `top` where the browser clamped it. */

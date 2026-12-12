@@ -1001,7 +1001,7 @@ describe('the view reading older pages by itself while its text does not fill it
     port.openSession({ sessionId: SESSION_BUILD, grantId: null, opening: token })
 
   /** A view of the build session's output under the opening `token`, which the store knows. */
-  const underOpening = (port: HostPort, token: string) => (
+  const underOpening = (port: HostPort, token: string, running = true) => (
     <AppProvider port={port}>
       <Capture />
       <RetainedOutput
@@ -1009,7 +1009,7 @@ describe('the view reading older pages by itself while its text does not fill it
         pageBytes={4096}
         windowBytes={40_960}
         cadenceMs={600_000}
-        gate={{ token, running: true }}
+        gate={{ token, running }}
       />
     </AppProvider>
   )
@@ -1069,6 +1069,38 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(asked.filter((each) => BigInt(each.from_cursor) < 16_407n)).toHaveLength(1)
   })
 
+  it('asks nothing when the opening stops running while a check that waited for a read is resumed', async () => {
+    resized.length = 0
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    laidOut()
+    const { port, asked, controls, release } = holding(3)
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    await openedOnHost(port, 'one')
+    const { rerender } = render(underOpening(port, 'one'))
+    act(() => {
+      captured?.begin(SESSION_BUILD, 'one', null, 0)
+    })
+    await waitFor(() => {
+      expect(asked).toHaveLength(3)
+    })
+    // The size changes while the first older read is out: the check that this raises waits for it.
+    act(() => {
+      for (const each of resized) each()
+    })
+    // The opening stops running while the read is held, and then the read answers.
+    rerender(underOpening(port, 'one', false))
+    act(() => {
+      release()
+    })
+    await waitFor(() => {
+      expect(held()).toEqual(['12311', '16407'])
+    })
+    await turn()
+    // The check that waited resumed with the render that made it, where the opening still ran: it asks
+    // for nothing, as the one that follows the page does not.
+    expect(asked).toHaveLength(3)
+  })
+
   it('stops when a request fails, and says so', async () => {
     laidOut()
     const { port, asked, controls } = scripted((call, _params, real, host) => {
@@ -1113,6 +1145,41 @@ describe('the view reading older pages by itself while its text does not fill it
     )
     await turn()
     expect(asked).toHaveLength(7)
+  })
+
+  it('puts the newest rows at the foot again when the pane gets shorter while the window follows', async () => {
+    resized.length = 0
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    laidOut()
+    const { port, asked, controls } = scripted()
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port)
+    await waitFor(
+      () => {
+        expect(held()[0]).toBe('0')
+      },
+      { timeout: 4000 }
+    )
+    await turn()
+    expect(asked).toHaveLength(7)
+    const element = screen.getByTestId('output-scroll')
+    const before = element.scrollHeight
+    expect(element.scrollTop).toBe(before)
+    // The pane is half as high and each row twice as tall: the text is longer than it was at the foot.
+    laidOut(100, 40)
+    expect(element.scrollHeight).toBeGreaterThan(before)
+    act(() => {
+      for (const each of resized) each()
+    })
+    expect(element.scrollTop).toBe(element.scrollHeight)
+    expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
+    // The event that the move raised is the view's own: it reads nothing and the window still follows.
+    act(() => {
+      fireEvent.scroll(element)
+    })
+    await turn()
+    expect(asked).toHaveLength(7)
+    expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
   })
 
   it('does not read again on a change of size once a stop was met', async () => {
