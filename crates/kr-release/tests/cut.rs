@@ -667,7 +667,7 @@ fn both_commands(tree: &Path, checkout: &Path, keys: &Path) -> [(&'static str, O
 /// `check` and `sign` read the manifest of a production tree for the tester catalogue root's
 /// identifiers too: a member of `release.json` that no check of the manifest looks at, and that
 /// holds an identifier and nothing else of the tree does, is refused by both, with the file and the
-/// count and no value.
+/// count and no value. The case runs on Unix only, since it builds the tree with a shell script.
 #[cfg(unix)]
 #[test]
 fn check_and_sign_refuse_a_production_tree_whose_manifest_holds_a_tester_identifier() {
@@ -716,7 +716,7 @@ fn check_and_sign_refuse_a_production_tree_whose_manifest_holds_a_tester_identif
 /// file stood in the tree. The manifest lists the file by its path, so the manifest is the one file
 /// that holds the identifier, and `check` and `sign` refuse the tree naming `release.json` and the
 /// count, and no value. The case before this one holds a member of the manifest that the command
-/// does not write.
+/// does not write. The case runs on Unix only, since it builds the tree with a shell script.
 #[cfg(unix)]
 #[test]
 fn check_and_sign_refuse_a_production_tree_with_a_file_named_by_an_identifier() {
@@ -768,7 +768,7 @@ fn check_and_sign_refuse_a_production_tree_with_a_file_named_by_an_identifier() 
 /// `check` and `sign` hold a production tree to the tester catalogue root's identifiers, before the
 /// checks of the record and of the manifest: a tree with an identifier in one program is refused by
 /// both, with the file and the count and no value. The control is the same tree before the
-/// identifier is put in.
+/// identifier is put in. The case runs on Unix only, since it builds the tree with a shell script.
 #[cfg(unix)]
 #[test]
 fn check_and_sign_refuse_a_production_tree_that_holds_a_tester_identifier() {
@@ -818,7 +818,8 @@ fn check_and_sign_refuse_a_production_tree_that_holds_a_tester_identifier() {
 /// The seal script's last call of the release tool is `channel`. Run with a release tool that
 /// refuses that command and accepts the others, the script stops with that tool's own status, after
 /// `manifest`, `check`, `sign` and `verify` and in that order, and it packs nothing. No other case
-/// runs the script with a tool that can refuse a step.
+/// runs the script with a tool that can refuse a step. The case runs on Unix only, since the stand-in
+/// tool is a shell script.
 #[cfg(unix)]
 #[test]
 fn the_seal_script_stops_at_a_channel_step_that_refuses() {

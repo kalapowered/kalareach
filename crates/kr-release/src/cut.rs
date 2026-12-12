@@ -129,7 +129,8 @@ pub struct Bundle {
     pub index: &'static str,
     /// The bundled targets metadata, which pins the index.
     pub targets: &'static str,
-    /// The bundled root, whose root-role key identifiers a build compiles in.
+    /// The bundled root. A tester build compiles in the root-role key identifiers of the tester
+    /// bundle's root, and the guard reads the identifiers from that file.
     pub root: &'static str,
     /// The other bundle's lock, which names the same plugins commit where a checkout holds it.
     other_lock: &'static str,
