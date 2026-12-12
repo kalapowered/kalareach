@@ -3852,8 +3852,8 @@ const WIDE_FILLER: usize = 60;
 fn wide_lines(lines: u32) -> String {
     let filler = "x".repeat(WIDE_FILLER);
     format!(
-        "i=0; while [ $i -lt {lines} ]; do printf 'line %d {filler}\\r\\n' $i; i=$((i+1)); done; \
-         read -r _"
+        "i=0; while [ $i -lt {lines} ]; do printf 'line %d {filler}\\r\\n' $i || exit 1; \
+         i=$((i+1)); done; printf 'wide-lines-complete-%d\\r\\n' $i; read -r _"
     )
 }
 
@@ -3868,11 +3868,9 @@ async fn a_window_above_the_live_screen_is_installed_again_when_a_resize_lays_th
 
     let narrow = Dimensions::new(60, CANONICAL.1);
     let host = host_with(&wide_lines(300), narrow, None, 1024 * 1024).await;
-    produced(
-        &host.runtime,
-        format!("line 299 {}\r\r\n", "x".repeat(WIDE_FILLER)).as_bytes(),
-    )
-    .await;
+    // ConPTY can insert cursor moves where a wide line wraps. The count fits on one
+    // row, and its line feed must reach the grid before the owner takes the size.
+    produced(&host.runtime, b"wide-lines-complete-300\r\r\n").await;
     // The owner takes the size, so that it can change it.
     let mut owner = attach_claiming(&host, narrow, None).await;
     let _ = collect_until_installed(&mut owner.client).await;
