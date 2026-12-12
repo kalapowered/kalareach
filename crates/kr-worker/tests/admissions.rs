@@ -15,7 +15,8 @@ use kr_ipc::client::{BoundLink, LocalClient};
 use kr_ipc::endpoint::Listener;
 use kr_ipc::verify::{ControllerIdentity, WorkerIdentity};
 use kr_protocol::admission::{
-    AdmittedPackage, FrameId, PluginAdmissions, ReleaseOrigin, RevocationPolicy,
+    AdmissionRevocation, AdmittedPackage, FrameId, PluginAdmissions, ReleaseOrigin, ReleaseState,
+    RevocationPolicy,
 };
 use kr_protocol::envelope::ControlFrame;
 use kr_protocol::hello::PROTOCOL_VERSION;
@@ -481,6 +482,89 @@ async fn the_current_hello_decides_which_release_states_the_worker_can_read() {
         .expect("repair");
     assert_eq!(repaired[0].packages, partial.packages);
     assert_eq!(repaired[0].releases, partial.releases);
+}
+
+/// Start with a known release so a rejected snapshot must report the previous frame.
+async fn known_release(host: &Host) -> (BoundLink, FrameId, ReleaseState) {
+    use kr_worker::broker::catalogue::testing;
+
+    let root = tempfile::tempdir().expect("store");
+    let release = testing::release_of(&testing::admitted(&package(root.path())));
+    let mut link = daemon(host, 1).await;
+    let held = frame(1, 5, 1);
+    let mut first = snapshot(host, held, 1, Vec::new());
+    first[0].releases.push(release.clone());
+    let reply = link
+        .exchange_admissions(first, PER_PART)
+        .await
+        .expect("applied");
+    assert_eq!(reply[0].frame, held);
+    (link, held, release)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_revocation_cannot_also_carry_a_revocation() {
+    let host = host().await;
+    let (mut link, held, known) = known_release(&host).await;
+    let offered = frame(1, 6, 2);
+    let mut parts = snapshot(&host, offered, 2, Vec::new());
+    let mut revoked = known.clone();
+    revoked.revocation = Nullable::some(AdmissionRevocation {
+        reason: "compromised".into(),
+        revoked_at: kr_protocol::scalars::TimestampMs::new(5),
+        statement: "Do not run this release.".into(),
+    });
+    parts[1].releases.push(revoked.clone());
+    parts[1].releases[0].revocation_unknown = true;
+    let reply = link
+        .exchange_admissions(parts.clone(), PER_PART)
+        .await
+        .expect("report");
+    assert_eq!(reply[0].frame, held);
+    let admissions = host.service.plugin_admissions();
+    assert_eq!(admissions.releases(), [known]);
+
+    parts[1].releases[0].revocation_unknown = false;
+    let reply = link
+        .exchange_admissions(parts, PER_PART)
+        .await
+        .expect("corrected frame");
+    assert_eq!(reply[0].frame, offered);
+    assert_eq!(admissions.releases(), [revoked]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_partial_snapshot_cannot_repeat_a_release_key_across_parts() {
+    let host = host().await;
+    let (mut link, held, known) = known_release(&host).await;
+    let offered = frame(1, 6, 2);
+    let mut parts = snapshot(&host, offered, 2, Vec::new());
+    parts[0].releases.push(known.clone());
+    let mut unknown = known.clone();
+    unknown.revocation_unknown = true;
+    unknown.grant_cap.clear();
+    parts[1].releases.push(unknown);
+    let reply = link
+        .exchange_admissions(parts.clone(), PER_PART)
+        .await
+        .expect("report");
+    assert_eq!(reply[0].frame, held);
+    let admissions = host.service.plugin_admissions();
+    assert_eq!(
+        admissions.releases().as_slice(),
+        std::slice::from_ref(&known)
+    );
+
+    // Another enrolment of the same package has its own key.
+    let mut other = parts[1].releases[0].clone();
+    other.origin.enrolment_key = "fedcba9876543210fedcba9876543210".into();
+    parts[1].releases[0] = other.clone();
+    let reply = link
+        .exchange_admissions(parts, PER_PART)
+        .await
+        .expect("distinct keys");
+    assert_eq!(reply[0].frame, offered);
+    assert_eq!(admissions.releases(), [known, other]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
