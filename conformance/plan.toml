@@ -3095,7 +3095,7 @@ cases = ['a_shipped_program_holds_none_of_the_launchd_refusal']
 [ignored_run.runs]
 kind = 'command'
 file = 'scripts/shipped-hold-gate.sh'
-line = 'KR_SHIPPED_HELD="$held" KR_SHIPPED_PROGRAMS="$shipped" cargo test --locked -p kr-ipc --test account_launchd -- --ignored --exact a_shipped_program_holds_none_of_the_launchd_refusal --nocapture'
+line = 'KR_SHIPPED_HELD="$held" KR_SHIPPED_TESTER_HELD="$tester_held" KR_SHIPPED_PROGRAMS="$shipped" cargo test --locked -p kr-ipc --test account_launchd -- --ignored --exact a_shipped_program_holds_none_of_the_launchd_refusal --nocapture'
 
 [[ignored_run]]
 package = 'kr-controller'
