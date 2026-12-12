@@ -6,7 +6,7 @@
       "records": [
         {
           "repository": "https://github.com/kalapowered/kalareach-plugins",
-          "revision": "b1d33785410b67dbe76c1d8575d91b0572109fa1",
+          "revision": "efc3504fc5e4798bc933c0b1d17898d8fbf5b102",
           "path": "docs/qualification-notes.md",
           "sha256": "79302c6561aadadedb7d6cbae526f8392a009a02c21020d85de2692e27b16558"
         }
