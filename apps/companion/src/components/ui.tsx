@@ -2046,8 +2046,12 @@ export function Sheet({
               return
             }
             if (Math.abs(offset - start.offset) < DRAG_THRESHOLD && velocity === 0) {
-              place(start.offset)
-              setAtRest(start.offset === 0)
+              // A tap can catch the sheet before it reaches its resting place.
+              if (start.offset !== 0) returnToRest(0)
+              else {
+                place(0)
+                setAtRest(true)
+              }
               return
             }
             if (shouldDismiss(offset, velocity, height)) {

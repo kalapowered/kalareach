@@ -148,6 +148,33 @@ describe('a sheet that leaves and is given no frame', () => {
 })
 
 describe('a sheet under a finger in the middle of its arrival', () => {
+  it('returns to rest after a stationary tap on the grip during arrival', () => {
+    const { rerender } = render(<Page open={false} />)
+    rerender(<Page open />)
+    const sheet = screen.getByTestId('sheet')
+    const grip = screen.getByTestId('sheet-grip')
+    give(0)
+    give(64)
+    const caught = drawnAt(sheet)
+    expect(caught).toBeGreaterThan(0)
+    act(() => {
+      grip.dispatchEvent(gesture('pointerdown', 300, 1_000))
+    })
+    pass(250)
+    act(() => {
+      grip.dispatchEvent(gesture('pointerup', 300, 1_250))
+    })
+    expect(drawnAt(sheet)).toBe(caught)
+    expect(waiting(), 'the interrupted spring resumes').toHaveLength(1)
+    give(1_250)
+    give(1_314)
+    expect(drawnAt(sheet)).toBeLessThan(caught)
+    give(2_250)
+    expect(drawnAt(sheet)).toBe(0)
+    expect(sheet).toHaveAttribute('data-presentation', 'here')
+    expect(vi.getTimerCount()).toBe(quiet)
+  })
+
   it('stays as it was and is not moved by the time that passes', () => {
     const { rerender } = render(<Page open={false} />)
     rerender(<Page open />)
