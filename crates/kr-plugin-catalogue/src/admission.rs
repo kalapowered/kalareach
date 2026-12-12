@@ -176,6 +176,8 @@ pub enum NotAdmittedReason {
     /// The enrolment it came through is the tester catalogue's, and this build does not honour
     /// it.
     TesterCatalogueNotTrusted,
+    /// The owner removed this installation's tester repository.
+    TesterRepositoryRemoved,
     /// The enrolment it came through is the tester catalogue's, which this build honours, and the
     /// release is not the one this build's pin holds.
     TesterPackageNotPinned(crate::tester::PinRefusal),
@@ -271,6 +273,9 @@ impl NotAdmitted {
             }
             NotAdmittedReason::Revoked(record) => {
                 format!("{subject}{REVOKED_CLAUSE}: {}", record.statement.as_str())
+            }
+            NotAdmittedReason::TesterRepositoryRemoved => {
+                format!("{subject} is left out because the owner removed its tester repository")
             }
             NotAdmittedReason::TesterCatalogueNotTrusted => {
                 format!("{subject} is left out: {}", crate::tester::NOT_TRUSTED)
@@ -605,9 +610,27 @@ pub(crate) fn plan(
             package_digest: installation.package_digest,
             reason,
         };
-        if let Some(reason) =
+        if let Some(mut reason) =
             left_out_by_standing(installation, revocation, allowed, honoured, unpinned)
         {
+            // Explain an existing refusal without changing admission or its live cap.
+            if reason == NotAdmittedReason::TesterCatalogueNotTrusted
+                && let Some(set) = trust.tester()
+                && installation.repository.as_str() == crate::seed::OFFICIAL
+                && records.removed_tester_repository(&installation.enrolment)?
+            {
+                reason = if !permitted(&installation.plugin_id) {
+                    NotAdmittedReason::NotAllowed
+                } else if let Err(why) = set.pin().named(
+                    &installation.plugin_id,
+                    &installation.version,
+                    installation.package_digest,
+                ) {
+                    NotAdmittedReason::TesterPackageNotPinned(why)
+                } else {
+                    NotAdmittedReason::TesterRepositoryRemoved
+                };
+            }
             not_admitted.push(refuse(reason));
             continue;
         }

@@ -1405,6 +1405,7 @@ impl Catalogue {
             if changes
                 .setting(&format!("{}{}", seed::SEEDED, current.key))?
                 .is_some()
+                || changes.seeded_key(&current.key)?
             {
                 changes.put_setting(&format!("{}{}", seed::REMOVED, current.key), "1")?;
                 changes.delete_setting(&format!("{}{}", seed::PROVENANCE, current.key))?;

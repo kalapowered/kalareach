@@ -3421,6 +3421,10 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     assert_eq!(recorded_format(home.path()), 4);
     assert_eq!(history(&catalogue, second.manifest_digest()), None);
     assert_eq!(value, "tester");
+    assert!(
+        !has_record(&catalogue, "removed:"),
+        "root replacement is not an owner removal"
+    );
     assert_eq!(
         catalogue.repositories().expect("records")[0].root,
         new_bundle.highest_root()
@@ -3581,6 +3585,17 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
         !has_record(&catalogue, "tester_left:"),
         "the record of the old key's origin goes with its last release"
     );
+    catalogue
+        .remove_repository(&new_id)
+        .expect("owner removes the replacement");
+    let after = catalogue
+        .admissions(environment(), &[], &this_host())
+        .expect("admissions");
+    assert_eq!(
+        after.not_admitted[0].reason,
+        kr_plugin_catalogue::NotAdmittedReason::TesterRepositoryRemoved
+    );
+    assert!(after.releases[0].grant_cap.is_empty() && after.releases[0].ends_at_next_boundary);
 }
 
 /// A build without the feature trusts no tester root: nothing compiled here names one. A build
@@ -3898,7 +3913,11 @@ async fn setup_history_never_returns_after_removal_even_if_the_marker_is_lost() 
     catalogue.seed(&bundle, environment(), budgets()).await;
     assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
     drop(catalogue);
-    assert!(Catalogue::open(&home.path().join("catalogue"), local()).is_err());
+    let result = Catalogue::open(&home.path().join("catalogue"), local());
+    assert!(
+        matches!(result, Err(ref error) if error.to_string().contains("environment identity")),
+        "{result:?}"
+    );
     let mut shared = offline(home.path());
     shared.uninstall(environment(), &plugin()).expect("remove");
     drop(shared);
@@ -4120,20 +4139,24 @@ async fn a_decision_outlives_restoration_of_the_history_row() {
     }
 }
 
+fn metadata_only(generation: &Generation) -> SeedBundle {
+    let (lock, mut files) = seed_files(generation);
+    let mut lock: serde_json::Value = serde_json::from_str(&lock).expect("lock");
+    lock["packages"] = serde_json::json!([]);
+    files.retain(|name, _| !name.starts_with("targets/packages/"));
+    SeedBundle::from_files(
+        lock.to_string().as_bytes(),
+        files,
+        seed_bundle(generation).trust().clone(),
+    )
+    .expect("metadata alone")
+}
+
 #[tokio::test]
 async fn later_packages_and_releases_require_continuous_tracking() {
     let scratch = tempfile::tempdir().expect("directory");
     let generation = adapter(scratch.path()).await;
-    let (lock, mut files) = seed_files(&generation);
-    let mut lock: serde_json::Value = serde_json::from_str(&lock).expect("lock");
-    lock["packages"] = serde_json::json!([]);
-    files.retain(|name, _| !name.starts_with("targets/packages/"));
-    let empty = SeedBundle::from_files(
-        lock.to_string().as_bytes(),
-        files,
-        seed_bundle(&generation).trust().clone(),
-    )
-    .expect("metadata alone");
+    let empty = metadata_only(&generation);
     let bundle = seed_bundle(&generation);
     let mut tracked = Vec::new();
     for first in [&empty, &bundle] {
@@ -4436,24 +4459,60 @@ async fn setup_and_seed_honour_the_same_scoped_removal() {
     record(environment());
     assert!(suggestions(&catalogue).is_empty(), "a removal vetoes setup");
 
-    writer
-        .execute_batch(
-            "DELETE FROM setup_history;
-             DELETE FROM settings WHERE name GLOB 'setup:decision:*'",
-        )
-        .expect("lose the package history");
-    catalogue.stop_seed_at(None);
-    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
-    assert!(outcome.failure.is_none(), "{}", outcome.report());
-    assert!(outcome.installed.is_empty());
-    assert_eq!(
+    // Introduce the package after enrolment. Deleting an existing decision
+    // would itself retire the origin before the seed could check the marker.
+    let empty = metadata_only(&generation);
+    for removed in [false, true] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(bundle.trust().clone());
+        catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+        let first = catalogue.seed(&empty, environment(), budgets()).await;
+        assert!(
+            first.enrolled && first.activated.is_some(),
+            "{}",
+            first.report()
+        );
+        let writer = old_connection(home.path());
+        let owner = if removed {
+            environment()
+        } else {
+            EnvironmentId::new(Uuid::from_bytes([1; 16]))
+        };
         writer
-            .query_row("SELECT count(*) FROM setup_history", [], |row| row
-                .get::<_, i64>(0))
-            .expect("history count"),
-        0,
-        "a removal prevents new package history"
-    );
+            .execute(
+                "INSERT INTO settings VALUES (?1,'left')",
+                [format!("seed_installed:{owner}:{}", plugin())],
+            )
+            .expect("scoped decision");
+        let count = || {
+            writer
+                .query_row("SELECT count(*) FROM setup_history", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .expect("history count")
+        };
+        assert_eq!(count(), 0);
+        assert_eq!(
+            writer
+                .query_row(
+                    "SELECT value FROM settings WHERE name='setup:origin'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .expect("live origin"),
+            environment().to_string()
+        );
+        catalogue.stop_seed_at(None);
+        let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
+        assert_eq!(outcome.installed.is_empty(), removed);
+        assert_eq!(
+            count(),
+            i64::from(!removed),
+            "only the scoped removal prevents new history"
+        );
+    }
 }
 
 #[tokio::test]
@@ -5244,5 +5303,246 @@ fn a_missing_or_unrecognised_witness_does_not_prove_a_new_store() {
         } else {
             assert!(!witness.exists());
         }
+    }
+}
+
+#[tokio::test]
+async fn losing_the_seed_mark_cannot_reverse_an_owner_removal() {
+    let source = tempfile::tempdir().expect("generation");
+    let generation = adapter(source.path()).await;
+    for bundle in [
+        seed_bundle(&generation),
+        seed_bundle_trusting(&generation, support::tester_trust_of(&generation)),
+    ] {
+        for before in [false, true] {
+            let home = tempfile::tempdir().expect("directory");
+            let mut catalogue = offline(home.path());
+            catalogue.trust_as(bundle.trust().clone());
+            catalogue.seed(&bundle, environment(), budgets()).await;
+            let (key, _) = seeded_record(&catalogue);
+            let id = installed(&catalogue).expect("installed").repository;
+            let writer = old_connection(home.path());
+            let lose = || {
+                assert_eq!(
+                    writer
+                        .execute(
+                            "DELETE FROM settings WHERE name=?1",
+                            [format!("seeded:{key}")]
+                        )
+                        .expect("lose seed mark"),
+                    1
+                )
+            };
+            if before {
+                lose();
+            }
+            catalogue.remove_repository(&id).expect("owner removal");
+            if !before {
+                lose();
+            }
+            assert!(records(&catalogue).contains(&(format!("removed:{key}"), "1".to_owned())));
+            assert!(!has_record(&catalogue, "seed_provenance:"));
+            drop(catalogue);
+            let mut reopened = offline(home.path());
+            reopened.trust_as(bundle.trust().clone());
+            let outcome = reopened.seed(&bundle, environment(), budgets()).await;
+            assert!(
+                !outcome.enrolled && !outcome.committed && outcome.failure.is_none(),
+                "{}",
+                outcome.report()
+            );
+            assert!(reopened.repositories().expect("records").is_empty());
+            assert_eq!(installed(&reopened).expect("retained").enrolment, key);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_removal_reason_requires_matching_uncontradicted_tester_evidence() {
+    use kr_plugin_catalogue::NotAdmittedReason;
+    let source = tempfile::tempdir().expect("generation");
+    let generation = adapter(source.path()).await;
+    let bundle = seed_bundle_trusting(&generation, support::tester_trust_of(&generation));
+    let home = tempfile::tempdir().expect("directory");
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(bundle.trust().clone());
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    let installation = installed(&catalogue).expect("installed");
+    let key = &installation.enrolment;
+    let live = live_release(&installation);
+    let reason = |catalogue: &Catalogue| {
+        let answer = catalogue
+            .admissions(environment(), std::slice::from_ref(&live), &this_host())
+            .expect("admissions");
+        assert!(answer.packages.is_empty());
+        let state = state_of(&answer.releases, &live.origin);
+        assert!(state.grant_cap.is_empty() && state.ends_at_next_boundary);
+        assert_eq!(answer.not_admitted.len(), 1);
+        answer.not_admitted[0].reason.clone()
+    };
+    catalogue
+        .remove_repository(&installation.repository)
+        .expect("remove");
+    assert_eq!(
+        reason(&catalogue),
+        NotAdmittedReason::TesterRepositoryRemoved
+    );
+    catalogue.trust_as(SeedTrust::named(Vec::new(), 1, None));
+    assert_eq!(
+        reason(&catalogue),
+        NotAdmittedReason::TesterCatalogueNotTrusted
+    );
+    catalogue.trust_as(SeedTrust::named(Vec::new(), 1, None).with_tester(
+        kr_plugin_catalogue::tester::TesterSet::new(
+            bundle.trust().tester().expect("tester").keys().to_vec(),
+            1,
+            kr_plugin_catalogue::tester::TesterPin::new(Vec::new()),
+        ),
+    ));
+    assert!(matches!(
+        reason(&catalogue),
+        NotAdmittedReason::TesterPackageNotPinned(_)
+    ));
+    catalogue.trust_as(bundle.trust().clone());
+    catalogue
+        .set_allowed_adapters(Some(BTreeSet::new()), &Owner::acting())
+        .expect("block");
+    assert_eq!(reason(&catalogue), NotAdmittedReason::NotAllowed);
+    catalogue
+        .set_allowed_adapters(None, &Owner::acting())
+        .expect("allow");
+    let writer = old_connection(home.path());
+    writer
+        .execute_batch("CREATE TEMP TABLE original AS SELECT * FROM settings")
+        .expect("snapshot");
+    for sql in [
+        "DELETE FROM settings WHERE name GLOB 'removed:*'",
+        "UPDATE settings SET value='0' WHERE name GLOB 'removed:*'",
+        "UPDATE settings SET name='removed:00000000000000000000000000000000' WHERE name GLOB 'removed:*'",
+        "UPDATE settings SET value='lost' WHERE name GLOB 'seeded:*'",
+        "DELETE FROM settings WHERE name GLOB 'seeded:*'",
+        "UPDATE settings SET value='1' WHERE name='setup:lineage'",
+        "UPDATE settings SET value='damaged' WHERE name='setup:key'",
+        "UPDATE settings SET value='active' WHERE name='setup:origin'",
+        "DELETE FROM settings WHERE name='setup:origin'",
+        "INSERT INTO settings VALUES ('setup:pending','pending')",
+        "INSERT INTO settings VALUES ('seeded:00000000000000000000000000000000','tester')",
+        &format!("INSERT INTO settings VALUES ('tester_left:{key}','1')"),
+        &format!("INSERT INTO settings VALUES ('seed_provenance:{key}','unexpected')"),
+    ] {
+        writer.execute_batch(sql).expect("damage");
+        assert_eq!(
+            reason(&catalogue),
+            NotAdmittedReason::TesterCatalogueNotTrusted,
+            "{sql}"
+        );
+        writer
+            .execute_batch("DELETE FROM settings; INSERT INTO settings SELECT * FROM original")
+            .expect("restore");
+        assert_eq!(
+            reason(&catalogue),
+            NotAdmittedReason::TesterRepositoryRemoved
+        );
+    }
+    writer.execute("INSERT INTO enrolments VALUES (?1, 'official', 'damaged', '', '', X'00', '{}','[]',NULL,NULL,0)", [key.as_str()]).expect("unreadable enrolment");
+    assert_eq!(
+        reason(&catalogue),
+        NotAdmittedReason::TesterCatalogueNotTrusted
+    );
+    writer
+        .execute("DELETE FROM enrolments", [])
+        .expect("restore removal");
+    catalogue
+        .set_enabled(environment(), &plugin(), false)
+        .await
+        .expect("disable");
+    assert_eq!(reason(&catalogue), NotAdmittedReason::Disabled);
+}
+
+#[tokio::test]
+async fn only_a_complete_no_effect_receipt_preserves_setup_history() {
+    use kr_plugin_catalogue::{Claimed, ReceiptClaim, ReceiptKey, Recording};
+    use kr_protocol::error::{ErrorCode, ProtocolError};
+    let source = tempfile::tempdir().expect("generation");
+    let generation = adapter(source.path()).await;
+    let bundle = seed_bundle(&generation);
+    for change in [
+        "",
+        "state='unknown'",
+        "state='dispatching'",
+        "state='applied'",
+        "revision=1",
+        "result=X'01'",
+        "error=NULL",
+        "error='{}'",
+        "error=X'ff'",
+        "unknown error",
+        "inconsistent error",
+        "actor='unrecognised'",
+        "action='invalid'",
+        "method='plugin.list'",
+        "method='other.method'",
+        "method='session.create'",
+        "method_version=2",
+        "digest=X'01'",
+        "updated_at_ms=-1",
+        "deadline_ms='invalid'",
+    ] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        let claim = ReceiptClaim {
+            key: ReceiptKey::new(
+                kr_protocol::sharing::local_actor(501).as_str(),
+                kr_ipc::new_uuid().to_string(),
+            ),
+            digest: vec![7; 32],
+            method: "catalogue.remove".into(),
+            method_version: 1,
+            deadline_ms: None,
+        };
+        assert!(matches!(
+            catalogue.claim(&claim, 1).expect("claim"),
+            Claimed::Fresh
+        ));
+        let error = ProtocolError::new(ErrorCode::ResourceUnavailable, "absent");
+        let failure = Recording::new(&Owner::acting()).failure(&error);
+        catalogue
+            .settle_failure(&claim, &failure, 2)
+            .expect("refusal");
+        drop(catalogue);
+        if !change.is_empty() {
+            let db = old_connection(home.path());
+            if matches!(change, "unknown error" | "inconsistent error") {
+                let mut invalid = ProtocolError::new(ErrorCode::OutcomeUnknown, "not settled");
+                if change == "inconsistent error" {
+                    invalid.code = ErrorCode::PermissionDenied;
+                }
+                let unknown = serde_json::to_string(&invalid).expect("error");
+                assert_eq!(
+                    db.execute("UPDATE receipts SET error=?1", [unknown])
+                        .expect("contradiction"),
+                    1
+                );
+            } else {
+                assert_eq!(
+                    db.execute(&format!("UPDATE receipts SET {change}"), [])
+                        .expect("damage"),
+                    1
+                );
+            }
+        }
+        let mut restarted = offline(home.path());
+        let outcome = restarted.seed(&bundle, environment(), budgets()).await;
+        assert_eq!(
+            outcome.installed,
+            [plugin()],
+            "{change}: {}",
+            outcome.report()
+        );
+        assert_eq!(
+            history(&restarted, generation.manifest_digest()),
+            change.is_empty().then_some(UntouchedSeed),
+            "{change}"
+        );
     }
 }

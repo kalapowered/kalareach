@@ -2723,6 +2723,95 @@ async fn installed(host: &Host) -> String {
     digest
 }
 
+#[tokio::test]
+async fn a_refused_repository_change_does_not_consume_first_setup() {
+    let host = host();
+    let actor = kr_protocol::sharing::local_actor(501);
+    let request = mutation(
+        Method::CatalogueRemove,
+        host.environment_id,
+        &wire::CatalogueRemoveParams {
+            environment_id: host.environment_id,
+            catalogue_id: "absent".to_owned(),
+        },
+    );
+    let refused = refusal(
+        host.module
+            .write_frame(
+                &actor,
+                &request,
+                Method::CatalogueRemove,
+                Some(host.confirmations()),
+                Arc::new(Owner::acting()),
+                None,
+            )
+            .await,
+    );
+    assert_eq!(refused.code, ErrorCode::ResourceUnavailable);
+    let receipt = host
+        .module
+        .action_read(&actor, request.action_id)
+        .await
+        .expect("read")
+        .expect("receipt");
+    assert_eq!(
+        receipt.receipt.state,
+        kr_protocol::receipt::ReceiptState::Refused
+    );
+    let directory = tempfile::tempdir().expect("generation");
+    let generation =
+        generations::Generation::build(directory.path(), generations::GenerationSpec::default())
+            .await;
+    let trust = generations::tester_trust_of(&generation);
+    let bundle = generations::seed_bundle_trusting(&generation, trust.clone());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        host.module.catalogue().lock(),
+    )
+    .await
+    .expect("catalogue")
+    .trust_as(trust);
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        host.module.seed(&bundle),
+    )
+    .await
+    .expect("bounded seed");
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    let catalogue = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        host.module.catalogue().lock(),
+    )
+    .await
+    .expect("catalogue");
+    let seed = catalogue
+        .installations()
+        .expect("installations")
+        .pop()
+        .expect("seed");
+    assert_eq!(
+        catalogue
+            .setup_history(
+                host.environment_id,
+                &seed.plugin_id,
+                &seed.enrolment,
+                seed.package_digest
+            )
+            .expect("history"),
+        Some(kr_plugin_catalogue::db::SetupHistory::UntouchedSeed)
+    );
+    drop(catalogue);
+    assert_eq!(
+        host.module
+            .action_read(&actor, request.action_id)
+            .await
+            .expect("read")
+            .expect("kept")
+            .receipt,
+        receipt.receipt
+    );
+}
+
 /// A release that collected the retired package kept the controller's applied receipt.
 /// Only a recognised principal and an unambiguous result can establish a removal.
 #[tokio::test]
@@ -2792,13 +2881,31 @@ async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
                 .expect("count"),
             0
         );
-        drop(
-            kr_plugin_catalogue::db::Db::open_as_an_older_release(
-                database.parent().expect("a directory"),
-                if mode == "setup" { 4 } else { 2 },
-            )
-            .expect("the old writer understands the decision"),
-        );
+        let root = database.parent().expect("a directory");
+        if mode == "setup" {
+            let refusal = kr_plugin_catalogue::db::Db::open_as_an_older_release(root, 3);
+            assert!(
+                matches!(refusal, Err(ref error) if error.to_string().contains("records format 4")),
+                "a format 3 reader must refuse setup history: {refusal:?}"
+            );
+            drop(
+                kr_plugin_catalogue::Catalogue::open_environment(
+                    root,
+                    Arc::new(kr_plugin_catalogue::UnboundBroker),
+                    Arc::new(
+                        kr_plugin_catalogue::transport::RepositoryTransport::local_only("offline"),
+                    ),
+                    host.environment_id,
+                    host._temp.paths().state_root(),
+                )
+                .expect("environment-aware reopen"),
+            );
+        } else {
+            drop(
+                kr_plugin_catalogue::db::Db::open_as_an_older_release(root, 2)
+                    .expect("the old writer understands the decision"),
+            );
+        }
         assert_eq!(setting(), "left");
         assert_eq!(
             db.execute("DELETE FROM settings WHERE name = ?1", [&name])

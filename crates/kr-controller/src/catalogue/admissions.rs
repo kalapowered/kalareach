@@ -77,6 +77,8 @@ pub struct LeftOut {
     /// True when it is left out because this build does not honour the tester catalogue it came
     /// through: the doctor says that once for the repository and not again for each package.
     pub tester_not_trusted: bool,
+    /// This release is excluded solely because the owner removed the tester repository.
+    pub tester_repository_removed: bool,
 }
 
 impl Snapshot {
@@ -334,12 +336,14 @@ pub fn wire(
                 // catalogue.
                 NotAdmittedReason::NotAllowed
                 | NotAdmittedReason::TesterCatalogueNotTrusted
+                | NotAdmittedReason::TesterRepositoryRemoved
                 | NotAdmittedReason::TesterPackageNotPinned(_) => PluginLeftOutReason::NotAllowed,
                 NotAdmittedReason::Unsupported { .. } => PluginLeftOutReason::Unsupported,
                 NotAdmittedReason::Incomplete(_) => PluginLeftOutReason::Incomplete,
                 NotAdmittedReason::PastALimit(_) => PluginLeftOutReason::PastALimit,
             },
             detail: refused.detail(),
+            tester_repository_removed: refused.reason == NotAdmittedReason::TesterRepositoryRemoved,
             tester_not_trusted: matches!(
                 refused.reason,
                 NotAdmittedReason::TesterCatalogueNotTrusted
@@ -356,6 +360,7 @@ pub fn wire(
                 reason: PluginLeftOutReason::Unrecordable,
                 detail: unrecordable_detail(&package.plugin_id, package.package_digest, why),
                 tester_not_trusted: false,
+                tester_repository_removed: false,
             }),
         }
     }

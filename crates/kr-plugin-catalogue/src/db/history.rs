@@ -253,6 +253,31 @@ impl Records<'_> {
         Ok(false)
     }
 
+    pub(crate) fn seeded_key(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
+        self.transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE name='setup:key' AND value=?1)
+             AND EXISTS(SELECT 1 FROM settings WHERE name='setup:lineage' AND value IN ('1','tester'))",
+            [key.as_str()], |row| row.get(0),
+        ).map_err(|source| self.failure(&source))
+    }
+
+    // Absence alone proves nothing. A root replacement has a different record.
+    pub(crate) fn removed_tester_repository(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
+        self.transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE name='seeded:' || ?1 AND value='tester')
+             AND EXISTS(SELECT 1 FROM settings WHERE name='removed:' || ?1 AND value='1')
+             AND NOT EXISTS(SELECT 1 FROM enrolments WHERE enrolment_key=?1)
+             AND NOT EXISTS(SELECT 1 FROM settings WHERE name='tester_left:' || ?1
+                 OR name='seed_provenance:' || ?1 OR name='setup:pending'
+                 OR (name GLOB 'seeded:*' AND name <> 'seeded:' || ?1)
+                 OR (name='setup:origin' AND value <> 'retired'))
+             AND (NOT EXISTS(SELECT 1 FROM settings WHERE name IN ('setup:key','setup:lineage'))
+                  OR (?2 AND EXISTS(SELECT 1 FROM settings WHERE name='setup:origin' AND value='retired')))",
+            // After a root replacement the retired lineage names the original key.
+            params![key.as_str(), self.tester_lineage()?.is_some()], |row| row.get(0),
+        ).map_err(|source| self.failure(&source))
+    }
+
     // Retirement and loss of the history table cannot turn a tester key into an owner key.
     pub(crate) fn tester_lineage(&self) -> CatalogueResult<Option<EnrolmentKey>> {
         let key = self
@@ -321,13 +346,13 @@ impl Changes<'_> {
             AND NOT EXISTS(SELECT 1 FROM enrolments)
             AND NOT EXISTS(SELECT 1 FROM installations)
             AND NOT EXISTS(SELECT 1 FROM retired_releases)
-            AND NOT EXISTS(SELECT 1 FROM receipts)
             AND NOT EXISTS(SELECT 1 FROM settings WHERE name GLOB 'seeded:*' OR name GLOB 'removed:*'
                 OR name GLOB 'seed_installed:*' OR name GLOB 'tester_left:*'
                 OR (name GLOB 'setup:*' AND name NOT IN ('setup:pending','setup:checkpoint')))",
             [environment.to_string()], |row| row.get(0),
         ).map_err(|source| self.failure(&source))?;
         Ok(witnessed
+            && self.only_refused_receipts()?
             && self.continuous(environment)?
             && (SETUP_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&self.format()?)
             && intact(self.transaction).map_err(|source| self.failure(&source))?)

@@ -390,6 +390,7 @@ mod tests {
                 reason: kr_protocol::catalogue::PluginLeftOutReason::Disabled,
                 detail: "disabled".to_owned(),
                 tester_not_trusted: false,
+                tester_repository_removed: false,
             });
         assert!(matches!(
             admission_of(&snapshot, &plugin_id, held),
