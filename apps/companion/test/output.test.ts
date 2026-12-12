@@ -112,11 +112,11 @@ describe('a character or a byte that a page edge leaves unfinished (KR-REQ-13.15
 
   it('shows a byte that cannot begin a character, or an invalid start of one, as soon as it is read', () => {
     const replacement = '�'
-    // A lone byte that is no lead, and a lead that is no lead of a character, end a window at once.
+    // A lone byte that is no first byte, and a first byte that begins no character, end a window at once.
     expect(textOfPages([page(0, new Uint8Array([0x61, 0xff]))], true)).toEqual([`a${replacement}`])
     expect(textOfPages([page(0, new Uint8Array([0x61, 0xc0]))], true)).toEqual([`a${replacement}`])
     expect(textOfPages([page(0, new Uint8Array([0x61, 0xf5]))], true)).toEqual([`a${replacement}`])
-    // A lead followed by a byte that its sequence cannot take is invalid, and is not held back.
+    // A first byte followed by a byte that its sequence cannot take is invalid, and is not held back.
     expect(textOfPages([page(0, new Uint8Array([0x61, 0xe0, 0x80]))], true)).toEqual([`a${replacement}${replacement}`])
     expect(textOfPages([page(0, new Uint8Array([0x61, 0xed, 0xa0]))], true)).toEqual([`a${replacement}${replacement}`])
     expect(textOfPages([page(0, new Uint8Array([0x61, 0xf0, 0x80, 0x80]))], true)).toEqual([

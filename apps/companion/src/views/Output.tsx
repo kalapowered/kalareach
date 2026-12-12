@@ -324,7 +324,9 @@ export function RetainedOutput({
 
   /**
    * Runs one read, unless one is on its way, and says what the host refused. `again` says how the
-   * read was made, so that `Try again` after its failure makes that read and no other.
+   * read was made, so that `Try again` after its failure makes that read and no other. There is one
+   * banner: any read that succeeds clears it, so a failed read that a later read outlived is not
+   * offered again, and the reads of the fill or of a pane that cannot scroll stay stopped.
    */
   const run = useCallback(
     (read: () => Promise<void>, again: Again): Promise<void> => {
@@ -667,7 +669,9 @@ export function RetainedOutput({
     const bottom = underFoot(element)
     // A text that fits the pane has nothing to scroll, and a window that follows is at its foot:
     // the browser raises such an event where a change of size leaves the scroller past its new end.
-    // It is not the reader's, and neither ends the fill nor reads a page.
+    // It is not the reader's, and neither ends the fill nor reads a page. One event of that kind is
+    // taken as the reader's: where a window that does not follow keeps a text that still overflows
+    // and the change of size leaves the scroller within the top 120 px, it reads an older page.
     if (!overflows(element) || (window.following && bottom < FOOT_PX)) return
     // A reader who scrolls has taken the view over: it is no longer filled for them.
     filling.current.over = true
