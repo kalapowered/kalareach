@@ -723,3 +723,18 @@ fn an_answer_may_carry_a_machine_group_and_the_group_is_closed() {
     let error = wire::from_value::<MachineGroup>(&widened).expect_err("a closed object");
     assert_eq!(error.rule(), "unknown_field", "{error}");
 }
+
+#[test]
+fn agent_setup_is_optional_and_its_entries_are_closed() {
+    use kr_protocol::agent_programs::HostAgentProgramsListResult;
+    let mut wire = json!({"search_path":null,"trusts_a_signing_root":true,"packages":[]});
+    let old: HostAgentProgramsListResult =
+        serde_json::from_value(wire.clone()).expect("older host");
+    assert_eq!(serde_json::to_value(old).expect("encode"), wire);
+    wire["setup"] =
+        json!([{"plugin_id":"k/one","prior":"untouched_seed","grant":["terminal.input"]}]);
+    let read: HostAgentProgramsListResult = serde_json::from_value(wire.clone()).expect("setup");
+    assert_eq!(serde_json::to_value(read).expect("encode"), wire);
+    wire["setup"][0]["path"] = json!("private");
+    assert!(serde_json::from_value::<HostAgentProgramsListResult>(wire).is_err());
+}
