@@ -495,6 +495,12 @@
   overflow-y: auto;
 }
 
+/* A held send can put controls both above and below the draft. Use the short
+   screen's top gap here. The remaining height determines the composer form. */
+.m-main:has(> .m-session[data-pane='semantic']:not([data-keyboard]) .ms-reason-line > .btn) {
+  padding-block-start: var(--gap-2);
+}
+
 .m-session[data-pane='semantic'][data-low-room]:not([data-keyboard]):has(.ms-reason-line > .btn) {
   --switch-room: calc(var(--target) + 14px + var(--gap-2) + var(--action-room));
   --view-floor: 0px;
