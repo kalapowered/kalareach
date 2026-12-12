@@ -25,6 +25,7 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   document.documentElement.style.removeProperty('--keyboard')
+  document.documentElement.removeAttribute('data-native-ime')
 })
 
 const SECOND ='second-request'
@@ -451,7 +452,7 @@ describe('the answers of the sheet after each cause that moves them', () => {
     })
   })
 
-  it('sends nothing for Send answer inside the time after a keyboard comes, whatever the form, and the answer once after it', async () => {
+  it.each(['overlap', 'resize'])('refuses early presses after a keyboard %s and sends one answer after the delay', async (mode) => {
     const { port, controls } = host()
     start(port)
     await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
@@ -463,7 +464,8 @@ describe('the answers of the sheet after each cause that moves them', () => {
     const form = sheet.getAttribute('data-fit')
     // The keyboard comes: the form does not change, so only the keyboard itself is the cause.
     act(() => {
-      document.documentElement.style.setProperty('--keyboard', '200px')
+      if (mode === 'resize') document.documentElement.setAttribute('data-native-ime', '')
+      else document.documentElement.style.setProperty('--keyboard', '200px')
     })
     await flush()
     expect(sheet.getAttribute('data-fit'), 'the keyboard does not change the form of the sheet').toBe(form)

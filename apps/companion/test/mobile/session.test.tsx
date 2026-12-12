@@ -2335,6 +2335,21 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
   })
 
+  it('uses the Android keyboard state when no part of the session is covered', async () => {
+    const { port } = fakeHost()
+    await onTerminal(port)
+    const root = document.documentElement
+    const session = document.querySelector('.m-session')
+    try {
+      root.setAttribute('data-native-ime', '')
+      await waitFor(() => { expect(session).toHaveAttribute('data-keyboard') })
+      root.removeAttribute('data-native-ime')
+      await waitFor(() => { expect(session).not.toHaveAttribute('data-keyboard') })
+    } finally {
+      root.removeAttribute('data-native-ime')
+    }
+  })
+
   it('lets the bar yield while a keyboard covers part of the session, and not for what lies under it', async () => {
     const { port } = fakeHost()
     // jsdom lays nothing out: a window 800 pixels high, and a session that ends 90 pixels above its

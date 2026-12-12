@@ -198,7 +198,7 @@ function revealCaret(field: HTMLTextAreaElement | HTMLInputElement, scroller: HT
 /**
  * Whether a software keyboard is up, from the measure that the shell keeps of it: the shell's
  * `useKeyboardInset` writes what the keyboard takes (`--keyboard`) and how far the platform has
- * panned the page (`--pan`) on the document, and a keyboard is up while the first is the greater.
+ * panned the page (`--pan`) on the document, and Android reports visibility when both viewports shrink.
  */
 function useKeyboardUp(): boolean {
   const [up, setUp] = useState(false)
@@ -208,12 +208,11 @@ function useKeyboardUp(): boolean {
       const style = getComputedStyle(root)
       const taken = Number.parseFloat(style.getPropertyValue('--keyboard')) || 0
       const panned = Number.parseFloat(style.getPropertyValue('--pan')) || 0
-      setUp(taken > panned)
+      setUp(root.hasAttribute('data-native-ime') || taken > panned)
     }
     read()
-    // The shell sets both as styles of the document, so a change of either is a change of its style.
     const watch = new MutationObserver(read)
-    watch.observe(root, { attributes: true, attributeFilter: ['style'] })
+    watch.observe(root, { attributes: true, attributeFilter: ['style', 'data-native-ime'] })
     return () => {
       watch.disconnect()
     }

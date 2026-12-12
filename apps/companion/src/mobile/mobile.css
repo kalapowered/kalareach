@@ -90,6 +90,11 @@
   overflow: hidden;
 }
 
+/* Android has already removed the keyboard from the shell's height. */
+:root[data-native-ime] .m-tabbar:not(:focus-within) {
+  display: none;
+}
+
 /* The tabs of a segmented control keep their words on one line on a screen 320 points wide. */
 :root:is([data-surface='ios'], [data-surface='android']) .segmented button {
   padding-inline: var(--gap-2);

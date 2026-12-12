@@ -3,6 +3,7 @@ package to.kala.reach
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -14,6 +15,14 @@ import to.kala.reach.companion.voice.PeerHook
 import to.kala.reach.companion.voice.VoiceCallBridge
 
 class MainActivity : TauriActivity() {
+  private var page: WebView? = null
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    page = webView
+    ViewCompat.requestApplyInsets(findViewById(android.R.id.content))
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     // Before the platform plugin loads, which finds the voice call through this. It holds the
@@ -33,12 +42,17 @@ class MainActivity : TauriActivity() {
     // Older WebViews can keep the full viewport behind the keyboard. Reserve the space
     // here once. getInsets takes the maximum on each side where the keyboard and bars overlap.
     ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { content, insets ->
-      val edges = WindowInsetsCompat.Type.statusBars() or
-        WindowInsetsCompat.Type.navigationBars() or
+      val edges = WindowInsetsCompat.Type.systemBars() or
         WindowInsetsCompat.Type.displayCutout() or
         WindowInsetsCompat.Type.ime()
       val padding = insets.getInsets(edges)
       content.setPadding(padding.left, padding.top, padding.right, padding.bottom)
+      // Both viewports shrink together. Tell the page only whether the keyboard is visible.
+      val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
+      page?.evaluateJavascript(
+        "document.documentElement?.toggleAttribute('data-native-ime', $visible)",
+        null,
+      )
       withoutPadding(insets, edges)
     }
   }

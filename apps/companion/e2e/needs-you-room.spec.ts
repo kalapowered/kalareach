@@ -10,6 +10,7 @@ import { expect, test, type Locator, type Page } from './page-errors'
 
 import { pressAnswer, pressIn, showAnswer, type Form } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
+import { androidWindow } from './keyboard'
 import { nameTheRequest } from './named-request'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
 
@@ -52,10 +53,11 @@ async function openSheet(
   page: Page,
   size: { readonly width: number; readonly height: number },
   rule: string,
-  prepare?: () => Promise<void>
+  prepare?: () => Promise<void>,
+  surface: 'ios' | 'android' = 'ios'
 ): Promise<void> {
   await page.setViewportSize(size)
-  await page.goto('/harness.html?surface=ios&tab=attention')
+  await page.goto(`/harness.html?surface=${surface}&tab=attention`)
   // What a case sets in the host before the item is opened (the computer's name).
   if (prepare !== undefined) await prepare()
   // An approval is drawn with its pair only where the table names the request.
@@ -784,4 +786,29 @@ test("a computer named by 63 characters at 320 by 568 and the largest text: one 
   expect(await whole(page), 'the set is whole at the sheet end').toMatchObject({ allow: true, refuse: true, sentence: true })
   await pressAllow(page, 'scrolls')
   await expect.poll(() => sent(page), { message: 'the press on the allowing answer sends one' }).toBe(1)
+})
+
+test('Android keyboard resize gives a refused answer the keyboard instruction', async ({ page }) => {
+  await withSystemTextScale(page, LARGEST)
+  await openSheet(page, { width: 320, height: 568 }, QUESTION, undefined, 'android')
+  await page.getByRole('radio', { name: 'Something else' }).last().check()
+  const field = page.getByLabel('What you would say instead')
+  const sheet = page.getByTestId('needs-you-sheet')
+  const send = page.getByTestId('question-send')
+  await field.fill('Other')
+  await expect(sheet).not.toHaveAttribute('data-keyboard')
+  await androidWindow(page, 298, true)
+  await expect.soft(sheet, 'Android answer keyboard state').toHaveAttribute('data-keyboard', 'up')
+  await expect(sheet).toHaveAttribute('data-settled', 'true')
+  await send.scrollIntoViewIfNeeded()
+  await expect(send).toBeInViewport({ ratio: 0.99 })
+  await androidWindow(page, 44, true)
+  await page.waitForTimeout(AFTER_THE_TIME)
+  await expect(send).toBeEnabled()
+  await send.evaluate((node) => (node as HTMLElement).click())
+  await expect(refusedLine(page), 'Android refusal names the keyboard').toContainText('Close the keyboard to send your answer.')
+  await expect(page.getByTestId('needs-you-locked')).toHaveCount(0)
+  await androidWindow(page, 568, false)
+  await expect(sheet).not.toHaveAttribute('data-keyboard')
+  await expect(field).toHaveValue('Other')
 })

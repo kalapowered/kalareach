@@ -15,6 +15,7 @@ import type { Locator } from '@playwright/test'
 
 import { expect, test, type Page } from './page-errors'
 
+import { androidWindow } from './keyboard'
 import { screenshotPath } from './evidence'
 import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
@@ -394,4 +395,22 @@ for (const surface of SURFACES) {
       await page.screenshot({ path: screenshotPath(pictureOf('bar', surface, combo)) })
     })
   }
+}
+
+for (const scene of SCENES.filter(({ name }) => name === 'new-session' || name === 'close-question')) {
+  test(`Android keyboard resize keeps ${scene.name} controls accessible at the largest text size`, async ({ page }) => {
+    await begin(page, 'android', { screen: SCREENS[1], text: TEXTS[1], inset: 0 }, scene.query)
+    await scene.open(page)
+    await atRest(page)
+    await androidWindow(page, 300, true)
+    const action = scene.name === 'new-session' ? 'Start' : 'Close session'
+    const control = page.locator(OPEN).getByRole('button', { name: action, exact: true })
+    await control.scrollIntoViewIfNeeded()
+    await expect(control).toBeInViewport({ ratio: 0.99 })
+    await control.click({ trial: true })
+    await expect(page.locator('.m-tabbar'), 'Android keyboard hides the tab bar').toBeHidden()
+    await androidWindow(page, 568, false)
+    await expect(page.locator('.m-tabbar')).toBeVisible()
+    await control.click({ trial: true })
+  })
 }

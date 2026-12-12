@@ -915,6 +915,7 @@ export function MobileSession({
     const root = document.documentElement
     // The keyboard's height the composer's extra lift was worked out for.
     let liftedFor = 0
+    let wasOpen = false
     let settleTimer = 0
     const moved: Position = { area: null, top: 0 }
     // Where an area is to be put back once the session has its whole layout again.
@@ -931,7 +932,9 @@ export function MobileSession({
       const scrolled = element.closest<HTMLElement>('.m-main')?.scrollTop ?? 0
       const under = Math.max(0, edge - (element.getBoundingClientRect().bottom + scrolled))
       element.style.setProperty('--under-session', `${under}px`)
-      setKeyboardUp(covered > under)
+      const native = root.hasAttribute('data-native-ime')
+      const open = native || covered > 0
+      setKeyboardUp(native || covered > under)
       // The window is low when the session holds fewer lines of the field's text than the style file's
       // room says: the composer then has its short form, as it has while a keyboard is up.
       const room = parseFloat(getComputedStyle(element).getPropertyValue('--composer-low-room'))
@@ -949,10 +952,11 @@ export function MobileSession({
       // with the shell's pan. What the areas that hold it cannot scroll by is room the composer lacks
       // under the field: it is added to the composer's lift, and taken from it again when the field
       // is higher than it need be. Once the keyboard is gone, what was scrolled is put back.
-      if (covered !== liftedFor) {
+      if (covered !== liftedFor || open !== wasOpen) {
+        wasOpen = open
         liftedFor = covered
         element.style.removeProperty('--lift-more')
-        if (covered === 0) {
+        if (!open) {
           // The session is still laid out for the keyboard for one more render (the dock lies against
           // the terminal), and a position that room cannot hold is cut: what was cut is put back once
           // the session is whole again, below.
@@ -962,7 +966,7 @@ export function MobileSession({
           pending = { area: null, top: 0 }
         }
       }
-      if (covered === 0 && pending.area !== null && !element.hasAttribute('data-keyboard')) {
+      if (!open && pending.area !== null && !element.hasAttribute('data-keyboard')) {
         pending.area.scrollTop = pending.top
         pending = { area: null, top: 0 }
       }
@@ -971,7 +975,7 @@ export function MobileSession({
       const typing = document.activeElement
       const scroller = element.closest<HTMLElement>('.m-main')
       if (
-        covered > 0 &&
+        open &&
         shell !== null &&
         scroller !== null &&
         typing instanceof HTMLElement &&
@@ -1007,7 +1011,7 @@ export function MobileSession({
     if (body !== null) resized?.observe(body)
     // The keyboard's measure is written on the document's own style.
     const written = new MutationObserver(() => cover())
-    written.observe(root, { attributes: true, attributeFilter: ['style'] })
+    written.observe(root, { attributes: true, attributeFilter: ['style', 'data-native-ime'] })
     const onResize = () => cover()
     window.addEventListener('resize', onResize)
     // A field that takes the focus while a keyboard is up is lifted as one that was there before it.

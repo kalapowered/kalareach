@@ -61,11 +61,12 @@ function aboveKeyboardFrame(): Frame {
 }
 
 /**
- * Whether a keyboard takes the lower part of the screen: the shell measures one, or the visual viewport
+ * Android reports visibility even with no overlap. Else the shell measures a keyboard or the visual viewport
  * ends above the layout viewport's lower edge. A page that is zoomed in has a smaller visual viewport,
  * which is no keyboard.
  */
 export function keyboardTakesRoom(): boolean {
+  if (document.documentElement.hasAttribute('data-native-ime')) return true
   const viewport = window.visualViewport
   const zoomed = viewport !== null && viewport !== undefined && viewport.scale > 1
   const seen = zoomed ? window.innerHeight : visualViewportFrame().bottom

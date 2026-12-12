@@ -16,7 +16,8 @@ import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
-import { bringAboveKeyboard, expectCaretInView, expectKeyboardDown, keyboard } from './keyboard'
+import { LARGEST, withSystemTextScale } from './phone-sizes'
+import { androidWindow, bringAboveKeyboard, expectCaretInView, expectKeyboardDown, keyboard } from './keyboard'
 import { overrunning } from './layout'
 
 // A control that is not there fails its case at once, at the line that asks for it.
@@ -2878,5 +2879,35 @@ for (const [phone, size, percent] of LINE_ROOMS) {
     await page.mouse.click(x, y)
     await expect(page.getByRole('dialog'), 'a sheet after a tap at where Send stood').toHaveCount(0)
     await page.screenshot({ path: shot(`stop-room-${String(phone.width)}x${String(phone.height)}-${percent.replace('%', '')}`) })
+  })
+}
+
+for (const scale of [1, LARGEST]) {
+  test(`Android keyboard resize keeps a long draft accessible at scale ${String(scale)}`, async ({ page }) => {
+    await withSystemTextScale(page, scale)
+    await openSession(page, PHONES[3])
+    const field = page.getByLabel('Message this session')
+    const tabs = page.locator('.m-tabbar')
+    const mark = page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })
+    const draft = Array.from({ length: 20 }, (_, i) => String(i)).join('\n')
+    await field.fill(draft)
+    await expect(field).toBeFocused()
+    await expect(tabs).toBeVisible()
+    await expect(mark).toHaveCount(0)
+    await androidWindow(page, 380, true)
+    await expect(mark, 'Android draft expansion').toBeVisible()
+    await expect(tabs).toBeHidden()
+    await expectCaretInView(field, 0)
+    await expectInView(page, [mark], 0)
+    await androidWindow(page, 640, false)
+    await expect(field).toBeFocused()
+    await expect(mark).toHaveCount(0)
+    await expect(tabs).toBeVisible()
+    await androidWindow(page, 380, true)
+    await mark.click()
+    await expect(field).not.toBeFocused()
+    await androidWindow(page, 640, false)
+    await expect(field).toHaveValue(draft)
+    await expect(tabs).toBeVisible()
   })
 }
