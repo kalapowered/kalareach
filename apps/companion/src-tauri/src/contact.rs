@@ -2863,7 +2863,15 @@ pub mod tests {
 
         let choice = owner.choose(&paired(1, 2), "reaching again").value;
         drop(owner.set_task(choice, tauri::async_runtime::spawn(async {})));
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // The keeper's task ends by itself: the case waits until the owner's own state says so, with
+        // a bound, and never for a fixed time.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while owner.keeper_runs_now() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the keeper that has nothing to do ends within its bound");
         owner.say_takeup(Some(SAID));
         assert_eq!(
             owner.snapshot().reason.as_deref(),
