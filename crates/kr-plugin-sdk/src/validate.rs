@@ -4320,6 +4320,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_invalid_arrival_version_fails_closed() {
+        let mut report = Report::default();
+        check_range_holds_arrival(
+            &VersionRange::parse(">=0.1.14, <0.2.0").expect("range"),
+            "the table carries ConnectorManifest.terminal_commands",
+            "bad",
+            FindingCode::ConnectorTableInvalid,
+            CONNECTOR_FILE,
+            &mut report,
+        );
+        assert!(report.has(FindingCode::ConnectorTableInvalid));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.detail.contains("not a version"))
+        );
+    }
+
+    #[test]
     fn a_missing_directory_is_one_finding() {
         let validated = validate_package_directory(Path::new("/nonexistent/kalareach/package"));
         assert!(validated.package.is_none());

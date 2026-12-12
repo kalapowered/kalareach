@@ -29,13 +29,17 @@ fn member() -> Value {
 /// The example connector package with `member` as its table's `terminal_commands` member, or with
 /// no such member where `member` is `None`, under `range`.
 fn validate_with(member: Option<&Value>, range: &str) -> Validated {
-    let presentation = example::example_connector_presentation_json();
     let mut table: Value =
         serde_json::from_str(&example::example_connector_table_json()).expect("the example table");
     if let Some(member) = member {
         table["terminal_commands"] = member.clone();
     }
-    let table_bytes = serde_json::to_string_pretty(&table).expect("the table serialises");
+    validate_table(&table, range)
+}
+
+fn validate_table(table: &Value, range: &str) -> Validated {
+    let presentation = example::example_connector_presentation_json();
+    let table_bytes = serde_json::to_string_pretty(table).expect("the table serialises");
     let mut manifest: Value = serde_json::to_value(example::example_connector_manifest(
         presentation.as_bytes(),
         table_bytes.as_bytes(),
@@ -363,18 +367,84 @@ fn null_is_present_but_never_a_list() {
 #[test]
 fn the_encoded_list_has_a_byte_limit() {
     let mut list: Vec<_> = (0..17)
-        .map(|i| json!({"name":format!("n{i}"),"summary":""}))
+        .map(|i| json!({"name":format!("name{i:04}"),"summary":""}))
         .collect();
     for entry in &mut list[..16] {
         entry["summary"] = json!("𐀀".repeat(1000));
     }
     let remaining = 65536 - serde_json::to_vec(&list).expect("list").len();
-    assert!(remaining < 1000);
+    assert_eq!(remaining, 974);
     list[16]["summary"] = json!("s".repeat(remaining));
+    assert_eq!(serde_json::to_vec(&list).expect("list").len(), 65_536);
+    assert!(list.iter().all(|entry| {
+        (1..=Summary::LIMIT).contains(&entry["summary"].as_str().expect("summary").chars().count())
+    }));
     assert!(passes(&json!(list)));
     list[16]["summary"] = json!("s".repeat(remaining + 1));
+    assert_eq!(serde_json::to_vec(&list).expect("list").len(), 65_537);
+    for entry in &list {
+        let count = entry["summary"].as_str().expect("summary").chars().count();
+        assert!((1..=Summary::LIMIT).contains(&count));
+    }
     assert!(has(
         &findings_of(&json!(list)),
         "the terminal_commands member exceeds 65536 bytes"
     ));
+}
+
+#[test]
+fn a_positional_connector_cannot_hide_an_arrival() {
+    use kr_plugin_sdk::connector::ConnectorManifest;
+    let mut object: Value =
+        serde_json::from_str(&example::example_connector_table_json()).expect("example");
+    object["terminal_commands"] = member();
+    assert!(validate_table(&object, STATES_THE_MEMBER).report.is_valid());
+    let fields = [
+        "manifest_version",
+        "plugin_id",
+        "protocol",
+        "transport",
+        "framing",
+        "request_id_path",
+        "method_path",
+        "response_correlation",
+        "messages",
+        "routes",
+        "methods",
+        "decision_destination",
+        "decision_response",
+        "observation",
+        "operations",
+        "hook_events",
+        "placement",
+        "launch_variables",
+        "acp",
+        "terminal_commands",
+        "volatile_forwarding",
+        "qualification_note",
+    ];
+    let positional = Value::Array(fields.map(|field| object[field].clone()).into());
+    assert!(serde_json::from_value::<ConnectorManifest>(positional.clone()).is_err());
+    assert!(
+        kr_plugin_sdk::placement::declared_in(
+            &serde_json::to_vec(&positional).expect("table"),
+            "agent"
+        )
+        .is_err()
+    );
+    for range in [STATES_THE_MEMBER, ">=0.1.13, <0.2.0"] {
+        let checked = validate_table(&positional, range);
+        assert!(checked.report.has(FindingCode::ManifestUnreadable));
+        assert!(!checked.report.is_valid());
+    }
+}
+
+#[test]
+fn command_entries_require_objects() {
+    use kr_plugin_sdk::terminal_commands::TerminalCommand;
+    let positional = json!(["help", "Show help."]);
+    assert!(serde_json::from_value::<TerminalCommand>(positional.clone()).is_err());
+    let checked = validate_with(Some(&json!([positional])), STATES_THE_MEMBER);
+    assert!(checked.report.has(FindingCode::ManifestUnreadable));
+    assert!(!checked.report.is_valid());
 }
