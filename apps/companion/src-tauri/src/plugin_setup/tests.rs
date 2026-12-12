@@ -409,6 +409,7 @@ fn a_current_answer_matches_the_original_request_and_offer() {
         host_device_id: host.host_device_id,
         actor_id: kr_transport::listener::device_principal(&host.device_id),
         pairing_digest: Digest256::from_bytes([1; 32]),
+        selection_digest: Digest256::from_bytes([7; 32]),
         enrolment: "2".repeat(32),
         root_digest: "3".repeat(64),
         generation: U64::new(4),
