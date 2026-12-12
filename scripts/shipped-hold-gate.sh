@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The programs a release ships, shown to hold none of the refusal that test builds carry and none
-# of the key identifiers of the tester root.
+# Release programs must omit the launchd refusal that test builds carry. Only the controller
+# built with the tester feature may hold the tester root's key identifiers.
 #
 # A test build of the control daemon and of the command line refuses a `launchctl` command that
 # changes the manager unless the run asked for the account's own launchd, and writes that ask into
@@ -24,9 +24,8 @@
 # either release build may hold any of them. The control daemon with the tester set is the second
 # build, a held build of its own (`-p kr-controller --features kr-plugin-catalogue/tester-trust`):
 # that program has to hold the key identifier of every role of the tester root file and the root's
-# identifiers that the generated trust file of the tester set names, and no program of either
-# release build may hold one. The profile is the release one throughout: it is what a person
-# installs.
+# identifiers that the generated trust file of the tester set names. No program built without
+# the tester feature may hold one. All these builds use the release profile.
 #
 # The four builds (the test programs, the control daemon with the tester set, the whole workspace
 # and each shipped program alone) do not stand on the disk together. The case is compiled first, so
@@ -45,8 +44,7 @@
 # has to hold every program the list names, and a missing one fails the run. The run reads the
 # programs of the host's own target only, so a platform's gate is the run on that platform.
 #
-# It exits 0 when no shipped program holds the refusal or a key identifier of the tester root, and
-# with the failing step's status otherwise.
+# It exits 0 when all checks pass and returns the failing step's status otherwise.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

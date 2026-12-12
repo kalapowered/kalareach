@@ -1414,7 +1414,7 @@ jobs:
   # it, and the whole workspace is built in the release profile too, and the bytes of both are
   # searched, after the test programs that carry the refusal are shown to hold it. A second build
   # (in the script's order), the control daemon with the tester set, is shown to hold the key
-  # identifiers of the tester root, which no shipped program may hold. The check was
+  # identifiers of the tester root. No program built without that feature may hold one. The check was
   # the last step of the rust job and began after that job's tests: 67 of the 236 minutes the job
   # took in its last passing run. It reads nothing the other steps made:
   # `scripts/shipped-hold-gate.sh` builds from nothing, in a new temporary directory, and compiles
