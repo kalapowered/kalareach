@@ -229,7 +229,7 @@ async function openSession(
 async function picture(
   page: Page,
   state: string,
-  phone: (typeof PHONES)[number],
+  phone: { readonly label: string },
   text: (typeof TEXTS)[number]
 ): Promise<void> {
   const file = `palette-${state}-${phone.label}-${text.label}-${test.info().project.name}`
@@ -501,24 +501,29 @@ for (const phone of PHONES) {
   }
 }
 
-for (const phone of PHONES) {
+for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) {
+  const landscape = phone.width > phone.height
   for (const text of TEXTS) {
     for (const colorScheme of ['light', 'dark'] as const) {
       test(`setup review and keyboard, ${phone.label}, ${text.label}, ${colorScheme}`, async ({ page }) => {
         const surface = test.info().project.name === 'webkit' ? 'ios' : 'android'
-        await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+        await page.emulateMedia({ colorScheme, reducedMotion: colorScheme === 'dark' ? 'reduce' : 'no-preference' })
         await page.setViewportSize({ width: phone.width, height: phone.height })
         await withSystemTextScale(page, text.scale)
         await page.goto(`/harness.html?surface=${surface}&tab=attention`)
-        await page.addStyleTag({ content: '.m-shell { --safe-top: 20px; --safe-bottom: 34px; }' })
-        const session = await page.evaluate(() => {
+        const session = await page.evaluate((mixed) => {
+          const root = document.documentElement.style
+          root.setProperty('--safe-top', '20px')
+          root.setProperty('--safe-bottom', '34px')
+          root.setProperty('--safe-left', mixed ? '28px' : '0px')
+          root.setProperty('--safe-right', mixed ? '28px' : '0px')
           const host = window.krTestHost
           if (!host) throw new Error('Missing host')
           host.reachAsPhone({ rights: ['session.view', 'host.manage', 'terminal.input'] })
-          host.offerAgents(0)
+          host.offerAgents(mixed ? 2 : 0)
           host.setSetup({
             visit: 'visit', host_device_id: 'studio', environment_id: 'local',
-            rows: [{ plugin_id: 'agent', label: 'OpenCode', status: 'available', reference: 'offer' }]
+            rows: [{ plugin_id: 'agent', earlier_unknown: true, previous: null, label: 'OpenCode', status: 'available', reference: 'offer' }]
           }, {
             ceremony: 'passcode',
             requests: [{
@@ -539,7 +544,7 @@ for (const phone of PHONES) {
           const id = host.addShellSession()
           document.dispatchEvent(new Event('visibilitychange'))
           return id
-        })
+        }, landscape)
         await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
         await page.locator(`.pl-row[data-session="${session}"]`).click()
         const setup = page.getByRole('button', { name: 'Set up OpenCode' })
@@ -547,16 +552,32 @@ for (const phone of PHONES) {
         for (const [button, state] of [[setup, 'setup'], [confirm, 'review']] as const) {
           await expect(button).toBeEnabled()
           if (state === 'setup') {
+            await expect(page.getByText('The result of an earlier setup request is unknown.')).toBeVisible()
             const reason = page.getByTestId('attach-reason')
             await expect(reason).toHaveCount(1)
             await expect(reason).toContainText('This device may not send files to this host')
             await expect(page.getByTestId('mobile-conversation').getByTestId('attach-reason')).toBeVisible()
-            await setup.focus()
+            if (landscape) {
+              const starts = page.getByRole('group', { name: 'Start an agent' }).getByRole('button')
+              await expect(starts).toHaveCount(2)
+              await starts.last().focus()
+              await page.keyboard.press('Tab')
+            } else {
+              await expect(page.getByTestId('palette')).toBeHidden()
+              await setup.focus()
+            }
+            await expect(setup).toBeFocused()
           } else {
             const review = page.getByRole('region', { name: 'Review setup on Studio' })
+            await expect(review).toContainText('The result of an earlier setup request is unknown. This is a new request.')
             const heading = review.getByRole('heading')
             await expect(heading).toBeFocused()
             await expect(heading).toBeInViewport()
+            await expect(page.locator('body > .sheet-layer .sheet')).toHaveCSS('padding-bottom', '34px')
+            const digest = review.getByText('ab'.repeat(32), { exact: true })
+            await expect(digest).toBeVisible()
+            expect(await digest.evaluate((node) => node.clientWidth)).toBeGreaterThan(120)
+            expect(await digest.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
             await expect(review.locator('time')).toHaveAttribute('datetime', /Z$/)
             await expect(review.getByText('Command 14', { exact: true })).toBeVisible()
             expect(await review.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
@@ -564,7 +585,15 @@ for (const phone of PHONES) {
             await page.keyboard.press('Tab')
             await expect(confirm).toBeFocused()
           }
-          await bringToCentre(button)
+          await expect(button).toBeFocused()
+          await expect(button).toBeInViewport({ ratio: 0.99 })
+          const bounds = await button.evaluate((node) => {
+            const box = node.getBoundingClientRect()
+            return { top: box.top, bottom: box.bottom, height: box.height }
+          })
+          expect(bounds.top).toBeGreaterThanOrEqual(19.5)
+          expect(bounds.bottom).toBeLessThanOrEqual(phone.height - 33.5)
+          expect(bounds.height).toBeGreaterThanOrEqual(surface === 'ios' ? 44 : 48)
           expect(await standsStill(button)).toBe(true)
           await page.waitForTimeout(SETTLE_MS + 100)
           const hit = await touchAtCentre(button)
@@ -591,12 +620,13 @@ for (const phone of PHONES) {
           await expect(button).toBeFocused()
           await page.keyboard.press('Enter')
         }
-        await expect(page.getByText('OpenCode: Setup complete')).toBeVisible()
+        await expect(page.getByText('OpenCode: Previous request: Setup complete')).toBeVisible()
+        if (!landscape) await expect(page.getByTestId('palette')).toBeVisible()
         const reason = page.getByTestId('attach-reason')
         await expect(reason).toHaveCount(1)
         await bringToCentre(reason)
         await expect(reason).toBeInViewport()
-        await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
+        await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(landscape ? 1 : 0)
         expect(await page.evaluate(() => window.krTestHost?.launches.length)).toBe(0)
         expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual(['review'])
       })

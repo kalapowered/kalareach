@@ -1673,6 +1673,10 @@ pub async fn phone_paired_with(host: &Host, owner: &DeviceKeys, rights: &[Action
 /// them fail as a host that cannot be reached does, or makes the host refuse them at admission.
 #[derive(Default)]
 pub struct LinkControl {
+    pub account: std::sync::OnceLock<
+        tokio::sync::watch::Receiver<kr_client::services::account::AccountStatus>,
+    >,
+    pub lease_lost: std::sync::atomic::AtomicBool,
     /// How many times the device dialled a host, paired or not.
     dials: std::sync::atomic::AtomicUsize,
     /// How many connections to a paired host were asked for.
@@ -2911,6 +2915,24 @@ impl ControlledLink {
             .expect("the record")
             .live
             .push(Arc::downgrade(&tapped));
+        if let Some(status) = self.control.account.get() {
+            // Leave the watcher asleep so only the writer can observe a change.
+            let (_, asleep) = tokio::sync::watch::channel(status.borrow().clone());
+            let control = Arc::clone(&self.control);
+            return Ok(companion_tauri::bound::BoundTransport::over(
+                tapped,
+                "first".into(),
+                status.clone(),
+                asleep,
+                Arc::new(move || {
+                    if control.lease_lost.load(std::sync::atomic::Ordering::SeqCst) {
+                        Err(kr_client::organisation::LeaseStop::NotAMember)
+                    } else {
+                        Ok(())
+                    }
+                }),
+            ));
+        }
         Ok(tapped)
     }
 }

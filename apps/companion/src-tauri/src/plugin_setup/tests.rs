@@ -1,6 +1,8 @@
 use super::*;
 use kr_protocol::agent_programs::AgentSetupOffer;
-use kr_protocol::catalogue::PluginSummary;
+use kr_protocol::catalogue::{
+    PluginCapabilityGrant, PluginGrantRequirement as Requirement, PluginSummary,
+};
 use kr_protocol::envelope::ParamsValue;
 use kr_protocol::grant::{EnvironmentSelector, HistoryScope, SessionSelector};
 use kr_protocol::hostinfo::CommandIntegrationState;
@@ -144,6 +146,16 @@ fn attempt() -> Attempt {
         },
     )
     .expect("attempt");
+    record.decisions = Some(
+        hash(&[
+            (
+                "command_integration.launch",
+                Requirement::ConfirmedInstallationGrant,
+            ),
+            ("terminal.input", Requirement::InstallationGrant),
+        ])
+        .expect("reviewed decisions"),
+    );
     record.digest = Digest256::from_bytes([1; 32]);
     record
 }
@@ -202,7 +214,7 @@ fn a_restart_keeps_one_reservation_and_never_replays_a_spend() {
     fresh.ask = action();
     fresh.spend = action();
     closed.begin(&fresh).expect("new decision after refusal");
-    assert_eq!(closed.journal.records.len(), 1);
+    assert_eq!(closed.journal.records.len(), 2);
     let earlier = open().expect("first window");
     let mut unrelated = fresh.clone();
     unrelated.ask = action();
@@ -214,7 +226,8 @@ fn a_restart_keeps_one_reservation_and_never_replays_a_spend() {
         .expect("close across an unrelated write");
     let closed = open().expect("two windows");
     assert_eq!(closed.journal.records[0].status, Phase::Refused);
-    assert!(closed.journal.records[1] == unrelated);
+    assert_eq!(closed.journal.records[1].status, Phase::Refused);
+    assert!(closed.journal.records[2] == unrelated);
     let mut future = closed.journal;
     future.version = 2;
     future.checksum = hash(&(future.version, &future.records)).expect("checksum");
@@ -234,6 +247,8 @@ fn only_the_same_host_environment_and_plugin_conflict() {
     for edit in [
         (|r: &mut Attempt| r.plugin = PluginId::new("other").expect("plugin")) as fn(&mut Attempt),
         |r| r.host = DeviceId::new(kr_ipc::new_uuid()),
+        |r| r.device = DeviceId::new(kr_ipc::new_uuid()),
+        |r| r.endpoint = paired().host_endpoint_id,
         |r| r.environment = EnvironmentId::new(kr_ipc::new_uuid()),
     ] {
         let mut sibling = next.clone();
@@ -243,7 +258,7 @@ fn only_the_same_host_environment_and_plugin_conflict() {
     next.born.elapsed += 120_000;
     assert!(!old.blocks(&next));
     old.status = Phase::Unknown;
-    assert!(old.blocks(&next));
+    assert!(!old.blocks(&next));
     old.status = Phase::Refused;
     next.born = old.born;
     assert!(!old.blocks(&next));
@@ -270,7 +285,21 @@ fn result(record: &Attempt) -> PluginInstallResult {
             live_bindings: Nullable::null(),
             admission: Nullable::null(),
         },
-        capabilities: vec![],
+        capabilities: [
+            ("terminal.input", Requirement::InstallationGrant),
+            (
+                "command_integration.launch",
+                Requirement::ConfirmedInstallationGrant,
+            ),
+        ]
+        .into_iter()
+        .map(|(name, requirement)| PluginCapabilityGrant {
+            capability: kr_protocol::ids::CapabilityId::new(name).expect("capability"),
+            requirement,
+            permitted: true,
+            reason: String::new(),
+        })
+        .collect(),
     }
 }
 
@@ -292,6 +321,25 @@ fn only_the_exact_applied_receipt_resolves_a_lost_setup() {
     for edit in edits {
         let mut wrong = result.clone();
         edit(&mut wrong.plugin);
+        assert!(record.result(&wrong).is_err());
+    }
+    let changes: &[fn(&mut Vec<PluginCapabilityGrant>)] = &[
+        Vec::clear,
+        |caps| {
+            caps.pop();
+        },
+        |caps| caps.push(caps[0].clone()),
+        |caps| caps[1] = caps[0].clone(),
+        |caps| caps[0].permitted = false,
+        |caps| caps[1].requirement = Requirement::WithinCeiling,
+        |caps| {
+            caps[0].capability =
+                kr_protocol::ids::CapabilityId::new("terminal.stream").expect("capability")
+        },
+    ];
+    for change in changes {
+        let mut wrong = result.clone();
+        change(&mut wrong.capabilities);
         assert!(record.result(&wrong).is_err());
     }
     let mut answer = ActionReadResult {
@@ -365,6 +413,23 @@ fn management_is_current_only_for_one_live_negotiated_pairing() {
     assert!(!authorised(&host, device, &rights, true, false, current));
     assert!(!authorised(&host, device, &rights, true, true, &[]));
     let mut new = host.clone();
+    new.device_key_revision = DeviceKeyRevision::new(2);
+    assert!(authorised(
+        &host,
+        device,
+        &rights,
+        true,
+        true,
+        std::slice::from_ref(&new)
+    ));
+    let mut other = new.clone();
+    other.host_endpoint_id = paired().host_endpoint_id;
+    assert!(!authorised(&host, device, &rights, true, true, &[other]));
+    let mut changed = new.clone();
+    changed.proposed_grant.expiry = GrantExpiry::At {
+        expires_at_ms: TimestampMs::new(now() + 60_000),
+    };
+    assert!(!authorised(&host, device, &rights, true, true, &[changed]));
     new.grant_id = GrantId::new(kr_ipc::new_uuid());
     assert!(!authorised(&host, device, &rights, true, true, &[new]));
     host.proposed_grant.expiry = GrantExpiry::At {
@@ -585,24 +650,38 @@ fn capacity_never_evicts_an_uncertain_spend() {
         book.journal.records.push(old);
     }
     book.save().expect("128 fit");
-    assert!(book.begin(&next).is_err());
-    let mut full = open().expect("unchanged");
-    assert_eq!(full.journal.records.len(), 128);
-    full.journal.records.push(next.clone());
-    assert!(full.save().is_err());
-    full.journal.records.pop();
-    full.journal.records[0].status = Phase::Refused;
-    full.begin(&next).expect("replace a closed record");
+    book.begin(&next).expect("independent reservation");
+    let mut full = open().expect("restart");
+    assert_eq!(full.journal.records.len(), LIMIT + 1);
+    let mut other = next.clone();
+    other.host = DeviceId::new(kr_ipc::new_uuid());
+    other.ask = action();
+    other.spend = action();
+    for _ in LIMIT + 1..=JOURNAL_LIMIT {
+        let mut old = next.clone();
+        old.ask = action();
+        old.spend = action();
+        old.status = Phase::Unknown;
+        full.journal.records.push(old);
+    }
+    full.journal.records.remove(LIMIT);
+    full.save().expect("full history");
+    assert!(full.begin(&other).is_err());
+    other.born.wall += RETENTION_MS - 1;
+    assert!(full.begin(&other).is_err());
+    other.born.wall += 1;
+    full.begin(&other).expect("outside the retention period");
     let kept = open().expect("restart");
+    assert_eq!(kept.journal.records.len(), JOURNAL_LIMIT);
     assert_eq!(
         kept.journal
             .records
             .iter()
             .filter(|r| r.status == Phase::Unknown)
             .count(),
-        127
+        JOURNAL_LIMIT - 1
     );
-    assert_eq!(kept.journal.records.last().expect("new").ask, next.ask);
+    assert_eq!(kept.journal.records.last().expect("new").ask, other.ask);
 }
 
 #[tokio::test]

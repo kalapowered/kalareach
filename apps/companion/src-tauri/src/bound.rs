@@ -91,7 +91,7 @@ impl Binding {
     /// it is not. Nothing is marked or kept here, so a caller that asks while another is between
     /// finding the change and keeping the reason finds the change too.
     fn account_left(&self) -> Option<LeaseStop> {
-        if !self.published.has_changed().unwrap_or(false) {
+        if matches!(self.published.has_changed(), Ok(false)) {
             return None;
         }
         match &*self.published.borrow() {
@@ -250,11 +250,13 @@ impl ControlTransport for BoundTransport {
     ) -> TransportFuture<'a, SendOutcome> {
         Box::pin(async move {
             if self.binding.check().is_some() || self.binding.gate(frame).is_some() {
-                return Err(ClientError::ConnectionEnded);
+                return Ok(SendOutcome::NoneWent);
             }
+            let authorised =
+                || self.binding.check().is_none() && self.binding.gate(frame).is_none() && wanted();
             self.binding
                 .inner
-                .send_before(frame, not_after, wanted)
+                .send_before(frame, not_after, &authorised)
                 .await
         })
     }
@@ -296,7 +298,7 @@ impl ControlTransport for BoundTransport {
     }
 
     fn can_send(&self) -> bool {
-        self.binding.inner.can_send()
+        self.binding.check().is_none() && self.binding.inner.can_send()
     }
 }
 
@@ -418,6 +420,38 @@ mod tests {
             "the account left, and the connection is not ended"
         );
         assert!(inner.0.load(Ordering::SeqCst), "the connection was closed");
+    }
+
+    #[tokio::test]
+    async fn an_account_change_before_the_writer_leaves_no_submission() {
+        use kr_protocol::envelope::{ParamsValue, Request};
+        let (account, status) = watch::channel(signed_in("first"));
+        let bound = BoundTransport {
+            binding: Binding::new(
+                Arc::new(Closing::default()),
+                "first".to_owned(),
+                status,
+                Arc::new(|| Ok(())),
+            ),
+            over: Arc::new(Notify::new()),
+        };
+        let method = Method::HostAgentProgramsList;
+        let frame = ControlFrame::Request(Request {
+            request_id: kr_protocol::ids::RequestId::new(1),
+            method: method.into(),
+            method_version: method.entry().version,
+            params: ParamsValue::from_typed(
+                &kr_protocol::agent_programs::HostAgentProgramsListParams {},
+            )
+            .expect("parameters"),
+        });
+        account.send_replace(signed_in("second"));
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        assert!(matches!(
+            bound.send_before(&frame, until, &|| true).await,
+            Ok(SendOutcome::NoneWent)
+        ));
+        assert!(bound.is_closed());
     }
 
     /// A bound connection says what the transport under it says of its host's hello: a wrapper that

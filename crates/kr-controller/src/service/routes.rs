@@ -534,7 +534,7 @@ impl Controller {
                 let life = self.pairing_life(deadline);
                 let retained = self.pairing_standing(connection_id, admitted);
                 Settled::of(
-                    self.pairing_write(caller, method, mutation, retained, guard, life)
+                    self.pairing_write(|| Ok(()), caller, method, mutation, retained, guard, life)
                         .await
                         .map(|outcome| respond(request_id, outcome)),
                 )

@@ -281,6 +281,7 @@ impl Controller {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn pairing_write(
         self: &Arc<Self>,
+        claim_setup: impl FnOnce() -> Result<()>,
         caller: Caller,
         method: Method,
         mutation: &MutationRequest,
@@ -290,7 +291,7 @@ impl Controller {
     ) -> Given<Result<ParamsValue>> {
         let copied = Arc::new(AtomicBool::new(false));
         let answer = self
-            .write_pairing(caller, method, mutation, guard, life, &copied)
+            .write_pairing(claim_setup, caller, method, mutation, guard, life, &copied)
             .await;
         // Another request's use of the action's identifier, however the pairing store came to meet
         // it, is no copy of a record, but it tells the caller of another attempt, so it goes back
@@ -311,6 +312,7 @@ impl Controller {
     #[allow(clippy::too_many_arguments)]
     async fn write_pairing(
         self: &Arc<Self>,
+        claim_setup: impl FnOnce() -> Result<()>,
         caller: Caller,
         method: Method,
         mutation: &MutationRequest,
@@ -498,10 +500,15 @@ impl Controller {
                         )
                         .await
                         .map_err(|error| ControllerError::refused(&error))?;
-                    return blocking(move || {
-                        pairing.request_resolved(&caller, resolved, action, &copied)
-                    })
-                    .await;
+                    claim_setup()?;
+                    let request = self
+                        .catalogue
+                        .issue_setup(resolved, move |resolved| {
+                            pairing.request_resolved(&caller, resolved, action, &copied)
+                        })
+                        .await
+                        .map_err(|error| ControllerError::refused(&error))??;
+                    return encode(&request);
                 }
                 // A repository's root and an installation are described by the catalogue, from
                 // the exact request and the records it holds, and the pairing service issues the

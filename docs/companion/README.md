@@ -732,12 +732,13 @@ request with no token leaves the platform's own in use. A release build reads ne
 ## Plugin setup
 
 Only the phone that requests setup can confirm it. Setup starts no program.
-If the reply is lost, the phone checks the receipt without repeating the request.
+After a lost reply, the phone checks the receipt. It never repeats setup.
+Without proof, the result stays unknown. Availability can change after setup.
 
 ```text
 setup_list -> setup_ask -> owner_confirmation_review -> setup_finish
 setup_cancel
-kept-attempts/<environment>/plugin-setup   CBOR v1   128 records   256 KiB
+kept-attempts/<environment>/plugin-setup   CBOR v1   256 records   128 pending   256 KiB
 ```
 
 ## An owner's confirmations

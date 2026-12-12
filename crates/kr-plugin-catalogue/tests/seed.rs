@@ -3998,13 +3998,16 @@ async fn setup_uses_the_signed_targets_and_only_the_outstanding_grant() {
     }
     writer.execute_batch("CREATE TEMP TABLE original AS SELECT * FROM installations; CREATE TEMP TABLE evidence AS SELECT * FROM setup_history;
     CREATE TEMP TABLE decisions AS SELECT * FROM settings WHERE name GLOB 'setup:decision:*' ").expect("save");
+    let original = installed(&catalogue).expect("seed");
+    assert_eq!(original.ceiling, CapabilityCeiling::default_ceiling());
+    let widen = r#"UPDATE installations SET ceiling='["terminal.input"]'"#;
     for change in [
         "UPDATE installations SET version='0.2.0'",
         "UPDATE installations SET plugin_name='different'",
         "UPDATE installations SET publisher_id='other'",
         "UPDATE installations SET requested='[]'",
         "UPDATE installations SET payloads='[]'",
-        "UPDATE installations SET ceiling='[]'",
+        widen,
     ] {
         writer.execute_batch(change).expect("change installation");
         writer
@@ -4013,9 +4016,21 @@ async fn setup_uses_the_signed_targets_and_only_the_outstanding_grant() {
             INSERT OR REPLACE INTO settings SELECT * FROM decisions",
             )
             .expect("restore proof");
+        let altered = installed(&catalogue).expect("changed installation");
+        assert_ne!(altered, original, "{change}");
+        if change == widen {
+            assert!(original.ceiling.widens(&altered.ceiling));
+            assert!(altered.ceiling.permits(PluginCapability::TerminalInput));
+        }
+        assert_eq!(
+            history(&catalogue, original.package_digest),
+            Some(UntouchedSeed),
+            "{change}"
+        );
         assert!(suggestions(&catalogue).is_empty(), "{change}");
         writer.execute_batch("DELETE FROM installations; INSERT INTO installations SELECT * FROM original; INSERT OR REPLACE INTO setup_history SELECT * FROM evidence;
             INSERT OR REPLACE INTO settings SELECT * FROM decisions").expect("restore control");
+        assert_eq!(installed(&catalogue).as_ref(), Some(&original), "{change}");
         check(&catalogue, SetupPrior::UntouchedSeed);
     }
     writer
@@ -4156,6 +4171,95 @@ async fn setup_checks_staging_and_cache_space_together() {
         );
         assert!(installed(&catalogue).is_none());
     }
+}
+
+#[tokio::test]
+async fn setup_requires_the_active_generation_root_and_manifest() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(home.path(), agent_spec(1)).await;
+    let bundle = seed_bundle(&generation);
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(bundle.trust().clone());
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(suggestions(&catalogue).len(), 1);
+    let id = kr_plugin_catalogue::RepositoryId::new("official").expect("id");
+    let active = catalogue.active(&id).expect("active").expect("seed");
+    let store = catalogue.store(&id).expect("store");
+    let mut index = store.index(&active).expect("index");
+    let writer = old_connection(home.path());
+    writer.execute_batch("INSERT INTO accepted_generations SELECT enrolment_key,2,index_digest,index_bytes,entries,versions FROM accepted_generations;
+        INSERT INTO accepted_targets SELECT enrolment_key,2,target,digest,length,location FROM accepted_targets;
+        UPDATE enrolments SET active_generation=2").expect("second generation");
+    let publish = |index: &kr_plugin_sdk::catalogue::CatalogueIndex| {
+        let bytes = serde_json::to_vec(index).expect("index");
+        let digest = PayloadDigest::of(&bytes);
+        std::fs::write(store.index_path(digest), &bytes).expect("index");
+        assert_eq!(writer.execute("UPDATE accepted_generations SET index_digest=?1,index_bytes=?2 WHERE generation=2", rusqlite::params![digest.to_string(),i64::try_from(bytes.len()).expect("size")]).expect("active"),1);
+        assert_eq!(writer.execute("UPDATE accepted_targets SET digest=?1,length=?2 WHERE generation=2 AND target='index.json'", rusqlite::params![digest.to_string(),i64::try_from(bytes.len()).expect("size")]).expect("index target"),1);
+    };
+    index.generation = kr_protocol::ids::RepositoryGeneration::new(2);
+    publish(&index);
+    assert_eq!(suggestions(&catalogue).len(), 1);
+    let mut stale = index.clone();
+    stale.generation = kr_protocol::ids::RepositoryGeneration::new(1);
+    publish(&stale);
+    assert!(suggestions(&catalogue).is_empty(), "wrong generation");
+    let mut changed = index.clone();
+    changed.entries[0].manifest_digest = PayloadDigest::of(b"another manifest");
+    publish(&changed);
+    assert!(suggestions(&catalogue).is_empty(), "wrong entry digest");
+    publish(&index);
+    assert_eq!(suggestions(&catalogue).len(), 1);
+    let other = tempfile::tempdir().expect("another repository");
+    let production = Generation::build(other.path(), agent_spec(1)).await;
+    let trust = SeedTrust::named(
+        support::root_keys(&production.root_bytes()),
+        1,
+        Some(support::root_keys(&generation.root_bytes())),
+    );
+    assert_eq!(
+        trust.permit(&production.root_bytes()),
+        Ok(Permitted::Production)
+    );
+    assert_eq!(
+        trust.permit(&generation.root_bytes()),
+        Ok(Permitted::Development)
+    );
+    catalogue.trust_as(trust);
+    let set_root = |root: Vec<u8>| {
+        writer
+            .execute("UPDATE enrolments SET root=?1", [root])
+            .expect("root");
+        writer
+            .execute(
+                "UPDATE settings SET value=?1 WHERE name='setup:origin'",
+                [environment().to_string()],
+            )
+            .expect("isolate the root check");
+    };
+    set_root(production.root_bytes());
+    assert!(suggestions(&catalogue).is_empty(), "different trust class");
+    set_root(generation.root_bytes());
+    assert_eq!(suggestions(&catalogue).len(), 1);
+    let path = store.index_path(
+        catalogue
+            .active(&id)
+            .expect("read")
+            .expect("active")
+            .index_digest,
+    );
+    std::fs::rename(&path, path.with_extension("absent")).expect("missing index");
+    let result = catalogue
+        .discovery(
+            environment(),
+            Some(catalogue.admission_revision().expect("revision")),
+        )
+        .expect("list");
+    assert!(result.candidates.is_empty());
+    assert_eq!(
+        result.evidence.failures.get(&plugin()),
+        Some(&kr_protocol::error::ErrorCode::StorageUnavailable)
+    );
 }
 
 #[tokio::test]

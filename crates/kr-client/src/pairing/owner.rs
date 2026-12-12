@@ -166,6 +166,35 @@ impl OwnerChannel for SessionChannel {
     }
 }
 
+/// The decisions a successful setup must report for this signed plan.
+#[must_use]
+pub fn setup_decisions(
+    plan: &kr_protocol::confirmation::PluginSetupPlan,
+) -> Option<Vec<(&str, kr_protocol::catalogue::PluginGrantRequirement)>> {
+    use kr_plugin_sdk::capability::PluginCapability;
+    use kr_protocol::catalogue::PluginGrantRequirement as Requirement;
+
+    plan.requested
+        .iter()
+        .map(|name| {
+            let cap = PluginCapability::ALL
+                .iter()
+                .find(|cap| cap.as_str() == name)?;
+            let requirement = if cap.confirmed_on_every_release() {
+                Requirement::ConfirmedInstallationGrant
+            } else if cap.requires_installation_grant() {
+                Requirement::InstallationGrant
+            } else if cap.within_default_ceiling() || plan.ceiling.contains(name) {
+                Requirement::WithinCeiling
+            } else {
+                Requirement::RepositoryGrant
+            };
+            (plan.params.grant.contains(name) == (requirement != Requirement::WithinCeiling))
+                .then_some((name.as_str(), requirement))
+        })
+        .collect()
+}
+
 /// Which ceremony a device offers, so an interface can name its button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -453,6 +482,7 @@ pub fn check(pending: &PendingConfirmation, host: &PairedHost) -> Result<Subject
                 || params.grant_id != host.grant_id
                 || plan.actor_id != kr_transport::listener::device_principal(&host.device_id)
                 || !plan.enabled
+                || setup_decisions(plan).is_none()
                 || plan.notices != kr_protocol::confirmation::install_notices(&params.grant)
                 || !plan.requested.windows(2).all(|pair| pair[0] < pair[1])
                 || !plan.ceiling.windows(2).all(|pair| pair[0] < pair[1])
@@ -1388,6 +1418,7 @@ impl OwnerConfirmations {
                 ReviewOutcome::Confirmed
             }
             Ok(Ok(_)) => ReviewOutcome::Unknown,
+            Ok(Err(ClientError::Withheld)) => ReviewOutcome::CannotCheck,
             // The host's definite refusal: it did not take the answer. A host that says it does
             // not know what came of the answer has refused nothing, and one that says it cannot
             // take it now has not decided: the answer may yet be taken.

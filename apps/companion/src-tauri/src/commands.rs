@@ -5443,13 +5443,14 @@ mod tests {
                 // computer's own records.
                 "retained_sync_copies",
                 "retained_saved_settings",
-                // A hand-over of control: the host describes the plan and asks the owner devices,
-                // native code reads whether one answered, and only then sends the transfer. The
-                // page names a session, a grant, a device and a reference, never a method.
+                // One visit to review and confirm a plugin setup.
                 "setup_list",
                 "setup_ask",
                 "setup_finish",
                 "setup_cancel",
+                // A hand-over of control: the host describes the plan and asks the owner devices,
+                // native code reads whether one answered, and only then sends the transfer. The
+                // page names a session, a grant, a device and a reference, never a method.
                 "transfer_ask",
                 "transfer_answered",
                 "transfer_finish",

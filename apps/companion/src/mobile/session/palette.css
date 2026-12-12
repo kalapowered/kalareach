@@ -112,7 +112,7 @@
   gap: var(--gap-2);
 }
 
-.m-setup-row > .btn:first-child {
+.m-setup-row > .btn:first-of-type {
   flex: 1 1 auto;
   justify-content: flex-start;
   text-align: start;
@@ -142,4 +142,38 @@
 
 .m-setup-review .confirmation-fact dd[data-code='true'] {
   font-size: 0.8125rem;
+}
+
+.m-setup-row > p {
+  flex-basis: 100%;
+}
+
+.m-setup-review .confirmation-fact {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.sheet:has(.m-setup-review) {
+  inset-inline: var(--safe-left) var(--safe-right);
+  width: min(820px, calc(100vw - var(--safe-left) - var(--safe-right) - 32px));
+  max-height: min(88dvh, calc(100dvh - var(--safe-top)));
+}
+
+@media (max-height: 400px) {
+  /* Leave the switch in place and scroll the choices in the space below it. */
+  .m-session[data-pane='semantic'] > .ms-body > .ms-view:has(.m-setup) {
+    min-block-size: var(--target);
+  }
+
+  .sheet:has(.m-setup-review) .dialog-header {
+    padding-block: 4px;
+  }
+
+  .m-setup-review .btn,
+  .m-setup .btn {
+    font-size: calc(0.625rem + 6px);
+  }
+}
+
+.m-setup:has(.m-setup-row) + .m-palette[data-state='no-offer'] {
+  display: none;
 }

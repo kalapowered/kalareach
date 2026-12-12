@@ -1211,7 +1211,11 @@ export type SetupStatus =
   | 'completed'
   | 'excluded'
 
+export type SetupFinish = SetupStatus | 'not_sent'
+
 export interface SetupRow {
+  readonly earlier_unknown: boolean
+  readonly previous: 'completed' | 'refused' | null
   readonly plugin_id: string
   readonly label: string
   readonly status: SetupStatus
@@ -3038,7 +3042,7 @@ export interface HostPort {
 
   setupList(sessionId: string, opening: string): Promise<SetupList>
   setupAsk(reference: string): Promise<OwnerView>
-  setupFinish(reference: string): Promise<SetupStatus>
+  setupFinish(reference: string): Promise<SetupFinish>
   setupCancel(visit: string): Promise<void>
 
   /** The confirmations this computer's hosts ask for. */

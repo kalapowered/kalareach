@@ -1257,6 +1257,17 @@ impl Adopted {
             Some(document) => Host::start_with_document_clocks(&owner, document, clocks).await,
             None => Host::start_on_clocks(&owner, clocks).await,
         };
+        Self::adopt(host, owner, sessions, script, managed, shared_clock).await
+    }
+
+    pub async fn adopt(
+        host: Host,
+        owner: DeviceKeys,
+        sessions: u64,
+        script: Option<&str>,
+        managed: bool,
+        shared_clock: Option<Arc<dyn kr_ipc::clock::SharedClock>>,
+    ) -> Self {
         let stopped = host.shut_down().await;
         let mut workers = Vec::new();
         for display in 1..=sessions {

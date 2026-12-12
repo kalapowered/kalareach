@@ -900,7 +900,7 @@ describe('agent setup eligibility', () => {
     controls.offerAgents(2)
     controls.setSetup({
       host_device_id: 'studio', environment_id: 'local', visit: 'one',
-      rows: [{ label: 'OpenCode', plugin_id: 'agent', status: 'available', reference: 'offer' }]
+      rows: [{ label: 'OpenCode', plugin_id: 'agent', earlier_unknown: false, previous: null, status: 'available', reference: 'offer' }]
     }, { requests: [], ceremony: 'none' }, 'refused')
     const session = controls.addWorkingSession()
     if (kind === 'share' || kind === 'owner') {
@@ -929,3 +929,36 @@ describe('agent setup eligibility', () => {
     expect(controls.launches).toEqual([])
   })
 })
+
+it('keeps the setup sheet when a palette read fails and closes it when another device takes input', async () => {
+  const { port, controls } = fakeHost()
+  controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+  controls.offerAgents(0)
+  controls.setSetup({
+    host_device_id: 'studio', environment_id: 'local', visit: 'one',
+    rows: [{ label: 'OpenCode', plugin_id: 'agent', earlier_unknown: false, previous: null, status: 'available', reference: 'offer' }]
+  }, {
+    ceremony: 'face_id',
+    requests: [{
+      reference: 'review', host_name: 'Studio', title: 'Check OpenCode', detail: null, value: null,
+      facts: [{ label: 'Release', value: '1.2', code: true }], notice: 'Access requested',
+      placement: null, statement: null, reading: null, checkable: true, expires_at_ms: Date.now() + 60_000
+    }]
+  }, 'completed')
+  const session = controls.addShellSession()
+  const read = vi.spyOn(port, 'launchSurface')
+  render(<AppProvider port={port}><OnSession sessionId={session} /></AppProvider>)
+  const offer = await screen.findByRole('button', { name: 'Set up OpenCode' }, WAIT)
+  await quiet(SETTLE_MS + 100)
+  fireEvent.click(offer)
+  const heading = await screen.findByRole('heading', { name: 'Review setup on Studio' }, WAIT)
+  read.mockRejectedValueOnce(new Error('Connection interrupted'))
+  await waitFor(() => { expect(screen.getByTestId('palette')).toHaveAttribute('data-state', 'reason') }, WAIT)
+  expect(heading).toHaveFocus()
+  expect(controls.setupCalls).toEqual([expect.stringMatching(/^list:/), 'ask:offer'])
+  controls.computerHoldsInput(true)
+  await screen.findByText('Setup review closed. The session changed.', {}, WAIT)
+  expect(controls.setupCalls.at(-1)).toBe('cancel:one')
+  expect(controls.reviewed).toEqual([])
+  expect(controls.launches).toEqual([])
+}, 25_000)

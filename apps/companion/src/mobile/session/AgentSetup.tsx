@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { createPortal } from 'react-dom'
 
 import { Button, CommitButton, Sheet } from '../../components/ui'
-import type { ConfirmationRequest, HostPort, LaunchSurfaceReading, ReviewOutcome, SetupList, SetupRow, SetupStatus } from '../../host/port'
+import type { ConfirmationRequest, HostPort, LaunchSurfaceReading, ReviewOutcome, SetupFinish, SetupList, SetupRow } from '../../host/port'
 import type { Openings } from '../../model/openings'
 import { ConfirmationDetails, confirmLabel } from '../../pairing/Confirmations'
 import { secondsLeft } from '../../pairing/words'
@@ -11,9 +11,10 @@ import { deviceStore } from '../model/store'
 import { useEntryPress } from './useEntryPress'
 
 type Port = Pick<HostPort, 'setupList' | 'setupAsk' | 'ownerConfirmationReview' | 'setupFinish' | 'setupCancel'>
-type Outcome = Exclude<SetupStatus, 'available'>
+type Outcome = Exclude<SetupFinish, 'available'>
 const words: Record<Outcome, string> = {
   pending: 'Setup pending',
+  not_sent: 'Setup request not sent',
   unknown: 'Setup result unknown',
   refused: 'Setup refused',
   completed: 'Setup complete',
@@ -23,7 +24,7 @@ const words: Record<Outcome, string> = {
 const reviewFailure: Record<Exclude<ReviewOutcome, 'confirmed'>, string> = {
   not_confirmed: 'Setup not confirmed',
   expired: 'Setup request expired',
-  cannot_check: 'Could not check this request',
+  cannot_check: 'Could not check this request. Setup did not start.',
   no_ceremony: 'Identity check unavailable',
   unknown: 'Confirmation result unknown. Setup did not start.'
 }
@@ -36,11 +37,24 @@ interface Visit {
 }
 
 interface Review {
+  readonly earlierUnknown: boolean
   readonly expiry: number
   readonly request: ConfirmationRequest
   readonly label: string
   confirm(): void
   cancel(): void
+}
+
+interface Attempt {
+  readonly row: SetupRow
+  readonly outcome: Outcome
+}
+
+const earlierResult = 'The result of an earlier setup request is unknown.'
+
+function receipt(label: string, outcome: Outcome): string {
+  const past = outcome === 'completed' || outcome === 'refused'
+  return `${label}: ${past ? 'Previous request: ' : ''}${words[outcome]}`
 }
 
 interface Display {
@@ -54,7 +68,7 @@ interface Display {
 export function setupPrompt(reading: LaunchSurfaceReading | null): string | null {
   if (reading?.state !== 'served' || reading.surface.input !== 'free') return null
   const { editor } = reading.surface
-  if (editor.state === 'verified') return JSON.stringify([editor.prompt_generation, editor.buffer_revision])
+  if (editor.state === 'verified') return editor.prompt_generation
   // The session reader never takes input, so it can see a free prompt without a fence.
   return editor.reason === 'no_fence' ? 'free' : null
 }
@@ -68,7 +82,8 @@ function enter(
   { port, session, opening, openings }: Visit,
   show: (view: Display) => void,
   accepts: (list: SetupList) => boolean,
-  restart: () => void
+  restart: () => void,
+  history: { latest?: Attempt }
 ): () => void {
   let current = true
   let visit: string | null = null
@@ -97,29 +112,52 @@ function enter(
   async function refresh(finished?: SetupRow): Promise<void> {
     if (!visible()) return
     deadline = Date.now() + 120_000
-    const list = await port.setupList(session, opening)
+    const latest = history.latest
+    const prior = latest ? receipt(latest.row.label, latest.outcome) : ''
+    const error = prior ? `${prior}. Could not refresh setup` : 'Could not check agent setup'
+    timer = setTimeout(() => stop(error), 30_000)
+    let list: SetupList
+    try {
+      list = await port.setupList(session, opening)
+    } catch {
+      return stop(error)
+    }
     if (!visible()) {
       cancel(list.visit)
       return
     }
+    clearTimeout(timer)
     visit = list.visit
-    if (!accepts(list)) {
-      return stop('Computer or environment changed')
-    }
+    if (!accepts(list)) return stop('Computer or environment changed')
     const remaining = deadline - Date.now()
     if (remaining <= 0) return stop('Setup offer expired')
-    // The new reading supersedes the receipt. A new offer needs a separate, explicit visit.
+    // A new offer needs a separate visit. Its previous result still belongs on this screen.
     const rows = list.rows.filter((row) => row.status !== 'available' || row.plugin_id !== finished?.plugin_id)
-    const missing = finished && !rows.some((row) => row.plugin_id === finished.plugin_id)
+    const currentRow = list.rows.find((row) => row.plugin_id === latest?.row.plugin_id)
+    let status: string | undefined
+    if (latest) {
+      const { outcome, row } = latest
+      const known = outcome === 'completed' || outcome === 'refused' || outcome === 'not_sent'
+      const recovered = currentRow?.status === 'completed' || currentRow?.status === 'refused'
+        ? currentRow.status
+        : currentRow && currentRow.previous !== row.previous ? currentRow.previous : null
+      const result = known ? outcome : recovered ?? outcome
+      history.latest = { row, outcome: result }
+      const displayed = currentRow && rows.includes(currentRow) &&
+        (currentRow.status === result || currentRow.previous === result)
+      if (!displayed && (known || recovered || !currentRow || currentRow.status === 'available' || currentRow.status === 'excluded')) {
+        status = receipt(row.label, result)
+      }
+    }
     if (rows.some((row) => row.status === 'available' && row.reference)) {
-      timer = setTimeout(() => stop('Setup offer expired'), remaining)
+      timer = setTimeout(() => stop(status ? `${status}. Setup offer expired` : 'Setup offer expired'), remaining)
     }
     busy = false
     show({
       list: { ...list, rows },
       ask: (row) => { void ask(row) },
-      status: missing ? `${finished.label}: ${finished.status === 'refused' ? words.refused : words.unknown}` : undefined,
-      refresh: missing || rows.some((row) => row.status !== 'available') ? restart : undefined
+      status,
+      refresh: status || rows.some((row) => row.status !== 'available') ? restart : undefined
     })
   }
 
@@ -156,13 +194,15 @@ function enter(
         try {
           answer = await port.ownerConfirmationReview(request.reference)
         } catch {
-          return fail('unknown')
+          return fail('cannot_check')
         }
         if (!visible()) return
         if (answer !== 'confirmed') return fail(answer)
         if (!valid()) return fail('expired')
         clearTimeout(timer)
-        let outcome: SetupStatus
+        history.latest = { row, outcome: 'unknown' }
+        timer = setTimeout(() => stop(result('unknown')), 30_000)
+        let outcome: SetupFinish
         try {
           outcome = await port.setupFinish(reference)
         } catch {
@@ -171,11 +211,13 @@ function enter(
           outcome = 'unknown'
         }
         if (!visible()) return
-        const status = result(outcome === 'available' ? 'unknown' : outcome)
-        await refresh({ ...row, status: outcome, reference: null }).catch(() => stop(`${status}. Could not refresh setup`))
+        clearTimeout(timer)
+        history.latest = { row, outcome: outcome === 'available' ? 'unknown' : outcome }
+        await refresh(row)
       }
       show({
         review: {
+          earlierUnknown: row.earlier_unknown,
           expiry,
           request,
           label,
@@ -188,7 +230,7 @@ function enter(
     }
   }
 
-  void refresh().catch(() => stop('Could not check agent setup'))
+  void refresh()
   return leave
 }
 
@@ -205,19 +247,33 @@ function TimeLeft({ expiry }: { readonly expiry: number }): ReactNode {
   )
 }
 
-export function AgentSetup({ port, session, opening, openings }: Visit): ReactNode {
+export function AgentSetup({ port, session, opening, openings, prompt }: Visit & {
+  readonly prompt: string | null | undefined
+}): ReactNode {
   const [view, show] = useState<Display>({})
+  // A failed palette read says nothing about a review already in progress.
+  const [last, remember] = useState(prompt)
+  const active = prompt === undefined ? last : prompt
+  const scopeRef = useRef<Pick<SetupList, 'host_device_id' | 'environment_id'> | undefined>(undefined)
+  const history = useRef<{ latest?: Attempt }>({})
   const [store] = useState(() => deviceStore(typeof localStorage === 'undefined' ? null : localStorage))
   const [reveal, setReveal] = useState(false)
+  const closed = 'Setup review closed. The session changed.'
+  if (prompt !== undefined && prompt !== last) {
+    remember(prompt)
+    setReveal(false)
+    show(view.review || (view.status && !view.refresh && !view.list) ? { status: closed } : {})
+  }
   const title = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const focus = useRef<HTMLDivElement>(null)
   const move = useRef(false)
   useLayoutEffect(() => {
+    if (!active) return
     let leave: (() => void) | undefined
-    let scope: Pick<SetupList, 'host_device_id' | 'environment_id'> | undefined
     const accepts = (list: SetupList) => {
-      scope ??= { host_device_id: list.host_device_id, environment_id: list.environment_id }
+      scopeRef.current ??= { host_device_id: list.host_device_id, environment_id: list.environment_id }
+      const scope = scopeRef.current
       return scope.host_device_id === list.host_device_id && scope.environment_id === list.environment_id
     }
     const hide = () => {
@@ -232,7 +288,9 @@ export function AgentSetup({ port, session, opening, openings }: Visit): ReactNo
     }
     const resume = () => {
       if (document.visibilityState === 'hidden') hide()
-      else leave ??= enter({ port, session, opening, openings }, show, accepts, restart)
+      else leave ??= enter({ port, session, opening, openings }, (next) => {
+        show((before) => before.status === closed && next.list && !next.status ? { ...next, status: closed } : next)
+      }, accepts, restart, history.current)
     }
     resume()
     document.addEventListener('visibilitychange', resume)
@@ -244,7 +302,7 @@ export function AgentSetup({ port, session, opening, openings }: Visit): ReactNo
       window.removeEventListener('pagehide', hide)
       window.removeEventListener('pageshow', resume)
     }
-  }, [port, session, opening, openings])
+  }, [port, session, opening, openings, active])
   useEffect(() => {
     if (view.review && heading.current) {
       heading.current.focus()
@@ -255,14 +313,19 @@ export function AgentSetup({ port, session, opening, openings }: Visit): ReactNo
     }
   }, [view, reveal])
   const { list, review, status, ask, refresh } = view
-  const rows = list?.rows.filter((row) => row.status !== 'available' || row.reference) ?? []
+  const revealControl = (event: React.FocusEvent) => {
+    if (event.target instanceof HTMLButtonElement && event.target.matches(':focus-visible')) {
+      event.target.scrollIntoView?.({ block: 'center', behavior: 'instant' })
+    }
+  }
+  const rows = list?.rows.filter((row) => row.status !== 'available' || (prompt && row.reference)) ?? []
   const hidden = (row: SetupRow) => list && row.status === 'available' && store.read(dismissal(list, row)) === '1'
   const shown = rows.filter((row) => reveal || !hidden(row))
   const guard = useEntryPress({ names: shown.map((row) => row.plugin_id), live: Boolean(ask) })
   const ownerGuard = useEntryPress({ names: review ? [review.request.reference] : [], live: Boolean(review) })
   if (!status && !review && !rows.length) return null
   return (
-    <div className="m-setup" role="group" aria-label="Agent setup" tabIndex={-1} ref={focus}>
+    <div className="m-setup" role="group" aria-label="Agent setup" onFocus={revealControl} tabIndex={-1} ref={focus}>
       {status ? <p role="status">{status}</p> : null}
       {createPortal(
         <Sheet
@@ -275,6 +338,7 @@ export function AgentSetup({ port, session, opening, openings }: Visit): ReactNo
           {review ? (
             <section className="m-setup-review" aria-labelledby={title}>
               <h3 id={title} ref={heading} tabIndex={-1}>Review setup on {review.request.host_name}</h3>
+              {review.earlierUnknown ? <p role="status">{earlierResult} This is a new request.</p> : null}
               <TimeLeft expiry={review.expiry} />
               <ConfirmationDetails request={review.request} />
               <CommitButton
@@ -305,9 +369,16 @@ export function AgentSetup({ port, session, opening, openings }: Visit): ReactNo
       {list && ask
         ? shown.map((row) =>
             row.status !== 'available' ? (
-              <p key={row.plugin_id} role="status">{row.label}: {words[row.status]}</p>
+              <p key={row.plugin_id} role="status">
+                {receipt(row.label, row.status)}
+                {row.status === 'pending' ? <> Refresh after two minutes.</> : null}
+                {row.earlier_unknown ? <><br />{earlierResult}</> : null}
+                {row.previous && row.previous !== row.status ? <><br />{receipt(row.label, row.previous)}</> : null}
+              </p>
             ) : (
               <div className="m-setup-row" key={row.plugin_id}>
+                {row.earlier_unknown ? <p role="status">{earlierResult}</p> : null}
+                {row.previous ? <p role="status">{receipt(row.label, row.previous)}</p> : null}
                 <CommitButton
                   guard={guard}
                   data-command={row.plugin_id}

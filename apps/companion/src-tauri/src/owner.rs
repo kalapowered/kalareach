@@ -292,7 +292,9 @@ impl Owner {
             .owner_hosts()
             .into_iter()
             .find(|owned| {
-                owned.host_device_id == host_id && expected.is_none_or(|paired| paired == owned)
+                owned.host_device_id == host_id
+                    && expected
+                        .is_none_or(|paired| crate::plugin_setup::same_authority(paired, owned))
             })
             .ok_or_else(|| CommandError::refused("that request is not waiting here"))?;
         // A session that answers now, and the challenge as the host holds it now: one the host

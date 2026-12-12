@@ -816,6 +816,32 @@ impl DeviceDirectory {
         Ok(value)
     }
 
+    // This read needs a writer reservation, but must not queue behind a grant change.
+    pub(crate) fn try_setup<T>(
+        &self,
+        body: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let connection = self
+            .connection
+            .try_lock()
+            .map_err(|_| ControllerError::supervision("the pairing records are busy".to_owned()))?;
+        let previous: u32 = connection
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .map_err(ControllerError::registry)?;
+        connection
+            .busy_timeout(std::time::Duration::ZERO)
+            .map_err(ControllerError::registry)?;
+        let reservation = rusqlite::Transaction::new_unchecked(
+            &connection,
+            rusqlite::TransactionBehavior::Immediate,
+        );
+        connection
+            .busy_timeout(std::time::Duration::from_millis(u64::from(previous)))
+            .map_err(ControllerError::registry)?;
+        let transaction = reservation.map_err(ControllerError::registry)?;
+        body(&transaction)
+    }
+
     /// Records a completed pairing.
     ///
     /// The device record and the grant are one row, written in one statement: section 10 commits

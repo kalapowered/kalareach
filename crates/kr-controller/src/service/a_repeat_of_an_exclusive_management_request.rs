@@ -38,6 +38,7 @@ async fn a_repeated_request_to_end_exclusive_management_is_answered_as_a_copy_of
     for _ in 0..2 {
         let given = controller
             .pairing_write(
+                || Ok(()),
                 Caller::local(door.actor_id().clone()).landed(controller.pairing_landing(
                     door.connection_id(),
                     revision,
@@ -84,6 +85,7 @@ async fn a_repeated_request_to_end_exclusive_management_is_answered_as_a_copy_of
     );
     let reused = controller
         .pairing_write(
+            || Ok(()),
             Caller::local(door.actor_id().clone()).landed(controller.pairing_landing(
                 door.connection_id(),
                 revision,
@@ -153,6 +155,7 @@ async fn a_copy_that_finds_the_challenge_the_first_recorded_under_the_lock_it_ho
         async move {
             controller
                 .pairing_write(
+                    || Ok(()),
                     Caller::local(actor).landed(controller.pairing_landing(
                         connection_id,
                         revision,
