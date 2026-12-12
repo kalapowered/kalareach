@@ -172,7 +172,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "NAMED_COMMANDS",
-                            now: "753fdbb368f4d2cbe82d04c654c4b7995ac5376c4f58f6661c906b15e838ce61",
+                            now: "bb5415010b25d0a4c4c367012db83f9540f4702f14b3ebcc2e703288c39c370d",
                             across: &[
                                 (
                                     "absent",
@@ -541,7 +541,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_client",
                             name: "Session::submit_composed",
-                            now: "5d43ccc7a188ecab2a32ad8b8c935b5bc919bf4d9f6f7bb04b86cacc14a7b364",
+                            now: "a1145227c84d58df69594f4588f99e9c4c062a0e1160ff47d5a09a10b44a4497",
                             across: &[
                                 (
                                     "absent",
@@ -576,7 +576,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_client",
                             name: "Session::submit_written",
-                            now: "9bf769910cdbaaa68758f2fdeabec5c81951eb3f87783054e4ee2ae60206421a",
+                            now: "b511fde222212d51470ccd02fd67d4dea3ed3be9e9dd7a9dda50497ca04dacd0",
                             across: &[
                                 (
                                     "absent",
@@ -907,7 +907,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_protocol_gen",
                 name: "described_in",
                 kinds: &[SightKind::Names],
-                now: "e9da4adacaa8b2a9ee7666842103dc1e0b966b61cde009abcb57f20b6bb52690",
+                now: "3c69a4ac569d6eb6c2257ad37f1bda87d99c1ab8e75415cd54334c31c8ba83a6",
                 why: "Gives, for each method, the section of a guide that describes it and that the method index links to; it names the methods and builds no request.",
             },
             Account {
@@ -1061,8 +1061,15 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_client",
                 name: "SessionChannel::complete",
                 kinds: &[SightKind::Target],
-                now: "074f25e7a6f5ffb9386a346e7efb29fafe2c3296a23958bf360a3b4908ac776e",
-                why: "Carries or tags a request its caller made (the attempt, the lease, the chunk lane, the receipts); it sets no application instance and names none of the six.",
+                now: "90788d47ac329046cf13ae635c0886783c8b686469240b9697df0b80c7b69345",
+                why: "Sends OwnerConfirmationComplete to the environment without an application instance.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "dispatch",
+                kinds: &[SightKind::Request],
+                now: "1a8ec58383dd58ad86dd012cab8a7c6dc10cd43fcc2f5f102f599b73ed4e6729",
+                why: "Setup sends environment requests for owner confirmation and plugin setup. The other dispatchers handle the viewport, snapshot, input lease or revocation. None sends any of the six methods.",
             },
             Account {
                 krate: "companion_tauri",
