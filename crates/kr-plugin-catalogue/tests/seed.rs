@@ -3939,7 +3939,11 @@ async fn setup_uses_the_signed_targets_and_only_the_outstanding_grant() {
             .capabilities()
             .is_empty()
     );
-    for stale in [None, Some(revision + 1)] {
+    for stale in [
+        None,
+        Some(revision + 1),
+        Some(revision.checked_sub(1).expect("seed revision")),
+    ] {
         assert!(
             catalogue
                 .discovery(environment(), stale)
@@ -3977,6 +3981,9 @@ async fn setup_uses_the_signed_targets_and_only_the_outstanding_grant() {
     for change in [
         "UPDATE accepted_targets SET length = length+1 WHERE target LIKE '%/plugin.json'",
         "UPDATE accepted_targets SET digest = printf('%064d',0) WHERE target LIKE 'packages/%' AND target NOT LIKE '%/plugin.json'",
+        "DELETE FROM accepted_targets WHERE target='index.json'",
+        "UPDATE accepted_targets SET length=length+1 WHERE target='index.json'",
+        "UPDATE accepted_targets SET digest=printf('%064d',0) WHERE target='index.json'",
         "DELETE FROM accepted_targets",
     ] {
         writer
@@ -3989,6 +3996,45 @@ async fn setup_uses_the_signed_targets_and_only_the_outstanding_grant() {
         writer.execute_batch("DELETE FROM accepted_targets; INSERT INTO accepted_targets SELECT * FROM saved_targets; DROP TABLE saved_targets").expect("restore");
         check(&catalogue, SetupPrior::UntouchedSeed);
     }
+    writer.execute_batch("CREATE TEMP TABLE original AS SELECT * FROM installations; CREATE TEMP TABLE evidence AS SELECT * FROM setup_history;
+    CREATE TEMP TABLE decisions AS SELECT * FROM settings WHERE name GLOB 'setup:decision:*' ").expect("save");
+    for change in [
+        "UPDATE installations SET version='0.2.0'",
+        "UPDATE installations SET plugin_name='different'",
+        "UPDATE installations SET publisher_id='other'",
+        "UPDATE installations SET requested='[]'",
+        "UPDATE installations SET payloads='[]'",
+        "UPDATE installations SET ceiling='[]'",
+    ] {
+        writer.execute_batch(change).expect("change installation");
+        writer
+            .execute_batch(
+                "INSERT OR REPLACE INTO setup_history SELECT * FROM evidence;
+            INSERT OR REPLACE INTO settings SELECT * FROM decisions",
+            )
+            .expect("restore proof");
+        assert!(suggestions(&catalogue).is_empty(), "{change}");
+        writer.execute_batch("DELETE FROM installations; INSERT INTO installations SELECT * FROM original; INSERT OR REPLACE INTO setup_history SELECT * FROM evidence;
+            INSERT OR REPLACE INTO settings SELECT * FROM decisions").expect("restore control");
+        check(&catalogue, SetupPrior::UntouchedSeed);
+    }
+    writer
+        .execute_batch(
+            "CREATE TEMP TABLE origin AS SELECT * FROM settings WHERE name='setup:origin';
+        UPDATE settings SET value='1' WHERE name LIKE 'seeded:%';
+        UPDATE settings SET value='1' WHERE name='setup:lineage';
+        INSERT OR REPLACE INTO settings SELECT * FROM origin",
+        )
+        .expect("change origin");
+    assert!(suggestions(&catalogue).is_empty());
+    writer
+        .execute_batch(
+            "UPDATE settings SET value='tester' WHERE name LIKE 'seeded:%';
+        UPDATE settings SET value='tester' WHERE name='setup:lineage';
+        INSERT OR REPLACE INTO settings SELECT * FROM origin",
+        )
+        .expect("restore tester");
+    check(&catalogue, SetupPrior::UntouchedSeed);
     catalogue
         .set_enabled(environment(), &plugin(), false)
         .await
@@ -4029,7 +4075,12 @@ async fn setup_excludes_revoked_unsupported_and_satisfied_releases() {
     satisfied
         .capabilities
         .retain(|cap| cap.within_default_ceiling());
-    for spec in [revoked_spec, unsupported, satisfied] {
+    for (expected, spec) in [
+        (true, agent_spec(1)),
+        (false, revoked_spec),
+        (false, unsupported),
+        (false, satisfied),
+    ] {
         let home = tempfile::tempdir().expect("directory");
         let generation = Generation::build(home.path(), spec).await;
         let bundle = seed_bundle(&generation);
@@ -4042,6 +4093,146 @@ async fn setup_excludes_revoked_unsupported_and_satisfied_releases() {
             "{}",
             outcome.report()
         );
-        assert!(suggestions(&catalogue).is_empty());
+        let candidates = suggestions(&catalogue);
+        assert_eq!(candidates.len(), usize::from(expected));
+        if expected {
+            assert_eq!(
+                candidates[0].offer.prior,
+                kr_protocol::agent_programs::SetupPrior::UntouchedSeed
+            );
+            assert_eq!(candidates[0].offer.grant.len(), 2);
+        }
     }
+}
+
+#[tokio::test]
+async fn setup_checks_staging_and_cache_space_together() {
+    let scratch = tempfile::tempdir().expect("repository");
+    let generation = Generation::build(scratch.path(), agent_spec(1)).await;
+    let bundle = seed_bundle(&generation);
+    let staged: u64 = bundle.packages()[0]
+        .files()
+        .iter()
+        .map(|file| file.size_bytes.get())
+        .sum();
+    let mut seen = BTreeSet::new();
+    let missing: u64 = bundle.packages()[0]
+        .files()
+        .iter()
+        .filter(|file| seen.insert(file.digest))
+        .map(|file| file.size_bytes.get())
+        .sum();
+    for gap in [0, 1] {
+        let home = tempfile::tempdir().expect("store");
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(bundle.trust().clone());
+        catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+        let mut tight = budgets();
+        tight.payload_cache_bytes = kr_protocol::scalars::U64::new(staged + missing - gap);
+        let outcome = catalogue.seed(&bundle, environment(), tight).await;
+        assert_eq!(
+            outcome.activated,
+            Some(bundle.generation()),
+            "{}",
+            outcome.report()
+        );
+        let found = suggestions(&catalogue);
+        assert_eq!(found.len(), usize::from(gap == 0));
+        let store = catalogue
+            .store(&kr_plugin_catalogue::RepositoryId::new("official").expect("id"))
+            .expect("store");
+        let file = &bundle.packages()[0].manifest;
+        let bytes = bundle
+            .payload(file.digest, file.size_bytes.get())
+            .expect("manifest");
+        let cache = store.payload_path(file.digest);
+        std::fs::write(&cache, bytes).expect("cache");
+        assert_eq!(suggestions(&catalogue).len(), usize::from(gap == 0));
+        std::fs::write(&cache, vec![0; bytes.len()]).expect("damage cached bytes");
+        assert!(suggestions(&catalogue).is_empty());
+        assert_eq!(
+            std::fs::read(&cache).expect("unchanged cache"),
+            vec![0; bytes.len()]
+        );
+        assert!(installed(&catalogue).is_none());
+    }
+}
+
+#[tokio::test]
+async fn setup_rejects_two_indexes_under_one_generation() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(home.path(), agent_spec(1)).await;
+    let first = seed_bundle(&generation);
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(first.trust().clone());
+    catalogue.seed(&first, environment(), budgets()).await;
+    assert_eq!(suggestions(&catalogue).len(), 1);
+    generation
+        .rewrite_with(GenerationSpec {
+            edit_entry: Some(revoked),
+            ..agent_spec(1)
+        })
+        .await;
+    let other = seed_bundle(&generation);
+    assert_eq!(
+        first.packages()[0].manifest.digest,
+        other.packages()[0].manifest.digest
+    );
+    assert_ne!(first.index_digest(), other.index_digest());
+    catalogue.seed(&other, environment(), budgets()).await;
+    assert!(suggestions(&catalogue).is_empty());
+    let source = other.file("targets/index.json").expect("raw index");
+    let writer = old_connection(home.path());
+    assert_eq!(
+        writer
+            .execute(
+                "UPDATE accepted_targets SET digest=?1, length=?2 WHERE target='index.json'",
+                rusqlite::params![PayloadDigest::of(source).to_string(), source.len() as i64]
+            )
+            .expect("hold the competing target"),
+        1
+    );
+    assert!(suggestions(&catalogue).is_empty());
+}
+
+#[tokio::test]
+async fn setup_rechecks_history_without_an_admission_change() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(home.path(), agent_spec(1)).await;
+    let bundle = seed_bundle(&generation);
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(bundle.trust().clone());
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    let revision = catalogue.admission_revision().expect("revision");
+    let read = catalogue
+        .discovery(environment(), Some(revision))
+        .expect("discovery");
+    assert_eq!(read.candidates.len(), 1);
+    assert!(
+        catalogue
+            .discovery_current(environment(), &read.evidence)
+            .expect("current")
+    );
+    let revision = catalogue
+        .raise_admission_revision(&Owner::acting())
+        .expect("new revision");
+    assert!(
+        !catalogue
+            .discovery_current(environment(), &read.evidence)
+            .expect("old revision")
+    );
+    let read = catalogue
+        .discovery(environment(), Some(revision))
+        .expect("fresh discovery");
+    assert_eq!(read.candidates.len(), 1);
+    let writer = old_connection(home.path());
+    writer
+        .execute_batch("DELETE FROM setup_history")
+        .expect("remove proof");
+    assert_eq!(catalogue.admission_revision().expect("revision"), revision);
+    assert!(
+        !catalogue
+            .discovery_current(environment(), &read.evidence)
+            .expect("stale")
+    );
 }

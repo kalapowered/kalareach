@@ -4358,6 +4358,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compiled_files_use_the_same_manifest_and_connector_checks() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let lock =
+            crate::bundle::BundleLock::read(&root.join("bundled-plugins.lock")).expect("bundle");
+        let package = lock
+            .packages
+            .iter()
+            .find(|item| item.plugin_id.as_str() == "kalareach/codex")
+            .expect("agent");
+        let directory = root
+            .join("bundled-plugins")
+            .join(package.directory.as_str());
+        let disk = validate_package_directory(&directory);
+        assert!(disk.report.is_valid(), "{:?}", disk.report);
+        let files: BTreeMap<_, _> = package
+            .files()
+            .into_iter()
+            .map(|file| {
+                let data = std::fs::read(directory.join(file.path.as_str())).expect("file");
+                (file.path, data)
+            })
+            .collect();
+        let mut borrowed: BTreeMap<_, _> = files
+            .iter()
+            .map(|(path, data)| (path.clone(), data.as_slice()))
+            .collect();
+        let compiled = validate_package_bytes(&borrowed);
+        assert!(compiled.report.is_valid());
+        assert_eq!(compiled.package, disk.package);
+        borrowed.insert(PackagePath::new(CONNECTOR_FILE).expect("path"), b"{}");
+        let changed = validate_package_bytes(&borrowed);
+        assert!(!changed.report.is_valid());
+        assert!(changed.report.has(FindingCode::DigestMismatch));
+        let large = vec![b' '; MANIFEST_BYTES as usize + 1];
+        borrowed.insert(PackagePath::new(MANIFEST_FILE).expect("path"), &large);
+        assert!(
+            validate_package_bytes(&borrowed)
+                .report
+                .has(FindingCode::PackageTooLarge)
+        );
+        let many = (0..=MAX_PACKAGE_FILES)
+            .map(|index| {
+                (
+                    PackagePath::new(format!("file-{index}")).expect("path"),
+                    &[][..],
+                )
+            })
+            .collect();
+        let oversized = validate_package_bytes(&many);
+        assert!(oversized.report.has(FindingCode::TooManyFiles));
+        assert_eq!(oversized.report.findings.len(), 1);
+    }
+
+    #[test]
     fn a_missing_directory_is_one_finding() {
         let validated = validate_package_directory(Path::new("/nonexistent/kalareach/package"));
         assert!(validated.package.is_none());
