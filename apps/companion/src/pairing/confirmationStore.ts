@@ -86,13 +86,15 @@ export class ConfirmationStore {
 
   private watch(): void {
     const generation = ++this.generation
-    // The requests are read once the listener is registered, so none can fall between the two.
-    // An event heard before the read answers is at least as new, so the read is let go then.
-    let heard = false
+    // The requests are read once the listener is registered, so none can fall between the two. The
+    // events heard are counted, and the count is taken when the read begins: an event heard after
+    // that is newer than the read's answer, so the answer is let go then. An event heard before the
+    // read began is older, and the answer stands over it.
+    let events = 0
     this.port
       .onConfirmations((next) => {
         if (generation !== this.generation) return
-        heard = true
+        events += 1
         this.apply(next)
       })
       .then(async (unlisten) => {
@@ -101,8 +103,9 @@ export class ConfirmationStore {
           return
         }
         this.stop = unlisten
+        const began = events
         const current = await this.port.ownerConfirmations()
-        if (generation === this.generation && !heard) this.apply(current)
+        if (generation === this.generation && events === began) this.apply(current)
       })
       .catch(() => {
         // A computer that cannot pair has no confirmations to show.
