@@ -3795,6 +3795,70 @@ async fn a_changed_tester_root_retires_an_untouched_seed() {
 }
 
 #[tokio::test]
+async fn tester_lineage_alone_cannot_grant_standing_or_prevent_removal() {
+    let scratch = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(scratch.path(), agent_spec(1)).await;
+    let bundle = seed_bundle_trusting(&generation, support::tester_trust_of(&generation));
+    for damage in [
+        "DELETE FROM settings WHERE name GLOB 'seeded:*'",
+        "UPDATE settings SET value='1' WHERE name GLOB 'seeded:*'",
+        "UPDATE settings SET value=X'ff' WHERE name GLOB 'seeded:*'",
+    ] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(bundle.trust().clone());
+        catalogue.seed(&bundle, environment(), budgets()).await;
+        let installation = installed(&catalogue).expect("installed");
+        let id = &installation.repository;
+        let live = live_release(&installation);
+        assert!(catalogue.honours_enrolment(id).expect("control"));
+        assert!(
+            !catalogue
+                .settle_tester_standing(&Owner::acting())
+                .expect("no change")
+        );
+        let before = catalogue.admission_revision().expect("revision");
+        let writer = old_connection(home.path());
+        assert_eq!(writer.execute(damage, []).expect("damage"), 1);
+        let settled = catalogue.settle_tester_standing(&Owner::acting());
+        assert!(matches!(settled, Ok(true)), "{damage}: {settled:?}");
+        assert!(catalogue.admission_revision().expect("revision") > before);
+        for trust in [
+            bundle.trust().clone(),
+            SeedTrust::named(Vec::new(), 1, None),
+        ] {
+            catalogue.trust_as(trust);
+            assert!(!catalogue.honours_enrolment(id).expect("standing"));
+            assert!(
+                catalogue
+                    .is_tester_enrolment(&installation.enrolment)
+                    .expect("origin")
+            );
+            let state = state_of(
+                &release_states(&catalogue, std::slice::from_ref(&live)),
+                &live.origin,
+            );
+            assert!(
+                state.grant_cap.is_empty() && state.ends_at_next_boundary,
+                "{state:?}"
+            );
+            assert!(matches!(
+                catalogue.sync(id).await,
+                Err(CatalogueError::Untrusted { .. })
+            ));
+        }
+        catalogue
+            .set_enabled(environment(), &plugin(), false)
+            .await
+            .expect("disable");
+        catalogue
+            .uninstall(environment(), &plugin())
+            .expect("uninstall");
+        catalogue.remove_repository(id).expect("remove");
+    }
+}
+
+#[tokio::test]
 async fn malformed_decisions_do_not_stop_the_ordinary_seed() {
     let home = tempfile::tempdir().expect("directory");
     let generation = adapter(home.path()).await;

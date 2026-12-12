@@ -243,6 +243,21 @@ impl Records<'_> {
         Ok(false)
     }
 
+    // Retirement and loss of the history table cannot turn a tester key into an owner key.
+    pub(crate) fn tester_lineage(&self) -> CatalogueResult<Option<EnrolmentKey>> {
+        let key = self
+            .transaction
+            .query_row(
+                "SELECT value FROM settings WHERE name='setup:key' AND typeof(value)='text'
+             AND EXISTS(SELECT 1 FROM settings WHERE name='setup:lineage' AND value='tester')",
+                [],
+                |row| Ok(row.get_ref(0)?.as_str().unwrap_or_default().to_owned()),
+            )
+            .optional()
+            .map_err(|source| self.failure(&source))?;
+        Ok(key.and_then(|value| EnrolmentKey::parse(&value).ok()))
+    }
+
     pub(crate) fn unmarked_history(&self) -> CatalogueResult<bool> {
         self.transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM settings WHERE name='setup:lineage' AND value='1')

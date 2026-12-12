@@ -3719,7 +3719,22 @@ mod native_bridges {
     /// A daemon-hosted catalogue over a copy of the bridge generation, applying bridges in the
     /// site.
     fn host(site: &Site) -> Host {
+        host_with(site, kr_ipc::testing::TempHost::create())
+    }
+
+    #[cfg(unix)]
+    fn legacy_host(site: &Site) -> Host {
         let temp = kr_ipc::testing::TempHost::create();
+        let directory = temp.environment().state_dir().join("catalogue");
+        std::fs::create_dir_all(&directory).expect("catalogue directory");
+        drop(
+            kr_plugin_catalogue::db::Db::open_as_an_older_release(&directory, 2)
+                .expect("legacy catalogue"),
+        );
+        host_with(site, temp)
+    }
+
+    fn host_with(site: &Site, temp: kr_ipc::testing::TempHost) -> Host {
         let environment = temp.environment();
         let environment_id = temp.environment_id();
         let module = CatalogueModule::open_with(
@@ -5824,6 +5839,24 @@ mod native_bridges {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_restarted_daemon_computes_an_empty_cap_and_an_end_for_an_untrusted_catalogue() {
+        check_restart_standing(None).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restart_refuses_a_tester_release_even_if_its_mark_is_lost_or_damaged() {
+        for damage in [
+            "DELETE FROM settings WHERE name GLOB 'seeded:*'",
+            "UPDATE settings SET value='1' WHERE name GLOB 'seeded:*'",
+            "UPDATE settings SET value='unknown' WHERE name GLOB 'seeded:*'",
+            "UPDATE settings SET value=X'ff' WHERE name GLOB 'seeded:*'",
+        ] {
+            check_restart_standing(Some(damage)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn check_restart_standing(damage: Option<&str>) {
         let site = Site::new();
         let home = tempfile::tempdir().expect("a temporary directory");
         let mut host = tester_seeded(&site, home.path()).await;
@@ -5855,6 +5888,19 @@ mod native_bridges {
             "new bindings find the package"
         );
 
+        if let Some(sql) = damage {
+            let file = host
+                ._temp
+                .environment()
+                .state_dir()
+                .join("catalogue")
+                .join(kr_plugin_catalogue::db::DATABASE_FILE);
+            let writer = rusqlite::Connection::open(file).expect("catalogue");
+            writer
+                .execute_batch("DROP TABLE setup_history")
+                .expect("lose optional history");
+            assert_eq!(writer.execute(sql, []).expect("damage mark"), 1);
+        }
         restarted(&mut host, &site);
         let after = host
             .module
@@ -5889,7 +5935,7 @@ mod native_bridges {
     async fn a_start_over_a_store_with_no_tester_mark_goes_on_where_a_seed_setting_does_not_parse()
     {
         let site = Site::new();
-        let host = host(&site);
+        let host = legacy_host(&site);
         let store = host
             ._temp
             .environment()
@@ -5917,9 +5963,12 @@ mod native_bridges {
             .expect("a setting this build cannot parse");
         drop(connection);
         let started = reopened(&host, &site);
-        assert!(
+        assert_eq!(
             started.is_ok(),
-            "the start goes on over a seed setting it cannot parse: {:?}",
+            kr_plugin_catalogue::SeedTrust::compiled()
+                .tester()
+                .is_none(),
+            "only a build without tester trust can ignore the damaged legacy setting: {:?}",
             started.as_ref().err().map(ToString::to_string)
         );
     }
@@ -5933,7 +5982,7 @@ mod native_bridges {
     #[tokio::test]
     async fn a_start_over_a_marked_store_stops_where_a_seed_setting_does_not_parse() {
         let site = Site::new();
-        let host = host(&site);
+        let host = legacy_host(&site);
         let store = host
             ._temp
             .environment()

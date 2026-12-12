@@ -1169,6 +1169,8 @@ creates a new catalogue with proof of environment allocation, it records the pen
 format will refuse the new format, leaving the catalogue, sessions and pairings unchanged.
 The tester mark stays when its enrolment is removed, so what came
 through that enrolment stays left out; only a change of root deletes it.
+If the catalogue records tester lineage for an enrolment but its mark is missing or damaged,
+the host refuses its packages even on a tester build. The owner can still disable or remove them.
 
 Only the first bundle enrolment can initiate package history for a seed. The seed records each
 untouched installation when it installs the package. If the owner subsequently changes or removes
