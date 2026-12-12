@@ -1446,7 +1446,57 @@ for (const scheme of ['light', 'dark'] as const) {
 
 // KR-REQ-13.19: sample the visible card on each frame, including the first and last of the fade.
 type NoticeWatch = Window & {
+  noticeFocus?: { phases: string[]; presses: string[]; mark: (phase: string) => void; finish: () => void }
   noticeWatch?: { frames: number; failures: string[]; announcements: number; finish: () => void }
+}
+
+// Listen in the page so there is no extra browser round trip between dismissal and the next press.
+async function traceNoticeFocus(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const phases: string[] = []
+    const presses: string[] = []
+    const describe = (node: EventTarget | null) => {
+      if (!(node instanceof Element)) return 'none'
+      const button = node.closest('button')
+      return button?.getAttribute('aria-label') ?? node.tagName
+    }
+    const mark = (phase: string) => {
+      if (phases.length >= 32) return
+      const keyboard = getComputedStyle(document.documentElement).getPropertyValue('--keyboard')
+      phases.push(`${phase}: ${describe(document.activeElement)} ${keyboard}`)
+    }
+    const events = ['focusout', 'focusin', 'pointerdown', 'pointerup', 'mousedown', 'click', 'compositionstart', 'compositionend']
+    const read = (event: Event) => {
+      const node = event.target
+      if (event.type === 'pointerdown' && presses.length < 3) {
+        const card = node instanceof Element ? node.closest('.toast') : null
+        presses.push(card === null ? 'outside' : card.hasAttribute('data-leaving') ? 'leaving' : describe(node))
+      }
+      mark(`${event.type} on ${describe(node)}`)
+    }
+    for (const type of events) document.addEventListener(type, read, true)
+    const watched = window as NoticeWatch
+    watched.noticeFocus = {
+      phases, presses, mark,
+      finish: () => {
+        for (const type of events) document.removeEventListener(type, read, true)
+      }
+    }
+    mark('initial draft')
+  })
+}
+
+async function checkDraftFocus(page: Page, phase: string): Promise<void> {
+  const reading = await page.evaluate((name) => {
+    const trace = (window as NoticeWatch).noticeFocus
+    if (trace === undefined) throw new Error('missing focus trace')
+    trace.mark(name)
+    return {
+      focused: document.activeElement === document.querySelector('.ms-field textarea'),
+      phases: trace.phases
+    }
+  }, phase)
+  expect(reading.focused, reading.phases.join('; ')).toBe(true)
 }
 
 async function watchNotice(page: Page, target: number): Promise<void> {
@@ -1521,12 +1571,15 @@ for (const surface of ['ios', 'android'] as const) {
       await openSessionConversation(page, surface, SCREENS[0], scale)
       const field = page.getByLabel('Message this session')
       await field.fill('Keep this draft')
+      await traceNoticeFocus(page)
+      await checkDraftFocus(page, 'before keyboard')
       await page.evaluate(() => {
         document.documentElement.style.setProperty('--safe-top', '12px')
         document.documentElement.style.setProperty('--safe-bottom', '16px')
       })
       await keyboard(page, PROBE_KEYBOARD)
       await settle(page)
+      await checkDraftFocus(page, 'first keyboard')
       // Set the keyboard edge from the actual height of the row, including any wrapped controls.
       const below = await page.evaluate(() => {
         const line = document.querySelector('.ms-composer-line')?.getBoundingClientRect()
@@ -1537,6 +1590,7 @@ for (const surface of ['ios', 'android'] as const) {
       const covered = below - target + 8
       await keyboard(page, covered)
       await settle(page)
+      await checkDraftFocus(page, 'tall keyboard')
       await field.evaluate((node) => {
         const area = node as HTMLTextAreaElement
         area.setSelectionRange(2, 5)
@@ -1573,34 +1627,49 @@ for (const surface of ['ios', 'android'] as const) {
       await atRest(page)
       const dismiss = toast.getByRole('button', { name: 'Dismiss' })
       await dismiss.hover()
+      await checkDraftFocus(page, 'notice entry')
       await keyboard(page, below - target - 4)
       await settle(page)
       await expect(toast).toHaveAttribute('data-compact', 'row')
+      await checkDraftFocus(page, 'compact row')
       await keyboard(page, PROBE_KEYBOARD)
       await settle(page)
       await page.setViewportSize({ width: 844, height: 390 })
       await settle(page)
       await dismiss.hover()
+      await checkDraftFocus(page, 'landscape')
       await page.setViewportSize(SCREENS[0])
       await settle(page)
       await keyboard(page, covered)
       await settle(page)
       await expect(toast).toHaveAttribute('data-compact', 'title')
+      await checkDraftFocus(page, 'portrait before dismissal')
       const point = await dismiss.boundingBox()
       if (point === null) throw new Error('missing Dismiss')
       const x = point.x + point.width / 2
       const y = point.y + point.height / 2
       await page.mouse.click(x, y)
       await page.mouse.down()
+      await checkDraftFocus(page, 'second press held')
       await expect(toast).toHaveCount(0)
       await page.mouse.up()
       await settle(page)
       const report = await page.evaluate(() => {
         const watch = (window as NoticeWatch).noticeWatch
         if (watch === undefined) throw new Error('missing watch')
+        const trace = (window as NoticeWatch).noticeFocus
+        if (trace === undefined) throw new Error('missing focus trace')
+        trace.mark('released after fade')
+        trace.finish()
         watch.finish()
-        return { frames: watch.frames, failures: watch.failures, announcements: watch.announcements }
+        return {
+          frames: watch.frames, failures: watch.failures, announcements: watch.announcements,
+          phases: trace.phases, presses: trace.presses
+        }
       })
+      console.log(report.phases.join('; '))
+      expect(report.presses, report.phases.join('; ')).toEqual(['Dismiss', 'leaving'])
+      expect(report.phases.some((phase) => phase.startsWith('focusout') || phase.startsWith('compositionend'))).toBe(false)
       expect(report.failures).toEqual([])
       expect(report.frames).toBeGreaterThan(1)
       expect(report.announcements).toBe(1)

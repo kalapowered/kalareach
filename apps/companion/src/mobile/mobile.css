@@ -1704,6 +1704,12 @@
   transform: translateY(var(--toast-travel));
 }
 
+/* Disabled buttons can swallow the mouse-down event that keeps the draft focused.
+   During the fade the card itself takes the press, including over its controls. */
+.m-shell > .toast[data-leaving='true'] .toast-controls {
+  pointer-events: none;
+}
+
 /* Its words keep to two fifths of the place, and to what the shell has between the top bar and the
    message's foot, so that a keyboard and a large text do not take it up over the bar's controls; a
    longer text scrolls inside its own box. The floor is one line of the words: a message of no words
