@@ -174,7 +174,7 @@ describe('the palette states of the conversation', () => {
 
   it('says_the_one_line_where_the_host_offers_no_agent', () => {
     expect(paletteOf({ ...NO_AGENT, reading: reading('free_no_fence', { count: 0 }) })).toEqual({ kind: 'no-offer' })
-    expect(NO_OFFER_WORDS).toBe('No agent is set up on this computer.')
+    expect(NO_OFFER_WORDS).toBe('No agent is available to start here.')
   })
 
   it('says_the_surfaces_line_where_the_host_does_not_serve_the_read', () => {

@@ -295,7 +295,7 @@ for (const phone of PHONES) {
 
     test(`a host that offers no agent says the one line, ${where}`, async ({ page }) => {
       await openSession(page, phone, text, 'none', 'ios')
-      const line = page.getByText('No agent is set up on this computer.')
+      const line = page.getByText('No agent is available to start here.')
       await expect(line).toBeVisible()
       await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
       await line.scrollIntoViewIfNeeded()

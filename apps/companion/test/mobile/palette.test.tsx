@@ -213,7 +213,7 @@ describe('the palette of starts', () => {
 describe('the lines that stand for the palette', () => {
   it('says_the_one_line_where_the_host_offers_no_agent_and_draws_no_start', () => {
     draw({ kind: 'no-offer' })
-    expect(screen.getByText('No agent is set up on this computer.')).toBeTruthy()
+    expect(screen.getByText('No agent is available to start here.')).toBeTruthy()
     expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
   })
 

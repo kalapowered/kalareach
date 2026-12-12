@@ -2139,11 +2139,11 @@ export function fakeHost(
   const leaves: { sessionId: string; opening: string }[] = []
   const carried: { command: string; sessionId: string; opening: string | undefined }[] = []
   const standingListeners = new Set<(event: StandingEvent) => void>()
-  /** What the host says of a session opened as its owner opens it: every right the connection holds. */
-  const ownerStanding = (grantId: string | null): SessionStanding => ({
+  /** Local owners have no grant. A paired device uses its pairing unless it names a share. */
+  const defaultStanding = (grantId: string | null): SessionStanding => ({
     state: 'open',
-    via: 'owner',
-    grant_id: grantId ?? '',
+    via: pairedDevice ? (grantId === null ? 'pairing' : 'share') : 'owner',
+    grant_id: pairedDevice ? grantId ?? '5d0e2a40-77aa-4b2c-9d3e-000000000902' : '',
     actions: rights,
     includes_live_screen: true,
     history_from_ms: null,
@@ -2516,7 +2516,7 @@ export function fakeHost(
           })
           return standing
         }
-        const standing: SessionStanding = scripted ?? ownerStanding(request.grantId)
+        const standing: SessionStanding = scripted ?? defaultStanding(request.grantId)
         openings.set(request.sessionId, {
           token: request.opening,
           grantId: request.grantId,
@@ -4660,7 +4660,7 @@ export function fakeHost(
         for (const [sessionId, held] of openings) {
           if (!held.waiting) continue
           held.waiting = false
-          held.standing = ownerStanding(held.grantId)
+          held.standing = defaultStanding(held.grantId)
           tellStanding(sessionId, held.token, held.standing)
         }
       }
@@ -4851,8 +4851,8 @@ export function fakeHost(
             in_use: true,
             name: options?.host ?? 'Studio',
             mark: '3fa9-1c07-b2e4-77ab',
-            owner: false,
-            authority: 'shared sessions only',
+            owner: rights.includes('host.manage'),
+            authority: rights.includes('host.manage') ? 'owner' : 'shared sessions only',
             grant_expires_at_ms: null,
             in_contact: true
           }

@@ -1146,7 +1146,7 @@ export function MobileSession({
     inContact &&
     paired &&
     standingOpen &&
-    standing.via === 'owner' &&
+    standing.via === 'pairing' &&
     grantId === null &&
     showsLiveScreen &&
     rights?.includes('host.manage') &&

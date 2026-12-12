@@ -887,7 +887,7 @@ describe('the palette read of a session whose terminal view holds the input, on 
 })
 
 describe('agent setup eligibility', () => {
-  it.each(['owner', 'guest', 'taken', 'running', 'unserved', 'local'])('checks the opening for %s', async (kind) => {
+  it.each(['pairing', 'guest', 'taken', 'running', 'unserved', 'local', 'owner', 'share'])('checks the opening for %s', async (kind) => {
     const { port, controls } = fakeHost()
     if (kind !== 'local') {
       controls.reachAsPhone({
@@ -902,10 +902,20 @@ describe('agent setup eligibility', () => {
       host_device_id: 'studio', environment_id: 'local', visit: 'one',
       rows: [{ label: 'OpenCode', plugin_id: 'agent', status: 'available', reference: 'offer' }]
     }, { requests: [], ceremony: 'none' }, 'refused')
-    const session = openShellSession(port, controls)
+    const session = controls.addWorkingSession()
+    if (kind === 'share' || kind === 'owner') {
+      controls.standings.answerOpens(session, {
+        ...SHARE_STANDING, via: kind, grant_id: kind === 'share' ? SHARE : '',
+        actions: ['session.view', 'terminal.input', 'host.manage']
+      })
+    }
+    const opened = vi.spyOn(port, 'openSession')
+    render(<AppProvider port={port}><OnSession sessionId={session} /></AppProvider>)
     await screen.findByTestId('palette', {}, WAIT)
     const button = { name: 'Set up OpenCode' }
-    if (kind === 'owner') {
+    const via = kind === 'local' || kind === 'owner' ? 'owner' : kind === 'share' ? 'share' : 'pairing'
+    await expect(opened.mock.results[0]?.value).resolves.toMatchObject({ state: 'open', via })
+    if (kind === 'pairing') {
       await screen.findByRole('button', button, WAIT)
       expect(controls.setupCalls[0]).toMatch(new RegExp(`^list:${session}:.+`))
       fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }))

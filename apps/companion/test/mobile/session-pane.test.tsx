@@ -204,7 +204,7 @@ describe('the view the phone session screen opens on', () => {
         <OnSession sessionId={shell} />
       </AppProvider>
     )
-    expect(await screen.findByText('No agent is set up on this computer.')).toBeInTheDocument()
+    expect(await screen.findByText('No agent is available to start here.')).toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
   })
 
@@ -220,7 +220,7 @@ describe('the view the phone session screen opens on', () => {
     )
     await screen.findByTestId('mobile-conversation')
     expect(screen.queryByTestId('palette')).toBeNull()
-    expect(document.body).not.toHaveTextContent('No agent is set up on this computer.')
+    expect(document.body).not.toHaveTextContent('No agent is available to start here.')
     expect(document.body).not.toHaveTextContent('This agent shows in Terminal.')
   })
 
