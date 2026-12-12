@@ -1134,10 +1134,10 @@ permission-required, and no native bridge is applied for a package whose grant l
 What the seed leaves alone is as much of its work. A store that holds the bundle's generation number
 with another index keeps the index it holds, pinned or not, and the seed's outcome says so with the
 number and both digests. It never replaces an installation that is already
-there, whatever repository it came from and in whatever state, and it records that it left it. An
-owner's uninstall or disable is never undone: once the seed has made its enrolment, an uninstall
-settles that plugin in its own commit, so a seed that stopped part way cannot bring back what the
-owner took out. Removing the repository the seed made keeps the record that it made it, so the seed
+there, whatever repository it came from and in whatever state, and it records that it left it.
+An uninstall records the owner's decision for that plugin and environment in the same commit,
+even before the first seed. An upgrade cannot recover an earlier removal if no record survives.
+Removing the repository the seed made keeps the record that it made it, so the seed
 never enrols again. A pin on the repository stops the sync and not the installs. A store a network
 sync has moved past the bundle gets any package it lacks from the active index and the bundle's
 bytes; where that index no longer lists the package at the bundle's digest, or lists it revoked, the
