@@ -295,14 +295,47 @@ function atRest(page: Page): Promise<void> {
  * tab bar, or the composer), and the rectangle of each element of `same`, for as long as the page is
  * read. `watchedWay` stops the reading and returns the worst reach and every element of `same` whose
  * rectangle took more than one value, so that the message's whole way, from the first frame of its
- * coming to the last frame of its going, is held to one bound and not only the moment it rests.
+ * coming to the last frame of its going, is held to one bound and not only the moment it rests. It
+ * also reads, on every frame, where the page stands (how far the place, the conversation's pane and the
+ * page have scrolled, the visual viewport and the element that holds the focus), and returns each
+ * frame at which that changed, so that a shift that comes and goes inside the window shows.
  */
 function watchWay(page: Page, under: string, same: readonly string[] = []): Promise<void> {
   return page.evaluate(
     ({ selector, fixed }) => {
-      const seen = { worst: Number.NEGATIVE_INFINITY, frames: 0, stop: false, boxes: {} as Record<string, string[]> }
+      const standing = (): string => {
+        const viewport = window.visualViewport
+        const held = document.activeElement
+        const named =
+          held === null
+            ? 'none'
+            : `${held.tagName.toLowerCase()}${held.id === '' ? '' : `#${held.id}`} ${held.getAttribute('data-testid') ?? held.getAttribute('class') ?? ''}`.trim()
+        return [
+          `place ${String(document.querySelector('.m-main')?.scrollTop)}`,
+          `pane ${String(document.querySelector('.m-pane')?.scrollTop)}`,
+          `page ${String(window.scrollX)},${String(window.scrollY)}`,
+          `viewport ${viewport === null ? 'none' : `${String(viewport.offsetTop)},${String(viewport.pageTop)},${String(viewport.height)}`}`,
+          `focus ${named}`
+        ].join(', ')
+      }
+      const seen = {
+        worst: Number.NEGATIVE_INFINITY,
+        frames: 0,
+        ticks: 0,
+        stop: false,
+        boxes: {} as Record<string, string[]>,
+        offsets: [] as string[],
+        last: '',
+        standing
+      }
       ;(window as unknown as { krWay?: typeof seen }).krWay = seen
       const frame = () => {
+        const now = standing()
+        if (now !== seen.last) {
+          seen.last = now
+          if (seen.offsets.length < 40) seen.offsets.push(`frame ${String(seen.ticks)}: ${now}`)
+        }
+        seen.ticks += 1
         const toast = document.querySelector('.m-shell > .toast')
         const below = document.querySelector(selector)
         if (toast !== null && below !== null) {
@@ -343,18 +376,36 @@ function watchWay(page: Page, under: string, same: readonly string[] = []): Prom
   )
 }
 
-/** The reading that `watchWay` started, stopped: the worst reach of the message's foot, the frames read, and what moved. */
-function watchedWay(page: Page): Promise<{ readonly worst: number; readonly frames: number; readonly moved: string[] }> {
+/**
+ * The reading that `watchWay` started, stopped: the worst reach of the message's foot, the frames read, what moved, and
+ * where the page stood at each frame at which that changed (and at the stop).
+ */
+function watchedWay(
+  page: Page
+): Promise<{ readonly worst: number; readonly frames: number; readonly moved: string[]; readonly offsets: string[] }> {
   return page.evaluate(() => {
     const seen = (
-      window as unknown as { krWay?: { worst: number; frames: number; stop: boolean; boxes: Record<string, string[]> } }
+      window as unknown as {
+        krWay?: {
+          worst: number
+          frames: number
+          ticks: number
+          stop: boolean
+          boxes: Record<string, string[]>
+          offsets: string[]
+          last: string
+          standing: () => string
+        }
+      }
     ).krWay
     if (seen === undefined) throw new Error('no reading of the message was started')
     seen.stop = true
     const moved = Object.entries(seen.boxes)
       .filter(([, values]) => values.length !== 1)
       .map(([each, values]) => `${each}: ${values.join(' | ')}`)
-    return { worst: seen.worst, frames: seen.frames, moved }
+    const end = seen.standing()
+    const offsets = end === seen.last ? seen.offsets : [...seen.offsets, `stop: ${end}`]
+    return { worst: seen.worst, frames: seen.frames, moved, offsets }
   })
 }
 
@@ -622,31 +673,6 @@ async function raiseOnSession(page: Page): Promise<Locator> {
   return over
 }
 
-/**
- * Where the page stands, as the words of a failed case's message: how far the place, the conversation's pane and the page
- * have scrolled, the visual viewport's offset and height, and the element that holds the focus.
- */
-function standingOf(page: Page): Promise<string> {
-  return page.evaluate(() => {
-    const main = document.querySelector('.m-main')
-    const pane = document.querySelector('.m-pane')
-    const viewport = window.visualViewport
-    const held = document.activeElement
-    const named =
-      held === null
-        ? null
-        : `${held.tagName.toLowerCase()}${held.id === '' ? '' : `#${held.id}`} ${held.getAttribute('data-testid') ?? held.getAttribute('class') ?? ''}`.trim()
-    return JSON.stringify({
-      placeScroll: main?.scrollTop,
-      placeRoom: main === null ? null : [main.clientHeight, main.scrollHeight],
-      paneScroll: pane?.scrollTop,
-      pageScroll: [window.scrollX, window.scrollY],
-      viewport: viewport === null ? null : { offsetTop: viewport.offsetTop, pageTop: viewport.pageTop, height: viewport.height },
-      focus: named
-    })
-  })
-}
-
 /** The sizes that the terminal has told the host, in order. */
 function gridsTold(page: Page): Promise<string[]> {
   return page.evaluate(() =>
@@ -704,7 +730,10 @@ for (const place of SESSION_SCREENS) {
     // The composer scrolls under the conversation where it holds more than its room (a long prompt, a large
     // text), and a press on a control that it clips scrolls it to the control. Send is brought into view
     // before the reading starts, so that what is read is the message's way and not the press's scroll.
-    await page.getByRole('button', { name: 'Send', exact: true }).scrollIntoViewIfNeeded()
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    await send.scrollIntoViewIfNeeded()
+    // The press of the case gives Send the focus, and the engine then brings it into view with the room of its focus ring (2 px of outline, 4 px of offset): both come before the watch.
+    await send.focus()
     await settle(page)
     // The motion is made slow, so that the page is read on many frames of the way in and of the way out.
     await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
@@ -714,7 +743,6 @@ for (const place of SESSION_SCREENS) {
     for (const selector of watched) {
       await expect(page.locator(selector), `the watched element ${selector} is drawn once`).toHaveCount(1)
     }
-    const standingBefore = await standingOf(page)
     await watchWay(page, '.m-session > .m-composer', watched)
     const over = await raiseOnSession(page)
 
@@ -744,11 +772,10 @@ for (const place of SESSION_SCREENS) {
     await over.getByRole('button', { name: 'Dismiss' }).click()
     await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
     const way = await watchedWay(page)
-    const standingAfter = await standingOf(page)
     expect(way.frames, 'frames read over the way in, the rest and the way out').toBeGreaterThan(60)
     expect(
       way.moved,
-      `the composer, Send and the conversation keep their rectangles (standing before the window: ${standingBefore}; after it: ${standingAfter})`
+      `the composer, Send and the conversation keep their rectangles (the place, the pane, the page, the viewport and the focus, at each frame at which one changed: ${way.offsets.join(' | ')})`
     ).toEqual([])
     expect(way.worst, "the message's foot against the top of the composer, at its worst, in pixels").toBeLessThanOrEqual(0.5)
   })
