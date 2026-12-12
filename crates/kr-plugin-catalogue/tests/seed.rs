@@ -739,7 +739,7 @@ async fn an_installation_made_before_the_seed_is_left_as_it_is() {
         before,
         "release, grant and state"
     );
-    assert_eq!(recorded_format(home.path()), 2);
+    assert_eq!(recorded_format(home.path()), 4);
     assert_eq!(
         catalogue
             .setup_history(
@@ -2186,6 +2186,7 @@ async fn the_seed_writes_the_mark_only_for_a_tester_root() {
 
     // The same bundle where the build knows no tester set: not seeded, so no mark and no raise.
     let plain = tempfile::tempdir().expect("a temporary directory");
+    legacy(plain.path());
     let mut unmarked = offline(plain.path());
     let release = seed_bundle_trusting(&generation, SeedTrust::named(Vec::new(), 1, None));
     let outcome = unmarked.seed(&release, environment(), budgets()).await;
@@ -3334,7 +3335,7 @@ async fn setup_history_requires_creation_without_a_gap() {
         }
         let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
         assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
-        assert_eq!(recorded_format(home.path()), 2);
+        assert_eq!(recorded_format(home.path()), if existing { 2 } else { 4 });
         assert_eq!(history(&catalogue, generation.manifest_digest()), None);
         catalogue
             .set_enabled(environment(), &plugin(), false)

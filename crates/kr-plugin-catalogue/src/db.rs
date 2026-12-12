@@ -555,6 +555,7 @@ pub enum SetupHistory {
 }
 
 mod history;
+pub use history::has_setup_state;
 
 /// A release an installation left, with the most a binding still holding it may use.
 ///
@@ -2114,15 +2115,23 @@ mod tests {
             "INSERT INTO enrolments VALUES ('key','repo','local','metadata','targets',X'00','{}','[]',NULL,NULL,0)",
         ] {
             let root = tempfile::tempdir().expect("directory");
-            let db = Db::open(root.path()).expect("catalogue");
-            db.connection
-                .execute("INSERT INTO temp.creation VALUES(1,'env')", [])
-                .expect("pending allocation");
+            let host =
+                kr_ipc::paths::HostPaths::new(root.path().join("run"), root.path().join("state"))
+                    .expect("paths");
+            let id = host.open_environment_id().expect("identity");
+            let db = Db::open_reading_through(
+                root.path(),
+                SCHEMA_VERSION,
+                Some((id, host.state_root())),
+            )
+            .expect("catalogue");
             let count = || {
                 db.connection
-                    .query_row("SELECT count(*) FROM temp.creation", [], |row| {
-                        row.get::<_, i64>(0)
-                    })
+                    .query_row(
+                        "SELECT count(*) FROM settings WHERE name='setup:pending'",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
                     .expect("creation")
             };
             assert_eq!(count(), 1);

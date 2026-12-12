@@ -17,6 +17,7 @@ const HISTORY: &[(&str, &str)] = &[
     PRIMARY KEY (environment_id, plugin_id)
 ) STRICT"),
     ("setup_insert", "CREATE TRIGGER setup_insert AFTER INSERT ON installations BEGIN
+    DELETE FROM settings WHERE name='setup:pending';
     INSERT INTO settings VALUES ('setup:decision:' || NEW.environment_id || ':' || NEW.plugin_id, 'changed')
     ON CONFLICT(name) DO UPDATE SET value = 'changed';
 END"),
@@ -33,9 +34,10 @@ END"),
 WHEN OLD.repository_id = 'official' BEGIN
     UPDATE settings SET value = 'retired' WHERE name = 'setup:origin';
 END"),
-    ("setup_replacement", "CREATE TRIGGER setup_replacement AFTER INSERT ON enrolments
-WHEN NEW.repository_id = 'official' OR NEW.enrolment_key = (SELECT value FROM settings WHERE name = 'setup:key') BEGIN
-    UPDATE settings SET value = 'retired' WHERE name = 'setup:origin';
+    ("setup_replacement", "CREATE TRIGGER setup_replacement AFTER INSERT ON enrolments BEGIN
+    DELETE FROM settings WHERE name='setup:pending';
+    UPDATE settings SET value = 'retired' WHERE name = 'setup:origin' AND
+        (NEW.repository_id = 'official' OR NEW.enrolment_key = (SELECT value FROM settings WHERE name = 'setup:key'));
 END"),
     ("setup_change", "CREATE TRIGGER setup_change AFTER UPDATE OF enrolment_key, repository_id, pinned_generation,
     kind, metadata_url, targets_url, ceiling, budgets, root ON enrolments
@@ -68,6 +70,28 @@ fn intact(connection: &Connection) -> rusqlite::Result<bool> {
     Ok(true)
 }
 
+/// Whether this catalogue needs a reader that understands package setup.
+///
+/// # Errors
+///
+/// Returns a SQLite error if the schema or settings cannot be read.
+pub fn has_setup_state(connection: &Connection) -> rusqlite::Result<bool> {
+    let (objects, settings): (bool, bool) = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name GLOB 'setup_*'),
+            EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='settings' AND type='table')",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if objects || !settings {
+        return Ok(objects);
+    }
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.settings WHERE name GLOB 'setup:*')",
+        [],
+        |row| row.get(0),
+    )
+}
+
 // A downgrade by a connected old writer or damage to optional objects must not grant
 // a second first start. Retire proof and detach only our triggers, under the write lock.
 pub(super) fn reconcile(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -76,13 +100,7 @@ pub(super) fn reconcile(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         return Err(rusqlite::Error::InvalidQuery);
     }
     if version < SCHEMA_VERSION {
-        let evidence: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name GLOB 'setup_*')
-             OR EXISTS(SELECT 1 FROM settings WHERE name = 'setup:origin')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !evidence {
+        if !has_setup_state(tx)? {
             return Ok(());
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -245,21 +263,14 @@ impl Changes<'_> {
             AND NOT EXISTS(SELECT 1 FROM retired_releases)
             AND NOT EXISTS(SELECT 1 FROM receipts)
             AND NOT EXISTS(SELECT 1 FROM settings WHERE name GLOB 'seeded:*' OR name GLOB 'removed:*'
-                OR name GLOB 'seed_installed:*' OR name GLOB 'tester_left:*' OR name='setup:origin')",
+                OR name GLOB 'seed_installed:*' OR name GLOB 'tester_left:*'
+                OR (name GLOB 'setup:*' AND name NOT IN ('setup:pending','setup:checkpoint')))",
             [environment.to_string()], |row| row.get(0),
         ).map_err(|source| self.failure(&source))?;
-        if !witnessed || !self.continuous(environment)? {
-            return Ok(false);
-        }
-        for &(_, sql) in HISTORY {
-            self.transaction
-                .execute_batch(sql)
-                .map_err(|source| self.failure(&source))?;
-        }
-        self.transaction
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(|source| self.failure(&source))?;
-        Ok(true)
+        Ok(witnessed
+            && self.continuous(environment)?
+            && self.format()? == SCHEMA_VERSION
+            && intact(self.transaction).map_err(|source| self.failure(&source))?)
     }
 
     pub(crate) fn track_packages(
@@ -373,14 +384,6 @@ pub(super) fn prepare(
 ) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TEMP TABLE creation (revision INTEGER, environment TEXT);
-        CREATE TEMP TRIGGER prior_install AFTER INSERT ON main.installations BEGIN
-            DELETE FROM creation;
-            DELETE FROM settings WHERE name='setup:pending';
-        END;
-        CREATE TEMP TRIGGER prior_enrolment AFTER INSERT ON main.enrolments BEGIN
-            DELETE FROM creation;
-            DELETE FROM settings WHERE name='setup:pending';
-        END;
         CREATE TEMP TABLE changed (id INTEGER); INSERT INTO changed VALUES(0);
         CREATE TEMP TRIGGER pending_delete AFTER DELETE ON main.settings
         WHEN OLD.name='setup:pending'
@@ -396,6 +399,10 @@ pub(super) fn prepare(
         return Ok(());
     };
     if fresh && allocation.matches("allocated") {
+        for &(_, sql) in HISTORY {
+            tx.execute_batch(sql)?;
+        }
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         allocation.publish(tx)?;
         tx.execute(
             "INSERT INTO settings VALUES ('setup:pending',?1)",
