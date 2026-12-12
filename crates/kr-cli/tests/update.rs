@@ -6039,7 +6039,7 @@ async fn rollback_refuses_a_catalogue_with_package_history() {
         0,
         3,
     ));
-    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 3);
     host.install(&one);
     let controller = host.store.stable(Program::Controller);
     host.start_daemon(&controller).await;
@@ -6056,19 +6056,99 @@ async fn rollback_refuses_a_catalogue_with_package_history() {
     assert!(host.stop_the_daemon().await);
     let root = host.tree.environment().state_dir().join("catalogue");
     std::fs::rename(&root, host.tree.root().join("old-catalogue")).expect("save the original");
-    seeded_catalogue(&root, &host).await;
-    let (result, said) = host.kr_json(&["host", "rollback", "--json"]);
-    assert_eq!(result.status.code(), Some(1), "{said}");
-    let reason = said["message"].as_str().expect("refusal");
-    assert!(
-        reason.contains("catalogue")
-            && reason.contains("schema version 4")
-            && reason.contains("versions 0 to 3"),
-        "{said}"
-    );
+    let database = seeded_catalogue(&root, &host).await;
+    let open = || rusqlite::Connection::open(&database).expect("catalogue");
+    for version in [4, 3] {
+        if version == 3 {
+            // A connected older writer stamps version 3 in the same commit as its tester mark.
+            open()
+                .execute_batch(
+                    "BEGIN IMMEDIATE;
+                     INSERT INTO settings VALUES ('seeded:0123456789abcdef0123456789abcdef', 'tester');
+                     PRAGMA user_version = 3;
+                     COMMIT;",
+                )
+                .expect("older write");
+        }
+        let (result, said) = host.kr_json(&["host", "rollback", "--json"]);
+        assert_eq!(result.status.code(), Some(1), "{said}");
+        let reason = said["message"].as_str().expect("refusal");
+        assert!(
+            reason.contains("catalogue")
+                && reason.contains(&format!("records schema version {version}"))
+                && reason.contains("schema version 4")
+                && reason.contains("versions 0 to 3"),
+            "{said}"
+        );
+        assert_eq!(
+            host.store.current().expect("current"),
+            Some(two.name().clone())
+        );
+        let recorded: i64 = open()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("version");
+        assert_eq!(
+            recorded, version,
+            "the check must not reconcile the catalogue"
+        );
+    }
+
+    let compatible = Assembled::at_this_level("0.1.1+cccccccccccc", 2);
+    host.put(&compatible);
+    let (result, said) = host.roll_back_to(&compatible);
+    assert!(result.status.success(), "{said}");
     assert_eq!(
         host.store.current().expect("current"),
-        Some(two.name().clone())
+        Some(compatible.name().clone())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_checks_setup_objects_and_settings_independently() {
+    let host = Host::bare();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1).reading(reading_a_store_at(
+        "catalogue",
+        0,
+        3,
+    ));
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    host.install(&two);
+    host.put(&one);
+    let idle = Idle::new(&host.store);
+    let root = idle.temp.environment().state_dir().join("catalogue");
+    std::fs::create_dir_all(&root).expect("catalogue directory");
+    drop(kr_plugin_catalogue::db::Db::open_as_an_older_release(&root, 3).expect("legacy store"));
+    let database = root.join(kr_plugin_catalogue::db::DATABASE_FILE);
+    let change = |sql: &str| {
+        rusqlite::Connection::open(&database)
+            .expect("catalogue")
+            .execute_batch(sql)
+            .expect("fixture")
+    };
+    for sql in [
+        "PRAGMA user_version = 3; CREATE TABLE setup_history (seeded INTEGER);",
+        "DROP TABLE setup_history; INSERT INTO settings VALUES ('setup:pending','pending');",
+        "DELETE FROM settings WHERE name='setup:pending'; INSERT INTO settings VALUES ('setup:checkpoint','checkpoint');",
+    ] {
+        change(sql);
+        let (result, said) = host.roll_back_to(&one);
+        assert_eq!(result.status.code(), Some(1), "{said}");
+        let reason = said["message"].as_str().expect("refusal");
+        assert!(
+            reason.contains(&idle.environment_id()) && reason.contains("schema version 4"),
+            "{said}"
+        );
+        assert_eq!(
+            host.store.current().expect("current"),
+            Some(two.name().clone())
+        );
+    }
+    change("DELETE FROM settings WHERE name='setup:checkpoint';");
+    let (result, said) = host.roll_back_to(&one);
+    assert!(result.status.success(), "{said}");
+    assert_eq!(
+        host.store.current().expect("current"),
+        Some(one.name().clone())
     );
 }
 
@@ -11947,8 +12027,27 @@ async fn seeded_catalogue(root: &std::path::Path, host: &Host) -> std::path::Pat
         state.path(),
     )
     .expect("catalogue");
+    let path = root.join(kr_plugin_catalogue::db::DATABASE_FILE);
+    let checkpoint = |pending: bool| {
+        let db = rusqlite::Connection::open(&path).expect("catalogue");
+        let (version, claim, nonce): (i64, Option<String>, String) = db.query_row(
+            "SELECT user_version, (SELECT value FROM settings WHERE name='setup:pending'),
+                (SELECT value FROM settings WHERE name='setup:checkpoint') FROM pragma_user_version",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).expect("setup settings");
+        assert_eq!(version, kr_plugin_catalogue::db::SETUP_SCHEMA_VERSION);
+        assert_eq!(claim, pending.then(|| environment.to_string()));
+        let nonce: Uuid = nonce.parse().expect("checkpoint UUID");
+        let witness = state.path().join(format!("environment-new-{environment}"));
+        assert_eq!(
+            std::fs::read_to_string(witness).expect("allocation"),
+            format!("1 {environment} {nonce}\n")
+        );
+        nonce
+    };
+    let allocated = checkpoint(true);
     catalogue.set_fetches_network(false);
-    // Enrolment commits every schema object. The census does not depend on metadata expiry.
+    // Stop before fetching metadata so the census does not depend on its expiry.
     catalogue.stop_seed_at(Some(SeedPoint::AfterEnrolment));
     let seeded = catalogue
         .seed(
@@ -11959,12 +12058,19 @@ async fn seeded_catalogue(root: &std::path::Path, host: &Host) -> std::path::Pat
         .await;
     assert!(seeded.enrolled, "{}", seeded.report());
     drop(catalogue);
-    let path = root.join(kr_plugin_catalogue::db::DATABASE_FILE);
-    let version: i64 = rusqlite::Connection::open(&path)
+    assert_ne!(checkpoint(false), allocated);
+    let lineage: String = rusqlite::Connection::open(&path)
         .expect("a database")
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .expect("version");
-    assert_eq!(version, kr_plugin_catalogue::db::SCHEMA_VERSION);
+        .query_row(
+            "SELECT value FROM settings WHERE name='setup:lineage'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("seed lineage");
+    let tester = kr_plugin_catalogue::SeedTrust::compiled()
+        .tester()
+        .is_some();
+    assert_eq!(lineage, if tester { "tester" } else { "1" });
     path
 }
 

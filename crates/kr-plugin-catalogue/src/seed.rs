@@ -347,7 +347,7 @@ impl SeedBundle {
         Self::assemble(lock, files, SeedTrust::compiled())
     }
 
-    /// Uses the embedded fixture's own root for a stored format check.
+    /// Keeps the tester mark in a tester build. Otherwise admits the fixture's development root.
     ///
     /// # Errors
     ///
@@ -355,7 +355,9 @@ impl SeedBundle {
     #[cfg(feature = "testing")]
     pub fn format_fixture() -> CatalogueResult<Self> {
         let mut bundle = Self::embedded()?;
-        bundle.trust = SeedTrust::trusting_root_of(bundle.highest_root())?;
+        if bundle.trust.tester().is_none() {
+            bundle.trust = SeedTrust::trusting_root_of(bundle.highest_root())?;
+        }
         Ok(bundle)
     }
 
