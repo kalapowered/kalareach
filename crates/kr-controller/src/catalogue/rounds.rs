@@ -86,8 +86,8 @@ impl Controller {
                 return;
             }
             let note = format!(
-                "{INDEX_UNREAD}{}; the admissions of the others are sent, and its packages return \
-                 when the index can be read",
+                "{INDEX_UNREAD}{}. Older workers receive no candidate packages in a partial update. \
+                 Check the terminal for pending approvals even if a revocation warning clears.",
                 snapshot
                     .unread
                     .iter()
