@@ -340,13 +340,16 @@ async fn a_grant_change_of_an_enrolment_not_honoured_is_not_refused_over_its_ind
     );
 
     catalogue.trust_as(no_tester_set());
-    let changed = catalogue
-        .set_grant(
-            environment(),
-            &plugin(),
-            kr_plugin_catalogue::InstallationGrant::none(),
-        )
-        .expect("a build that does not honour the enrolment does not refuse over its index");
+    let changed = catalogue.set_grant(
+        environment(),
+        &plugin(),
+        kr_plugin_catalogue::InstallationGrant::none(),
+    );
+    assert!(
+        changed.is_ok(),
+        "a build that does not honour the enrolment does not refuse over its index: {changed:?}"
+    );
+    let changed = changed.expect("the grant change committed");
     assert_eq!(changed.package_digest, installation.package_digest);
 }
 
