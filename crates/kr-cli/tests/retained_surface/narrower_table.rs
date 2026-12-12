@@ -907,7 +907,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_protocol_gen",
                 name: "described_in",
                 kinds: &[SightKind::Names],
-                now: "ea53febaba4d02ae6ff2cb5f3be9d943c3ad70a8d3f3cf8b95548559d47bde29",
+                now: "e9da4adacaa8b2a9ee7666842103dc1e0b966b61cde009abcb57f20b6bb52690",
                 why: "Gives, for each method, the section of a guide that describes it and that the method index links to; it names the methods and builds no request.",
             },
             Account {
