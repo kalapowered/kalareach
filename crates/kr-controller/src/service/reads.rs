@@ -6,6 +6,7 @@ use kr_protocol::envelope::{ControlFrame, ParamsValue, Request};
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::identity::WorkerProfile;
 use kr_protocol::ids::{ActorId, EnvironmentId, SessionId};
+use kr_protocol::method::Method;
 use kr_protocol::scalars::{Nullable, TimestampMs, U64};
 use kr_protocol::session::{
     ClosureRecord, SessionListParams, SessionListResult, SessionReadParams, SessionReadResult,
@@ -14,6 +15,7 @@ use kr_protocol::session::{
 
 use crate::directory::KnownWorker;
 use crate::error::{ControllerError, Result};
+use crate::privacy::Published;
 use crate::registry::LaunchPhase;
 
 use super::routes::is_owners_own_socket;
@@ -21,11 +23,49 @@ use super::workers::{READ_LINK_BOUND, UNACCOUNTED_WORKER};
 use super::{Controller, encode, parse};
 
 impl Controller {
+    /// No guard crosses the worker exchange. If a change holds the state, the
+    /// session is still readable without its command and foreground name.
+    fn session_privacy(&self) -> Option<Published> {
+        self.privacy
+            .state()
+            .try_reading()
+            .map(|read| read.published())
+    }
+
+    /// Acknowledgement after the request could refer to cleanup that overtook the reply.
+    async fn worker_is_current(&self, worker: &KnownWorker, decided: Option<Published>) -> bool {
+        let Some(state) = decided else { return false };
+        if state.generation == kr_worker::privacy::PrivacyGeneration::INITIAL {
+            return !state.private;
+        }
+        let privacy = Arc::clone(&self.privacy);
+        let session = worker.descriptor.session_id;
+        tokio::task::spawn_blocking(move || privacy.worker_applied(session, state))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// Earlier workers can reuse a script name even after acknowledging cleanup.
+    /// Once privacy has changed, require this exact build (including its commit)
+    /// and protocol level before trusting the worker's distinction between a
+    /// command and an image. Remove the build check when all such workers have ended.
+    fn can_name_application(&self, worker: &KnownWorker, decided: Option<Published>) -> bool {
+        decided.is_some_and(|state| {
+            state.generation == kr_worker::privacy::PrivacyGeneration::INITIAL
+                || (worker.level == kr_protocol::retained::Level::this()
+                    && worker
+                        .release
+                        .as_ref()
+                        .is_some_and(|release| release.as_str() == self.release))
+        })
+    }
+
     pub(super) async fn session_list(
         self: &Arc<Self>,
         params: &ParamsValue,
     ) -> Result<ParamsValue> {
         let params: SessionListParams = parse(params)?;
+        let decided = self.session_privacy();
         // Any worker that has started answering since the last attempt rejoins the directory here,
         // so a list is the current picture rather than the picture at startup. A claim this daemon
         // could not resolve when it started is looked at again for the same reason.
@@ -43,8 +83,13 @@ impl Controller {
             // no longer: every other session is listed whatever it does. The read goes over the
             // daemon's read link, which no exchange of the authority link holds up, so the bound
             // is the worker's own wait and not a turn behind a close.
+            let may_name = self.can_name_application(&worker, decided)
+                && self.worker_is_current(&worker, decided).await;
             let session = match self.read_over_the_read_link(&worker, READ_LINK_BOUND).await {
-                Ok(read) => {
+                Ok(mut read) => {
+                    if !may_name {
+                        read.session.application = None;
+                    }
                     settled.insert(session_id);
                     Some(read.session)
                 }
@@ -100,9 +145,13 @@ impl Controller {
                 sessions.describe(self.closed_session(&closure, display_number).await);
             }
         }
-        encode(&SessionListResult {
-            sessions: sessions.into_sorted(),
-        })
+        let mut sessions = sessions.into_sorted();
+        if self.session_privacy() != decided {
+            for session in &mut sessions {
+                session.application = None;
+            }
+        }
+        encode(&SessionListResult { sessions })
     }
 
     pub(super) async fn session_read(
@@ -121,6 +170,7 @@ impl Controller {
         patience: std::time::Duration,
     ) -> Result<ParamsValue> {
         let params: SessionReadParams = parse(params)?;
+        let decided = self.session_privacy();
         // A worker that did not answer at startup is not gone; it was busy, or it started slowly.
         // Trying again here is what keeps a session readable without another daemon restart.
         if self.directory.lock().await.get(params.session_id).is_none() {
@@ -131,8 +181,16 @@ impl Controller {
         }
         let worker = self.directory.lock().await.get(params.session_id).cloned();
         if let Some(worker) = worker {
+            let applied = self.worker_is_current(&worker, decided).await;
             match self.read_over_the_read_link(&worker, patience).await {
-                Ok(read) => {
+                Ok(mut read) => {
+                    let current = applied && self.session_privacy() == decided;
+                    if !current || !self.can_name_application(&worker, decided) {
+                        read.session.application = None;
+                    }
+                    if !current || decided.is_some_and(|state| state.private) {
+                        read.last_command_block = Nullable::null();
+                    }
                     return encode(&SessionReadResult {
                         session: read.session,
                         endpoint: Nullable::some(worker.endpoint.as_text()),
@@ -200,6 +258,78 @@ impl Controller {
                 session: params.session_id.to_string(),
             }),
         }
+    }
+
+    /// Builds the replacement from exactly what the caller may see. For a device
+    /// this is the result after the session selector and history bound were applied.
+    pub(super) fn withheld_session(
+        method: Method,
+        value: &ParamsValue,
+    ) -> Result<Option<ParamsValue>> {
+        match method {
+            Method::SessionRead => {
+                let mut read: SessionReadResult = parse(value)?;
+                if read.session.application.take().is_none()
+                    && !read.last_command_block.is_present()
+                {
+                    return Ok(None);
+                }
+                read.last_command_block = Nullable::null();
+                encode(&read).map(Some)
+            }
+            Method::SessionList => {
+                let mut list: SessionListResult = parse(value)?;
+                if !list
+                    .sessions
+                    .iter()
+                    .any(|session| session.application.is_some())
+                {
+                    return Ok(None);
+                }
+                for session in &mut list.sessions {
+                    session.application = None;
+                }
+                encode(&list).map(Some)
+            }
+            Method::SessionOpen => {
+                let mut opened: kr_protocol::session::SessionOpenResult = parse(value)?;
+                if let kr_protocol::session::SessionOpenResult::InForce { session, .. } =
+                    &mut opened
+                    && let Some(summary) = session.0.as_mut()
+                    && summary.application.take().is_some()
+                {
+                    return encode(&opened).map(Some);
+                }
+                Ok(None)
+            }
+            _ => unreachable!("only a session reply can carry this summary"),
+        }
+    }
+
+    pub(super) async fn session_released(
+        self: &Arc<Self>,
+        method: Method,
+        params: &ParamsValue,
+    ) -> Result<crate::attention::Read> {
+        use crate::attention::{Generated, Read, Ticket};
+        let state = self.privacy.state();
+        let decided = self.session_privacy();
+        let value = match method {
+            Method::SessionRead => self.session_read(params).await?,
+            Method::SessionList => self.session_list(params).await?,
+            _ => unreachable!("a local session read or list"),
+        };
+        let Some(withheld) = Self::withheld_session(method, &value)? else {
+            return Ok(Read::plain(value));
+        };
+        let Some(decided) = decided else {
+            return Ok(Read::plain(withheld));
+        };
+        Ok(Read::with(
+            value,
+            withheld,
+            Ticket::of_generated(Generated::read_under(state, decided)),
+        ))
     }
 
     /// Serves `session.processes`: the processes the session's worker had recorded, each read
@@ -365,8 +495,6 @@ impl Controller {
         request: &Request,
         method: kr_protocol::method::Method,
     ) -> crate::attention::Released {
-        use kr_protocol::method::Method;
-
         let state = self.privacy.state().clone();
         let decided = state.now();
         let read: Result<(ParamsValue, ParamsValue)> = async {

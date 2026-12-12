@@ -204,7 +204,12 @@ impl Controller {
     /// read is served with [`Self::read_released`].
     pub(super) fn releases(request: &Request) -> bool {
         match request.method.method() {
-            Some(Method::HistoryPage | Method::HistoryTimes) => true,
+            Some(
+                Method::SessionRead
+                | Method::SessionList
+                | Method::HistoryPage
+                | Method::HistoryTimes,
+            ) => true,
             // A receipt of an action the host performed itself names no session, and the
             // catalogue answers it.
             Some(Method::ActionRead) => request
@@ -228,6 +233,14 @@ impl Controller {
         actor_id: &ActorId,
         request: &Request,
     ) -> crate::attention::Released {
+        if let Some(method @ (Method::SessionRead | Method::SessionList)) = request.method.method()
+        {
+            let answer = self.session_released(method, &request.params).await;
+            return crate::attention::Released::of(
+                request.request_id,
+                answer.map_err(|error| error.to_protocol_error()),
+            );
+        }
         if let Some(method @ (Method::HistoryPage | Method::HistoryTimes | Method::ActionRead)) =
             request.method.method()
         {

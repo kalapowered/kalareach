@@ -113,7 +113,11 @@ impl Heard {
             .as_ref()
             .is_none_or(|kept| stage(described.state) >= stage(kept.state))
         {
-            self.session = Some(described.clone());
+            // Only a live worker can say which application still has the foreground.
+            // The name can come from a command that privacy mode has since removed.
+            let mut cached = described.clone();
+            cached.application = None;
+            self.session = Some(cached);
         }
     }
 }

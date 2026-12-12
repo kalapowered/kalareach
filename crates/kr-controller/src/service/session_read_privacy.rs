@@ -115,6 +115,12 @@ async fn a_list_waiting_for_another_worker_drops_earlier_program_names() {
             .expect("the second worker was asked")
             .expect("armed");
         assert_eq!(one.reads(), before + 1);
+        assert!(
+            controller
+                .privacy
+                .state()
+                .changeable_within(Duration::from_secs(1))
+        );
         let sessions = [first.session_id, second.session_id];
         enable(controller, &sessions);
         acknowledge(controller, &sessions);
@@ -226,13 +232,16 @@ async fn a_private_read_uses_only_a_current_workers_settled_image_name() {
             expected,
             "the settled image policy failed"
         );
+        assert!(
+            !settled.last_command_block.is_present(),
+            "a private read disclosed a command"
+        );
         assert_eq!(described(&world, false).await, [settled.session]);
         world.serving.abort();
     }
 }
 
-async fn owner_reply_held_until_privacy_starts(method: Method) -> ParamsValue {
-    let (world, _) = named_worker(CURRENT).await;
+async fn owner_reply_held_until_privacy_starts(method: Method, world: &Silent) -> ParamsValue {
     let controller = &world.controller;
     let actor = &world.actor.actor_id;
     let request = Request {
@@ -276,16 +285,17 @@ async fn owner_reply_held_until_privacy_starts(method: Method) -> ParamsValue {
     let Outcome::Ok(value) = response.outcome else {
         panic!("a successful read")
     };
-    world.serving.abort();
     value
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_read_held_until_privacy_starts_carries_no_program() {
-    let read: SessionReadResult = owner_reply_held_until_privacy_starts(Method::SessionRead)
-        .await
-        .to_typed()
-        .expect("a read");
+    let (world, _) = named_worker(CURRENT).await;
+    let read: SessionReadResult =
+        owner_reply_held_until_privacy_starts(Method::SessionRead, &world)
+            .await
+            .to_typed()
+            .expect("a read");
     assert_eq!(read.session.state, SessionState::Live);
     assert!(
         read.session.application.is_none(),
@@ -295,19 +305,41 @@ async fn an_owner_read_held_until_privacy_starts_carries_no_program() {
         !read.last_command_block.is_present(),
         "the owner write disclosed a command"
     );
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_without_a_foreground_name_is_also_withheld_from_a_delayed_read() {
+    let world = super::scripted(&Scripted::new()).await;
+    let before = read(&world).await.expect("a live read");
+    assert!(before.last_command_block.is_present());
+    assert!(before.session.application.is_none());
+    let held: SessionReadResult =
+        owner_reply_held_until_privacy_starts(Method::SessionRead, &world)
+            .await
+            .to_typed()
+            .expect("a read");
+    assert!(
+        !held.last_command_block.is_present(),
+        "a command escaped without a program name"
+    );
+    world.serving.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_list_held_until_privacy_starts_carries_no_program() {
-    let list: SessionListResult = owner_reply_held_until_privacy_starts(Method::SessionList)
-        .await
-        .to_typed()
-        .expect("a list");
+    let (world, _) = named_worker(CURRENT).await;
+    let list: SessionListResult =
+        owner_reply_held_until_privacy_starts(Method::SessionList, &world)
+            .await
+            .to_typed()
+            .expect("a list");
     assert_eq!(list.sessions.len(), 1);
     assert!(
         list.sessions[0].application.is_none(),
         "the owner list disclosed a program"
     );
+    world.serving.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -369,5 +401,44 @@ async fn acknowledgement_cannot_clear_a_read_that_started_before_cleanup() {
     assert!(!answer.last_command_block.is_present());
     let current = read(&world).await.expect("fresh answer");
     assert_eq!(current.session.application.as_deref(), Some("python"));
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resumed_worker_must_answer_for_the_off_generation_before_it_can_name_a_program() {
+    let (world, script) = named_worker(CURRENT).await;
+    let controller = &world.controller;
+    let sessions = [world.session_id];
+    enable(controller, &sessions);
+    acknowledge(controller, &sessions);
+    controller
+        .privacy
+        .disable(kr_ipc::now_ms(), &|write| write())
+        .expect("privacy ends");
+    let pending = read(&world).await.expect("live");
+    assert!(
+        pending.session.application.is_none(),
+        "a previous acknowledgement released a program"
+    );
+    assert!(!pending.last_command_block.is_present());
+    script.show_application("python");
+    acknowledge(controller, &sessions);
+    let current = read(&world).await.expect("settled");
+    assert_eq!(current.session.application.as_deref(), Some("python"));
+    assert!(current.last_command_block.is_present());
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_worker_cannot_restore_a_script_after_privacy_ends() {
+    let (world, _) = named_worker(PREVIOUS).await;
+    cycle(&world.controller, &[world.session_id]);
+    let current = read(&world).await.expect("settled");
+    assert!(
+        current.session.application.is_none(),
+        "an earlier build restored a script"
+    );
+    assert_eq!(current.session.state, SessionState::Live);
+    assert_eq!(described(&world, false).await, [current.session]);
     world.serving.abort();
 }

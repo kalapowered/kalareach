@@ -228,9 +228,11 @@ async fn the_local_owners_lease_is_asked_before_the_registry() {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .set_exclusively_managed(true);
 
-    // `session.read` is served by the door's plain arm and `history.page` by the arm that releases
-    // an answer under a privacy fence; both are held to the lease and listed for the local socket.
-    for (method, released) in [(Method::SessionRead, false), (Method::HistoryPage, true)] {
+    for (method, released) in [
+        (Method::SessionProcesses, false),
+        (Method::SessionRead, true),
+        (Method::HistoryPage, true),
+    ] {
         assert_eq!(
             local_hold(method),
             LocalHold::Held,
