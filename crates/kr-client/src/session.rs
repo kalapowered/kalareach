@@ -1767,10 +1767,26 @@ impl Session {
         composed: &ComposedMutation,
         limit: &crate::input::SendLimit,
     ) -> Result<Answering> {
+        self.send_whole_before(composed, limit.not_after(), limit.wanted())
+            .await
+    }
+
+    /// As [`Session::send_before`], with the answer separate from the write.
+    ///
+    /// # Errors
+    ///
+    /// Only [`ClientError::SubmissionUncertain`] can indicate a complete frame on write failure.
+    /// After a successful write, the answer can still be lost.
+    pub async fn send_whole_before(
+        &self,
+        composed: &ComposedMutation,
+        not_after: tokio::time::Instant,
+        wanted: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Answering> {
         if composed.composed_on != Some(self.id) {
             return Err(ClientError::Misdirected { repeating: false });
         }
-        self.submit_written(composed, Some((limit.not_after(), limit.wanted())))
+        self.submit_written(composed, Some((not_after, wanted)))
             .await
     }
 
@@ -1801,10 +1817,8 @@ impl Session {
         not_after: tokio::time::Instant,
         wanted: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<Settled> {
-        if composed.composed_on != Some(self.id) {
-            return Err(ClientError::Misdirected { repeating: false });
-        }
-        self.submit_composed(composed, Some((not_after, wanted)))
+        self.send_whole_before(composed, not_after, wanted)
+            .await?
             .await
     }
 
