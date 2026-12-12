@@ -998,7 +998,7 @@ jobs:
               -p kr-cli -p kr-worker
     # Every step has a limit of its own, and the limits of the steps a leg runs add up to at least
     # 3 minutes less than this one, for the set-up and clean-up that no step limit counts, so a
-    # step that hangs is ended and the steps after it still report: 260 for `tests-2` and 352 for
+    # step that hangs is ended and the steps after it still report: 290 for `tests-2` and 352 for
     # `tests-3`, of the job's 355. A step that builds or runs tests, other than the program build
     # and the Test step, has a limit of at least twice the longest it has taken, so that its work
     # can grow before the limit is reached. The Test step's limit is the budget the comment above
@@ -1298,6 +1298,7 @@ jobs:
         if: ${{ matrix.part == 'tests-2' }}
         timeout-minutes: ${{ matrix.minutes }}
         env:
+          KR_REQUIRE_PAIRED_SETUP: "development"
           KR_REQUIRE_FUSE: "1"
           # The checks that give a document another group of this account's stand down with a
           # printed reason where the account has no second group that the host lets a file be
@@ -1328,6 +1329,20 @@ jobs:
           # runtime cannot run them fails them.
           KR_REQUIRE_CONTAINER_RUNTIME: "1"
         run: cargo test --locked ${{ matrix.packages }}
+
+      - name: Paired setup with tester trust
+        if: ${{ matrix.part == 'tests-2' }}
+        timeout-minutes: 30
+        env:
+          KR_REQUIRE_PAIRED_SETUP: "1"
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          cargo test --locked -p kr-controller --features testing,kr-plugin-catalogue/tester-trust --test network_catalogue -- \
+            --exact --color never --test-threads 1 \
+            paired_setup_spends_one_answer_and_keeps_one_applied_receipt \
+            setup_refuses_a_changed_program_expiry_and_revocation_at_commit | tee "$log"
+          grep -q '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$log"
 
       # The disk once the tests are over: the difference to the first reading is what the leg's test
       # build took, and what the programs' temporary folders took has gone by now.
