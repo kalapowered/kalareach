@@ -29,7 +29,6 @@ import androidx.browser.customtabs.CustomTabsIntent
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.Permission
-import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.PermissionState
 import app.tauri.plugin.Channel
@@ -145,14 +144,8 @@ class PlatformPlugin(activity: Activity) : Plugin(activity) {
         Thread(task, "kr-call-command").apply { isDaemon = true }
     }
 
-    /**
-     * The opening of a call that waits for the person's answer to the permission question, with the
-     * request that is waiting. The platform keeps one callback for the answer, so there is at most one.
-     */
-    private class Asking(val opening: CallOpenings.Opening, val invoke: Invoke)
-
-    private val askingLock = Any()
-    private var asking: Asking? = null
+    private var pushQuestion: PermissionQuestion? = null
+    private var callQuestion: PermissionQuestion? = null
     private val deadlines = Handler(Looper.getMainLooper())
 
     private val keyFilings = KeyFilings { PushStores.limited(noBackup, KeystoreSealer()) }
@@ -191,6 +184,8 @@ class PlatformPlugin(activity: Activity) : Plugin(activity) {
     }
 
     override fun onDestroy(activity: AppCompatActivity) {
+        pushQuestion?.destroyed(activity)
+        callQuestion?.destroyed(activity)
         scanning?.destroyed(activity)
         ownerPrompt?.destroyed(activity)
         authTab?.destroyed(activity)
@@ -397,16 +392,19 @@ class PlatformPlugin(activity: Activity) : Plugin(activity) {
     /** Asks the person when they have not answered, and answers once they have. */
     @Command
     fun pushAskPermission(invoke: Invoke) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && notificationState() == "unknown") {
-            requestPermissionForAlias("notifications", invoke, "notificationsAnswered")
-        } else {
+        val host = foreground()
+        if (host == null || pushQuestion != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            notificationState() != "unknown"
+        ) {
+            invoke.resolve(JSObject().put("state", notificationState()))
+            return
+        }
+        val question = PermissionQuestion(host, deadlines) {
+            pushQuestion = null
             invoke.resolve(JSObject().put("state", notificationState()))
         }
-    }
-
-    @PermissionCallback
-    fun notificationsAnswered(invoke: Invoke) {
-        invoke.resolve(JSObject().put("state", notificationState()))
+        pushQuestion = question
+        question.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
     }
 
     /**
@@ -510,8 +508,6 @@ class PlatformPlugin(activity: Activity) : Plugin(activity) {
 
     @Command
     fun callOpen(invoke: Invoke) {
-        // One opening at a time: it may wait on the person's answer to a permission, and the
-        // platform keeps one answer for that question.
         val opening = CallBridgeHolder.openings.reserve()
         if (opening == null) {
             invoke.reject("a call is already being opened", CallRefused.ALREADY_RUNNING)
@@ -522,22 +518,24 @@ class PlatformPlugin(activity: Activity) : Plugin(activity) {
             // is made. Refusing notifications does not refuse the call: it is reported, and Rust
             // decides.
             val wanted = buildList {
-                if (getPermissionState("microphone") != PermissionState.GRANTED) add("microphone")
+                if (getPermissionState("microphone") != PermissionState.GRANTED) add(Manifest.permission.RECORD_AUDIO)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     getPermissionState("notifications") != PermissionState.GRANTED
                 ) {
-                    add("notifications")
+                    add(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
-            if (wanted.isEmpty()) {
+            val host = foreground()
+            if (wanted.isEmpty() || host == null) {
                 openCall(invoke, opening)
             } else {
-                // The answer may never come (the activity that asked can be gone), and Rust waits
-                // for this one: when the time is up the opening goes on with what is allowed then.
                 opening.asks()
-                synchronized(askingLock) { asking = Asking(opening, invoke) }
-                deadlines.postDelayed({ goOnWithAsking(opening) }, ASKING_DEADLINE_MS)
-                requestPermissionForAliases(wanted.toTypedArray(), invoke, "callPermissionsAnswered")
+                val question = PermissionQuestion(host, deadlines) {
+                    callQuestion = null
+                    if (opening.answered()) guarded(opening, invoke) { openCall(invoke, opening) }
+                }
+                callQuestion = question
+                question.launch(wanted.toTypedArray())
             }
         }
     }
@@ -550,28 +548,8 @@ class PlatformPlugin(activity: Activity) : Plugin(activity) {
         try {
             step()
         } catch (failure: Throwable) {
-            synchronized(askingLock) { if (asking?.opening === opening) asking = null }
             if (opening.end()) invoke.reject(failure.message ?: failure.toString(), "engine")
         }
-    }
-
-    /**
-     * The question was answered, or the time for it is up: the opening that waits goes on with what
-     * is allowed now, once, whichever of the two comes first. The request it answers is the one
-     * that waits, not the one the platform names: the platform keeps one callback, and a request it
-     * names may be one that was answered already.
-     */
-    private fun goOnWithAsking(only: CallOpenings.Opening?) {
-        val waiting = synchronized(askingLock) {
-            asking?.takeIf { only == null || it.opening === only }?.also { asking = null }
-        } ?: return
-        if (!waiting.opening.answered()) return
-        guarded(waiting.opening, waiting.invoke) { openCall(waiting.invoke, waiting.opening) }
-    }
-
-    @PermissionCallback
-    fun callPermissionsAnswered(invoke: Invoke) {
-        goOnWithAsking(only = null)
     }
 
     private fun openCall(invoke: Invoke, opening: CallOpenings.Opening) {
@@ -894,9 +872,6 @@ class PlatformPlugin(activity: Activity) : Plugin(activity) {
 
     private companion object {
         const val LOG_TAG = "KalaReach"
-
-        /** How long an opening waits for the person's answer to the permission question. */
-        const val ASKING_DEADLINE_MS = 120_000L
 
         const val CALLBACK_HOST = "reach.kala.to"
         const val CALLBACK_PATH = "/app/oauth/callback"

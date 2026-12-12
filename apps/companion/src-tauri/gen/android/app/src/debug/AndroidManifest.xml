@@ -15,5 +15,6 @@
             android:name=".KeyboardInsetsActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".PlatformTestActivity" android:exported="false" />
     </application>
 </manifest>

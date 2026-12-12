@@ -26,6 +26,12 @@ internal fun Bundle.saveMainRoute(launch: Intent) {
 internal fun Activity.restoreMainLaunch(saved: Bundle?) {
   // Android may supply the original task intent again, even after the page consumed a tap.
   if (saved != null) setIntent(freshLaunch(this, saved.pendingAttention(intent)))
+  else {
+    // Wry reads its window id from extras. Only a saved window may supply that id.
+    val pending = intent.requestsAttention()
+    intent.replaceExtras(null as Bundle?)
+    if (pending) setIntent(freshLaunch(this, true))
+  }
 }
 
 // A replacement activity inherits this flag. A new process starts with its own Tauri setup.
@@ -76,9 +82,8 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onNewIntent(intent: Intent) {
-    super.onNewIntent(intent)
-    // If the plugin has not loaded yet, the tap is still on the incoming intent.
     rememberAttention(intent)
+    super.onNewIntent(intent)
   }
 
   override fun onSaveInstanceState(outState: Bundle) {

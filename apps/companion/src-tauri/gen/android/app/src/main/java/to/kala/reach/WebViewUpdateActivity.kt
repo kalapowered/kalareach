@@ -123,7 +123,7 @@ class WebViewUpdateActivity : Activity() {
           refresh(Event.STORE_FAILED, provider)
         }
       }
-      Action.OFFER_STORE, Action.SETTINGS -> showActions(action == Action.OFFER_STORE)
+      Action.OFFER_STORE, Action.SETTINGS -> showActions(action == Action.OFFER_STORE, event)
       Action.IGNORE -> Unit
     }
   }
@@ -156,10 +156,15 @@ class WebViewUpdateActivity : Activity() {
     findViewById<Button>(R.id.retry_update).setOnClickListener { refresh(Event.RETRY) }
   }
 
-  private fun showActions(offerStore: Boolean) {
+  private fun showActions(offerStore: Boolean, event: Event) {
     val hint = findViewById<TextView>(R.id.update_hint)
     val again = findViewById<Button>(R.id.retry_update)
     val store = findViewById<Button>(R.id.open_store)
+    // The live region announces the first change. A repeated check leaves the text unchanged.
+    if (event == Event.RETRY && hint.visibility == View.VISIBLE) {
+      @Suppress("DEPRECATION")
+      hint.announceForAccessibility(hint.text)
+    }
     hint.visibility = if (recovery.showHint) View.VISIBLE else View.GONE
     store.visibility = if (offerStore) View.VISIBLE else View.GONE
     again.setBackgroundResource(if (offerStore) R.drawable.update_secondary else R.drawable.update_primary)
