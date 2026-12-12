@@ -384,10 +384,7 @@ fn the_script_verifies_the_committed_bundle_and_refuses_a_changed_one() {
     use std::os::unix::fs::symlink;
     use std::process::Command;
 
-    if Command::new("python3").arg("--version").output().is_err() {
-        eprintln!("skipping: python3 is not on this machine, and the script needs it");
-        return;
-    }
+    require_script_programs();
 
     let repository = repository();
     let script = repository.join("scripts/sync-bundled-plugins.sh");
@@ -644,12 +641,7 @@ fn the_script_verifies_the_committed_bundle_and_refuses_a_changed_one() {
 fn the_script_refuses_another_index_under_the_generation_the_lock_holds() {
     use std::process::Command;
 
-    for tool in ["python3", "git", "tar"] {
-        if Command::new(tool).arg("--version").output().is_err() {
-            eprintln!("skipping: {tool} is not on this machine, and the script needs it");
-            return;
-        }
-    }
+    require_programs(&["bash", "python3", "git", "tar"]);
 
     let repository = repository();
     let committed_lock = std::fs::read(repository.join(LOCK_FILE)).expect("the committed lock");
@@ -822,12 +814,7 @@ fn cleanup_block() -> String {
 fn an_interrupted_sync_keeps_what_it_published_and_puts_back_what_it_did_not() {
     use std::process::Command;
 
-    if Command::new("bash").arg("--version").output().is_err()
-        || Command::new("python3").arg("--version").output().is_err()
-    {
-        eprintln!("skipping: bash and python3 are needed to run the script's cleanup");
-        return;
-    }
+    require_programs(&["bash", "python3"]);
     let block = cleanup_block();
     // The harness is started with SIGINT at its default, whatever it was when this process started:
     // a background job of a shell without job control (a job started over ssh, as the build box
@@ -980,11 +967,10 @@ fn fixture_key() -> String {
     "ab".repeat(32)
 }
 
-/// The script cases need `bash` and `python3`. They fail where one of them cannot be started: a
-/// case that returned there would be counted as passed with nothing run.
-#[cfg(unix)]
-fn require_script_programs() {
-    for program in ["bash", "python3"] {
+/// The script cases fail where a program that they need cannot be started: a case that returned
+/// there would be counted as passed with nothing run.
+fn require_programs(programs: &[&str]) {
+    for program in programs {
         assert!(
             std::process::Command::new(program)
                 .arg("--version")
@@ -993,6 +979,12 @@ fn require_script_programs() {
             "the script cases need {program}, and it cannot be started on this machine"
         );
     }
+}
+
+/// The programs that every script case needs: `bash` runs the script and `python3` is read by it.
+#[cfg(unix)]
+fn require_script_programs() {
+    require_programs(&["bash", "python3"]);
 }
 
 /// A bundle for the script's tester flavour, in a directory of its own, with the paths of the four
