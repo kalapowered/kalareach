@@ -3397,6 +3397,159 @@ async fn a_stop_that_first_finds_the_attempt_unreadable_sees_the_pairing_written
     host.stop().await;
 }
 
+/// A phone whose list holds two pairings and sees neither: `named` with the host that an attempt
+/// waits for, and `unnamed` with another host that no attempt names.
+struct TwoPairings {
+    phone: Phone,
+    waited_for: Host,
+    other: Host,
+    named: PairedHost,
+    unnamed: PairedHost,
+}
+
+/// Makes the phone of [`TwoPairings`], with no host in use.
+async fn two_pairings(owner: &DeviceKeys) -> TwoPairings {
+    let waited_for = Host::start(owner).await;
+    let other = Host::start(owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &waited_for).await;
+    let named = paired_with(&waited_for, "Studio");
+    let unnamed = paired_with(&other, "Desk");
+    let device = phone.companion.device();
+    let records = &device.pairing().hosts;
+    records
+        .record(named.clone())
+        .expect("the first pairing is recorded");
+    records
+        .record(unnamed.clone())
+        .expect("the second pairing is recorded");
+    TwoPairings {
+        phone,
+        waited_for,
+        other,
+        named,
+        unnamed,
+    }
+}
+
+/// A stop whose first read marks the attempt and whose second read finds the file unreadable has no
+/// key from the second read, so it sees every listed pairing before it clears the file: the pairing
+/// of a host that no attempt names is seen too, and the decision that follows takes neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_second_read_finds_the_attempt_unreadable_sees_every_listed_pairing() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let two = two_pairings(&owner).await;
+    let companion = &two.phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    records
+        .keep_attempt(&attempt_for(&two.named))
+        .expect("the attempt waits for its owner");
+    let marked = records.hold_after_stop_mark();
+
+    let stopping = companion.start_call("pairing_stop", json!({}));
+    assert!(
+        tokio::task::block_in_place(|| marked.wait_reached(TAKEN_WITHIN)),
+        "the stop marked the attempt at its first read"
+    );
+    std::fs::write(
+        two.phone
+            .data
+            .path()
+            .join(HOSTS_DIRECTORY)
+            .join("attempt.json"),
+        b"this is not an attempt",
+    )
+    .expect("the attempt's file is spoiled");
+    assert!(
+        records.waiting_attempt().is_err(),
+        "the attempt cannot be read"
+    );
+    marked.release();
+    tokio::time::timeout(TAKEN_WITHIN, stopping)
+        .await
+        .expect("the stop ends")
+        .expect("the call ends")
+        .expect("the stop goes through");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(None)),
+        "the stop cleared the file"
+    );
+
+    taken_up(companion).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(&[two.named, two.unnamed]),
+        }),
+        "the stop saw every listed pairing, so the decision that follows takes neither"
+    );
+    two.waited_for.stop().await;
+    two.other.stop().await;
+}
+
+/// A stop whose first read finds the attempt unreadable sees every listed pairing, though its second
+/// read names one: the pairing of a host that no attempt names is seen too, and the decision that
+/// follows takes neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_first_read_finds_the_attempt_unreadable_sees_every_pairing_the_second_does_not_name()
+ {
+    let owner = DeviceKeys::generate().expect("keys");
+    let two = two_pairings(&owner).await;
+    let companion = &two.phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    std::fs::write(
+        two.phone
+            .data
+            .path()
+            .join(HOSTS_DIRECTORY)
+            .join("attempt.json"),
+        b"this is not an attempt",
+    )
+    .expect("the attempt's file is spoiled");
+    assert!(
+        records.waiting_attempt().is_err(),
+        "the attempt cannot be read"
+    );
+    let marked = records.hold_after_stop_mark();
+
+    let stopping = companion.start_call("pairing_stop", json!({}));
+    assert!(
+        tokio::task::block_in_place(|| marked.wait_reached(TAKEN_WITHIN)),
+        "the stop made its first read of the attempt"
+    );
+    records
+        .keep_attempt(&attempt_for(&two.named))
+        .expect("an attempt that names one pairing takes the file");
+    marked.release();
+    tokio::time::timeout(TAKEN_WITHIN, stopping)
+        .await
+        .expect("the stop ends")
+        .expect("the call ends")
+        .expect("the stop goes through");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(None)),
+        "the stop cleared the file"
+    );
+
+    taken_up(companion).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(&[two.named, two.unnamed]),
+        }),
+        "the stop saw every listed pairing, so the decision that follows takes neither"
+    );
+    two.waited_for.stop().await;
+    two.other.stop().await;
+}
+
 /// A stop whose seen write renamed the choice file into place and then failed to flush its folder is
 /// retried while the flush is still refused: the retry finds the pairing seen, flushes the folder
 /// again before it clears the attempt, and is refused too, so the attempt stands until a flush goes
