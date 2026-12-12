@@ -2295,6 +2295,8 @@ async fn a_tester_seed_grants_no_launch_and_no_approval() {
     let outcome = restarted.seed(&bundle, environment(), budgets()).await;
     assert!(outcome.failure.is_none(), "{}", outcome.report());
     none_is_effective(&restarted, "after a restart");
+    let digest = generation.manifest_digest();
+    assert_eq!(history(&restarted, digest), Some(UntouchedSeed));
 
     // The owner's confirmed install is the act that grants them, with everything else that the
     // package asks for beyond its repository's ceiling.
@@ -2322,6 +2324,12 @@ async fn a_tester_seed_grants_no_launch_and_no_approval() {
     for capability in asked {
         assert!(granted.holds(capability), "{capability} is granted");
     }
+    assert_eq!(history(&restarted, digest), None);
+    restarted
+        .set_grant(environment(), &plugin(), InstallationGrant::none())
+        .expect("withdraw the grant");
+    none_is_effective(&restarted, "after withdrawal");
+    assert_eq!(history(&restarted, digest), None);
 }
 
 /// The two agents' packages, which are all that a tester catalogue carries.
