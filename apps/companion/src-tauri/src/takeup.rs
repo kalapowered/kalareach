@@ -622,12 +622,16 @@ fn read_and_decide<R: Runtime>(
             } else {
                 UseWrite::Seen
             };
-            if !write(device, &listed, &next, for_what, step) && matches!(step, Step::Changed) {
+            let written = write(device, &listed, &next, for_what, step);
+            // Where the records changed, the decision is made again. Where the choice moved and
+            // its write failed, the file names no listed pairing: no keeper starts, and the next
+            // paced decision tries again.
+            if !written && (moved || matches!(step, Step::Changed)) {
                 return None;
             }
         }
-        // A failed write is a failure of the decision. The settle step that ends the act reads
-        // what stands, and a keeper that the file and the list still name goes on.
+        // Where the choice did not move, the file and the list still name this pairing: a failed
+        // write is a failure of the decision, and the keeper that the pairing needs is started.
         return needs_keeper.then(|| started(app, listed[at].clone()));
     }
 
