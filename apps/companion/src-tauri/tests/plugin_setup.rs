@@ -16,6 +16,8 @@ use kr_protocol::method::Method;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
     Confirm,
+    WritableAncestor,
+    InterruptedSeed,
     Decline,
     Cancel,
     NoCeremony,
@@ -39,25 +41,51 @@ async fn paired(scenario: Scenario) {
         Scenario::NoCeremony => CeremonyOutcome::Unavailable,
         _ => CeremonyOutcome::Confirmed,
     };
-    let adopted = Adopted::start(1).await;
-    let host = &adopted.host;
-    let worker = &adopted.workers[0];
     let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("bundle");
     let trusted = bundle.trust().names_a_root();
     if let Ok(mode) = std::env::var("KR_SETUP_TRUST") {
         assert_eq!(trusted, mode != "none");
         assert_eq!(bundle.trust().tester().is_some(), mode == "tester");
     }
+    let owner = kr_crypto::keys::DeviceKeys::generate().expect("owner keys");
+    let first = net_support::Host::start(&owner).await;
+    if scenario != Scenario::InterruptedSeed {
+        let initial = first.controller().seed_catalogue(&bundle).await;
+        if trusted {
+            assert!(
+                initial.failure.is_none() && initial.enrolled,
+                "{}",
+                initial.report()
+            );
+            assert!(
+                initial
+                    .installed
+                    .iter()
+                    .any(|id| id.as_str() == "kalareach/codex"),
+                "{}",
+                initial.report()
+            );
+        }
+    }
+    let adopted = Adopted::adopt(first, owner, 1, None, false, None).await;
+    let host = &adopted.host;
+    let worker = &adopted.workers[0];
+    // Each daemon loads its own embedded release, including after adoption.
     let seed = host.controller().seed_catalogue(&bundle).await;
-    let marker = host.work().join("started");
+    use kr_ipc::testing::PrivateTempDir;
+    use std::os::unix::fs::PermissionsExt;
+    let private = PrivateTempDir::create_in(&std::env::home_dir().expect("home directory"));
+    let ancestor = PrivateTempDir::create_in(private.path());
+    let programs = PrivateTempDir::create_in(ancestor.path());
+    let marker = programs.path().join("started");
     kr_ipc::testing::place_script(
-        &host.work().join("codex"),
+        &programs.path().join("codex"),
         "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n",
     );
     host.controller()
         .catalogue()
         .search_path()
-        .report_at(&[host.work().display().to_string()], Instant::now())
+        .report_at(&[programs.path().display().to_string()], Instant::now())
         .expect("search path");
     let ceremony = support::ScriptedCeremony::new();
     ceremony.answer_with(outcome);
@@ -103,6 +131,35 @@ async fn paired(scenario: Scenario) {
             )
             .is_err()
         );
+        if scenario == Scenario::InterruptedSeed {
+            assert!(seed.enrolled, "{}", seed.report());
+            assert_eq!(list().expect("no creation record")["rows"], json!([]));
+            assert!(ceremony.asked().is_empty());
+            assert_eq!(worker.launches_received(), 0);
+            assert!(!marker.exists());
+            drop(phone);
+            adopted.stop().await;
+            return;
+        }
+        if scenario == Scenario::WritableAncestor {
+            let permissions = |mode| {
+                std::fs::set_permissions(ancestor.path(), std::fs::Permissions::from_mode(mode))
+                    .expect("ancestor permissions")
+            };
+            permissions(0o702);
+            assert_eq!(list().expect("untrusted path")["rows"], json!([]));
+            permissions(0o700);
+            assert_eq!(
+                list().expect("private path")["rows"][0]["status"],
+                "available"
+            );
+            assert!(ceremony.asked().is_empty());
+            assert_eq!(worker.launches_received(), 0);
+            assert!(!marker.exists());
+            drop(phone);
+            adopted.stop().await;
+            return;
+        }
         let old = list().expect("first visit");
         let new = list().expect("fresh visit");
         assert_eq!(new["rows"].as_array().expect("rows").len(), 1, "{new}");
@@ -321,7 +378,7 @@ async fn paired(scenario: Scenario) {
                     host.controller()
                         .catalogue()
                         .search_path()
-                        .report_at(&[host.work().display().to_string()], Instant::now())
+                        .report_at(&[programs.path().display().to_string()], Instant::now())
                         .expect("restore offer");
                 }
                 assert_eq!(
@@ -515,6 +572,20 @@ async fn cancelling_a_queued_completion_withholds_the_signature() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_lost_completion_does_not_authorise_setup() {
     tokio::time::timeout(Duration::from_secs(180), paired(Scenario::LostCompletion))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_writable_ancestor_withholds_the_setup_offer() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::WritableAncestor))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restart_before_the_first_seed_lacks_creation_evidence() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::InterruptedSeed))
         .await
         .expect("bounded setup");
 }
