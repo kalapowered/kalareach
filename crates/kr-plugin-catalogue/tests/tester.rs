@@ -14,9 +14,9 @@ use std::sync::Arc;
 use kr_plugin_catalogue::tester::{self, TesterPin, TesterSet};
 use kr_plugin_catalogue::transport::RepositoryTransport;
 use kr_plugin_catalogue::{
-    BrokerBridge, CapabilityCeiling, Catalogue, CatalogueError, Enrolment, Installation,
-    LiveRelease, NotAdmittedReason, Owner, ReleaseOrigin, ReleaseState, RepositoryId,
-    RepositoryKind, SeedTrust, this_host,
+    BrokerBridge, CapabilityCeiling, Catalogue, CatalogueError, Change, Enrolment, Installation,
+    InstallationGrant, LiveRelease, NotAdmittedReason, Owner, ReleaseOrigin, ReleaseState,
+    RepositoryId, RepositoryKind, SeedTrust, this_host,
 };
 use kr_plugin_sdk::capability::PluginCapability;
 use kr_plugin_sdk::catalogue::QualifiedBuild;
@@ -348,6 +348,196 @@ async fn a_grant_change_of_an_enrolment_not_honoured_is_not_refused_over_its_ind
         )
         .expect("a build that does not honour the enrolment does not refuse over its index");
     assert_eq!(changed.package_digest, installation.package_digest);
+}
+
+/// What the generation's package asks for in the cases that change a grant: the last two need a
+/// grant to be effective.
+const ASKED: [PluginCapability; 5] = [
+    PluginCapability::MetadataMatch,
+    PluginCapability::DeclarativePresentation,
+    PluginCapability::BrokerSemanticEvents,
+    PluginCapability::TerminalStream,
+    PluginCapability::UpstreamAction,
+];
+
+fn grant_of(capabilities: &[PluginCapability]) -> InstallationGrant {
+    let mut grant = InstallationGrant::none();
+    for capability in capabilities {
+        grant.add(*capability);
+    }
+    grant
+}
+
+/// The package after a move from the tester catalogue `official` to the owner's own
+/// `hand-made`, with both capabilities granted at each: a worker still holds the tester
+/// catalogue's release, so the release the installation left keeps a cap that holds them. The
+/// build honours the tester catalogue, and its index reads.
+struct Moved {
+    catalogue: Catalogue,
+    official: RepositoryId,
+    _generations: [Generation; 2],
+}
+
+async fn moved_with_grants(home: &std::path::Path) -> Moved {
+    let both = [
+        PluginCapability::TerminalStream,
+        PluginCapability::UpstreamAction,
+    ];
+    let generation = Generation::build(
+        home,
+        GenerationSpec {
+            generation: 1,
+            capabilities: ASKED.to_vec(),
+            ..GenerationSpec::default()
+        },
+    )
+    .await;
+    let trust = tester_trust_of(&generation);
+    let broker = Arc::new(support::HoldingBroker::default());
+    let mut catalogue = Catalogue::with_broker(
+        &home.join("catalogue"),
+        Arc::clone(&broker) as Arc<dyn BrokerBridge>,
+        Arc::new(RepositoryTransport::local_only(
+            "a test reads its repositories from disk",
+        )),
+    )
+    .expect("a catalogue");
+    catalogue.set_fetches_network(false);
+    catalogue.trust_as(trust.clone());
+    let outcome = catalogue
+        .seed(
+            &seed_bundle_trusting(&generation, trust),
+            environment(),
+            RepositoryBudgets::defaults(),
+        )
+        .await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    let official = RepositoryId::new("official").expect("an identifier");
+
+    // The owner installs the package from the tester catalogue with both capabilities granted, and
+    // a worker holds that release.
+    catalogue
+        .uninstall(environment(), &plugin())
+        .expect("uninstalled");
+    let digest = manifest_digest(&catalogue, &official);
+    let from_official = catalogue
+        .install_with(
+            &official,
+            environment(),
+            &plugin(),
+            &version(),
+            digest,
+            grant_of(&both),
+            None,
+            &mut Change::new(&Owner::confirming()),
+        )
+        .await
+        .expect("installed from the tester catalogue")
+        .installation;
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enabled");
+    broker.hold(vec![held_release(&from_official)]);
+
+    // The package moves to the owner's own catalogue, under a later root that the tester root's keys
+    // signed over (one lineage), with both capabilities granted again.
+    let owners = Generation::build(
+        &home.join("owners"),
+        GenerationSpec {
+            generation: 1,
+            capabilities: ASKED.to_vec(),
+            keys: None,
+            root_version: 2,
+            previous_keys: Some(generation.keys()),
+            ..GenerationSpec::default()
+        },
+    )
+    .await;
+    let hand_made = RepositoryId::new("hand-made").expect("an identifier");
+    catalogue
+        .enrol(
+            Enrolment::new(
+                hand_made.clone(),
+                RepositoryKind::Vendor,
+                owners.metadata_url(),
+                owners.targets_url(),
+                owners.root_bytes(),
+                RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("an enrolment"),
+            true,
+        )
+        .expect("the owner's own enrolment");
+    catalogue
+        .sync(&hand_made)
+        .await
+        .expect("a verified generation");
+    let digest = manifest_digest(&catalogue, &hand_made);
+    catalogue
+        .install_with(
+            &hand_made,
+            environment(),
+            &plugin(),
+            &version(),
+            digest,
+            grant_of(&both),
+            None,
+            &mut Change::new(&Owner::confirming()),
+        )
+        .await
+        .expect("installed from the owner's enrolment");
+    Moved {
+        catalogue,
+        official,
+        _generations: [generation, owners],
+    }
+}
+
+/// A withdrawal waits for the index of the tester catalogue a package moved away from only where
+/// this build honours that catalogue. The control: a build that knows the tester set refuses the
+/// withdrawal of upstream.action over the unreadable index, with words that name the release the
+/// installation left. A build that does not honour the catalogue keeps that release's cap empty and
+/// ends it whatever the index says, so the withdrawal reaches none of its bindings and commits.
+#[tokio::test]
+async fn a_withdrawal_is_not_held_for_the_index_of_a_left_release_of_an_enrolment_not_honoured() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let mut moved = moved_with_grants(home.path()).await;
+    assert!(
+        spoil_the_index_of(&moved.catalogue, &moved.official, false) > 0,
+        "the tester catalogue's store holds an index document"
+    );
+
+    let refused = moved.catalogue.set_grant(
+        environment(),
+        &plugin(),
+        grant_of(&[PluginCapability::TerminalStream]),
+    );
+    let Err(CatalogueError::StorageUnavailable { detail }) = refused else {
+        panic!("the control: a build that honours the catalogue waits for its index: {refused:?}");
+    };
+    assert!(
+        detail.contains("an earlier release"),
+        "the control: the words name the release the installation left: {detail}"
+    );
+
+    moved.catalogue.trust_as(no_tester_set());
+    let changed = moved
+        .catalogue
+        .set_grant(
+            environment(),
+            &plugin(),
+            grant_of(&[PluginCapability::TerminalStream]),
+        )
+        .expect("a withdrawal is not held for the index of a catalogue this build does not honour");
+    assert!(
+        !changed
+            .grant
+            .capabilities()
+            .contains(&PluginCapability::UpstreamAction),
+        "the withdrawal was made: {changed:?}"
+    );
 }
 
 /// A start of a newer build replaces a repository's generation only where the seed manages the
