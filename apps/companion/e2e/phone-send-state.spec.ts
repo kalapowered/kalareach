@@ -1,130 +1,298 @@
 /**
- * The line that says what became of the newest send, in the conversation. It stands out of the flow on the composer's top
- * edge, so that nothing a person can press moves when it comes: the field, Send and Stop, and the conversation, keep their
- * rectangles. One line stands there at a time: while the line of a dropped press stands, this one is not drawn, and it is
- * drawn again when the other has gone. Its words stay in the page in both states.
+ * The line that says what became of the newest send, in the conversation. It stands in the flow, in the group above the
+ * composer's line (the field with Send and Stop), so that nothing a person can press moves when it comes: the field's
+ * row and the control in Send's place keep their top, their bottom and their height, and the conversation above gets
+ * shorter by the line. In the short form at most one line stands above the row: where a reason stands there, or where
+ * the window has little room, the line is not drawn, and its words stay in the page for a screen reader.
  */
+
+import type { Locator } from '@playwright/test'
 
 import { expect, test, type Page } from './page-errors'
 
+import { keyboard } from './keyboard'
+import { SCREENS, TEXTS, readNow, withSystemTextScale } from './phone-sizes'
 import { SETTLE_MS } from '../src/mobile/session/settle'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
-/** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
-const LARGEST = 53 / 17
+/** How long a case waits for the page to read the host's log again. */
+const READ = 20_000
 
-const SCREENS = [
-  { label: '390 by 844 at the ordinary text size', width: 390, height: 844, scale: 1 },
-  { label: '320 by 568 at the largest text', width: 320, height: 568, scale: LARGEST }
-] as const
+/** What a software keyboard covers, in points: a common one. */
+const KEYBOARD = 260
 
-type Screen = (typeof SCREENS)[number]
+/** The field's row (the field with its controls) and the box that holds Send and Stop. */
+const ROW = '.m-session .ms-composer-line'
+const CONTROL = '.m-session .ms-send'
+
+const PLACES = SCREENS.flatMap((screen) =>
+  TEXTS.map((text) => ({ screen, text, label: `${screen.name} with ${text.name}` }))
+)
+
+type Place = (typeof PLACES)[number]
+
+/** A box on the screen. */
+interface Box {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
 
 test.use({ hasTouch: true })
 
-/** The ratio the system gives the page, set before it loads. */
-async function withTextScale(page: Page, ratio: number): Promise<void> {
-  await page.addInitScript((value) => {
-    const apply = (): boolean => {
-      const root = document.documentElement as HTMLElement | null
-      if (root === null) return false
-      root.style.setProperty('--text-scale', String(value))
-      return true
-    }
-    if (!apply()) {
-      new MutationObserver((_, observer) => {
-        if (apply()) observer.disconnect()
-      }).observe(document, { childList: true })
-    }
-  }, ratio)
-}
-
 /** Opens the session on its conversation, where a turn is running, and waits for the composer. */
-async function openSession(page: Page, screen: Screen): Promise<void> {
-  await withTextScale(page, screen.scale)
-  await page.setViewportSize({ width: screen.width, height: screen.height })
+async function openSession(page: Page, place: Place): Promise<void> {
+  await withSystemTextScale(page, place.text.scale)
+  await page.setViewportSize({ width: place.screen.width, height: place.screen.height })
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
   await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
   await expect(page.getByLabel('Message this session')).toBeVisible()
 }
 
-/** The rectangles of the field, of the box that holds Send and Stop, and of the conversation's pane, on a grid of sixty-fourths. */
-function rectangles(page: Page): Promise<string[]> {
-  return page.evaluate(() =>
-    ['.m-session textarea[id^="composer-"]', '.m-session .ms-send', '.m-session .ms-body > .m-pane'].map((selector) => {
+/** Whether the page says that the session has little room: the composer then has its short form. */
+function lowRoomOf(page: Page): Promise<boolean> {
+  return page.locator('.m-session').evaluate((session) => session.hasAttribute('data-low-room'))
+}
+
+/** The top, the bottom and the height of each box, on a grid of sixty-fourths of a pixel, as the words that a failure prints. */
+function edgesOf(page: Page, selectors: readonly string[]): Promise<string[]> {
+  return page.evaluate((list) => {
+    const grid = (value: number): string => (Math.round(value * 64) / 64).toFixed(2)
+    return list.map((selector) => {
       const box = document.querySelector(selector)?.getBoundingClientRect()
       if (box === undefined) return `${selector}: none`
-      return `${selector}: ${[box.left, box.top, box.width, box.height].map((value) => (Math.round(value * 64) / 64).toFixed(2)).join(',')}`
+      return `${selector}: top ${grid(box.top)}, bottom ${grid(box.bottom)}, height ${grid(box.height)}`
     })
-  )
+  }, selectors)
+}
+
+/** The box of a locator, which the case needs drawn. */
+async function boxOf(locator: Locator, what: string): Promise<Box> {
+  const box = await locator.boundingBox()
+  if (box === null) throw new Error(`${what} has no box`)
+  return box
+}
+
+/** Whether a box is more than the clipped point that the page keeps for words that stay in it and are not drawn. */
+function drawn(box: Box | null): boolean {
+  return box !== null && box.width > 1 && box.height > 1
+}
+
+/** How far two boxes overlap across and down, in pixels; a negative figure is the gap between them. */
+function overlap(one: Box, other: Box): { readonly across: number; readonly down: number } {
+  return {
+    across: Math.min(one.x + one.width, other.x + other.width) - Math.max(one.x, other.x),
+    down: Math.min(one.y + one.height, other.y + other.height) - Math.max(one.y, other.y)
+  }
 }
 
 /** One tap of a finger at the centre of a control, which answers the point that it tapped. */
 async function tapAt(page: Page, selector: string): Promise<{ readonly x: number; readonly y: number }> {
-  const control = page.locator(selector)
-  await control.scrollIntoViewIfNeeded()
-  const box = await control.boundingBox()
-  if (box === null) throw new Error(`${selector} has no box`)
+  const box = await boxOf(page.locator(selector), selector)
   const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
   await page.touchscreen.tap(point.x, point.y)
   return point
 }
 
-for (const screen of SCREENS) {
-  test(`the field, Send and Stop and the conversation keep their rectangles while the state line comes and stands, on ${screen.label}`, async ({
-    page
-  }) => {
-    await openSession(page, screen)
-    await page.getByLabel('Message this session').fill('then run the linter')
-    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled()
-    const before = await rectangles(page)
-    await tapAt(page, '.ms-send-button')
-    const line = page.getByTestId('send-state')
-    await expect(line, 'the state line of the send').toBeAttached()
-    await expect(line, 'the state line is drawn').not.toHaveAttribute('data-unseen')
-    await expect(line, 'the state line is not held back').not.toHaveAttribute('data-yields')
-    await expect(page.getByTestId('composer-interrupt'), 'Stop took the place of Send').toBeVisible()
-    await page.waitForTimeout(SETTLE_MS)
-    expect(await rectangles(page), 'the rectangles of the field, of Send and Stop and of the conversation').toEqual(before)
-  })
+/** Writes a word in the field, which is then sent, and brings Send into view before any box is read. */
+async function writeWord(page: Page): Promise<void> {
+  await page.getByLabel('Message this session').fill('ok')
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled()
+  await page.locator('.ms-send-button').scrollIntoViewIfNeeded()
+}
 
-  test(`the state line is not drawn while the line of a dropped press stands, and is drawn when it has gone, on ${screen.label}`, async ({
-    page
-  }) => {
-    await openSession(page, screen)
-    await page.getByLabel('Message this session').fill('then run the linter')
-    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled()
-    const first = await tapAt(page, '.ms-send-button')
-    const line = page.getByTestId('send-state')
-    await expect(line).toBeAttached()
-    await expect(line, 'the state line is drawn before any press is dropped').not.toHaveAttribute('data-yields')
-    await expect(page.getByTestId('composer-interrupt')).toBeVisible()
-    // The second tap of a double tap, on the point of the first, which Stop now holds inside its settle time.
-    await page.touchscreen.tap(first.x, first.y)
-    const dropped = page.getByTestId('press-dropped')
-    await expect(dropped).toHaveText('That press did nothing: the button had just changed.')
-    await expect(line, 'the state line is held back while the dropped line stands').toHaveAttribute('data-yields', '')
-    const held = await line.boundingBox()
-    expect(held === null || held.width <= 1, 'the state line has no box on the screen').toBe(true)
-    expect(await line.textContent(), 'its words stay in the page').not.toBe('')
-    // The dropped line stands where its own rule puts it, on the composer's top edge: the state line moved nothing of it.
-    const place = await page.evaluate(() => {
-      const words = document.querySelector<HTMLElement>('[data-testid="press-dropped"]')
-      const composer = document.querySelector<HTMLElement>('.m-session > .m-composer')
-      if (words === null || composer === null) return null
-      return {
-        gap: composer.getBoundingClientRect().top - words.getBoundingClientRect().bottom,
-        margin: parseFloat(getComputedStyle(words).marginBottom)
-      }
-    })
-    expect(place, 'the dropped line and the composer are drawn').not.toBeNull()
-    expect(Math.abs((place?.gap ?? 99) - (place?.margin ?? 0)), 'how far the dropped line lies from where its rule puts it').toBeLessThanOrEqual(1)
-    // A tap on Stop after the settle time is a press that commits, which clears the dropped line.
-    await page.waitForTimeout(SETTLE_MS + 150)
-    await tapAt(page, '[data-testid="composer-interrupt"]')
-    await expect(dropped, 'the dropped line has gone').toHaveText('')
-    await expect(line, 'the state line is drawn again').not.toHaveAttribute('data-yields')
+/** How far the foot of the conversation's newest row lies below the foot of the pane, in pixels: at most nothing when it is whole in view. */
+function newestRowBelowPane(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const pane = document.querySelector('.m-session .ms-body > .m-pane')
+    if (pane === null) return Number.POSITIVE_INFINITY
+    const rows = Array.from(pane.querySelectorAll('[data-row][data-id], .m-own'))
+    const foot = Math.max(...rows.map((row) => row.getBoundingClientRect().bottom))
+    return foot - pane.getBoundingClientRect().bottom
   })
 }
+
+/** The box of the newest row that a person sees: the one with the lowest foot, cut by the pane's own box. */
+function newestRowSeen(page: Page): Promise<Box | null> {
+  return page.evaluate(() => {
+    const pane = document.querySelector('.m-session .ms-body > .m-pane')
+    if (pane === null) return null
+    const room = pane.getBoundingClientRect()
+    const rows = Array.from(pane.querySelectorAll('[data-row][data-id], .m-own')).map((row) => row.getBoundingClientRect())
+    const newest = rows.reduce<DOMRect | null>((lowest, each) => (lowest === null || each.bottom > lowest.bottom ? each : lowest), null)
+    if (newest === null) return null
+    const top = Math.max(newest.top, room.top)
+    const bottom = Math.min(newest.bottom, room.bottom)
+    return { x: newest.left, y: top, width: newest.width, height: Math.max(0, bottom - top) }
+  })
+}
+
+for (const place of PLACES) {
+  test(`the field's row and the control keep their top, bottom and height while the state line stands, and the line is drawn above the row where there is room, on ${place.label}`, async ({
+    page
+  }) => {
+    await openSession(page, place)
+    const low = await lowRoomOf(page)
+    // The largest text leaves every phone short of room: 17 lines of its field's text are taller than the screen. A tall
+    // window at the ordinary size has the room.
+    if (place.text.scale > 1) expect(low, 'the session is in its low-room state at the largest text').toBe(true)
+    if (place.text.scale === 1 && place.screen.height === 844) expect(low, 'the session is not in its low-room state').toBe(false)
+    await writeWord(page)
+    const before = await edgesOf(page, [ROW, CONTROL])
+    const first = await tapAt(page, '.ms-send-button')
+    const line = page.getByTestId('send-state')
+    await expect(line, 'the state line of the send').toBeAttached()
+    const stop = page.getByTestId('composer-interrupt')
+    await expect(stop, 'Stop took the place of Send').toBeVisible()
+    await page.waitForTimeout(SETTLE_MS)
+
+    // The first point of the touch lies on Stop: the control that took Send's place stands where Send stood.
+    const held = await boxOf(stop, 'Stop')
+    expect(first.x >= held.x && first.x <= held.x + held.width, 'the first point lies across Stop').toBe(true)
+    expect(first.y >= held.y && first.y <= held.y + held.height, 'the first point lies down Stop').toBe(true)
+    expect(await edgesOf(page, [ROW, CONTROL]), "the field's row and the control in Send's place").toEqual(before)
+
+    // The line is drawn where the session has room, in the group above the row, and is not where it has little.
+    const where = await line.boundingBox()
+    expect(drawn(where), `the state line is drawn where the session has room (low room: ${String(low)})`).toBe(!low)
+    expect((await line.textContent()) ?? '', 'the words of the state line stand in the page').not.toBe('')
+    if (low) {
+      await expect(line, 'the line is put away in the low-room state').toHaveAttribute('data-away', '')
+    } else {
+      await expect(line, 'the line is not put away where there is room').not.toHaveAttribute('data-away')
+    }
+    if (where !== null && drawn(where)) {
+      const row = await boxOf(page.locator(ROW), 'the field row')
+      expect(where.y + where.height, "the state line's foot against the top of the field's row, in pixels").toBeLessThanOrEqual(row.y + 0.5)
+      const overlaps: string[] = []
+      const parts: readonly [string, Box | null][] = [
+        ['the field', await page.locator('.m-session textarea[id^="composer-"]').boundingBox()],
+        ['the control in the place of Send', await page.locator(CONTROL).boundingBox()],
+        ['the newest row of the conversation', await newestRowSeen(page)]
+      ]
+      for (const [name, other] of parts) {
+        if (other === null) continue
+        const over = overlap(where, other)
+        if (over.across > 0.5 && over.down > 0.5) overlaps.push(`${name} (${String(over.across)} across, ${String(over.down)} down)`)
+      }
+      expect(overlaps, 'what the state line lies over').toEqual([])
+    }
+    // The conversation got shorter by the line, and the reader stays at its end: the newest row is whole in view.
+    await expect
+      .poll(() => newestRowBelowPane(page), { message: "the newest row's foot below the foot of the pane, in pixels" })
+      .toBeLessThanOrEqual(0.5)
+  })
+}
+
+/** Gives the host's log `count` messages from `from` on, as an agent that went on talking does. */
+function say(page: Page, count: number, from: number): Promise<void> {
+  return page.evaluate(
+    ({ session, many, start }) => {
+      for (let index = 0; index < many; index += 1) {
+        window.krTestHost?.records.appendEntry(session, 'message', `Entry ${String(start + index)} said.`, 0)
+      }
+    },
+    { session: SESSION, many: count, start: from }
+  )
+}
+
+for (const place of PLACES.filter((each) => each.text.scale === 1)) {
+  test(`the state line lies over neither the control for new messages nor the last row while the reader is above the end, on ${place.label}`, async ({
+    page
+  }) => {
+    await openSession(page, place)
+    await writeWord(page)
+    await tapAt(page, '.ms-send-button')
+    const line = page.getByTestId('send-state')
+    await expect(line).toBeAttached()
+    await expect(page.getByTestId('composer-interrupt')).toBeVisible()
+    // Enough rows for the conversation to scroll; the reader follows the end, then goes above it, and a message comes.
+    await say(page, 40, 1)
+    await readNow(page)
+    await expect(page.getByText('Entry 40 said.')).toBeVisible({ timeout: READ })
+    await page.locator('.m-session .ms-body > .m-pane').evaluate((pane) => {
+      pane.scrollTop = pane.scrollHeight / 2
+    })
+    await say(page, 1, 41)
+    await readNow(page)
+    const fresh = page.getByRole('button', { name: 'New messages' })
+    await expect(fresh, 'the control for new messages').toBeVisible({ timeout: READ })
+    const pane = await boxOf(page.locator('.m-session .ms-body > .m-pane'), 'the pane')
+    const control = await boxOf(fresh, 'the control for new messages')
+    expect(control.y + control.height, 'the foot of the control for new messages against the foot of the pane, in pixels').toBeLessThanOrEqual(
+      pane.y + pane.height + 0.5
+    )
+    const where = await line.boundingBox()
+    if (where !== null && drawn(where)) {
+      const over = overlap(where, control)
+      expect(over.across > 0.5 && over.down > 0.5, `the state line lies over the control for new messages (${String(over.across)} across, ${String(over.down)} down)`).toBe(false)
+      const seen = await newestRowSeen(page)
+      if (seen !== null) {
+        const row = overlap(where, seen)
+        expect(row.across > 0.5 && row.down > 0.5, `the state line lies over the last row (${String(row.across)} across, ${String(row.down)} down)`).toBe(false)
+      }
+    }
+  })
+}
+
+test('the state line is not drawn in the short form while a reason stands above the row, and its words stay in the page, on 390 by 844 with the default text', async ({
+  page
+}) => {
+  const place = PLACES[0]
+  if (place === undefined) throw new Error('no place')
+  await openSession(page, place)
+  await page.evaluate(() => {
+    window.krTestHost?.leaveNextSendUnconfirmed()
+  })
+  await writeWord(page)
+  await tapAt(page, '.ms-send-button')
+  const line = page.getByTestId('send-state')
+  await expect(line).toBeAttached()
+  // The outcome of the send is unknown: the reason that holds the session stands above the row.
+  const reason = page.getByText(/no confirmed outcome yet/)
+  await expect(reason, 'the reason that the send has no confirmed outcome').toBeVisible({ timeout: READ })
+  const session = page.locator('.m-session')
+  await expect(session, 'the session is not in its low-room state').not.toHaveAttribute('data-low-room')
+  // The whole form shows the reason and the line together.
+  await expect(session, 'the whole form').not.toHaveAttribute('data-composer')
+  expect(drawn(await line.boundingBox()), 'the state line is drawn in the whole form beside the reason').toBe(true)
+  // A keyboard under the field gives the short form: one line above the row, and it is the reason.
+  await page.getByLabel('Message this session').focus()
+  await keyboard(page, KEYBOARD)
+  await expect(session, 'the short form').toHaveAttribute('data-composer', 'line')
+  await expect(session, 'the session is not in its low-room state under the keyboard').not.toHaveAttribute('data-low-room')
+  await expect(line, 'the state line is put away while a reason stands above the row').toHaveAttribute('data-away', '')
+  expect(drawn(await line.boundingBox()), 'the state line has no box on the screen').toBe(false)
+  expect((await line.textContent()) ?? '', 'the words of the state line stand in the page').not.toBe('')
+  const why = await boxOf(reason, 'the reason')
+  const row = await boxOf(page.locator(ROW), 'the field row')
+  expect(drawn(why), 'the reason is drawn').toBe(true)
+  expect(why.y + why.height, "the reason's foot against the top of the field's row, in pixels").toBeLessThanOrEqual(row.y + 0.5)
+})
+
+test('the state line is drawn above the row in the short form where no reason stands there, on 390 by 844 with the default text', async ({
+  page
+}) => {
+  const place = PLACES[0]
+  if (place === undefined) throw new Error('no place')
+  await openSession(page, place)
+  await writeWord(page)
+  await tapAt(page, '.ms-send-button')
+  const line = page.getByTestId('send-state')
+  await expect(line).toBeAttached()
+  await expect(page.getByTestId('composer-interrupt')).toBeVisible()
+  await page.waitForTimeout(SETTLE_MS)
+  const session = page.locator('.m-session')
+  await page.getByLabel('Message this session').focus()
+  await keyboard(page, KEYBOARD)
+  await expect(session, 'the short form').toHaveAttribute('data-composer', 'line')
+  await expect(session, 'the session is not in its low-room state under the keyboard').not.toHaveAttribute('data-low-room')
+  await expect(line, 'the state line is not put away').not.toHaveAttribute('data-away')
+  const where = await boxOf(line, 'the state line')
+  const row = await boxOf(page.locator(ROW), 'the field row')
+  expect(drawn(where), 'the state line is drawn').toBe(true)
+  expect(where.y + where.height, "the state line's foot against the top of the field's row, in pixels").toBeLessThanOrEqual(row.y + 0.5)
+})
