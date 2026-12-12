@@ -6094,6 +6094,54 @@ async fn an_opening_that_replaces_another_closes_the_earlier_link_as_it_is_admit
     adopted.stop().await;
 }
 
+/// KR-REQ-19.08: an opening that is let go before its dial is first polled answers that it was
+/// superseded and asks for no connection to the host. The rounds are many, so that a choice of the
+/// branch to poll first by chance would ask for a connection in at least one of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_opening_that_is_let_go_before_its_dial_asks_for_no_connection() {
+    use companion_tauri::standing::{Dial, SessionStanding, StandingEvent};
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let session = adopted.workers[0].session_id;
+    let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let context = state
+        .paired_context()
+        .expect("the host in use is known")
+        .expect("a host is in use");
+    let dial = Dial::new(context.device, context.host);
+    let asked = control.asked();
+
+    for round in 0..16 {
+        let opening = format!("let-go-before-the-dial-{round}");
+        let admitted = state
+            .under_the_choice_gate(|| state.paired_links().admit(session, &opening))
+            .expect("the opening is admitted");
+        state.paired_links().close_all();
+        let standing = state
+            .paired_links()
+            .open(
+                &dial,
+                Arc::new(|_event: StandingEvent| {}),
+                session,
+                None,
+                &opening,
+                admitted,
+            )
+            .await
+            .expect("the opening is answered");
+        assert_eq!(standing, SessionStanding::Superseded, "round {round}");
+    }
+    assert_eq!(
+        control.asked(),
+        asked,
+        "a connection was asked for to the host that the close let go"
+    );
+    adopted.stop().await;
+}
+
 /// The numbers the managed worker's reader reports, as the page quotes them.
 const PROMPT: u64 = net_support::worker::MANAGED_NUMBERS.prompt_generation;
 const BUFFER: u64 = net_support::worker::MANAGED_NUMBERS.buffer_revision;
