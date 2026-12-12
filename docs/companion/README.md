@@ -95,7 +95,7 @@ A session has three views: the conversation, the raw terminal and its output. Th
 what the session wrote, as the host keeps it, with `history.page`: from the live end, a page at a
 time with a cursor and a byte bound, towards older output as the reader scrolls up and newer output
 as they scroll down. A pane whose text is short reads older output by itself until the text fills it, the
-window has no room for another page, or the bound on what it fetches is met. It holds a bounded run of
+window has no room for another page, or it has made eight requests. It holds a bounded run of
 pages and lets pages go from the far end, and once the text fills the view, the text the reader is looking
 at stays where it is as pages come and go. It shows the text the session
 printed, decoded across page boundaries, and leaves out what a terminal would act on: colours,

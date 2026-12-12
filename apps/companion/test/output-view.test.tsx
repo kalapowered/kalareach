@@ -816,50 +816,6 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(await readLiveEnd(controls, asked)).toBe(8)
   })
 
-  it('stops after 512 KiB fetched, counting the bytes that were cut and not only those held', async () => {
-    laidOut()
-    // A host that answers each read of older output with a further 64 KiB past the page that was
-    // asked for, as it does from where its output begins: the view keeps the page and cuts the rest.
-    const { port, controls } = fakeHost()
-    const asked: HistoryPageParams[] = []
-    const sizes: number[] = []
-    const host: HostPort = {
-      ...port,
-      historyPage: (params, opening) => {
-        asked.push(params)
-        // The probe and the page at the end (which the host's memory splits in two) are as asked.
-        const wider = asked.length > 3 ? { ...params, max_bytes: String(BigInt(params.max_bytes) + 65_536n) } : params
-        return port.historyPage(wider, opening).then((result) => {
-          sizes.push(base64UrlToBytes(result.bytes).length)
-          return result
-        })
-      }
-    }
-    // Ten pages of 64 KiB and a line.
-    controls.records.appendOutput(SESSION_BUILD, `${repaints(160 * 1024)}x\r\n`)
-    const end = controls.records.outputEnd(SESSION_BUILD)
-    openFilling(host, 1_048_576, 65_536)
-    // The first read of older output is cut short where the host's memory begins, 122,880 bytes; each
-    // after it is 131,072; the fifth is the first that brings the total to 512 KiB.
-    await waitFor(
-      () => {
-        expect(asked).toHaveLength(8)
-      },
-      { timeout: 15_000 }
-    )
-    await turn()
-    expect(asked).toHaveLength(8)
-    const fetched = sizes.slice(3).reduce((total, each) => total + each, 0)
-    expect(fetched).toBe(122_880 + 4 * 131_072)
-    // Five pages of 64 KiB were kept, with the page at the end: the requests, five of eight, were
-    // not what ended it, and 319,488 of the bytes that came were cut.
-    const kept = Number(end - BigInt(held()[0] ?? '0')) - 65_536
-    expect(kept).toBe(5 * 65_536)
-    expect(fetched - kept).toBe(319_488)
-    expect(held()).toHaveLength(6)
-    expect(await readLiveEnd(controls, asked)).toBe(5)
-  }, 30_000)
-
   it('never lets a page go from the live end to make room for an older one', async () => {
     laidOut()
     const { port, asked, controls } = scripted()

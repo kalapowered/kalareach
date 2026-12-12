@@ -26,12 +26,9 @@ export const OUTPUT_WINDOW_BYTES = 512 * 1024
 export const PAST_THE_END = '18446744073709551615'
 
 /**
- * The most bytes the reads that fill a short view fetch in all since the view opened. It counts what
- * the host sent, not what the window still holds.
+ * The most requests the reads that fill a short view make in all since the view opened. An answer
+ * holds no more bytes than the request names, so this also bounds what they fetch.
  */
-export const FILL_BYTES = 512 * 1024
-
-/** The most requests the reads that fill a short view make in all since the view opened. */
 export const FILL_REQUESTS = 8
 
 /** One page of retained output. */

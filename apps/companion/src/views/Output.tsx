@@ -7,7 +7,7 @@
  * looking at stays where it is on the screen as pages come and go. A change of view and back
  * returns the reader to the same place. While the text does not fill the view, the view reads the
  * next older page by itself, until the text fills the view, the window has no room for another page
- * or the bound on what it fetches is met. It never lets the live end go to make room: a read of an
+ * or it has made eight requests. It never lets the live end go to make room: a read of an
  * older page that would is made only as the act of a person who scrolled a text that overflows the
  * pane. Where those reads ended and the text still does not fill the pane, the pane shows what it
  * has; the terminal's own view reads earlier rows. Where the host no longer keeps output, the view
@@ -35,7 +35,6 @@ import { ask } from '../mobile/model/call'
 import {
   atEnd,
   emptyOutput,
-  FILL_BYTES,
   FILL_REQUESTS,
   OUTPUT_PAGE_BYTES,
   OUTPUT_WINDOW_BYTES,
@@ -87,8 +86,6 @@ const MAX_SPAN_ANSWERS = 16
 interface Fill {
   /** The requests they have made. */
   requests: number
-  /** The bytes the host has sent them, counted as they came and not as the window holds them. */
-  bytes: number
   over: boolean
   /** Whether a request of theirs failed: the one stop that `Try again` undoes, by making that read again. */
   failed: boolean
@@ -98,8 +95,11 @@ interface Fill {
   under: string | undefined
 }
 
-/** Whether the reads that fill a short view have made all the requests, or fetched all the bytes, they may. */
-const spent = (fill: Fill): boolean => fill.requests >= FILL_REQUESTS || fill.bytes >= FILL_BYTES
+/**
+ * Whether the reads that fill a short view have made all the requests they may. This is the one bound
+ * beside the room: an answer holds no more bytes than were asked, so the requests bound the bytes.
+ */
+const spent = (fill: Fill): boolean => fill.requests >= FILL_REQUESTS
 
 /**
  * Who asks for an older page: the reads that fill a short view, with what they have used, or a
@@ -200,7 +200,6 @@ export function RetainedOutput({
   // What the reads that fill a short view have used, and whether they are over.
   const filling = useRef<Fill>({
     requests: 0,
-    bytes: 0,
     over: false,
     failed: false,
     begun: false,
@@ -267,19 +266,16 @@ export function RetainedOutput({
    * nothing more, or the host answers from somewhere else. The first answer may begin later than
    * asked, where the host's output now begins, with what it let go; it then carries as many bytes
    * as were asked for from there, which can run past `upTo`, and what runs past is not kept. A read
-   * that fills a short view is counted in its `fill`, answer by answer, with all the bytes that
-   * came, those past `upTo` too. It is looked at before each request: it asks for none after a
-   * first answer with nothing in it, whatever its cursors say, or once a stop of the fill is met.
+   * that fills a short view is counted in its `fill`, request by request. It is looked at before
+   * each request: it asks for none after a first answer with nothing in it, whatever its cursors
+   * say, or once a stop of the fill is met.
    */
   const span = useCallback(
     async (from: bigint, upTo: bigint, fill?: Fill): Promise<Span> => {
       /** An answer's bytes, cut at `upTo`, and the cursor after them. */
       const within = (answer: HistoryPageResult): { bytes: Uint8Array; next: bigint } => {
         const bytes = base64UrlToBytes(answer.bytes)
-        if (fill !== undefined) {
-          fill.requests += 1
-          fill.bytes += bytes.length
-        }
+        if (fill !== undefined) fill.requests += 1
         const start = BigInt(answer.from_cursor)
         const room = upTo > start ? Number(upTo - start) : 0
         return bytes.length > room

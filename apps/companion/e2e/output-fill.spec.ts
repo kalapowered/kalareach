@@ -5,7 +5,7 @@
  *
  * The reader joins a run of returns into one line end, so many pages of repaints read as a few lines
  * of text. The view reads older pages by itself while its text does not fill it, within the bounds of
- * 512 KiB fetched, eight requests and the window it holds, and never lets the live end go to make
+ * eight requests and the window it holds, and never lets the live end go to make
  * room. It keeps its place when it moves itself to the foot, a short text stands at the foot of a
  * pane that has a height, and the edge of a page breaks no line.
  */
