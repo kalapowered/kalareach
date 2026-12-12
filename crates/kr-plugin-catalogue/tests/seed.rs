@@ -67,6 +67,12 @@ fn legacy(home: &std::path::Path) {
     drop(Catalogue::open(&home.join("catalogue"), local()).expect("an existing store"));
 }
 
+fn shared_store(home: &std::path::Path) -> Catalogue {
+    let mut catalogue = Catalogue::open(&home.join("catalogue"), local()).expect("a catalogue");
+    catalogue.set_fetches_network(false);
+    catalogue
+}
+
 /// A catalogue on the internal disk that cannot reach a network, as a fresh installation with none.
 fn offline(home: &std::path::Path) -> Catalogue {
     if !home.join("environment-id").exists() {
@@ -746,7 +752,7 @@ async fn install_elsewhere(catalogue: &mut Catalogue, mine: &Generation) -> Inst
 async fn a_failed_decision_write_rolls_back_the_uninstall() {
     let home = tempfile::tempdir().expect("a directory");
     let mine = adapter(home.path()).await;
-    let mut catalogue = offline(home.path());
+    let mut catalogue = shared_store(home.path());
     install_from_owner(&mut catalogue, &mine, "mine").await;
     let before = installed(&catalogue).expect("installed");
     let revision = catalogue.admission_revision().expect("revision");
@@ -788,7 +794,7 @@ async fn an_uninstall_before_the_first_seed_survives_restart_and_a_new_tester_ro
     let home = tempfile::tempdir().expect("a temporary directory");
     let other = tempfile::tempdir().expect("a temporary directory");
     let mine = adapter(other.path()).await;
-    let mut catalogue = offline(home.path());
+    let mut catalogue = shared_store(home.path());
     install_from_owner(&mut catalogue, &mine, "mine").await;
     let owner = catalogue.repositories().expect("records")[0].clone();
     assert!(
@@ -827,7 +833,7 @@ async fn an_uninstall_before_the_first_seed_survives_restart_and_a_new_tester_ro
         let trust = support::tester_trust_of(&generation);
         let bundle = seed_bundle_trusting(&generation, trust.clone());
         for start in 0..2 {
-            let mut catalogue = offline(home.path());
+            let mut catalogue = shared_store(home.path());
             catalogue.trust_as(trust.clone());
             let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
             assert!(outcome.failure.is_none(), "{}", outcome.report());
@@ -882,6 +888,7 @@ async fn a_controller_keeps_the_removal_through_a_tester_root_change() {
             Arc::new(kr_plugin_catalogue::UnboundBroker),
             local(),
             environment(),
+            home.path(),
         )
         .expect("the environment's catalogue")
     };
@@ -932,7 +939,7 @@ async fn another_environment_cannot_be_removed_or_seeded_by_the_controller() {
     let home = tempfile::tempdir().expect("a directory");
     let other = tempfile::tempdir().expect("a directory");
     let mine = adapter(other.path()).await;
-    let mut shared = offline(home.path());
+    let mut shared = shared_store(home.path());
     install_from_owner(&mut shared, &mine, "mine").await;
     let there = install_elsewhere(&mut shared, &mine).await;
     drop(shared);
@@ -941,6 +948,7 @@ async fn another_environment_cannot_be_removed_or_seeded_by_the_controller() {
         Arc::new(kr_plugin_catalogue::UnboundBroker),
         local(),
         environment(),
+        home.path(),
     )
     .expect("opens");
     let generation = Generation::build(home.path(), agent_spec(1)).await;
@@ -1063,7 +1071,7 @@ async fn an_upgrade_recovers_a_retired_uninstall_but_not_a_replacement() {
         }
         drop(db);
 
-        let mut catalogue = offline(home.path());
+        let mut catalogue = shared_store(home.path());
         let key = format!("seed_installed:{}:{}", environment(), plugin());
         assert_eq!(
             records(&catalogue).contains(&(key, "left".to_owned())),
@@ -3887,21 +3895,30 @@ async fn setup_history_never_returns_after_removal_even_if_the_marker_is_lost() 
     let mut catalogue = offline(home.path());
     catalogue.seed(&bundle, environment(), budgets()).await;
     assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
-    catalogue
-        .uninstall(environment(), &plugin())
-        .expect("remove");
+    drop(catalogue);
+    let mut shared = shared_store(home.path());
+    shared.uninstall(environment(), &plugin()).expect("remove");
+    drop(shared);
+    assert_eq!(recorded_format(home.path()), 4);
     let writer = old_connection(home.path());
     assert_eq!(
         writer
             .execute(
-                "DELETE FROM settings WHERE name LIKE 'seed_installed:%'",
-                []
+                "DELETE FROM settings WHERE name = ?1",
+                [format!("seed_installed:{}", plugin())],
             )
             .expect("lose the marker"),
         1
     );
+    let mut catalogue = offline(home.path());
+    assert!(records(&catalogue).contains(&(
+        format!("seed_installed:{}:{}", environment(), plugin()),
+        "left".to_owned()
+    )));
     let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
-    assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    assert!(outcome.installed.is_empty(), "{}", outcome.report());
+    assert!(installed(&catalogue).is_none());
     assert_eq!(history(&catalogue, digest), None);
 }
 

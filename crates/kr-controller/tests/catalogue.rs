@@ -223,7 +223,21 @@ impl OwnerConfirmations for Ceremony {
 /// The generation is copied onto the internal disk before anything opens it, so nothing this test
 /// starts reads a path on the workspace volume.
 fn host() -> Host {
+    host_with_temp(kr_ipc::testing::TempHost::create())
+}
+
+fn legacy_temp() -> kr_ipc::testing::TempHost {
     let temp = kr_ipc::testing::TempHost::create();
+    let directory = temp.environment().state_dir().join("catalogue");
+    std::fs::create_dir_all(&directory).expect("catalogue directory");
+    drop(
+        kr_plugin_catalogue::db::Db::open_as_an_older_release(&directory, 2)
+            .expect("legacy catalogue"),
+    );
+    temp
+}
+
+fn host_with_temp(temp: kr_ipc::testing::TempHost) -> Host {
     let environment = temp.environment();
     let environment_id = temp.environment_id();
     let module = CatalogueModule::open(
@@ -2721,8 +2735,12 @@ async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
     .await;
     let trust = generations::tester_trust_of(&generation);
     let bundle = generations::seed_bundle_trusting(&generation, trust.clone());
-    for mode in ["local", "device", "uncertain", "reinstalled", "fault"] {
-        let mut host = host();
+    for mode in ["local", "device", "uncertain", "reinstalled", "fault", "setup"] {
+        let mut host = if mode == "setup" {
+            host()
+        } else {
+            host_with_temp(legacy_temp())
+        };
         let digest = installed(&host).await;
         let actor = if mode == "device" {
             kr_transport::listener::device_principal(&host.ceremony.device_id)
@@ -2770,7 +2788,7 @@ async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
         drop(
             kr_plugin_catalogue::db::Db::open_as_an_older_release(
                 database.parent().expect("a directory"),
-                2,
+                if mode == "setup" { 4 } else { 2 },
             )
             .expect("the old writer understands the decision"),
         );
@@ -2895,7 +2913,18 @@ async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
         .expect("seed finishes");
         assert!(outcome.failure.is_none(), "{}", outcome.report());
         assert!(outcome.enrolled);
-        assert_eq!(format(), 3, "the tester enrolment raises the format");
+        if mode == "setup" {
+            assert_eq!(format(), 4, "the tester enrolment preserves package history");
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM setup_history", [], |row| row
+                    .get::<_, i64>(0))
+                    .expect("the setup history"),
+                0,
+                "a prior owner installation rules out a setup offer"
+            );
+        } else {
+            assert_eq!(format(), 3, "the tester enrolment raises the format");
+        }
         let mark: String = db.query_row(
             "SELECT s.value FROM enrolments e JOIN settings s ON s.name = 'seeded:' || e.enrolment_key
              WHERE e.repository_id = 'official' AND e.active_generation IS NOT NULL",
@@ -3940,14 +3969,7 @@ mod native_bridges {
 
     #[cfg(unix)]
     fn legacy_host(site: &Site) -> Host {
-        let temp = kr_ipc::testing::TempHost::create();
-        let directory = temp.environment().state_dir().join("catalogue");
-        std::fs::create_dir_all(&directory).expect("catalogue directory");
-        drop(
-            kr_plugin_catalogue::db::Db::open_as_an_older_release(&directory, 2)
-                .expect("legacy catalogue"),
-        );
-        host_with(site, temp)
+        host_with(site, super::legacy_temp())
     }
 
     fn host_with(site: &Site, temp: kr_ipc::testing::TempHost) -> Host {
