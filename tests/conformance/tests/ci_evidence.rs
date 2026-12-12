@@ -2677,8 +2677,8 @@ fn required_names(text: &str) -> Vec<String> {
 }
 
 /// The `KR_REQUIRE_*` names that the sources of the crates, the tests and the applications hold and
-/// that no Linux job's Test step sets, each with the reason. The ten that the undivided Test step
-/// set are derived in the case that reads this list, from the packages that read them; a source that
+/// that no Linux job's Test step sets, each with the reason. The case below derives the others
+/// from the packages that read them. A source that
 /// names any other fails that case until the name stands here with its reason or a job sets it.
 const NOT_SET_BY_A_LINUX_TEST_STEP: [(&str, &str); 12] = [
     (
@@ -2740,8 +2740,7 @@ fn leg_packages(job: &str, part: &str) -> Vec<String> {
     packages_after_p(&leg.packages)
 }
 
-/// Each job sets up what its packages read and no more. Variables: for each of the ten
-/// `KR_REQUIRE_*` variables that the undivided Test step set, every `.rs` file under `apps`,
+/// Each job sets up what its packages read and no more. For each required variable, every `.rs` file under `apps`,
 /// `crates` and `tests` (the folders that hold the workspace's members, less this suite's own file)
 /// that names it belongs to the package of the nearest manifest above it, that package is in one of
 /// the three lists, and the Test step of that list's job sets the variable; no other job's Test step
@@ -2776,9 +2775,9 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         assert_eq!(held.len(), 1, "the {part} leg has not one Test step");
         held[0].clone()
     };
-    // The variables that the one Test step of the undivided job set for every package. Which job
-    // sets each is not written here: it is the job whose list holds a package that reads it.
+    // Each variable belongs to the job whose package reads it.
     let variables = [
+        "KR_REQUIRE_PAIRED_SETUP",
         "KR_REQUIRE_SSHD",
         "KR_REQUIRE_FUSE",
         "KR_REQUIRE_SERVICE_MANAGER",
@@ -2810,7 +2809,7 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
         rust_sources(&repository().join(folder), &mut sources);
     }
     sources.retain(|path| !path.ends_with("tests/conformance/tests/ci_evidence.rs"));
-    // Every name the sources hold is one of the ten above, or on the list of names no Linux Test
+    // Every name the sources hold is in the list above, or on the list of names no Linux Test
     // step sets, and nothing on that list is set by a Linux Test step or is held by no source.
     let mut names: Vec<String> = sources
         .iter()
@@ -2824,7 +2823,7 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
                 || NOT_SET_BY_A_LINUX_TEST_STEP
                     .iter()
                     .any(|(listed, _)| listed == name),
-            "a source names {name}, which is not one of the ten variables whose job is derived and is on no list of names that no Linux Test step sets: say which job sets it, or why none does"
+            "a source names {name}, which is not one of the variables whose job is derived and is on no list of names that no Linux Test step sets: say which job sets it, or why none does"
         );
     }
     for (listed, reason) in NOT_SET_BY_A_LINUX_TEST_STEP {
@@ -2870,12 +2869,14 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
                 .iter()
                 .filter(|reader| packages.contains(reader))
                 .collect();
-            let set = step
-                .lines()
-                .any(|line| line.trim() == format!("{variable}: \"1\""));
+            let value = if variable == "KR_REQUIRE_PAIRED_SETUP" {
+                r#""development""#
+            } else {
+                r#""1""#
+            };
             assert_eq!(
-                set,
-                !reads.is_empty(),
+                value_at(step, 10, variable).as_deref(),
+                (!reads.is_empty()).then_some(value),
                 "{label}'s Test step does not set exactly the variables its packages read: \
                  {variable} is read by {reads:?} of its packages"
             );
@@ -2920,6 +2921,51 @@ fn each_linux_test_job_sets_up_what_its_packages_read() {
             "the jobs that hold `{needle}` are not the rust job, the tests-2 leg and the tests-3 leg as {counts:?}"
         );
     }
+}
+
+#[test]
+fn the_linux_controller_leg_requires_both_paired_setup_cases_with_tester_trust() {
+    let workflow = landing_workflow();
+    let tests = job(&workflow, "rust-tests");
+    let name = "Paired setup with tester trust";
+    let held = steps_called(&tests, name);
+    assert_eq!(held.len(), 1);
+    let step = &held[0];
+    assert!(!is_disabled(step));
+    assert_eq!(
+        step_condition(step),
+        Some(compact("${{ matrix.part == 'tests-2' }}"))
+    );
+    assert_eq!(value_at(step, 8, "shell"), None);
+    assert_eq!(step_limit(step, None), Some(30));
+    assert_eq!(
+        value_at(step, 10, "KR_REQUIRE_PAIRED_SETUP").as_deref(),
+        Some(r#""1""#)
+    );
+    assert!(
+        !workflow.contains("KR_TEST_PRIVATE_PROGRAM_ROOT"),
+        "hosted tests must check every program ancestor"
+    );
+    let steps = steps_on_leg(&tests, "tests-2");
+    assert!(
+        steps
+            .iter()
+            .position(|s| s.starts_with("      - name: Test\n"))
+            .expect("controller Test")
+            < steps.iter().position(|s| s == step).expect("tester step")
+    );
+    assert_eq!(
+        run_lines(step),
+        [
+            "set -euo pipefail",
+            "log=$(mktemp)",
+            "cargo test --locked -p kr-controller --features testing,kr-plugin-catalogue/tester-trust --test network_catalogue -- \\",
+            "--exact --color never --test-threads 1 \\",
+            "paired_setup_spends_one_answer_and_keeps_one_applied_receipt \\",
+            r#"setup_refuses_a_changed_program_expiry_and_revocation_at_commit | tee "$log""#,
+            r#"grep -q '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$log""#,
+        ]
+    );
 }
 
 /// A level is one surface: the step of that name runs the cut's own check

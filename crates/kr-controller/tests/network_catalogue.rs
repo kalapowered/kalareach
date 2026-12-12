@@ -1228,6 +1228,32 @@ async fn a_failed_catalogue_action_that_names_nothing_of_the_host_is_read_back_w
 }
 
 #[cfg(unix)]
+fn paired_setup_required(bundle: &kr_plugin_catalogue::SeedBundle) -> bool {
+    use kr_plugin_catalogue::Permitted;
+
+    let Some(mode) = std::env::var_os("KR_REQUIRE_PAIRED_SETUP") else {
+        assert_eq!(
+            bundle.trust().tester().is_some(),
+            kr_plugin_catalogue::SeedTrust::compiled()
+                .tester()
+                .is_some()
+        );
+        return false;
+    };
+    let required = match mode.to_str() {
+        Some("development") => Permitted::Development,
+        Some("1") => Permitted::Tester,
+        _ => panic!("unknown paired setup mode {mode:?}"),
+    };
+    assert_eq!(
+        bundle.trust().tester().is_some(),
+        required == Permitted::Tester
+    );
+    assert_eq!(bundle.trust().permit(bundle.highest_root()), Ok(required));
+    true
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
     tokio::time::timeout(std::time::Duration::from_secs(180), async {
@@ -1244,11 +1270,7 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
         let owner = DeviceKeys::generate().expect("keys");
         let host = Host::start(&owner).await;
         let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("compiled bundle");
-        let required = std::env::var_os("KR_REQUIRE_PAIRED_SETUP");
-        if let Some(mode) = &required {
-            assert_eq!(bundle.trust().tester().is_some(), mode != "development");
-            assert!(bundle.trust().permit(bundle.highest_root()).is_ok());
-        }
+        let required = paired_setup_required(&bundle);
         let outcome = host.controller().seed_catalogue(&bundle).await;
         let record = host.owner.as_ref().expect("pairing");
         let device = host.owner_device.as_ref().expect("owner");
@@ -1281,7 +1303,7 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
             )
         };
         let list = offers().await;
-        if required.is_some() {
+        if required {
             assert!(outcome.failure.is_none(), "{}", outcome.report());
             let [offer] = list.setup.as_slice() else {
                 panic!("one setup offer: {list:?}")
@@ -1740,20 +1762,9 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
     };
     use std::time::Duration;
     let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("compiled release");
-    if std::env::var_os("KR_REQUIRE_PAIRED_SETUP").is_none() {
-        assert_eq!(
-            bundle.trust().tester().is_some(),
-            kr_plugin_catalogue::SeedTrust::compiled()
-                .tester()
-                .is_some()
-        );
+    if !paired_setup_required(&bundle) {
         return;
     }
-    assert_eq!(
-        bundle.trust().tester().is_some(),
-        std::env::var("KR_REQUIRE_PAIRED_SETUP").as_deref() != Ok("development")
-    );
-    assert!(bundle.trust().permit(bundle.highest_root()).is_ok());
     for race in [
         "program",
         "report",
