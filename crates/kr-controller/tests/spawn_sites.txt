@@ -581,6 +581,7 @@ names | kr_worker::history_filter::retained::shown_receipt
 names | kr_worker::history_filter::retained::shown_result
 names | kr_worker::history_filter::retained::with_member_nulled
 names | kr_worker::history_filter::retained::withheld_entirely
+names | kr_worker::history_filter::retained::without_application_name
 names | kr_worker::history_filter::retained::without_member
 names | kr_worker::journal::Journal::open
 names | kr_worker::journal::Journal::open_existing
