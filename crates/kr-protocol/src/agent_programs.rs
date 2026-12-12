@@ -151,11 +151,11 @@ pub enum SetupPrior {
     UntouchedSeed,
 }
 
-/// A suggestion for the matching program's exact build release.
+/// A suggestion for the matching package's exact build release.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSetupOffer {
-    /// The program identifier.
+    /// The package identifier.
     pub plugin_id: PluginId,
     /// The installation history.
     pub prior: SetupPrior,
