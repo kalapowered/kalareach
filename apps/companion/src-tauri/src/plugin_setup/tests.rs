@@ -276,6 +276,7 @@ fn only_the_exact_applied_receipt_resolves_a_lost_setup() {
     let edits: &[fn(&mut ActionReadResult)] = &[
         |a| a.receipt.action_id = action(),
         |a| a.receipt.method = Method::PluginInstall.into(),
+        |a| a.receipt.method_version = kr_protocol::method::MethodVersion(9),
         |a| {
             a.receipt.actor_id =
                 kr_transport::listener::device_principal(&DeviceId::new(kr_ipc::new_uuid()))

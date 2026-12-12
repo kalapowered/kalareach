@@ -75,6 +75,20 @@ async fn paired(scenario: Scenario) {
     };
     if tester {
         assert!(seed.failure.is_none(), "{}", seed.report());
+        assert!(
+            page.call(
+                "setup_list",
+                json!({"request":{"session_id":session,"opening":null}})
+            )
+            .is_err()
+        );
+        assert!(
+            page.call(
+                "setup_list",
+                json!({"request":{"session_id":session,"opening":"stale"}})
+            )
+            .is_err()
+        );
         let old = list().expect("first visit");
         let new = list().expect("fresh visit");
         assert_eq!(new["rows"].as_array().expect("rows").len(), 1, "{new}");
@@ -124,6 +138,14 @@ async fn paired(scenario: Scenario) {
         assert_eq!(view["requests"][0]["checkable"], true);
         assert!(page.call("setup_finish", ask.clone()).is_err());
         let review = json!({"request":{"reference":view["requests"][0]["reference"]}});
+        assert!(
+            page.call(
+                "setup_finish",
+                json!({"request":{"reference":reference,"proof":"forged"}})
+            )
+            .is_err()
+        );
+        assert!(page.call("setup_finish", review.clone()).is_err());
         let completions = control.sent(Method::OwnerConfirmationComplete);
         if scenario == Scenario::Cancel {
             ceremony.hold();
@@ -149,6 +171,17 @@ async fn paired(scenario: Scenario) {
         assert!(page.call("owner_confirmation_review", review).is_err());
         if outcome == CeremonyOutcome::Confirmed {
             assert_eq!(answer, "confirmed");
+            assert!(
+                page.call("setup_finish", json!({"request":{"reference":"wrong"}}))
+                    .is_err()
+            );
+            assert!(
+                page.call(
+                    "setup_finish",
+                    json!({"request":{"reference":reference,"action_id":"forged"}})
+                )
+                .is_err()
+            );
             assert_eq!(
                 control.sent(Method::OwnerConfirmationComplete),
                 completions + 1
@@ -186,6 +219,7 @@ async fn paired(scenario: Scenario) {
             assert_eq!(control.sent(Method::OwnerConfirmationComplete), completions);
             assert_eq!(control.sent(Method::PluginSetup), 0);
             assert!(page.call("setup_finish", ask.clone()).is_err());
+            assert_eq!(control.sent(Method::HostAgentProgramsList), before + 1);
             page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
                 .expect("cancel");
         }
