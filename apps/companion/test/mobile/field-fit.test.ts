@@ -45,4 +45,30 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     expect(fitField(area, 2)).toEqual({ lines: 3, whole: false })
     expect(area.style.height).toBe(`${String(2 * LINE + 2 * PADDING)}px`)
   })
+
+  it('holds the frame during measurement and releases it when the draft shrinks', () => {
+    const area = fieldWithHint(1)
+    const frame = document.createElement('div')
+    frame.className = 'ms-field'
+    document.body.append(frame)
+    frame.append(area)
+    area.value = 'one\ntwo\nthree'
+    fitField(area, null)
+    const full = area.style.height
+    const rule = document.createElement('style')
+    rule.textContent = `.ms-field { height: ${full}; }`
+    document.body.append(rule)
+    area.value = 'one'
+    Object.defineProperty(area, 'scrollHeight', {
+      get: () => {
+        expect(frame.style.height).toBe(full)
+        expect(area.style.alignSelf).toBe('start')
+        return LINE + 2 * PADDING
+      }
+    })
+    expect(fitField(area, null)).toEqual({ lines: 1, whole: true })
+    expect(area.style.height).toBe(`${String(LINE + 2 * PADDING)}px`)
+    expect(frame.style.height).toBe('')
+    expect(area.style.alignSelf).toBe('')
+  })
 })

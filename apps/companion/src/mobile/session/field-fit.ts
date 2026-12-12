@@ -60,6 +60,15 @@ export function fitField(area: HTMLTextAreaElement, most: number | null): Fit | 
   const above = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.borderTopWidth) || 0)
   const below = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0)
   const inner = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+  // Keep the frame at its current height during the one-row measurement. Otherwise the pane
+  // briefly grows, the browser clamps its scroll position and the stream stops following.
+  const frame = area.closest<HTMLElement>('.ms-field')
+  const height = frame?.style.height ?? ''
+  const alignment = area.style.alignSelf
+  if (frame !== null) {
+    frame.style.height = getComputedStyle(frame).height
+    area.style.alignSelf = 'start'
+  }
   // The text is measured at the field's own row height (`rows` is one), where a draft of several lines overflows and a
   // classic scroll bar takes its room. The count is shown only where the field then shows fewer lines than the
   // draft holds (the mark), and there the field overflows at its final height too: the scroll bar's room is the same in
@@ -73,6 +82,10 @@ export function fitField(area: HTMLTextAreaElement, most: number | null): Fit | 
   const content = taken + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
   const wanted = most === null ? content : Math.min(content, most * line + above + below)
   area.style.height = `${String(wanted)}px`
+  if (frame !== null) {
+    frame.style.height = height
+    area.style.alignSelf = alignment
+  }
   const shown = area.clientHeight
   const top = caretTop(area, style) + (parseFloat(style.paddingTop) || 0)
   const bottom = top + line + (parseFloat(style.paddingBottom) || 0)
