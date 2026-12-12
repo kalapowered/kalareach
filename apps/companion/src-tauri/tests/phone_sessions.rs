@@ -5638,7 +5638,7 @@ async fn an_upload_that_the_close_of_its_connection_interrupts_ends_and_leaves_n
 
 /// KR-REQ-19.08: a choice that is refused, because the pairing it names is not the one this computer
 /// holds, leaves the sessions a person has open on the host in use as they are: the link of an open
-/// session stays, and the owner's revision does not move.
+/// session stays and serves a command of its opening, and the owner's revision does not move.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_refused_choice_leaves_the_sessions_open_on_the_host_in_use() {
     use tauri::Manager as _;
@@ -5682,6 +5682,19 @@ async fn a_refused_choice_leaves_the_sessions_open_on_the_host_in_use() {
         state.paired_links().opened(),
         1,
         "the refused choice left the open session's link as it was"
+    );
+    // A command of the same opening goes over the link that stayed: a link that is counted and
+    // serves nothing would pass the count alone.
+    companion
+        .call(
+            "session_agents",
+            json!({ "sessionId": session.to_string(), "opening": "before-the-stale-choice" }),
+        )
+        .expect("the link that the refused choice left serves a command of its opening");
+    assert_eq!(
+        state.paired_links().opened(),
+        1,
+        "the command went over the link that stayed and opened no other"
     );
     adopted.stop().await;
 }
@@ -5748,6 +5761,14 @@ async fn a_refused_choice_lets_go_of_the_open_sessions_of_a_host_that_the_file_d
         matches!(companion.device().host_in_use(), Ok(None)),
         "the file names none"
     );
+    // The doc says that a command finds none: a command of the opening that was let go is refused,
+    // as the one of a forgotten host's screen is.
+    companion
+        .call(
+            "session_agents",
+            json!({ "sessionId": session.to_string(), "opening": "before-the-earlier-file" }),
+        )
+        .expect_err("the opening that was let go is no longer served");
     adopted.stop().await;
 }
 
@@ -5822,6 +5843,82 @@ async fn a_refused_choice_lets_go_of_the_ambient_link_of_a_host_that_the_file_do
     assert!(
         state.paired_links().generation() > links,
         "the links' generation moved with the end of the choice"
+    );
+    adopted.stop().await;
+}
+
+/// KR-REQ-19.08: a choice that is refused, because the pairing it names is not the one this computer
+/// holds, leaves the ambient link of the host in use as it was, and a later call for the same session
+/// goes over that link: the host is asked for no other connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refused_choice_leaves_the_ambient_link_of_the_host_in_use_and_it_serves_a_call() {
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let worker = &adopted.workers[0];
+    worker.ask("one");
+    let session = worker.session_id;
+    let (phone, control) = phone_governed(
+        &adopted,
+        pairing(&[ActionRight::SessionView, ActionRight::QuestionRespond]),
+    )
+    .await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let reference = companion
+        .call("pairing_view", json!({}))
+        .expect("the pairing screen")["hosts"][0]["reference"]
+        .as_str()
+        .expect("a host")
+        .to_owned();
+    let read_questions = || {
+        companion.start_call(
+            "question_read",
+            json!({
+                "params": { "session_id": session.to_string(), "question_id": null, "include_resolved": false },
+            }),
+        )
+    };
+    read_questions()
+        .await
+        .expect("the call ran")
+        .expect("the call is answered");
+    assert_eq!(
+        state.paired_links().ambient(),
+        1,
+        "the answered call left its link"
+    );
+
+    // The listing the choice was made from names another pairing with the same host.
+    let mut stale = companion
+        .device()
+        .host_by_reference(&reference)
+        .expect("the list is read")
+        .expect("the pairing is listed");
+    stale.device_id =
+        kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([45; 16]));
+    let refused = companion_tauri::hosts::use_host(companion.app.handle(), stale).await;
+    assert!(refused.is_err(), "the stale choice is refused");
+    assert_eq!(
+        state.paired_links().ambient(),
+        1,
+        "the refused choice left the ambient link as it was"
+    );
+
+    let asked = control.asked();
+    read_questions()
+        .await
+        .expect("the call ran")
+        .expect("the link that stayed serves a call");
+    assert_eq!(
+        control.asked(),
+        asked,
+        "the call went over the link that stayed and asked the host for no other connection"
+    );
+    assert_eq!(
+        state.paired_links().ambient(),
+        1,
+        "the call used the link that stayed and made no other"
     );
     adopted.stop().await;
 }
