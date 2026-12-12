@@ -526,23 +526,28 @@ function cut(result: HistoryPageResult, count: number): HistoryPageResult {
  * A host that holds the read that is `call`th asked for until `release` is called, and then answers
  * it short, with its first `count` bytes, when `count` is given.
  */
-function holding(call: number, count?: number): ReturnType<typeof scripted> & { release: () => void } {
-  let release: () => void = () => undefined
+function holding(
+  call: number,
+  count?: number
+): ReturnType<typeof scripted> & { release: () => void; answered: () => Promise<void> } {
+  let release: () => Promise<void> = () => Promise.resolve()
+  // Ends when the held answer has been handed to the view: the signal that a stop case waits for.
+  let answered: Promise<void> = Promise.resolve()
   const host = scripted((index, _params, real) => {
     if (index !== call) return real()
     return new Promise<HistoryPageResult>((resolve, reject) => {
-      release = () => {
-        void real().then((result) => {
+      release = () =>
+        real().then((result) => {
           resolve(count === undefined ? result : cut(result, count))
         }, reject)
-      }
     })
   })
   return {
     ...host,
     release: () => {
-      release()
-    }
+      answered = release()
+    },
+    answered: () => answered
   }
 }
 
@@ -662,6 +667,8 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(asked).toHaveLength(7)
     expect(screen.getByTestId('output-scroll').textContent).toBe('first line\n\nlast line\n')
     expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
+    // The start is met: a read at the live end adds a page, and no older read follows it.
+    expect(await readLiveEnd(controls, asked)).toBe(5)
   })
 
   it('stops when the text fills the view', async () => {
@@ -681,6 +688,8 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(held()).toEqual(['85', '4181', '8277', '12373'])
     expect(asked).toHaveLength(5)
     expect(screen.getByTestId('output-scroll').textContent).toContain('row 09')
+    // The text fills the view: a read at the live end adds a page, and no older read follows it.
+    expect(await readLiveEnd(controls, asked)).toBe(3)
   })
 
   it('stops where the host says it no longer keeps output', async () => {
@@ -696,6 +705,7 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(held()).toEqual(['6000', '8215', '12311', '16407'])
     // The probe, the page at the end, two pages, and the read that was answered from where the host's output begins.
     expect(asked).toHaveLength(5)
+    expect(await readLiveEnd(controls, asked)).toBe(3)
   })
 
   it('stops where the grant of a paired device begins', async () => {
@@ -711,6 +721,7 @@ describe('the view reading older pages by itself while its text does not fill it
     await turn()
     expect(held()).toEqual(['8215', '12311', '16407'])
     expect(asked).toHaveLength(5)
+    expect(await readLiveEnd(controls, asked)).toBe(3)
   })
 
   it('stops when an answer is empty, with no start in sight', async () => {
@@ -844,8 +855,8 @@ describe('the view reading older pages by itself while its text does not fill it
     await waitFor(() => {
       expect(asked).toHaveLength(3)
     })
-    // The read that is out is the only one, however it is asked for again: the live end's own read
-    // runs when it ends, and nothing else starts.
+    // The read that is out is the only one: a read asked for while it is out, the live end's own
+    // included, is dropped at once, and it is not made again when the one that is out has ended.
     act(() => {
       document.dispatchEvent(new Event('visibilitychange'))
     })
@@ -918,7 +929,7 @@ describe('the view reading older pages by itself while its text does not fill it
 
   it('stops when the view closes', async () => {
     laidOut()
-    const { port, asked, controls, release } = holding(3)
+    const { port, asked, controls, release, answered } = holding(3)
     controls.records.appendOutput(SESSION_BUILD, REPAINTED)
     const view = openFilling(port)
     await waitFor(() => {
@@ -927,6 +938,10 @@ describe('the view reading older pages by itself while its text does not fill it
     view.unmount()
     act(() => {
       release()
+    })
+    // The held answer is handed to the view that is gone; a view that is not there asks for nothing.
+    await act(async () => {
+      await answered()
     })
     await turn()
     expect(asked).toHaveLength(3)
@@ -934,7 +949,7 @@ describe('the view reading older pages by itself while its text does not fill it
 
   it('stops when the view closes in the middle of a page that comes in parts', async () => {
     laidOut()
-    const { port, asked, controls, release } = holding(3, 100)
+    const { port, asked, controls, release, answered } = holding(3, 100)
     controls.records.appendOutput(SESSION_BUILD, REPAINTED)
     const view = openFilling(port)
     await waitFor(() => {
@@ -943,6 +958,9 @@ describe('the view reading older pages by itself while its text does not fill it
     view.unmount()
     act(() => {
       release()
+    })
+    await act(async () => {
+      await answered()
     })
     await turn()
     // The rest of the page is not asked for by a view that is not there.
@@ -972,7 +990,7 @@ describe('the view reading older pages by itself while its text does not fill it
 
   it('stops when the opening changes', async () => {
     laidOut()
-    const { port, asked, controls, release } = holding(3)
+    const { port, asked, controls, release, answered } = holding(3)
     controls.records.appendOutput(SESSION_BUILD, REPAINTED)
     await openedOnHost(port, 'one')
     const { rerender } = render(underOpening(port, 'one'))
@@ -991,14 +1009,18 @@ describe('the view reading older pages by itself while its text does not fill it
     act(() => {
       release()
     })
-    await turn()
-    // One read of an older page was made, under the first opening; the second has made none.
-    expect(asked.filter((each) => BigInt(each.from_cursor) < 16_407n)).toHaveLength(1)
+    await act(async () => {
+      await answered()
+    })
+    // The host holds the second opening now, so that the live end can be read under it: the read adds
+    // a page, and the one read of an older page, made under the first opening, is still the only one.
+    await openedOnHost(port, 'two')
+    expect(await readLiveEnd(controls, asked)).toBe(1)
   })
 
   it('stops when the opening changes in the middle of a page that comes in parts', async () => {
     laidOut()
-    const { port, asked, openings, controls, release } = holding(3, 100)
+    const { port, asked, openings, controls, release, answered } = holding(3, 100)
     controls.records.appendOutput(SESSION_BUILD, REPAINTED)
     await openedOnHost(port, 'one')
     const { rerender } = render(underOpening(port, 'one'))
@@ -1018,11 +1040,16 @@ describe('the view reading older pages by itself while its text does not fill it
     act(() => {
       release()
     })
+    await act(async () => {
+      await answered()
+    })
     await turn()
-    // No read was made under the opening that was replaced after its read ended, and the one
-    // read of older output is the only one.
+    // No read was made under the opening that was replaced after its read ended.
     expect(openings.slice(before)).not.toContain('one')
-    expect(asked.filter((each) => BigInt(each.from_cursor) < 16_407n)).toHaveLength(1)
+    // The host holds the second opening now, so that the live end can be read under it: the read adds
+    // a page, and the one read of older output is the only one.
+    await openedOnHost(port, 'two')
+    expect(await readLiveEnd(controls, asked)).toBe(1)
   })
 
   it('asks nothing when the opening stops running while a check that waited for a read is resumed', async () => {
@@ -1161,14 +1188,17 @@ describe('the view reading older pages by itself while its text does not fill it
     await turn()
     expect(asked).toHaveLength(10)
     expect(held()).toHaveLength(9)
+    // A read at the live end adds a page, and no older read follows it.
+    expect(await readLiveEnd(controls, asked)).toBe(8)
   })
 
-  it('asks the host only for the bytes that are left up to where its output begins', async () => {
+  it('reads the page before the first only where the window has room for the bytes up to where the output begins', async () => {
     laidOut()
     const { port, asked, controls } = scripted()
     controls.records.appendOutput(SESSION_BUILD, REPAINTED)
     controls.records.forgetOutput(SESSION_BUILD, 14_000n)
-    // The window has room for the page at the end and the 2,407 bytes before it, and not for a whole page.
+    // The window has room for the page at the end and the 2,407 bytes before it, and not for a whole
+    // page. The request still asks for a page, 4,096 bytes, and the host answers with what it keeps.
     openFilling(port, 6600)
     expect(await screen.findByTestId('output-gap', {}, { timeout: 4000 })).toHaveTextContent(
       'Output before this is not kept: it was older than the host keeps output for.'
@@ -1177,8 +1207,9 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(held()).toEqual(['14000', '16407'])
     expect(asked).toHaveLength(3)
     expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
+    // A read at the live end adds a page, and no older read follows.
+    expect(await readLiveEnd(controls, asked)).toBe(1)
   })
-
 })
 
 describe('an older page and the live end, at a window that is full (KR-REQ-13.15)', () => {

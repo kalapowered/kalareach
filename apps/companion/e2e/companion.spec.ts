@@ -630,16 +630,30 @@ test.describe("a session's retained output", () => {
     await expect(scroll).toHaveAttribute('data-following', 'true')
     await expect(scroll).not.toContainText('\u001b')
 
-    // Up to the top of the window: the page before is read, and the reader's page stays put.
+    // Up to the top of the window: the page before is read, and the line the reader is at stays put.
     const pages = () => scroll.locator('[data-from]').count()
     const before = await pages()
-    const first = (await scroll.locator('[data-from]').first().getAttribute('data-from')) ?? ''
-    /** How far the top of the page that begins at `from` is from the top of the view. */
-    const placeOf = (from: string) =>
-      scroll.evaluate((element, cursor) => {
-        const block = element.querySelector<HTMLElement>(`[data-from="${cursor}"]`)
-        return block === null ? null : Math.round(block.offsetTop - element.scrollTop)
-      }, from)
+    /**
+     * The first line whose label is at or under the top of the view, and how far its top is from it:
+     * a character is measured, as the pane's own spec does, and not the top of a page, which moves
+     * where the text that the page begins with is cut or joined.
+     */
+    const lineAt = () =>
+      scroll.evaluate((element) => {
+        const top = element.getBoundingClientRect().top + element.clientTop
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+          const text = node.textContent ?? ''
+          for (const match of text.matchAll(/line (\d{4}) /g)) {
+            const range = document.createRange()
+            range.setStart(node, match.index)
+            range.setEnd(node, match.index + 1)
+            const box = range.getBoundingClientRect()
+            if (box.top >= top) return { line: match[1] ?? '', offset: Math.round(box.top - top) }
+          }
+        }
+        return null
+      })
     // The read the scroll asks for is held until the page's place has been measured.
     await page.evaluate(() => {
       const held = window.krTestHost?.hold('historyPage')
@@ -648,14 +662,20 @@ test.describe("a session's retained output", () => {
     await scroll.evaluate((element) => {
       element.scrollTop = 0
     })
-    const top = await placeOf(first)
+    const top = await lineAt()
+    expect(top).not.toBeNull()
     await page.evaluate(() => {
       ;(window as unknown as { heldPages?: { release: () => void } }).heldPages?.release()
     })
     await expect.poll(pages).toBeGreaterThan(before)
     await expect(scroll).toHaveAttribute('data-following', 'false')
-    // The page that was at the top is where it was: the older one arrived above it, unseen.
-    await expect.poll(() => placeOf(first)).toBe(top)
+    // The line that was at the top is where it was: the older page arrived above it, unseen.
+    await expect
+      .poll(async () => {
+        const now = await lineAt()
+        return now !== null && top !== null && now.line === top.line && Math.abs(now.offset - top.offset) <= 1
+      })
+      .toBe(true)
     const kept = await reading(scroll)
 
     // To the conversation and back: the same page, the same distance from the top.

@@ -10,7 +10,7 @@
  * pane that has a height, and the edge of a page breaks no line.
  */
 
-import { expect, test, type Page } from './page-errors'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 
@@ -82,6 +82,28 @@ const afterFrames = (page: Page): Promise<void> =>
       })
   )
 
+/** How far the top of the word MARKER is from the top of the view, or null where it is not drawn. */
+const markerPlace = (scroll: Locator): Promise<number | null> =>
+  scroll.evaluate((element) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const at = node.textContent?.indexOf('MARKER') ?? -1
+      if (at < 0) continue
+      const range = document.createRange()
+      range.setStart(node, at)
+      range.setEnd(node, at + 1)
+      return range.getBoundingClientRect().top - (element.getBoundingClientRect().top + element.clientTop)
+    }
+    return null
+  })
+
+/**
+ * An older page that ends inside a line of a text of 40-character rows, and a page at the end of
+ * 65,536 bytes that holds the word MARKER near its start: the older page is read when the view is
+ * scrolled to put MARKER at its top, and the line the two pages share is wrapped anew.
+ */
+const MARKER_PAGE = `${'B'.repeat(40)}\nMARKER\n${`${'f'.repeat(39)}\n`.repeat(1637)}${'f'.repeat(8)}`
+
 test.describe("a session's retained output of returns and erases with nothing printed between", () => {
   test('is read back by the view itself until the top of the output is reached', async ({ page }) => {
     await page.goto('/harness.html')
@@ -130,9 +152,12 @@ test.describe("a session's retained output of returns and erases with nothing pr
   test('keeps following where the fill ends with the text a little over the view', async ({ page }) => {
     await page.goto('/harness.html')
     await page.waitForSelector('.app-shell')
-    // Rows of exactly 20 px in a pane of 400 px at most: each older page below adds one row.
+    // Rows of exactly 20 px in a pane of 400 px at most. The page at the end holds eighteen rows and
+    // shows seventeen: the window does not begin at the start of the output, so the first line of
+    // its text is cut. The first older page brings that line back and is cut itself, so it adds one
+    // row; each older page after it adds one row. The text is over the view by 6 px after two.
     await page.addStyleTag({ content: '.output-scroll { max-height: 400px; } .output-text { line-height: 20px; }' })
-    // The page at the end holds eighteen rows; the six pages before it each hold one, and 64 KiB.
+    // The six pages before the page at the end each hold one line, and 64 KiB.
     const endRows = Array.from({ length: 18 }, (_, row) => `end row ${String(row).padStart(2, '0')}\r\n`).join('')
     const block = (label: string) => `${label}${REPAINT.repeat((65_536 - label.length) / 4)}`
     const output = [1, 2, 3, 4, 5, 6].map((index) => block(`older ${String(index).padStart(2, '0')}`))
@@ -278,6 +303,62 @@ test.describe("a session's retained output of returns and erases with nothing pr
     const after = await place()
     expect(Math.abs((after ?? Number.POSITIVE_INFINITY) - (placed ?? 0))).toBeLessThanOrEqual(1)
     await page.screenshot({ path: screenshotPath(`scrollback-output-place-${test.info().project.name}`) })
+  })
+
+  test('keeps the place the reader had after the older page came in, through a change of view and back', async ({
+    page
+  }) => {
+    await page.goto('/harness.html')
+    await page.waitForSelector('.app-shell')
+    await page.addStyleTag({ content: '.output-text { inline-size: 40.5ch; }' })
+    const before = `${`${'z'.repeat(39)}\n`.repeat(1700)}${'A'.repeat(79)}`
+    await write(page, `${before}${MARKER_PAGE}`)
+    await openOutput(page)
+    const scroll = page.getByTestId('output-scroll')
+    await expect(scroll).toContainText('MARKER')
+    // Put MARKER at the top of the view, and read the page above it.
+    await scroll.evaluate((element, by) => {
+      element.scrollTop += by
+    }, (await markerPlace(scroll)) ?? 0)
+    await expect(scroll.locator('[data-from]')).toHaveCount(2)
+    const restored = await markerPlace(scroll)
+    expect(Math.abs(restored ?? Number.POSITIVE_INFINITY)).toBeLessThan(2)
+    // To the conversation and back: the place that the view saved is the one after the restore, so
+    // MARKER stands where it stood, and not a row or more lower.
+    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByTestId('conversation').waitFor()
+    await page.getByRole('tab', { name: 'Output' }).click()
+    await expect(scroll).toContainText('MARKER')
+    await expect
+      .poll(async () => Math.abs(((await markerPlace(scroll)) ?? Number.POSITIVE_INFINITY) - (restored ?? 0)))
+      .toBeLessThanOrEqual(1)
+  })
+
+  test('keeps the place of a line when the rows above it have two glyph heights', async ({ page }) => {
+    await page.goto('/harness.html')
+    await page.waitForSelector('.app-shell')
+    await page.addStyleTag({ content: '.output-text { inline-size: 40.5ch; }' })
+    // Every seventh line of the older page is a row of emoji, which most fonts draw taller than the
+    // text around it; the text above the line being read is of mixed heights.
+    const rows = Array.from({ length: 1900 }, (_, row) => (row % 7 === 0 ? '😀'.repeat(12) : 'z'.repeat(39)))
+    const before = `${rows.join('\n')}\n${'A'.repeat(79)}`
+    expect(new TextEncoder().encode(before).length).toBeGreaterThan(65_536)
+    await write(page, `${before}${MARKER_PAGE}`)
+    await openOutput(page)
+    const scroll = page.getByTestId('output-scroll')
+    await expect(scroll).toContainText('MARKER')
+    await holdReads(page)
+    await scroll.evaluate((element, by) => {
+      element.scrollTop += by
+    }, (await markerPlace(scroll)) ?? 0)
+    const placed = await markerPlace(scroll)
+    expect(Math.abs(placed ?? Number.POSITIVE_INFINITY)).toBeLessThan(2)
+    await releaseReads(page)
+    await expect(scroll.locator('[data-from]')).toHaveCount(2)
+    // The older page is above MARKER now, and the line has not moved.
+    await expect
+      .poll(async () => Math.abs(((await markerPlace(scroll)) ?? Number.POSITIVE_INFINITY) - (placed ?? 0)))
+      .toBeLessThanOrEqual(1)
   })
 
   test('breaks no line at the edge of a page, inside a short line of known length', async ({ page }) => {

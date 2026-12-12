@@ -245,7 +245,8 @@ function completeEnd(bytes: Uint8Array): number {
  * It keeps its place between pages: a UTF-8 sequence, an escape sequence or a carriage return that
  * ends in the next page is finished there. Printable text, tabs and line ends are kept. It leaves
  * out these escape forms and no others: ESC and the one character after it, ESC `[` and what follows
- * to its final byte, ESC `]`, `P`, `X`, `^` or `_` and the string after it to BEL or ESC `\`, and one
+ * to its final byte, ESC `]`, `P`, `X`, `^` or `_` and the string after it to BEL or ESC `\` (a BEL
+ * right after an ESC inside the string is not an end: only a BEL on its own, or ESC `\`, ends it), and one
  * of `( ) * + - . / # %` after ESC with the character that follows it. It leaves out the controls
  * that print nothing: those below the space but tab and line feed, DEL and the C1 controls.
  * Anything else shows as the text it is. A carriage return that is not part of a line end starts a
