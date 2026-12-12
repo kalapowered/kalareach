@@ -6775,20 +6775,28 @@ async fn second_repository(
 }
 
 /// A withdrawal waits for the index of the catalogue that a release the installation left came
-/// through only where it narrows the cap that release kept. The package's first release was
-/// granted upstream.action alone and then left for another repository, where the owner granted
-/// terminal.stream as well; the first repository's index cannot be read. The control: withdrawing
-/// upstream.action narrows the left release's cap, so it is refused over that index and nothing
-/// changes. Withdrawing terminal.stream, which the left release never held, reaches none of its
-/// bindings: it commits.
+/// through only where it narrows the cap that release kept. The package's first release asks for
+/// upstream.action beyond its repository's ceiling and was granted it alone, then left for another
+/// repository, where a later release asks for terminal.stream as well and the owner granted both;
+/// the first repository's index cannot be read. The control: withdrawing upstream.action narrows
+/// the left release's cap, so it is refused over that index and nothing changes. Withdrawing
+/// terminal.stream, which the left release never held, reaches none of its bindings: it commits.
 #[tokio::test]
 async fn a_withdrawal_is_not_held_for_a_left_release_whose_cap_it_does_not_narrow() {
     let home = tempfile::tempdir().expect("a temporary directory");
+    // The first release asks only for what its install grants: the capabilities its repository's
+    // ceiling permits and upstream.action, which the install grants. An install refuses a release
+    // that asks for a capability with no permission.
     let first = Generation::build(
         home.path(),
         GenerationSpec {
             generation: 1,
-            capabilities: ASKED.to_vec(),
+            capabilities: vec![
+                PluginCapability::MetadataMatch,
+                PluginCapability::DeclarativePresentation,
+                PluginCapability::BrokerSemanticEvents,
+                PluginCapability::UpstreamAction,
+            ],
             ..GenerationSpec::default()
         },
     )
@@ -6818,7 +6826,8 @@ async fn a_withdrawal_is_not_held_for_a_left_release_whose_cap_it_does_not_narro
     let old = live(first.manifest_digest(), "0.1.0", origin_of(&catalogue));
     broker.report(vec![old.clone()], Vec::new());
 
-    // The package moves to the second repository, which grants it both capabilities.
+    // The package moves to the second repository, whose release asks for every capability of
+    // `ASKED`: the owner grants both capabilities that its ceiling does not permit.
     let (vendor, second) = second_repository(
         &mut catalogue,
         home.path(),
