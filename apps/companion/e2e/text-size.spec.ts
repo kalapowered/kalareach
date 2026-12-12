@@ -533,7 +533,19 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
         page.viewportSize()?.width ?? 0
       )
 
+      const pictures = page.getByTestId('session-images-toggle')
+      await pictures.scrollIntoViewIfNeeded()
+      await expect(pictures).toBeInViewport({ ratio: 1 })
+      await pictures.click({ trial: true })
       await release.scrollIntoViewIfNeeded()
+      await expect(release).toBeInViewport({ ratio: 1 })
+      await release.click({ trial: true })
+      const areas = await page.evaluate(() => ['.ms-banners', '.ms-switch', '.ms-view', '.m-images > button',
+        '.ms-compose-above', '[data-testid="composer-send-anyway"]', '.ms-field'].map((selector) => {
+        const box = document.querySelector(selector)?.getBoundingClientRect()
+        return [selector, box?.top, box?.bottom, box?.height]
+      }))
+      console.log('Held send areas', JSON.stringify(areas))
       await page.screenshot({
         path: screenshotPath(`kr-text-size-send-anyway-${surface}-${test.info().project.name}`)
       })
@@ -817,18 +829,22 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       const earlier = page.getByTestId('earlier-actions')
       await expect(earlier).toBeVisible()
       await expect(earlier).toContainText('Outcome unknown')
-      // The start of each part of the entry can be scrolled to, as a person scrolls the composer, and
-      // is not under the bar at the foot of the screen.
+      // The earlier actions scroll above the draft. Read each part at both ends.
       for (const part of [earlier.locator('.badge'), earlier.locator('li > span').last()]) {
         const covered = await part.evaluate((element) => {
-          const composer = element.closest('.m-composer')
-          if (composer === null) return true
-          composer.scrollTop += element.getBoundingClientRect().top - composer.getBoundingClientRect().top
+          const area = element.closest('.ms-compose-above')
+          if (area === null || area.scrollHeight <= area.clientHeight) return true
+          const room = area.getBoundingClientRect()
+          area.scrollTop += element.getBoundingClientRect().top - room.top
           const box = element.getBoundingClientRect()
           const top = document.elementFromPoint(box.left + box.width / 2, box.top + 4)
-          return top === null || !element.contains(top)
+          if (top === null || !element.contains(top)) return true
+          area.scrollTop += box.bottom - room.bottom
+          const end = element.getBoundingClientRect()
+          const bottom = document.elementFromPoint(end.left + end.width / 2, end.bottom - 4)
+          return bottom === null || !element.contains(bottom)
         })
-        expect(covered, 'the start of part of the entry is covered').toBe(false)
+        expect(covered, 'the start or end of part of the entry is covered').toBe(false)
       }
       await page.screenshot({
         path: screenshotPath(`kr-text-size-earlier-actions-${surface}-${test.info().project.name}`)

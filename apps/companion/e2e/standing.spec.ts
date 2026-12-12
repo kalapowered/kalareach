@@ -11,6 +11,7 @@
 import { expect, test, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
+import { keyboard } from './keyboard'
 import { overrunning, stopWrapping } from './layout'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -395,6 +396,9 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
         main: box('.m-main'),
         session: box('.m-session'),
         foot: box('.m-session > .m-composer'),
+        draft: box('.ms-field textarea'),
+        above: box('.ms-compose-above'),
+        release: box('[data-testid="composer-send-anyway"]'),
         mainScrolled: document.querySelector<HTMLElement>('.m-main')?.scrollTop ?? 0,
         inert: document.querySelector('.ms-banners-notices')?.hasAttribute('inert') ?? false,
         hit:
@@ -408,8 +412,7 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
   }
 
   test('is listed inside the screen with the words that say where it was sent', async ({ page }) => {
-    // A screen tall enough for the stack in every engine; the case below holds what a phone's screen leaves. No case
-    // reads the list of earlier actions on a phone's screen at the largest text since this scene moved to a tall screen.
+    // The taller screen also holds the list of earlier actions.
     const release = await refusedWithAHeldSend(page, { width: 390, height: 1200 })
     // Two notices stand, so the stack is closed to its row until the person opens it: the control that opens it comes
     // first, then the refusal's own control, and the person opens the session again: a new opening.
@@ -435,20 +438,46 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
     ).not.toEqual([])
   })
 
-  // A STATED LIMIT, held by a case (no room, no stack): at 320 by 720 at the largest text the foot takes the screen
-  // while sending is held back and the opening is refused, so the sum of the floors cannot fit and the stack gives way
-  // to nothing before the body's floor does. The stack has no height and is inert, nothing of it can be met by a
-  // finger (a hit at the centre of the closed row's control finds another part of the screen), and the control that
-  // releases the held send lies inside the window, where a hit at its centre finds it.
-  test('gives the notices no room at 320 by 720 with the largest text, sending held back and a refused opening, and the control that releases the held send is inside the window and found by a hit at its centre', async ({
+  test('shows the refused opening and keeps its controls reachable at 320 by 720 with the largest text', async ({ page }) => {
+    const release = await refusedWithAHeldSend(page, NARROW)
+    const opens = page.getByRole('button', { name: '1 more, notices' })
+    await expect(opens).toBeInViewport({ ratio: 1 })
+    const stands = await bannerStackStands(page)
+    console.log('Standing controls before keyboard', JSON.stringify(stands))
+    expect(stands.inert).toBe(false)
+    expect(stands.hit).toBe('the control')
+    await page.screenshot({ path: screenshotPath(`kr-standing-closed-${test.info().project.name}`) })
+    await opens.click()
+    const retry = page.getByRole('button', { name: 'Try again' })
+    await retry.scrollIntoViewIfNeeded()
+    await expect(retry).toBeInViewport({ ratio: 1 })
+    await retry.click({ trial: true })
+    await release.scrollIntoViewIfNeeded()
+    await expect(release).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: screenshotPath(`kr-standing-open-${test.info().project.name}`) })
+    await retry.click()
+    await expect(page.getByTestId('standing-banner')).toBeHidden()
+  })
+
+  test('gives the notices no room at 320 by 720 with the keyboard up, sending held back and a refused opening', async ({
     page
   }) => {
     const release = await refusedWithAHeldSend(page, NARROW)
+    const field = page.getByLabel('Message this session')
+    await field.focus()
+    await keyboard(page, 300)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+    await expect.poll(async () => (await bannerStackStands(page)).stack?.height).toBeLessThan(1)
     // The notices have no room, so they are inert and not drawn: the control that opens the stack stands in the page and is
     // hidden, and a role query finds it only where it includes hidden content.
     const opens = page.getByRole('button', { name: '1 more, notices', includeHidden: true })
     await expect(opens).toHaveCount(1)
     await expect(opens).toBeHidden()
+    await page.locator('.ms-compose-above').evaluate((box) => {
+      box.scrollTop = box.scrollHeight
+    })
+    await expect(release).toBeInViewport({ ratio: 1 })
+    await expect(field).toBeFocused()
     const stands = await bannerStackStands(page)
     console.log(`BANNER-STACK-LIMIT 320 by 720 at the largest text, the closed row's control, sending held back and a refused opening: ${JSON.stringify(stands)}`)
     const said = `the boxes in px: ${JSON.stringify(stands)}`
@@ -477,5 +506,7 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
       `the control that releases the held send lies from ${String(reached.top)} to ${String(reached.bottom)} px in a window of ${String(reached.window)} px; ${said}`
     ).toBe(true)
     expect(reached.found, `a hit test at the centre of the control that releases the held send finds it; ${said}`).toBe(true)
+    expect(reached.bottom, 'the whole control clears the keyboard').toBeLessThanOrEqual(NARROW.height - 300)
+    await page.screenshot({ path: screenshotPath(`kr-standing-keyboard-${test.info().project.name}`) })
   })
 })

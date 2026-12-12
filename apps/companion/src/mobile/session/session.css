@@ -453,7 +453,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
-  max-block-size: calc(var(--target) * 1.75);
+  max-block-size: max(var(--action-room, 0px), var(--target) * 1.75);
   min-block-size: 0;
   overflow: hidden auto;
   overscroll-behavior-y: contain;
@@ -466,8 +466,38 @@
  */
 @media (min-height: 800px) {
   .m-session[data-pane='semantic'][data-composer='line'] .ms-compose > .ms-compose-above {
-    max-block-size: calc(var(--target) * 3);
+    max-block-size: max(var(--action-room, 0px), var(--target) * 3);
   }
+}
+
+/* A held send can put two lines of button text above the draft. Allow the
+   full button (two lines at .75rem with 1.4 leading, padding and border)
+   inside the scroll area even while the keyboard is up. */
+.m-session[data-pane='semantic'][data-low-room]:has(.ms-reason-line > .btn) {
+  --action-room: calc(2.1rem + 22px);
+}
+
+/* Leave a full action under the view switch. Let the draft scroll within
+   its line and the page scroll on short screens, instead of covering the
+   actions in the pane. Keep the keyboard's own lift when it opens. */
+.m-main:has(> .m-session[data-pane='semantic'][data-low-room] .ms-reason-line > .btn) {
+  overflow-y: auto;
+}
+
+.m-session[data-pane='semantic'][data-low-room]:not([data-keyboard]):has(.ms-reason-line > .btn) {
+  --switch-room: calc(var(--target) + 14px + var(--gap-2) + var(--action-room));
+  --view-floor: 0px;
+  --session-gap: var(--gap-1);
+  /* Reserve one action each for the notices and the composer, then the
+     draft line, its controls and the gaps between them. */
+  min-block-size: calc(
+    var(--switch-room) + 2 * var(--action-room) + var(--field-size) * var(--field-leading) +
+    var(--target) + 3 * var(--gap-2) + 2 * var(--gap-1) + 2px
+  );
+}
+
+.m-session[data-pane='semantic'][data-low-room]:not([data-keyboard]):has(.ms-reason-line > .btn) .ms-field > textarea {
+  max-block-size: calc(1lh + 2 * var(--gap-2) + 3px);
 }
 
 .m-session[data-pane='semantic'][data-composer='line'] .ms-compose > .ms-compose-above:empty {
