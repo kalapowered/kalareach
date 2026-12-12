@@ -43,7 +43,7 @@ use kr_protocol::scalars::U64;
 /// forwarder's own status), and holds its input until `feed` gives it; `later` waits until the clock tick has passed `$1`, since the
 /// worker compares the kernel's start ticks of the forwarders (where the system keeps none, there
 /// is nothing to wait for).
-const PRELUDE: &str = r#"
+pub(super) const PRELUDE: &str = r#"
 hook=@HOOK@
 t1=@T1@
 t2=@T2@
@@ -145,7 +145,7 @@ fn said(reader: &mut FifoReader) -> Vec<String> {
 }
 
 /// Waits until a line of the script starts with `prefix`, and returns it.
-fn line_starting(reader: &mut FifoReader, prefix: &str, why: &str) -> String {
+pub(super) fn line_starting(reader: &mut FifoReader, prefix: &str, why: &str) -> String {
     let started = Instant::now();
     loop {
         let lines = said(reader);
@@ -210,7 +210,7 @@ fn read_page(ctx: &Context, remote: &Remote, session_id: SessionId) -> Result<Pa
 
 /// Lets the script go on past the point where it waits for the file `name`, which is made in the
 /// working directory the case holds.
-fn open_gate(ctx: &Context, name: &str) {
+pub(super) fn open_gate(ctx: &Context, name: &str) {
     ctx.work
         .as_ref()
         .expect("the working directory was recorded")
