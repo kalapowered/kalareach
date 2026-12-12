@@ -1878,9 +1878,61 @@ async function selectAt(page: Page, href: string, as: 'range' | 'caret' | 'none'
 }
 
 /**
+ * Starts a log in the page, kept for the message of a failed case, of what can end or move a press that is held: each scroll
+ * of any box or of the visual viewport, pointer cancel, lost capture, blur, visibility change and selection change with its
+ * target and its time since the log began, each change of the pressed mark, and each removal of a link's node. It is read
+ * only when an assertion fails (`heldState`), so a step that passes has no round trip to the page for it.
+ */
+const watchHeld = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const log: string[] = []
+    const began = performance.now()
+    const named = (target: EventTarget | null): string => {
+      if (target instanceof Element) return `${target.tagName.toLowerCase()}.${target.getAttribute('class') ?? ''}`
+      return target === document ? 'document' : 'window'
+    }
+    const note = (what: string): void => {
+      if (log.length < 40) log.push(`${String(Math.round(performance.now() - began))} ms ${what}`)
+    }
+    for (const type of ['pointerdown', 'scroll', 'pointercancel', 'lostpointercapture', 'visibilitychange', 'selectionchange']) {
+      document.addEventListener(
+        type,
+        (event) => {
+          const at = type === 'scroll' && event.target instanceof Element ? ` at ${String(event.target.scrollTop)}` : ''
+          const collapsed = type === 'selectionchange' ? ` collapsed ${String(document.getSelection()?.isCollapsed)}` : ''
+          note(`${type} ${named(event.target)}${at}${collapsed}`)
+        },
+        true
+      )
+    }
+    window.visualViewport?.addEventListener('scroll', () => {
+      note('visual viewport scroll')
+    })
+    window.visualViewport?.addEventListener('resize', () => {
+      note('visual viewport resize')
+    })
+    window.addEventListener('blur', () => {
+      note('window blur')
+    })
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === 'attributes' && record.target instanceof Element) {
+          note(`pressed mark ${record.target.hasAttribute('data-pressed') ? 'set' : 'removed'} on ${named(record.target)}`)
+        }
+        for (const gone of Array.from(record.removedNodes)) {
+          if (gone instanceof Element && (gone.matches('.md-link') || gone.querySelector('.md-link') !== null)) {
+            note(`link node removed from ${named(record.target)}`)
+          }
+        }
+      }
+    }).observe(document.body, { attributes: true, attributeFilter: ['data-pressed'], childList: true, subtree: true })
+    ;(window as unknown as { krHeld?: string[] }).krHeld = log
+  })
+
+/**
  * What the page shows of a press that is held on the link `href`, as words for the message of a failed case: how far the
  * pane and the page have scrolled, the link's box, whether the link and how many links carry the pressed look, what lies at
- * the point of the press, and the page's selection.
+ * the point of the press, the page's selection, and the log that `watchHeld` kept.
  */
 const heldState = (page: Page, href: string, press: { readonly x: number; readonly y: number }): Promise<string> =>
   page.evaluate(
@@ -1900,7 +1952,8 @@ const heldState = (page: Page, href: string, press: { readonly x: number; readon
         pressedLooks: document.querySelectorAll('.md-link[data-pressed]').length,
         atPoint: hit === null ? null : `${hit.tagName.toLowerCase()} ${hit.getAttribute('class') ?? ''}`.trim(),
         atPointIsLink: hit === null || link === null ? null : hit === link || link.contains(hit),
-        selection: { type: selection?.type, collapsed: selection?.isCollapsed, ranges: selection?.rangeCount }
+        selection: { type: selection?.type, collapsed: selection?.isCollapsed, ranges: selection?.rangeCount },
+        log: (window as unknown as { krHeld?: string[] }).krHeld ?? []
       })
     },
     { target: href, point: press }
@@ -2000,21 +2053,27 @@ test.describe('a touch’s or a pen’s press while the page’s selection is no
     test(`keeps the look of a held press through a scroll of 3 px, a caret and no selection, and puts it out for a range, with a press that the page's script holds, on ${surface}`, async ({ page }) => {
       await pressPage(page, surface, { only: longTwo() })
       const press = await pointOnWords(page, DOCS)
-      const stood = (): Promise<string> => heldState(page, DOCS, press)
+      // The count is read once; what the page shows is read only where the count is not the one asked for, so that a step that
+      // passes has no round trip to the page between its reading and the next act.
+      const looks = async (want: number, when: string): Promise<void> => {
+        const got = await pressedLooks(page)
+        expect(got, got === want ? when : `${when} (${await heldState(page, DOCS, press)})`).toBe(want)
+      }
+      await watchHeld(page)
       await pointerDownOn(page, { href: DOCS })
-      expect(await pressedLooks(page), `the pressed look of a held touch press (${await stood()})`).toBe(1)
+      await looks(1, 'the pressed look of a held touch press')
       await scrollPaneBy(page, 3)
-      expect(await pressedLooks(page), `the pressed look after a scroll of 3 px (${await stood()})`).toBe(1)
+      await looks(1, 'the pressed look after a scroll of 3 px')
       await scrollPaneBy(page, -3)
-      expect(await pressedLooks(page), `the pressed look after the scroll back by 3 px (${await stood()})`).toBe(1)
+      await looks(1, 'the pressed look after the scroll back by 3 px')
       await selectAt(page, OTHER, 'caret')
-      expect(await pressedLooks(page), `the pressed look after the selection became a caret (${await stood()})`).toBe(1)
+      await looks(1, 'the pressed look after the selection became a caret')
       await selectAt(page, OTHER, 'none')
-      expect(await pressedLooks(page), `the pressed look after the selection went (${await stood()})`).toBe(1)
+      await looks(1, 'the pressed look after the selection went')
       await selectAt(page, OTHER, 'range')
-      expect(await pressedLooks(page), `the pressed look after a range came (${await stood()})`).toBe(0)
+      await looks(0, 'the pressed look after a range came')
       await scrollPaneBy(page, 3)
-      expect(await pressedLooks(page), `the pressed look after a scroll of 3 px with the range standing (${await stood()})`).toBe(0)
+      await looks(0, 'the pressed look after a scroll of 3 px with the range standing')
     })
 
     test(`gives a held touch that the selection held back no look at a scroll of 3 px once the selection has gone, and the click gives it, on ${surface}`, async ({ page, browserName }) => {
