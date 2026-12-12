@@ -742,4 +742,120 @@ mod tests {
             "an index with no entry pins nothing, so the build trusts nothing"
         );
     }
+
+    /// The compiled index's bytes with `edit` applied to its document.
+    fn edited_index(edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+        let mut document: serde_json::Value =
+            serde_json::from_slice(compiled_index()).expect("the compiled index is a document");
+        edit(&mut document);
+        serde_json::to_vec(&document).expect("a document renders")
+    }
+
+    /// Adds a second copy of the member `at` of the array `field` of `document`.
+    fn name_twice(document: &mut serde_json::Value, field: &str, at: usize) {
+        let members = document[field]
+            .as_array_mut()
+            .expect("the document's array");
+        let copy = members[at].clone();
+        members.push(copy);
+    }
+
+    /// Whether the lock and the index are both documents that the product reads, each with three
+    /// members.
+    fn both_read_with_three(lock: &[u8], index: &[u8]) -> bool {
+        let lock = kr_plugin_sdk::bundle::BundleLock::from_slice(lock, "a lock under test");
+        let index = serde_json::from_slice::<CatalogueIndex>(index);
+        matches!(
+            (lock, index),
+            (Ok(lock), Ok(index)) if lock.packages.len() == 3 && index.entries.len() == 3
+        )
+    }
+
+    /// A package that the lock names twice gives no set, though an index that holds a package twice
+    /// as well meets the count of the lock and every comparison of the lock with the index.
+    #[test]
+    fn a_lock_that_names_a_package_twice_gives_no_tester_set_beside_an_index_that_does_too() {
+        let keys = crate::seed_trust_tester::TESTER_ROOT_KEYS;
+        let threshold = crate::seed_trust_tester::TESTER_ROOT_THRESHOLD;
+        assert!(
+            pinned_set(
+                keys,
+                threshold,
+                crate::bundled_files_tester::LOCK,
+                compiled_index()
+            )
+            .is_some(),
+            "the control: the compiled lock and index make a set"
+        );
+
+        let lock = edited_lock(|lock| name_twice(lock, "packages", 1));
+        let index = edited_index(|index| name_twice(index, "entries", 1));
+        assert!(
+            both_read_with_three(&lock, &index),
+            "the doubled lock and the doubled index are documents that the product reads"
+        );
+        assert!(
+            pinned_set(keys, threshold, &lock, &index).is_none(),
+            "a lock that names a package twice makes the build trust nothing, whatever the index holds"
+        );
+    }
+
+    /// An entry that the index holds twice gives no set, though a lock that names a package twice as
+    /// well meets the count of the index and every comparison of the index with the lock.
+    #[test]
+    fn an_index_with_an_entry_twice_gives_no_tester_set_beside_a_lock_that_names_it_twice_too() {
+        let keys = crate::seed_trust_tester::TESTER_ROOT_KEYS;
+        let threshold = crate::seed_trust_tester::TESTER_ROOT_THRESHOLD;
+        assert!(
+            pinned_set(
+                keys,
+                threshold,
+                crate::bundled_files_tester::LOCK,
+                compiled_index()
+            )
+            .is_some(),
+            "the control: the compiled lock and index make a set"
+        );
+
+        let lock = edited_lock(|lock| name_twice(lock, "packages", 0));
+        let index = edited_index(|index| name_twice(index, "entries", 0));
+        assert!(
+            both_read_with_three(&lock, &index),
+            "the doubled lock and the doubled index are documents that the product reads"
+        );
+        assert!(
+            pinned_set(keys, threshold, &lock, &index).is_none(),
+            "an index that holds an entry twice makes the build trust nothing, whatever the lock names"
+        );
+    }
+
+    /// An index that holds one package twice and a lock that names the other twice have the same
+    /// count, and each of them names the packages of the other: the comparisons that take the first
+    /// match on each side pass them, and the build trusts a lock and an index that are not one set.
+    #[test]
+    fn an_index_and_a_lock_that_double_different_packages_give_no_tester_set() {
+        let keys = crate::seed_trust_tester::TESTER_ROOT_KEYS;
+        let threshold = crate::seed_trust_tester::TESTER_ROOT_THRESHOLD;
+        assert!(
+            pinned_set(
+                keys,
+                threshold,
+                crate::bundled_files_tester::LOCK,
+                compiled_index()
+            )
+            .is_some(),
+            "the control: the compiled lock and index make a set"
+        );
+
+        let lock = edited_lock(|lock| name_twice(lock, "packages", 1));
+        let index = edited_index(|index| name_twice(index, "entries", 0));
+        assert!(
+            both_read_with_three(&lock, &index),
+            "the crossed lock and index are documents that the product reads"
+        );
+        assert!(
+            pinned_set(keys, threshold, &lock, &index).is_none(),
+            "a lock and an index that each hold another package twice make the build trust nothing"
+        );
+    }
 }
