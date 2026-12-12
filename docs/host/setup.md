@@ -5,13 +5,13 @@ unattended. In a terminal, setup prints a short list of what it can do, and asks
 to go on, or Ctrl-C to stop and run kr setup later.` The list reads no record and runs no `kr`
 command. The answer to that question is used for every item of the list. Only an empty line goes on,
 and after that setup asks no more questions of its own. Each step then decides at its own time
-whether its work is done already or was turned off. Each step that changes something says so in one
-short line, except the start choice and the network join, which say nothing when done. A step that
-found its work done, or had none, or whose value is your own choice, says nothing. A step that
-could not read what is done says so and changes nothing. The agents step is "partly done" where this
-run connected one agent and another agent could not be read or did not finish. The agent that was
-connected stays connected. A step whose work was set up
-before and is off now does not make the work again. Setup runs the program's own commands
+whether its work is done already or was turned off. Outside the agents step, each step that
+changes something says so in one short line, except the start choice and the network join, which
+say nothing when done. A step that found its work done, or had none, says nothing. A step that
+could not read what is done says so and changes nothing for that item. The agents step is "partly
+done" where this run connected one agent and another agent could not be read or did not finish.
+The agent that was connected stays connected. Setup respects recorded removals. Setup runs the
+program's own commands
 (`kr shell install`, `kr host startup`, `kr host network`, `kr skill install`,
 `kr account sign-in`, `kr pair`) and changes nothing that a command of its own would not change.
 
@@ -84,8 +84,8 @@ needs a controlling terminal for its Enter and a terminal for its output; standa
 a terminal. Without them setup does nothing and says `setup waits for your Enter before it starts,
 so it needs a terminal: run it in one, or add --yes`.
 
-A step whose work the record shows as set up before, and which is absent now, is not done
-again. A step
+A step that uses the setup record leaves work off when that record shows it was set up before
+and it is absent now. A step
 decides this at its own time, from the record as it stood before this run and from a successful
 read of the work that the record names; a read that failed is never "left off". The path is judged
 by the files that the record names: a file of a shell that you changed to is new work. The path's
@@ -95,8 +95,10 @@ shell entry is judged by a successful status read. The login item is judged only
 `none` or `gone` and an identity is recorded. The boot start and lingering are one decision on two
 reads, both made at the boot step before either changes. A half that the record holds and that is
 absent now leaves both. A half that failed before and was never recorded is completed. The
-power step is judged by a successful read that says that no value is declared. An agent that was
-installed later is connected by a later run. A shell package that a later release adds reads as
+power step is judged by a successful read that says that no value is declared.
+A later run can connect an agent you installed since the last run. The controller will check each
+agent’s own record for a removal.
+A shell package that a later release adds reads as
 left off: `kr shell install` makes it. The power step does not act where your own command set a
 value, whatever the value, and says nothing of it.
 
@@ -156,7 +158,7 @@ value, whatever the value, and says nothing of it.
 | Step | Name for `--skip` | What it does | At a terminal | `--yes` and `--json` |
 | --- | --- | --- | --- | --- |
 | 1 | `check` | Reads the system, the program store and whether Git is installed. On a Mac without Git it names `xcode-select --install`. It never blocks. It is the first step and changes nothing. | runs | runs |
-| 2 | `path` | Appends one marked block to the startup files of the shell in `$SHELL` so that a new terminal finds `kr`. Already done only when the chosen startup files hold exactly this installation's block: this terminal's search path is no evidence for a new terminal. Each file has its own result and its own line. Setup says `kr is on your search path in <file>.` for a file that it wrote. A file that the record names and that holds no block now gets `<file>: left off: ...`. After all the file lines, the left-off ones too, `Open a new terminal to use it.` is said once. Where your shell reads no startup file that setup writes, the line says what to put on your search path yourself. Setup can never see that fix, so the step says "by hand" and is no unfinished step: it names no command and takes the ready line away from no run. A startup file that holds another block of the search path, or that could not be read or written, ends the step "not done yet" or "failed". Its words say to run `kr setup` again, and the closing list holds `kr setup`. Where the directory of kr has a character that a profile line cannot hold, the step ends "by hand" and names no command. A file that was right already is not called written. Where every file stays off, the one line names the files. The record is brought up to date after each write, and keeps the files of other shells. A run that wrote a file and failed at the next still counts as a step that changed something. | runs | runs |
+| 2 | `path` | Appends one marked block to the startup files of the shell in `$SHELL` so that a new terminal finds `kr`. Already done only when the chosen startup files hold exactly this installation's block: this terminal's search path is no evidence for a new terminal. Setup says `kr is on your search path in <file>.` for a file that it wrote. Where your shell reads no startup file that setup writes, the line says what to put on your search path yourself. Setup can never see that fix, so the step says "by hand" and is no unfinished step: it names no command and takes the ready line away from no run. A startup file that holds another block of the search path, or that could not be read or written, ends the step "not done yet" or "failed". Its words say to run `kr setup` again, and the closing list holds `kr setup`. Where the directory of kr has a character that a profile line cannot hold, the step ends "by hand" and names no command. A file that was right already is not called written. Where every file stays off, the one line names the files. The record is brought up to date after each write, and keeps the files of other shells. A run that wrote a file and failed at the next still counts as a step that changed something. | runs | runs |
 | 3 | `shell` | Runs `kr shell install` and says `Your shell has the KalaReach entry.` Already done where `kr shell status` shows every entry in place. Left off where the record shows it done and an entry is gone. | runs | runs |
 | 4 | `startup` | Runs `kr host startup --set standalone`. A start you chose before, `standalone` or `service`, stays as it is. A service start is "already done" only where the word for its definition's file is `matches`. For any other word the step installs nothing, and it reads the word only for a service start. It leaves the word to the boot step only where the reads of this step show that the boot step will cure the file or say what is wrong with it. Where the boot step would read lingering and the start choice cannot, the start choice says the word itself. The keys must be in the owner-only directory (or in the keyring, where the word needs your hand). In every other state the step is "not done yet" and says `the service definition needs a fix. Run kr host startup to see why`. A word that setup does not know ends "could not read". | runs | runs |
 | 5 | `network` | Runs `kr host network --join`, once: where the record shows it done, the step does nothing. When the command does not finish, it says `network join did not finish. Run kr host network --join`, the closing list holds the command, and the run goes on. | runs | runs |
@@ -165,7 +167,7 @@ value, whatever the value, and says nothing of it.
 | 8 | `boot` | On Linux, where the first start recorded the owner-only directory as the key store, runs `kr host startup --set service --boot`: the user's service manager starts the daemon when it starts itself. A host whose keys are in the system's keyring does not get it. The step reads `kr host startup` and, where a boot start is chosen or can be made, `kr host linger`, before it changes either. It ends "could not read", with nothing changed, where a read of the command, the unit's definition, the record of where the keys are, or lingering failed. It ends so too where the question to the user's service manager gave no answer in time (its member `manager` is null, with `manager_unread` beside it). It ends so too where the manager did not say whether the unit is enabled (`boot_enabled` is null, with `boot_enabled_unread` beside it). Where the host has not chosen where it keeps its keys, the step waits for the host and says `it needs a running host`. Where the keys' record was read and names another place than the owner-only directory, the step ends "not done yet", since an install cannot cure that, even where the manager gave no answer about the unit. A boot start that the record says setup set up before and that is off now is left off, whatever the word of the unit's file is, where the keys are in the owner-only directory. Where the keys are not in the owner-only directory, no line of the run names the boot command. Off means that the choice is gone, the unit is not enabled, or the file is missing. The check comes before every install. The start choice reports the word where its own reads show this state. A changed file beside a boot start that is still on is not left off: it needs your hand. Setup does what the writer's remedy says for each of the seven words of the unit's file. Where the keys are in the keyring, the line for a file that needs your hand names `kr host startup` alone: the boot install is refused there. | runs | **no** |
 | 9 | `linger` | Follows the boot step. If lingering is off and the record does not show that setup turned it on before, it runs `kr host linger --enable`. If the record shows that, the step is left off and runs no enable. This will cause the daemon to start when the computer boots, as opposed to when you log in. It never uses `sudo`. Where the system refuses, it says so and names the administrator's command, then `kr setup`. A setting that the system does not say (`unknown`) ends "could not read", never "off". After a boot start that was made in this run, a read that fails says `nothing further was changed`. The list names this step and the boot start together, and the run takes both or neither. | runs | **no** |
 | 10 | `power` | On every computer, with or without a battery, where no power value is declared, runs `kr host power --set mains_only`, so that the computer stays awake while an agent works, on mains power only. It is never set to `battery_too` during setup, but it is set by `kr host power`. A value that you declared stays, `off` too; it is neither "done" nor "not done", and the step says nothing of it. The success line says `Set to stay awake while an agent works (mains power only)`, or, on a computer with no battery, `Set to stay awake while an agent works`. If the setting cannot be read during setup, it is left alone and the step ends "could not read". Where no running host is known, it reads nothing and says `it needs a running host`. | runs | **no** |
-| 11 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. An agent is "already connected" only where its status says installed and lists nothing that no longer matches (a hook element that is missing, an older skill); otherwise the install runs again. For Claude Code the run says `Claude Code is connected.`; for Codex it says `Codex is connected. Open Codex once and trust its hooks.` Each agent has its own line. An agent whose status cannot be read says `<Agent>: could not read. Run <status command> to see why`. Where this run connected one agent and another could not be read or did not finish, the step ends "partly done", and its line is that word only: each agent's own line says the rest and names its command. An install that fails fails the run, and under `--json` the step's entry says which agent failed. Where this run connected no agent and an install failed, the step ends "failed". Where it connected no agent, no install failed and a status cannot be read, the step ends "could not read" and says `nothing was changed`. Where no running host is known, the step says `it needs a running host`. The installer's own lines show only where it fails; under `--yes` they show as it runs. If the setup command is run with `--json`, the installer will not report a next step, but `kr skill install --json` will. | runs | runs |
+| 11 | `agents` | To check for Claude Code and Codex in your path, run `kr setup`. If you have a running host, the setup command will attempt to connect new agents for the account and repair incomplete connections, unless the controller has a record of removal. See [Agent connections](#agent-connections) for details. | runs | runs |
 | 12 | `account` | Reads `kr account show --json`, but only where a running host is known. A computer that is signed in and holds the relay's right is "already done". So is one that is signed in without that right, where the host's configuration names another service as its relay, which needs no account. An account that the configuration withholds is never "already done". Where the sign-in would fail until something else is put right, the step is "not done yet" and names that. Where the first read gives no answer or an answer that setup cannot read, the step ends "could not read", shows the first line that the command wrote on its errors, names `kr account show` and starts no sign-in. Otherwise it starts `kr account sign-in` with no question and waits until you are signed in, up to ten minutes. See below. | runs, waits | stops |
 | 13 | `pair` | Only where no device is paired: says how to get the phone app and runs `kr pair` at once. It reads the list of devices when it runs, before `--yes`, `--json` or a session stops it, so a host with a paired phone is "already done" in each. Where the list cannot be read, or an entry of it lacks `grant_expired`, it ends "could not read", names `kr device list` only, and starts no pairing. Where a paired device's access has ended, it is "not done yet", says to run `kr pair` and starts none. Where no running host is known, it reads no list and says `it needs a running host`. See below. | runs | stops |
 
@@ -182,9 +184,8 @@ skipped or already done records nothing. Under `--json` setup says none of it an
 
 A step that fails does not stop the run. The run ends with a failure status. The line of the failed
 step names the command to run by hand, with one exception. The agents step ends "failed" with its
-word alone, and the line of each agent that failed names that agent's command. A step that cannot
-read what is already done (a status command that failed) does nothing. It ends "could not read"
-and names the status command to run. The first line that the command wrote on its errors comes
+word alone, and the line of each agent that failed names that agent's command. A failed status read stops changes
+for that item. Its line says "could not read" and names the status command to run. The first line that the command wrote on its errors comes
 before those words. The network step that did not finish is "not done yet", and does not fail the run.
 
 The closing starts with an empty line. After the lines of the steps, it says `Not done yet. Run:`
@@ -204,10 +205,79 @@ running host share one entry, `kr host restart` and after it `kr setup`. A step 
 has no entry. Every unfinished step has at least one command, so the list is never empty.
 
 Output from commands that alter state will be suppressed, unless the command fails. (In that case,
-its output and its errors will be printed, up to the first megabyte of each, and a failure document
-as its message.) If the command completes successfully, nothing will be printed. Instead, setup will
-print a single line summarizing what it did, except for the start choice and the network join. If the `--yes` option
-is given, the command's output will be printed as it is produced.
+except for the agent installation manifest, its output and its errors will be printed, up to the
+first megabyte of each, and a failure document as its message.) If the command completes
+successfully, nothing will be printed. Instead, setup will print a single line summarizing what it
+did, except for the start choice, the network join and the agents step.
+If you use `--yes` without `--json`, commands that print their own summary write to standard
+output. setup will still read the installer's JSON and print its own summary, but never the full
+manifest.
+
+## Agent connections
+
+The setup command, whether you pressed Enter at the opening prompt or ran `kr setup --yes`, will
+look for `claude` and `codex` on your path, unless you use `--skip agents`. Without `--yes` you
+need a controlling terminal for Enter and a terminal for output. For a script, use
+`kr setup --yes --json`. This runs the step and returns a summary.
+
+The agents step installs the tools for your user account only. It leaves project installations
+alone. The controller requires local host management rights. Even if your paired device has those
+rights, it cannot install or remove the tools through the remote API. (The hooks you install will
+run with the agent's rights, but they only report on what happens, they cannot approve things.
+Installing them does not give the plugin the ability to control your terminal or run programs.)
+
+The agents step will check for each agent separately. For each installed integration, if all of
+its recorded files match and the status says there is no drift, setup will skip that integration.
+If files or hooks are missing, setup can attempt a repair unless a recorded removal protects the
+agent. If there is any problem reading the status, or if the fields of the status are
+inconsistent, setup will skip that agent and recommend that you check its status by running
+`kr skill status --agent codex --scope user` or
+`kr skill status --agent claude-code --scope user`, as appropriate.
+
+If you want to remove an agent connection, run `kr skill remove --agent codex --scope user` or
+`kr skill remove --agent claude-code --scope user`, as appropriate. The controller will remember
+that you want the agent off, even if there was no installation to remove. If removal stops after
+the controller has remembered your choice, run the command again to finish the removal. Once the
+controller records the removal, setup will leave that agent off even after a restart or if
+`setup.json` is missing.
+
+To reconnect the agent, run `kr skill install --agent codex --scope user` or
+`kr skill install --agent claude-code --scope user`, as appropriate. If the reinstall stops or the
+installation is unable to resolve a hook, correct the problem before you run that command again.
+Setup will not complete that reinstall. Only a completed explicit installation clears the removal
+decision. (If an older host cannot handle the request, update the host and use its current command
+line.)
+
+After upgrading, when a user installation request finds neither a current nor a legacy
+installation record, the controller will check for a valid receipt for an applied user removal of
+that agent and, if it finds one, remember your choice without trying to determine the order of the
+receipts. If the controller finds conflicting installation records, or cannot read the evidence it
+needs, it will not install the integration. If no evidence of the removal survives, setup can
+connect the agent again, unless you use `--skip agents`.
+
+A successful exit from `kr skill install` alone does not mean the work finished. Setup must be
+able to read a consistent result for the requested agent and user scope before it reports a
+connection. If the installation result is unreadable, contradictory or incomplete, or the command
+failed, setup will fail, even if it wrote some files. Check the reported problem before you retry.
+The agent, such as Codex, may ask you to trust its hooks after completing the installation
+command. Setup will determine that the installation succeeded if the result indicates that it
+completed successfully (`finished` is true) and there were no unresolved changes (`unresolved` is
+empty).
+
+If this run connected one agent but was unable to read the status or finish the installation of
+the other agent, setup will consider the agents step to be `partly done`. The connection stands.
+Otherwise, if setup did not connect an agent in this run but an installation failed, setup will
+consider the agents step to have `failed`. Otherwise, if setup did not connect any new agents and
+did not fail to install any agents, but it was unable to read the status of an agent, setup will
+consider the agents step to `could not read` and not be done, but will not make setup fail. In the
+JSON output of `kr setup --yes --json`, setup will list the agents it tried to install but was
+unable to in the agents step detail. If you explicitly install the tools with `--json`, the
+installer reports its `next_steps` list, which the setup summary omits.
+
+If setup did not encounter any of the above problems, but the host has a record of a removal,
+setup will report `left off`, even if it installed the other agent. This does not count as
+unfinished. In terminal output, setup shows how to reconnect the agent. Setup leaves that agent’s
+files alone in that case. Check the status if removal was interrupted.
 
 ## Signing the computer in
 
@@ -371,9 +441,9 @@ says so, and sends it no signal. Of a read's errors it keeps only their first li
 characters, and only where the read failed. After a command has ended on its own it will wait for its pipes to
 close, both together, for two seconds at most, and never past the deadline and the two seconds
 after it. After an end at the limit it will not wait at all. If the output pipe has not closed when
-setup gives up waiting, setup will consider the answer to have failed and not to have been done. Under `--yes` the
-lines of an action are the command's own, as are the pairing's lines at a terminal, and setup does
-not limit them.
+setup gives up waiting, setup will consider the answer to have failed and not to have been done.
+The output limit does not apply to commands that print their own summaries with `--yes`, or to
+pairing at a terminal.
 
 ## After a restart: login, boot and sleep
 
@@ -522,10 +592,13 @@ that the record names and that stay off. It is a summary for the person and for
 "already done". Nothing removes by it: each integration keeps a record of its own, and a removal
 finds the search path block by its two marker lines.
 
-A step that changed something and did not finish (partly done, or failed after it wrote a file) is
-recorded as `done`: what it made stands. A step that was declined, skipped, left off, kept, not done
-yet or could not read, or that failed having changed nothing, adds no entry and keeps the one it
-had, and the check leaves none. A step reads the record as it stood before
+If setup connects one agent and leaves the other off, it can record the agents step as `done`. The
+summary will never override the controller’s record of your choice.
+
+A step that reported a change and did not finish (partly done, or failed after a recorded file
+change) is recorded as `done`: what it made stands. A step that was declined, skipped, left off
+without a change, kept, not done yet or could not read, or that failed having changed nothing,
+adds no entry and keeps the one it had, and the check leaves none. A step reads the record as it stood before
 the run, so what a run notes into it is never evidence in the same run. The record
 is written only when at least one step ran in this run, and holds something that the record read
 did not: a run in which every step was skipped or already done, or that stopped at the opening,
@@ -541,8 +614,10 @@ and the cause, in the closing words, and the line "KalaReach is ready." is held 
 has already said its own outcome by then, "done" included. Under `--json` the same failure is in
 `record.failure`, and `ok` is false.
 
-A status answer that lacks a field which its step needs, or that is an empty object, is not
-"nothing chosen": the step ends "could not read" and changes nothing, also under `--yes`. The
+Outside the agents step, a status answer that lacks a field which its step needs, or that is an
+empty object, is not "nothing chosen": the step ends "could not read" and changes nothing, also
+under `--yes`.
+The
 startup step also reads the state of the host's configuration document, and a state that cannot be
 read leaves the step "could not read".
 

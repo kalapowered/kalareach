@@ -402,13 +402,13 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
         words.push(Shown::said("Not done yet. Run:"));
         words.extend(next);
     } else if !unfinished && !unrecorded {
-        let path_by_hand = results
+        let path_ready = results
             .iter()
-            .any(|(step, outcome)| *step == Step::Path && matches!(outcome, Outcome::ByHand(_)));
-        words.push(Shown::said(if path_by_hand {
-            "KalaReach is ready."
-        } else {
+            .any(|(step, outcome)| *step == Step::Path && outcome.holds());
+        words.push(Shown::said(if path_ready {
             "KalaReach is ready. Type kr to start a session."
+        } else {
+            "KalaReach is ready."
         }));
     }
     words
@@ -1151,19 +1151,18 @@ mod closing {
         }
     }
 
-    /// The closing leaves out the instruction to type `kr` after a path that is by hand, and keeps
-    /// it after a path that is done.
     #[test]
-    fn the_closing_has_no_instruction_to_type_kr_after_a_path_by_hand_and_has_it_after_a_done_path()
-    {
-        let by_hand = said(&[
-            (Step::Check, Outcome::Done),
-            (
-                Step::Path,
-                Outcome::ByHand(Words::plain(Shown::said("put it on your path yourself"))),
-            ),
-        ]);
-        assert_eq!(by_hand, ["", "KalaReach is ready."]);
+    fn the_closing_suggests_typing_kr_only_when_the_path_is_ready() {
+        for path in [
+            Outcome::ByHand(Words::plain(Shown::said("put it on your path yourself"))),
+            Outcome::Skipped,
+            Outcome::Declined,
+            Outcome::LeftOff(Words::plain(Shown::said("off"))),
+            Outcome::LeftOff(Words::plain(Shown::said("one file off")).after_a_change()),
+        ] {
+            let words = said(&[(Step::Check, Outcome::Done), (Step::Path, path)]);
+            assert_eq!(words, ["", "KalaReach is ready."]);
+        }
         for path in [Outcome::Done, Outcome::AlreadyDone] {
             let said = said(&[(Step::Check, Outcome::Done), (Step::Path, path)]);
             assert_eq!(
@@ -1191,10 +1190,7 @@ mod closing {
         }
         let silent = Outcome::LeftOff(Words::plain(Shown::said("off")));
         let said = said(&[(Step::Check, Outcome::Done), (Step::Boot, silent)]);
-        assert_eq!(
-            said,
-            ["", "KalaReach is ready. Type kr to start a session."]
-        );
+        assert_eq!(said, ["", "KalaReach is ready."]);
     }
 
     /// A run that has a step that failed, or that could not finish, says what is left and does not
@@ -1230,10 +1226,7 @@ mod closing {
         for boot in [Outcome::Done, Outcome::AlreadyDone] {
             let results = marked(boot);
             assert!(!super::plan::definition_unreported(&results));
-            assert_eq!(
-                said(&results),
-                ["", "KalaReach is ready. Type kr to start a session."]
-            );
+            assert_eq!(said(&results), ["", "KalaReach is ready."]);
         }
         let reports = Outcome::Pending(Words::plain(Shown::said("by hand")).about_the_definition());
         assert!(!super::plan::definition_unreported(&marked(reports)));

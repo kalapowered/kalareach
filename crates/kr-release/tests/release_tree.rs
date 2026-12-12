@@ -95,6 +95,12 @@ impl Release {
 
 /// A tree of the shells this checkout built, programs that are stand-ins and a channel root of this
 /// run's own, assembled by the script a release is built with.
+///
+/// It is a TESTER tree: the target is not a Windows one and the checkout's `release/` folder is the
+/// tester channel's. A tester tree's controller holds every root-role key identifier of the
+/// checkout's tester bundle, so the stand-in controller here holds each of them as text, read from
+/// the root file when the fixture runs. Where a case needs a production tree it takes
+/// [`windows_tree`], which holds none.
 fn tree_of() -> Release {
     let release = Release {
         directory: tempfile::Builder::new()
@@ -102,11 +108,17 @@ fn tree_of() -> Release {
             .tempdir()
             .expect("a directory"),
     };
+    let identifiers = tester_identifiers();
     let programs = release.directory.path().join("programs");
     std::fs::create_dir_all(&programs).expect("programs");
     for program in kr_protocol::update::required_programs(target()) {
-        std::fs::write(programs.join(program), format!("#!/bin/sh\n# {program}\n"))
-            .expect("a program");
+        let mut stand_in = format!("#!/bin/sh\n# {program}\n");
+        if program == "kr-controller" {
+            for identifier in &identifiers {
+                stand_in.push_str(&format!("# {identifier}\n"));
+            }
+        }
+        std::fs::write(programs.join(program), stand_in).expect("a program");
     }
     let made = kr_release_binary(&["dev-keys", "--out", release.keys().to_str().expect("utf-8")]);
     assert!(
@@ -133,7 +145,7 @@ fn tree_of() -> Release {
     assert!(
         built.status.success(),
         "{}",
-        String::from_utf8_lossy(&built.stderr)
+        without(&String::from_utf8_lossy(&built.stderr), &identifiers)
     );
     release
 }
@@ -231,13 +243,38 @@ const END_BOUND: Duration = Duration::from_secs(10);
 /// What a reader thread read of one of a child's output streams.
 type Read = mpsc::Receiver<std::io::Result<Vec<u8>>>;
 
+/// How much of each stream is kept, which is 8 MiB. A program that writes more is not held on a
+/// full pipe: the rest is read and dropped, and the step fails for it once the stream has closed.
+const OUTPUT_CAP: usize = 8 * 1024 * 1024;
+
 /// Reads a child's output to its end on a thread of its own, so that a full pipe never holds the
-/// child.
+/// child. It keeps the first [`OUTPUT_CAP`] bytes and reads and drops the rest; a stream that held
+/// more is sent as an error that names the cap.
 fn drain(mut pipe: impl std::io::Read + Send + 'static) -> Read {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = sender.send(pipe.read_to_end(&mut bytes).map(|_| bytes));
+        let mut kept = Vec::new();
+        let mut over_the_cap = false;
+        let mut chunk = [0_u8; 64 * 1024];
+        let read = loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(count) => {
+                    let room = OUTPUT_CAP - kept.len();
+                    kept.extend_from_slice(&chunk[..count.min(room)]);
+                    over_the_cap |= count > room;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => break Err(error),
+            }
+        };
+        let _ = sender.send(match read {
+            Err(error) => Err(error),
+            Ok(()) if over_the_cap => Err(std::io::Error::other(format!(
+                "it held more than the cap of {OUTPUT_CAP} bytes"
+            ))),
+            Ok(()) => Ok(kept),
+        });
     });
     receiver
 }
@@ -792,14 +829,17 @@ fn run_step(
                 }
             }
         }
-        for (receiver, bytes) in &mut streams {
+        for (name, (receiver, bytes)) in ["output", "error stream"].into_iter().zip(&mut streams) {
             if bytes.is_none()
                 && let Ok(read) = receiver.try_recv()
             {
                 match read {
                     Ok(read) => *bytes = Some(read),
                     Err(error) => {
-                        break 'wait Some(format!("its output could not be read: {error}"));
+                        // The stream's one message is taken, so the reader has ended: the end of
+                        // the step must not wait for it again and say that its output stayed open.
+                        *bytes = Some(Vec::new());
+                        break 'wait Some(format!("its {name} could not be read: {error}"));
                     }
                 }
             }
@@ -873,6 +913,8 @@ const WINDOWS: &str = "x86_64-pc-windows-msvc";
 
 /// A tree for Windows, made by the script a release is built with from stand-in programs, with no
 /// shell package built, and the directory that holds it. Each program it starts runs under a bound.
+/// It is a PRODUCTION tree, since a Windows target is a production cut, and it holds no identifier
+/// of the tester catalogue root.
 fn windows_tree() -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::Builder::new()
         .prefix("kr-release-windows-")
@@ -1216,6 +1258,9 @@ fn a_tree_that_disagrees_with_the_pins_is_refused_before_it_is_signed() {
 /// directory through the search path the manifest names, and a `release.json` whose profile order
 /// was edited after it was written is not signed.
 ///
+/// The tree is a tester tree, as `tree_of` makes it: its `sign` passes the check of the tester
+/// catalogue root's identifiers, and the refusal that the case asserts is the edited manifest's.
+///
 /// Not shown here: the Bash and Fish packages, a tree for Windows, or that the profile order the
 /// manifest records is the order a shell runs its startup files in.
 #[test]
@@ -1306,9 +1351,11 @@ fn a_relocated_tree_finds_its_modules_through_the_search_path_the_manifest_names
 /// KR-REQ-07.86, the part about signed artefacts: the tree's `release.json` is signed with the
 /// keys of a root made for the run, and `kr-release verify` refuses the tree that one key of the
 /// two signed and the tree whose `bin/kr` gained a byte after both did; the tree both signed is the
-/// control. Not shown here: a change to a module or to a file other than `bin/kr`, a code
-/// signature on an executable or a module, the published release's signatures, or the production
-/// channel's root, which the root made for the run is not.
+/// control. The tree is a tester tree, as `tree_of` makes it: its stand-in controller holds the
+/// tester catalogue root's identifiers, so both calls of `sign` pass that check. Not shown here: a
+/// change to a module or to a file other than `bin/kr`, a code signature on an executable or a
+/// module, the published release's signatures, or the production channel's root, which the root
+/// made for the run is not.
 #[test]
 #[ignore = "builds a tree of this checkout's shell packages; it runs with --include-ignored where they are built"]
 fn a_signed_tree_verifies_and_a_changed_or_short_signed_one_does_not() {
@@ -1924,6 +1971,432 @@ fn the_signature_of_a_windows_tree_covers_the_capability_manifest() {
             why(&unsigned)
         );
     }
+}
+
+/// The root-role key identifiers of this checkout's tester bundle, read from its root file when the
+/// case runs: the cases below hold them in memory and never show one.
+fn tester_identifiers() -> Vec<String> {
+    let document: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(checkout().join("bundled-plugins-tester/metadata/root.json"))
+            .expect("the tester bundle's root file"),
+    )
+    .expect("JSON");
+    let identifiers: Vec<String> = document["signed"]["roles"]["root"]["keyids"]
+        .as_array()
+        .expect("the root role's key identifiers")
+        .iter()
+        .map(|id| id.as_str().expect("an identifier is text").to_owned())
+        .collect();
+    assert!(!identifiers.is_empty(), "the root file names no identifier");
+    assert!(
+        identifiers.iter().all(|id| id.len() == 64),
+        "the root file names an identifier that is not 64 characters long"
+    );
+    identifiers
+}
+
+/// The words of a refusal with each identifier replaced, so that a failure never shows one.
+fn without(words: &str, identifiers: &[String]) -> String {
+    identifiers.iter().fold(words.to_owned(), |words, id| {
+        words.replace(id.as_str(), "[an identifier]")
+    })
+}
+
+/// One call of `kr-release` with arguments held as text, under the bound.
+fn run_bounded(arguments: &[String], step: &str) -> Output {
+    let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    tool(&borrowed, step)
+}
+
+/// A call of `check` or `sign` over `tree` against `checkout`; `sign` is given both of the run's
+/// targets keys.
+fn check_or_sign(command: &str, tree: &Path, checkout: &Path, keys: &Path) -> Output {
+    let mut arguments = vec![
+        command.to_owned(),
+        "--tree".to_owned(),
+        tree.to_string_lossy().into_owned(),
+        "--checkout".to_owned(),
+        checkout.to_string_lossy().into_owned(),
+    ];
+    if command == "sign" {
+        for key in ["targets-1.pk8", "targets-2.pk8"] {
+            arguments.push("--key".to_owned());
+            arguments.push(keys.join(key).to_string_lossy().into_owned());
+        }
+    }
+    run_bounded(&arguments, command)
+}
+
+/// A call of `verify` over `tree` against the root of the run.
+fn verify_under(tree: &Path, keys: &Path) -> Output {
+    run_bounded(
+        &[
+            "verify".to_owned(),
+            "--tree".to_owned(),
+            tree.to_string_lossy().into_owned(),
+            "--root".to_owned(),
+            keys.join("root.json").to_string_lossy().into_owned(),
+        ],
+        "verify",
+    )
+}
+
+/// A checkout that is this one in every file but the tester bundle's: each of its entries is a link
+/// to this checkout's, and the tester bundle's folder holds the root file alone, which names the one
+/// root-role key identifier given. A production cut reads nothing else of that folder.
+fn checkout_naming(identifier: &str) -> tempfile::TempDir {
+    let stand_in = tempfile::tempdir().expect("a directory");
+    for entry in std::fs::read_dir(checkout()).expect("the checkout") {
+        let entry = entry.expect("an entry");
+        let name = entry.file_name();
+        if name == ".git" || name == "bundled-plugins-tester" {
+            continue;
+        }
+        std::os::unix::fs::symlink(entry.path(), stand_in.path().join(&name)).expect("a link");
+    }
+    let root = stand_in
+        .path()
+        .join("bundled-plugins-tester/metadata/root.json");
+    std::fs::create_dir_all(root.parent().expect("a parent")).expect("a folder");
+    std::fs::write(
+        &root,
+        serde_json::json!({ "signed": { "roles": { "root": { "keyids": [identifier] } } } })
+            .to_string(),
+    )
+    .expect("a root file");
+    stand_in
+}
+
+#[test]
+fn a_manifest_that_spells_an_identifier_with_an_escape_passes_check_and_is_refused_by_sign() {
+    let (directory, tree) = windows_tree();
+    check_manifest_escape(
+        &tree,
+        &directory.path().join("keys"),
+        &manifest_arguments_for(&tree, WINDOWS, "windows=10.0"),
+    );
+}
+
+#[test]
+#[ignore = "builds a tree of this checkout's shell packages; it runs with --include-ignored where they are built"]
+fn a_tester_tree_excludes_identifiers_from_both_forms_of_the_manifest() {
+    let release = tree_of();
+    check_manifest_escape(
+        &release.tree(),
+        &release.keys(),
+        &manifest_arguments(&release.tree()),
+    );
+}
+
+/// The manifest lists a file whose name is an identifier. Both commands refuse its plain
+/// spelling. A JSON escape hides it from the byte scan in `check`, but `sign` must find it
+/// in the serialised output before writing anything.
+fn check_manifest_escape(tree: &Path, keys: &Path, arguments: &[String]) {
+    let identifiers = tester_identifiers();
+    let name = identifiers[0].as_str();
+    let manifest = tree.join(MANIFEST_FILE);
+
+    std::fs::write(
+        tree.join("share").join(name),
+        "a file with plain contents\n",
+    )
+    .expect("a file named by an identifier");
+    let written = run_bounded(arguments, "manifest");
+    assert!(
+        written.status.success(),
+        "{}",
+        without(&why(&written), &identifiers)
+    );
+    let plain = std::fs::read_to_string(&manifest).expect("the manifest");
+    for command in ["check", "sign"] {
+        let as_written = check_or_sign(command, tree, &checkout(), keys);
+        assert!(
+            !as_written.status.success(),
+            "{command} passed a manifest that holds an identifier as text"
+        );
+        let words = why(&as_written);
+        assert!(
+            words.contains("release.json holds 1"),
+            "{}",
+            without(&words, &identifiers)
+        );
+        assert!(!words.contains(name), "a value is shown");
+        assert!(
+            std::fs::read_to_string(&manifest).expect("the manifest") == plain,
+            "{command} changed the manifest"
+        );
+    }
+
+    // The first character of the entry's path, written as a JSON escape of one character.
+    let escaped = plain.replace(
+        &format!("share/{name}"),
+        &format!("share/\\u{:04x}{}", name.as_bytes()[0], &name[1..]),
+    );
+    assert!(escaped != plain, "the escape changed nothing");
+    assert!(
+        !escaped.contains(name),
+        "the escaped manifest still holds an identifier as text"
+    );
+    std::fs::write(&manifest, &escaped).expect("the escaped manifest");
+
+    let passed = check_or_sign("check", tree, &checkout(), keys);
+    assert!(
+        passed.status.success(),
+        "{}",
+        without(&why(&passed), &identifiers)
+    );
+    let refused = check_or_sign("sign", tree, &checkout(), keys);
+    assert!(
+        !refused.status.success(),
+        "sign saved a manifest that holds an identifier"
+    );
+    let words = why(&refused);
+    assert!(
+        words.contains("release.json holds 1"),
+        "{}",
+        without(&words, &identifiers)
+    );
+    assert!(!words.contains(name), "a value is shown");
+    assert!(
+        std::fs::read(&manifest).expect("the manifest") == escaped.into_bytes(),
+        "sign wrote the manifest"
+    );
+}
+
+/// A second set of keys that the tree's update root does not name, made in `directory`, and the
+/// identifier of one of its targets keys. The tree's own `share/update-root.json` names the keys of
+/// the run's root, so a signer from that root would put its identifier in a file of the tree; a
+/// signer from this set puts it nowhere but in the signatures that `sign` saves.
+fn keys_apart(directory: &Path) -> (PathBuf, String) {
+    let apart = directory.join("keys-apart");
+    let made = run_bounded(
+        &[
+            "dev-keys".to_owned(),
+            "--out".to_owned(),
+            apart.to_string_lossy().into_owned(),
+        ],
+        "the keys apart",
+    );
+    assert!(made.status.success(), "{}", why(&made));
+    let root: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(apart.join("root.json")).expect("the root"))
+            .expect("JSON");
+    let signer = root["signed"]["roles"]["targets"]["keyids"][0]
+        .as_str()
+        .expect("a targets key identifier")
+        .to_owned();
+    (apart, signer)
+}
+
+/// A signer's own identifier: `sign` puts the identifier of each key in the signatures it saves, so
+/// a production tree signed with a key whose identifier the tester bundle's root file names as a
+/// root-role identifier would save the identifier in `release.json`, though no file of the tree
+/// holds it. The keys here are a set that the tree's update root does not name, and the checkout
+/// names the identifier of one of them. `sign` with both refuses in the form of the production
+/// refusal, with the file and the count and no value, and writes nothing.
+#[test]
+fn sign_refuses_a_signature_by_a_key_that_the_tester_root_names_and_writes_nothing() {
+    let (directory, tree) = windows_tree();
+    let (apart, signer) = keys_apart(directory.path());
+    let named = checkout_naming(&signer);
+    let manifest = tree.join(MANIFEST_FILE);
+    let before = std::fs::read(&manifest).expect("the manifest");
+
+    let refused = check_or_sign("sign", &tree, named.path(), &apart);
+    assert!(
+        !refused.status.success(),
+        "sign saved signatures that carry an identifier of the tester catalogue root"
+    );
+    let words = why(&refused);
+    assert!(
+        words.contains("release.json holds 1"),
+        "{}",
+        without(&words, std::slice::from_ref(&signer))
+    );
+    assert!(
+        words.contains("tester catalogue root"),
+        "{}",
+        without(&words, std::slice::from_ref(&signer))
+    );
+    assert!(!words.contains(signer.as_str()), "a value is shown");
+    assert_eq!(
+        std::fs::read(&manifest).expect("the manifest"),
+        before,
+        "sign wrote the manifest"
+    );
+}
+
+/// The control of the case above and of the escaped form: the same clean tree, signed against a
+/// checkout whose tester bundle's root file names an identifier that no key of the run has. `sign`
+/// with the keys apart writes, which is the case above with a root that names none of them; then
+/// `sign` with the keys of the tree's own root writes and `verify` passes the saved manifest. So the
+/// refusals of the two cases cannot come from a `sign` that always refuses.
+#[test]
+fn sign_writes_a_production_tree_when_the_tester_root_names_none_of_its_keys() {
+    let (directory, tree) = windows_tree();
+    let keys = directory.path().join("keys");
+    let (apart, _) = keys_apart(directory.path());
+    let named = checkout_naming(&"a".repeat(64));
+    let manifest = tree.join(MANIFEST_FILE);
+    let before = std::fs::read(&manifest).expect("the manifest");
+
+    let signed_apart = check_or_sign("sign", &tree, named.path(), &apart);
+    assert!(signed_apart.status.success(), "{}", why(&signed_apart));
+    assert_ne!(
+        std::fs::read(&manifest).expect("the manifest"),
+        before,
+        "sign wrote nothing with the keys apart"
+    );
+
+    let signed = check_or_sign("sign", &tree, named.path(), &keys);
+    assert!(signed.status.success(), "{}", why(&signed));
+    let verified = verify_under(&tree, &keys);
+    assert!(verified.status.success(), "{}", why(&verified));
+}
+
+/// `check` of a tester tree prints the one line that shows the tree was held to the identifiers: the
+/// number of the tester catalogue root's key identifiers that its controller holds, twice (held of
+/// all), and no identifier's text. The tree is a tester tree, as `tree_of` makes it, and `check`
+/// passes it, which is the control of the line.
+/// No row holds the line: this case alone does, in the release tree workflow's own step.
+#[test]
+#[ignore = "builds a tree of this checkout's shell packages; it runs with --include-ignored where they are built"]
+fn check_of_a_tester_tree_prints_how_many_identifiers_its_controller_holds() {
+    let release = tree_of();
+    let identifiers = tester_identifiers();
+    let written = run_bounded(&manifest_arguments(&release.tree()), "manifest");
+    assert!(
+        written.status.success(),
+        "{}",
+        without(&why(&written), &identifiers)
+    );
+    let checked = check_or_sign("check", &release.tree(), &checkout(), &release.keys());
+    assert!(
+        checked.status.success(),
+        "{}",
+        without(&why(&checked), &identifiers)
+    );
+    let said = String::from_utf8_lossy(&checked.stdout).into_owned();
+    let count = identifiers.len();
+    assert_eq!(
+        said.trim(),
+        format!(
+            "the controller holds {count} of the tester catalogue root's {count} key identifiers"
+        ),
+        "the line that check prints"
+    );
+    for identifier in &identifiers {
+        assert!(!said.contains(identifier.as_str()), "a value is shown");
+    }
+}
+
+/// A checkout that is this one in every file, as links, except that the index and the targets
+/// metadata of the bundle folder `unreadable_bundle` (`bundled-plugins` for the production bundle,
+/// `bundled-plugins-tester` for the tester bundle) cannot be read: a folder stands where each file
+/// was. A cut that reads that bundle stops on them, and a cut of the other kind never reads them.
+fn checkout_without_the_index_of(unreadable_bundle: &str) -> tempfile::TempDir {
+    let stand_in = tempfile::tempdir().expect("a directory");
+    let own = checkout().join(unreadable_bundle);
+    for entry in std::fs::read_dir(checkout()).expect("the checkout") {
+        let entry = entry.expect("an entry");
+        let name = entry.file_name();
+        if name == ".git" || name == unreadable_bundle {
+            continue;
+        }
+        std::os::unix::fs::symlink(entry.path(), stand_in.path().join(&name)).expect("a link");
+    }
+    let bundle = stand_in.path().join(unreadable_bundle);
+    std::fs::create_dir_all(&bundle).expect("a folder");
+    for entry in std::fs::read_dir(&own).expect("the bundle") {
+        let entry = entry.expect("an entry");
+        let name = entry.file_name();
+        let unreadable = match name.to_str() {
+            Some("targets") => Some("index.json"),
+            Some("metadata") => Some("targets.json"),
+            _ => None,
+        };
+        let Some(unreadable) = unreadable else {
+            std::os::unix::fs::symlink(entry.path(), bundle.join(&name)).expect("a link");
+            continue;
+        };
+        let folder = bundle.join(&name);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        for inner in std::fs::read_dir(entry.path()).expect("a folder of the bundle") {
+            let inner = inner.expect("an entry");
+            if inner.file_name() == unreadable {
+                std::fs::create_dir(folder.join(unreadable)).expect("a folder in its place");
+            } else {
+                std::os::unix::fs::symlink(inner.path(), folder.join(inner.file_name()))
+                    .expect("a link");
+            }
+        }
+    }
+    stand_in
+}
+
+/// The manifest side of the one selection of the bundle: `assemble` reads the bundle of the cut's
+/// own kind. The checkout makes a tester cut (its `release/` folder is the tester channel's) and the
+/// target is not a Windows one. With the production bundle's index and targets metadata unreadable,
+/// the command gets as far as the shells, which the tree lacks, and refuses for them: it read the
+/// tester bundle's record and no other. A manifest that read the production bundle would stop on its
+/// index instead, and the shells' words would not come. The control is the same tree with the
+/// tester bundle unreadable and the production bundle readable: the refusal is then the tester
+/// bundle's own, and the shells' words do not come, so the first half cannot pass on an `assemble`
+/// that reads no agents' record before the shells. The tree is a stand-in: the programs of the
+/// target and the share folder of a Windows tree, which holds the files `assemble` checks first.
+/// The case needs no built shell package, so it runs in an ordinary run. A tester tree's manifest
+/// that carries the tester bundle's record needs the built packages and is held by no case of this
+/// file.
+#[test]
+fn the_manifest_of_a_tester_cut_reads_the_tester_bundle_and_not_the_production_one() {
+    const DARWIN: &str = "aarch64-apple-darwin";
+    let (directory, windows) = windows_tree();
+    let tree = directory.path().join("darwin");
+    copy_tree(&windows.join("share"), &tree.join("share"));
+    std::fs::create_dir_all(tree.join("bin")).expect("bin");
+    for program in kr_protocol::update::required_programs(DARWIN) {
+        std::fs::write(tree.join("bin").join(program), "a stand-in program").expect("a program");
+    }
+    let manifest_against = |stand_in: &Path| {
+        let mut arguments = manifest_arguments_for(&tree, DARWIN, "macos=14.0");
+        let at = arguments
+            .iter()
+            .position(|argument| argument == "--checkout")
+            .expect("the checkout argument")
+            + 1;
+        arguments[at] = stand_in.to_string_lossy().into_owned();
+        run_bounded(&arguments, "manifest")
+    };
+
+    let production_unreadable = checkout_without_the_index_of("bundled-plugins");
+    let refused = manifest_against(production_unreadable.path());
+    assert!(
+        !refused.status.success(),
+        "a tree with no shell package was given a manifest"
+    );
+    let words = why(&refused);
+    assert!(
+        words.contains("carries the packages"),
+        "the manifest did not get as far as the shells: {words}"
+    );
+    assert!(
+        !words.contains("cannot be read"),
+        "the manifest read a file that the tester cut has no use for: {words}"
+    );
+
+    // The control: the tester bundle's own index cannot be read, and the refusal is its own.
+    let tester_unreadable = checkout_without_the_index_of("bundled-plugins-tester");
+    let refused = manifest_against(tester_unreadable.path());
+    assert!(!refused.status.success(), "the tester bundle was not read");
+    let words = why(&refused);
+    assert!(
+        words.contains("bundled-plugins-tester/targets/index.json cannot be read"),
+        "the refusal is not the tester bundle's own: {words}"
+    );
+    assert!(
+        !words.contains("carries the packages"),
+        "the manifest went on to the shells without the tester bundle's record: {words}"
+    );
 }
 
 /// How long a case waits for the thread that runs a step to answer. It matters only when the

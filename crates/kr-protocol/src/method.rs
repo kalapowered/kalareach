@@ -1065,6 +1065,12 @@ methods! {
     confirmation: None, idempotency: ACTION,
     doc: "Install the contact skill for a target agent under an exact change manifest.";
 
+    AgentToolsInstallUser = "agent_tools.install_user", SkillSetup,
+    effect: Write, ingress: [LocalIpc], rights: [req(HostManage)], selectors: [Host, AgentTarget],
+    history: NotApplicable, capability: NO_CAPABILITY, freshness: ActionWindow,
+    confirmation: None, idempotency: ACTION,
+    doc: "Install a user's agent tools. Only an explicit request can reverse a removal.";
+
     AgentToolsStatus = "agent_tools.status", SkillSetup,
     effect: Read, ingress: [LocalIpc], rights: [req(HostManage)], selectors: [Host, AgentTarget],
     history: NotApplicable, capability: NO_CAPABILITY, freshness: CurrentAuthority,

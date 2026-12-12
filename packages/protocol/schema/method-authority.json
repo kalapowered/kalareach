@@ -1,6 +1,6 @@
 {
   "description": "One exhaustive authority entry per method. Anything not listed is denied. Generated from crates/kr-protocol; do not edit by hand.",
-  "method_count": 222,
+  "method_count": 223,
   "methods": [
     {
       "capability": "none",
@@ -2516,6 +2516,36 @@
         "agent_target"
       ],
       "summary": "Install the contact skill for a target agent under an exact change manifest.",
+      "version": 1
+    },
+    {
+      "capability": "none",
+      "confirmation": "none",
+      "effect": "write",
+      "freshness": "action_window",
+      "group": "skill_setup",
+      "history_filter": "not_applicable",
+      "idempotency": "action_deduplicated",
+      "ingress": [
+        "local_ipc"
+      ],
+      "method": "agent_tools.install_user",
+      "name": "agent_tools.install_user",
+      "required_rights": [
+        {
+          "authority": {
+            "right": {
+              "right": "host.manage"
+            }
+          },
+          "when": "always"
+        }
+      ],
+      "resource_selectors": [
+        "host",
+        "agent_target"
+      ],
+      "summary": "Install a user's agent tools. Only an explicit request can reverse a removal.",
       "version": 1
     },
     {

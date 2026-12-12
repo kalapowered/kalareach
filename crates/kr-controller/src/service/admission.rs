@@ -1395,13 +1395,20 @@ impl Controller {
             // A skill installation is the host's, not a session's, so its target names the
             // environment and nothing else. A request that named a session here would be asking
             // for an installation scoped to something installations do not have.
-            Method::AgentToolsInstall | Method::AgentToolsRemove => {
+            Method::AgentToolsInstall
+            | Method::AgentToolsInstallUser
+            | Method::AgentToolsRemove => {
                 if mutation.target.session_id.as_ref().is_some() {
                     return Err(ControllerError::InvalidArgument(
                         "an installation belongs to this host, not to a session".to_owned(),
                     ));
                 }
-                let _: kr_protocol::skill::AgentToolsParams = parse(&mutation.params)?;
+                if method == Method::AgentToolsInstallUser {
+                    let _: kr_protocol::skill::AgentToolsInstallUserParams =
+                        parse(&mutation.params)?;
+                } else {
+                    let _: kr_protocol::skill::AgentToolsParams = parse(&mutation.params)?;
+                }
             }
             // Sharing acts on a session, and the session it acts on is the one its target names.
             Method::GrantCreate => {

@@ -72,7 +72,9 @@ impl LocalWrite {
             Method::SessionClose | Method::AgentPromptSubmit | Method::AgentPromptQueue => {
                 Self::Worker
             }
-            Method::AgentToolsInstall | Method::AgentToolsRemove => Self::Installation,
+            Method::AgentToolsInstall
+            | Method::AgentToolsInstallUser
+            | Method::AgentToolsRemove => Self::Installation,
             Method::EnvironmentCapabilitiesCheck => Self::Checks,
             Method::BackupEnable => Self::Setup,
             Method::GrantCreate

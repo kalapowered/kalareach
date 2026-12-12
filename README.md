@@ -43,8 +43,8 @@ Running `kr setup` is intended to be nearly unattended. First, it will not run a
 9. On Linux, the lingering setting that boot needs.
 10. On every computer, keeping the computer awake while an agent works, on mains power only (the
     list says so for a computer with a battery). A power value that you set yourself stays.
-11. Claude Code and Codex, when it finds them on the search path: it connects each one. The list
-    says that this adds KalaReach's hooks to their settings.
+11. Supports Claude Code and Codex. Looks on your path and can add hooks in your settings. Honors
+    recorded removals.
 12. Signing this computer in to a KalaReach account. To use the relay server, you need to sign in.
     In order to do so, the program will either open a web browser on your computer or print a web
     address for you to open in a browser. (In a remote shell, which setup knows only by
@@ -124,7 +124,19 @@ through the profile makes a session in the same way.
 
 ## Agents
 
-If Claude Code or Codex are in your search path when you set up KalaReach, the setup command will run `kr skill install --agent <agent> --scope user` for each of them. This installs the contact skill and the tool server, and will insert a hook in the agent's user settings (`~/.claude/settings.json` for Claude Code and `~/.codex/hooks.json` for Codex) that will run `kr agent hook` on events. The hook notifies KalaReach when the agent is working, waiting, or has finished a turn. It sends no tool name, command, message or folder. The hook will do nothing if you are not in a KalaReach session.
+When you run `kr setup` for the first time, it will try to detect whether `claude` and `codex` are
+on your path. If a host is running, it will also try to connect them for your user. You can use
+`--yes` to do the same thing without prompting. You can also skip this step entirely when you run
+`kr setup --skip agents`.
+
+If the setup command finds their connections intact, it will leave them alone. You can always run
+the command again if you later install an agent. If you previously removed an agent connection
+with `kr skill remove` at the user scope, and the host remembers this, the setup command will not
+turn it on. To turn it back on, run `kr skill install --agent codex --scope user` or
+`kr skill install --agent claude-code --scope user`. If installation of an agent connection stops
+part way through, look for the problem it reports before trying again.
+
+A complete installation adds the contact skill and the tool server, and will insert a hook in the agent's user settings (`~/.claude/settings.json` for Claude Code and `~/.codex/hooks.json` for Codex) that will run `kr agent hook` on events. The hook notifies KalaReach when the agent is working, waiting, or has finished a turn. It sends no tool name, command, message or folder. The hook will do nothing if you are not in a KalaReach session.
 
 - **Claude Code.** In its default mode Claude Code asks for no permission, so there is no notification for one. KalaReach will, however, notify you when a turn ends. If you set Claude Code to ask for permission, KalaReach will also notify you when it asks for permission.
 - **Codex.** Codex runs a new hook only after you trust it. When Codex starts and there are hooks it hasn't asked you to trust yet, it will say "Hooks need review". Review them there, and then choose "Trust all and continue". A later change of the hook line asks for that trust again. Until you trust them, no Codex hook runs and you won't receive notifications from Codex. After that, KalaReach will notify you when Codex asks for an approval.

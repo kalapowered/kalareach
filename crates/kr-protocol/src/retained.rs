@@ -619,6 +619,12 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  freezes at the first client release (`docs/releases/packages.md`).",
         },
         Compatible {
+            at: "ReleaseState.revocation_unknown",
+            reason: "The daemon sends this optional member only to a worker that states support \
+                     on the current connection. Older workers receive the original state shape. \
+                     A missing member retains the original meaning.",
+        },
+        Compatible {
             at: "WorkerReady.start_chain",
             reason: "A member that is absent from the wire unless this build's worker held the \
                  start of its root shell to a chain of directory identities, which it does only \

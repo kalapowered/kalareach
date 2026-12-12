@@ -401,7 +401,7 @@ fn names_plain_daemon(value: &str) -> bool {
 /// why none of them starts the plain daemon: the held build is placed under the installed name, and
 /// a fixture or a message holds the name without running anything. A string in any other function,
 /// or beyond a listed count, is refused.
-const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 22] = [
+const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 25] = [
     (
         "crates/kr-cli/tests/bridged_session.rs",
         &[
@@ -698,6 +698,37 @@ const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 22] = [
             "the_reading_finds_a_start_that_gives_no_environment_however_it_is_written",
             1,
             "a source the reading is shown, which no case runs",
+        )],
+    ),
+    (
+        "crates/kr-release/tests/cut.rs",
+        &[
+            (
+                "a_tester_root_that_cannot_be_read_as_identifiers_stops_the_check_of_either_kind",
+                1,
+                "the name of a program file of a stand-in release tree that the case writes to a temporary folder, which the tree check reads as bytes; nothing starts it",
+            ),
+            (
+                "a_tester_tree_needs_every_identifier_in_its_controller",
+                5,
+                "the name of the controller's file in stand-in release trees that the case writes, as the path the tree check reads and in the words of the refusals the case asserts; nothing starts it",
+            ),
+        ],
+    ),
+    (
+        "crates/kr-release/tests/cut_workflows.rs",
+        &[(
+            "only_the_controller_and_the_command_line_of_the_release_programs_link_the_catalogue",
+            1,
+            "the name of the controller's package in the set of release program packages that link the catalogue, compared with what `cargo tree` reports; the case runs `cargo tree` and starts no daemon",
+        )],
+    ),
+    (
+        "crates/kr-release/tests/release_tree.rs",
+        &[(
+            "tree_of",
+            1,
+            "the name of the controller among the stand-in programs of a tester tree, which the fixture writes as shell text with the tester catalogue root's identifiers added; nothing starts it",
         )],
     ),
     (

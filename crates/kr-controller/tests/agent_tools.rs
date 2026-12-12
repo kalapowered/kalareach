@@ -594,3 +594,145 @@ async fn the_skill_installs_reports_and_removes_at_both_scopes_by_its_removal_re
     assert!(after_user.removal.is_empty());
     assert!(after_project.removal.is_empty());
 }
+
+/// Each action keeps its first answer across both a later removal and a later explicit reinstall.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_user_install_replays_the_original_decision_and_binds_the_intent() {
+    use kr_protocol::skill::{
+        AgentToolsInstallUserParams, AgentToolsInstallUserResult, AgentToolsRemoveResult,
+        InstallIntent,
+    };
+    let host = kr_ipc::testing::TempHost::create();
+    let program = host
+        .root()
+        .join(format!("kr-controller{}", std::env::consts::EXE_SUFFIX));
+    kr_ipc::testing::place_program(
+        std::path::Path::new(env!("CARGO_BIN_EXE_kr-controller")),
+        &program,
+    );
+    let home = host.root().join("home");
+    std::fs::create_dir_all(&home).expect("private home");
+    let _daemon = start_daemon(&program, &host, &home);
+    let mut client = connect_to_daemon(&host).await;
+    let user = AgentToolsParams {
+        agent: AgentTarget::Codex,
+        scope: InstallScope::User,
+        project_dir: Nullable::null(),
+    };
+    let setup = AgentToolsInstallUserParams {
+        agent: user.agent,
+        intent: InstallIntent::Setup,
+    };
+    let explicit = AgentToolsInstallUserParams {
+        agent: user.agent,
+        intent: InstallIntent::Explicit,
+    };
+    let method = Method::AgentToolsInstallUser;
+    let target = || ActionTarget::environment(host.environment_id());
+    let id = || ActionId::new(kr_ipc::new_uuid());
+    let first = id();
+    let installed = client
+        .mutate(method, first, target(), &setup)
+        .await
+        .expect("reply")
+        .expect("install");
+    assert!(matches!(
+        installed
+            .to_typed::<AgentToolsInstallUserResult>()
+            .expect("typed"),
+        AgentToolsInstallUserResult::Install { .. }
+    ));
+    assert!(recorded(&mut client, &user).await.installed);
+    let _: AgentToolsRemoveResult = change(
+        &mut client,
+        host.environment_id(),
+        Method::AgentToolsRemove,
+        &user,
+    )
+    .await;
+    assert_eq!(
+        client
+            .mutate(method, first, target(), &setup)
+            .await
+            .expect("reply")
+            .expect("replay"),
+        installed
+    );
+    assert!(
+        !recorded(&mut client, &user).await.installed,
+        "replay installed again"
+    );
+    let refused = client
+        .mutate(method, first, target(), &explicit)
+        .await
+        .expect("reply")
+        .expect_err("changed intent");
+    assert_eq!(refused.code, ErrorCode::IdConflict);
+    client
+        .mutate(Method::AgentToolsInstall, id(), target(), &user)
+        .await
+        .expect("reply")
+        .expect_err("legacy call must not restore");
+    let skip = id();
+    let skipped = client
+        .mutate(method, skip, target(), &setup)
+        .await
+        .expect("reply")
+        .expect("left off");
+    assert_eq!(
+        skipped
+            .to_typed::<AgentToolsInstallUserResult>()
+            .expect("typed"),
+        AgentToolsInstallUserResult::LeftOff { agent: user.agent }
+    );
+    assert!(recorded(&mut client, &user).await.files.is_empty());
+    let restored = client
+        .mutate(method, id(), target(), &explicit)
+        .await
+        .expect("reply")
+        .expect("explicit install");
+    let AgentToolsInstallUserResult::Install { install } = restored.to_typed().expect("typed")
+    else {
+        panic!("explicit install was skipped")
+    };
+    // On Unix this daemon has no stable path for hooks. Setup must not finish that reinstall.
+    let status = recorded(&mut client, &user).await;
+    assert!(!status.files.is_empty());
+    assert_eq!(status.installed, install.unresolved.is_empty());
+    assert_eq!(
+        client
+            .mutate(method, skip, target(), &setup)
+            .await
+            .expect("reply")
+            .expect("replay"),
+        skipped
+    );
+    assert_eq!(recorded(&mut client, &user).await, status);
+
+    // Either order must end with removal. An already delivered answer cannot authorise
+    // a new installation once that removal stands.
+    let mut other = connect_to_daemon(&host).await;
+    let (removal, detection) = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        tokio::join!(
+            client.mutate(Method::AgentToolsRemove, id(), target(), &user),
+            other.mutate(method, id(), target(), &setup)
+        )
+    })
+    .await
+    .expect("both calls finish");
+    removal.expect("reply").expect("removed");
+    detection.expect("reply").expect("setup");
+    let after = recorded(&mut client, &user).await;
+    assert!(
+        !after.installed && after.files.is_empty(),
+        "setup undid the concurrent removal"
+    );
+    assert_eq!(
+        client
+            .mutate(method, id(), target(), &setup)
+            .await
+            .expect("reply")
+            .expect("skip"),
+        skipped
+    );
+}

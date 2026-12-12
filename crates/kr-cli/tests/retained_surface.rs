@@ -128,6 +128,14 @@ struct Same {
 
 const SAME: &[Same] = &[
     Same {
+        root: "ReleaseState",
+        digest: "736a3e259fc69496ba27eb1a32ad267f8a894d03e79341e6040cebc0a0bdfc94",
+        reason: "A missing `revocation_unknown` reads as false and false writes no member. \
+                 The daemon omits withheld releases at launch and sends true only after a \
+                 current-level worker states support on that link. The retained level still \
+                 reads and writes the original six members.",
+    },
+    Same {
         root: "SessionReadResult",
         digest: "2d62f8643b64fbdf8ab926957a0959c608a115291fa5f4781e11c7c4d68b3e37",
         reason: "A member that is absent from the wire unless the worker answered a read of its \

@@ -1002,6 +1002,125 @@ fn the_exchange_recorded_with_a_real_worker_of_the_release_before_reads_under_it
     );
 }
 
+/// The recorded admissions frame has no releases. Fill it with the closed 0.78 type so the
+/// expected bytes do not depend on how this build writes a release.
+#[test]
+fn the_retained_release_state_round_trips_and_refuses_an_unknown_revocation() {
+    use kr_protocol::admission::{
+        AdmissionRevocation, AdmittedPackage, FrameId, ReleaseOrigin, RevocationPolicy,
+    };
+    use kr_protocol::ids::{EnvironmentId, PluginId};
+    use kr_protocol::scalars::{Digest256, TimestampMs};
+    use kr_protocol::wire;
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct State078 {
+        plugin_id: PluginId,
+        package_digest: Digest256,
+        origin: ReleaseOrigin,
+        revocation: Nullable<AdmissionRevocation>,
+        grant_cap: Vec<String>,
+        ends_at_next_boundary: bool,
+    }
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct Part078 {
+        environment_id: EnvironmentId,
+        frame: FrameId,
+        part: u32,
+        parts: u32,
+        policy: RevocationPolicy,
+        packages: Vec<AdmittedPackage>,
+        releases: Vec<State078>,
+    }
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct Frame078 {
+        plugin_admissions: Part078,
+    }
+
+    let record: Vec<Value> = serde_json::from_str(include_str!("../retained/0.78/frames.json"))
+        .expect("the recorded exchange");
+    let payload = hex::decode(record[12]["payload"].as_str().expect("admissions")).expect("hex");
+    let mut old: Frame078 = wire::decode(&payload, &limits()).expect("the recorded admissions");
+    assert!(old.plugin_admissions.releases.is_empty());
+    let retained = Level::retained(
+        kr_protocol::retained::RETAINED
+            .iter()
+            .find(|level| level.level == CompatibilityLevel::of(PackageVersion::new(0, 78, 0)))
+            .expect("the 0.78 level"),
+    );
+    let revoked = AdmissionRevocation {
+        reason: "withdrawn".into(),
+        revoked_at: TimestampMs::new(100),
+        statement: "The publisher withdrew this release.".into(),
+    };
+    for revocation in [Nullable::some(revoked), Nullable::null()] {
+        old.plugin_admissions.releases = vec![State078 {
+            plugin_id: PluginId::new("kalareach/claude-code").expect("plugin"),
+            package_digest: Digest256::from_bytes([7; 32]),
+            origin: ReleaseOrigin {
+                repository_id: "repo".into(),
+                enrolment_key: "key".into(),
+            },
+            revocation: revocation.clone(),
+            grant_cap: vec!["observe".into()],
+            ends_at_next_boundary: false,
+        }];
+        let bytes = kr_cbor::to_canonical_vec(&old).expect("0.78 frame");
+        let mut frame = match retained.decode(&bytes, &limits()) {
+            Ok(frame) => frame,
+            Err(error) => panic!("the retained reader refused the 0.78 frame: {error}"),
+        };
+        assert_eq!(
+            Level::this()
+                .decode(&bytes, &limits())
+                .expect("current read"),
+            frame
+        );
+        for level in [retained, Level::this()] {
+            let encoded = level.encode(&frame, &limits()).expect("write again");
+            assert_eq!(encoded, bytes);
+            wire::decode::<Frame078>(&encoded, &limits()).expect("0.78 accepts it");
+        }
+        let ControlFrame::PluginAdmissions(part) = &mut frame else {
+            panic!("expected admissions");
+        };
+        let state = &mut part.releases[0];
+        assert_eq!(state.revocation, revocation);
+        assert!(!state.revocation_unknown);
+        if !revocation.is_present() {
+            state.revocation_unknown = true;
+            let current = Level::this().encode(&frame, &limits()).expect("new frame");
+            assert_eq!(
+                Level::this().decode(&current, &limits()).expect("new read"),
+                frame
+            );
+            assert!(matches!(
+                wire::decode::<Frame078>(&current, &limits()),
+                Err(kr_cbor::CborError::UnknownField { field, .. }) if field == "revocation_unknown"
+            ));
+            assert!(matches!(
+                retained.decode(&current, &limits()),
+                Err(CodecError::OutsideLevel {
+                    refusal: Refusal::UnknownMember { member, .. }, ..
+                }) if member == "revocation_unknown"
+            ));
+            assert!(matches!(
+                retained.encode(&frame, &limits()),
+                Err(CodecError::NotInLevel {
+                    refusal: Refusal::UnknownMember { member, .. }, ..
+                }) if member == "revocation_unknown"
+            ));
+        }
+    }
+}
+
 /// The recordings of the release before that sit beside the tests that read them, outside
 /// `retained/` (the registration a worker of that release publishes for a launch, the first frame
 /// its forwarder writes, and the Channels frames of its forwarder and its worker), are of the

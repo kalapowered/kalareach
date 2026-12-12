@@ -7,7 +7,8 @@
 //! process identity the kernel can be asked about.
 //!
 //! A member is reconciled at a revision when its accepted report names a frame this daemon
-//! generation sent it at that revision and lists no release the frame did not cover. Anything else
+//! generation sent it at that revision, without a legacy end, and every live release received
+//! a state. Anything else
 //! is pending, and pending is what protects: a reclaim that needs room waits while a member is
 //! pending, because that member may hold a release nothing here describes. A member leaves only when
 //! its worker is known to have ended, never on a timer.
@@ -20,6 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
 
+use super::admissions::Recipient;
 use kr_plugin_catalogue::broker::{EvidenceRequest, ProxyAdmission, ProxyRequest};
 use kr_plugin_catalogue::{BrokerBridge, CatalogueError, CatalogueResult, LivePackages};
 use kr_plugin_sdk::capability::CapabilityEvidence;
@@ -106,6 +108,8 @@ pub enum Acceptance {
     Ignored,
     /// Used, and the member is reconciled at the frame's revision.
     Reconciled,
+    /// An older worker applied an end without checking the index. Retry on the cadence.
+    Partial,
     /// Used, and it lists a release the frame did not cover: the member is sent the next round.
     Discovered,
 }
@@ -114,9 +118,9 @@ pub enum Acceptance {
 struct SentFrame {
     frame: FrameId,
     covered: BTreeSet<ReleaseKey>,
-    /// The releases the frame holds back because the index that decides them cannot be read: it
-    /// carries nothing of them, and a report that lists one of them is not news.
+    /// The releases that still need an index check, even after the worker applied their caps.
     withheld: BTreeSet<ReleaseKey>,
+    legacy_end: bool,
     /// Where the snapshot the frame was made from stood among the module's snapshots, as the round
     /// that took the frame recorded it; nought until then.
     epoch: u64,
@@ -183,6 +187,7 @@ impl Member {
             frame,
             covered,
             withheld,
+            legacy_end: false,
             epoch: 0,
         });
         while self.sent.len() > KEPT_FRAMES {
@@ -450,7 +455,13 @@ impl WorkerBridge {
     /// result is whole is made where the computation ends, and a frame is taken after it: a
     /// partial computation can end and send its frame between the two. A caller that never notes a
     /// frame's epoch gets the order of the frames alone, as before the epochs.
-    pub fn note_epoch(&self, session_id: SessionId, frame: FrameId, epoch: u64) {
+    pub fn note_snapshot(
+        &self,
+        session_id: SessionId,
+        frame: FrameId,
+        epoch: u64,
+        recipient: Recipient,
+    ) {
         let mut members = self.members();
         let Some(member) = members.members.get_mut(&session_id) else {
             return;
@@ -460,6 +471,7 @@ impl WorkerBridge {
         };
         sent.epoch = epoch;
         if !sent.withheld.is_empty() {
+            sent.legacy_end = recipient == Recipient::Legacy;
             member.partial_epoch = member.partial_epoch.max(epoch);
         }
     }
@@ -513,13 +525,11 @@ impl WorkerBridge {
         let Some(sent) = member.sent.iter().find(|sent| sent.frame == report.frame) else {
             return Acceptance::Ignored;
         };
-        // A release the frame held back is one it knows of: it is not news, and the member that
-        // lists it is reconciled at the frame's revision all the same.
-        let covered = report
-            .releases()
-            .iter()
-            .all(|key| sent.covered.contains(key) || sent.withheld.contains(key));
-        let reconciled_at = covered.then(|| sent.frame.revision.get());
+        // Only a state sent to the worker can carry a withdrawal. Knowing that an index was
+        // unreadable is not evidence that the worker applied the cap.
+        let covered = report.releases().is_subset(&sent.covered);
+        let legacy_end = sent.legacy_end;
+        let reconciled_at = (covered && !legacy_end).then(|| sent.frame.revision.get());
         let (frame, whole, epoch) = (sent.frame, sent.withheld.is_empty(), sent.epoch);
         member.accepted = Some(Accepted {
             report,
@@ -537,10 +547,12 @@ impl WorkerBridge {
             member.partial_epoch = 0;
         }
         members.uses = uses;
-        if covered {
-            Acceptance::Reconciled
-        } else {
+        if !covered {
             Acceptance::Discovered
+        } else if legacy_end {
+            Acceptance::Partial
+        } else {
+            Acceptance::Reconciled
         }
     }
 
@@ -1204,18 +1216,18 @@ mod tests {
         let newest = bridge
             .next_frame(member, 5, BTreeSet::new(), keys(&[release(2)]))
             .expect("a frame");
-        bridge.note_epoch(member, newest, 5);
+        bridge.note_snapshot(member, newest, 5, Recipient::Explicit);
         bridge.unanswered(member);
         let older = bridge
             .next_frame(member, 5, BTreeSet::new(), keys(&[release(2)]))
             .expect("a frame");
-        bridge.note_epoch(member, older, 3);
+        bridge.note_snapshot(member, older, 3, Recipient::Explicit);
         bridge.unanswered(member);
 
         let between = bridge
             .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
             .expect("a frame");
-        bridge.note_epoch(member, between, 4);
+        bridge.note_snapshot(member, between, 4, Recipient::Explicit);
         assert_eq!(
             bridge.accept(member, report(between, 1, Vec::new())),
             Acceptance::Reconciled
@@ -1228,7 +1240,7 @@ mod tests {
         let current = bridge
             .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
             .expect("a frame");
-        bridge.note_epoch(member, current, 5);
+        bridge.note_snapshot(member, current, 5, Recipient::Explicit);
         bridge.accept(member, report(current, 2, Vec::new()));
         assert!(
             !bridge.needs_round(member, 5, &installed),
@@ -1253,27 +1265,41 @@ mod tests {
         assert!(bridge.needs_round(member, 5, &installed));
     }
 
-    /// A report that lists a release the frame held back is not news: the member is reconciled at
-    /// the frame's revision, nothing waits for it, and the release it holds stays live, so what
-    /// is kept for it is kept. A release that no frame knows is news, as it always was.
+    /// A worker can account for a release with an unreadable index only after it receives the
+    /// cap. The next pass still owes it another index check.
     #[test]
     fn a_report_listing_a_held_back_release_is_reconciled_and_the_release_stays_live() {
         let bridge = known_bridge(3);
         let member = recorded(&bridge, 1);
-        let frame = bridge
+        let missing = bridge
             .next_frame(member, 5, keys(&[release(1)]), keys(&[release(2)]))
+            .expect("a frame");
+        assert_eq!(
+            bridge.accept(member, report(missing, 1, vec![binding(release(2), false)])),
+            Acceptance::Discovered,
+            "withholding a release without sending its cap cannot reconcile the worker"
+        );
+        assert_eq!(bridge.live_packages(5).pending.len(), 1);
+        let frame = bridge
+            .next_frame(
+                member,
+                5,
+                keys(&[release(1), release(2)]),
+                keys(&[release(2)]),
+            )
             .expect("a frame");
         assert_eq!(
             bridge.accept(
                 member,
                 report(
                     frame,
-                    1,
+                    2,
                     vec![binding(release(1), false), binding(release(2), false)]
                 )
             ),
             Acceptance::Reconciled
         );
+        assert!(bridge.needs_round(member, 5, &|_| true));
         let live = bridge.live_packages(5);
         assert!(live.pending.is_empty(), "{:?}", live.pending);
         assert_eq!(
@@ -1287,11 +1313,38 @@ mod tests {
             .next_frame(member, 5, keys(&[release(1)]), keys(&[release(2)]))
             .expect("a frame");
         assert_eq!(
-            bridge.accept(member, report(next, 2, vec![binding(release(3), false)])),
+            bridge.accept(member, report(next, 3, vec![binding(release(3), false)])),
             Acceptance::Discovered,
             "no frame knows release 3"
         );
         assert_eq!(bridge.live_packages(5).pending.len(), 1);
+    }
+
+    #[test]
+    fn a_legacy_end_keeps_the_member_pending_until_a_verified_round() {
+        let bridge = known_bridge(3);
+        let member = recorded(&bridge, 1);
+        let frame = bridge
+            .next_frame(member, 5, keys(&[release(1)]), keys(&[release(1)]))
+            .expect("a frame");
+        bridge.note_snapshot(member, frame, 1, Recipient::Legacy);
+        assert_eq!(
+            bridge.accept(member, report(frame, 1, Vec::new())),
+            Acceptance::Partial
+        );
+        assert!(bridge.needs_round(member, 5, &|_| true));
+        assert_eq!(bridge.live_packages(5).pending.len(), 1);
+
+        let repaired = bridge
+            .next_frame(member, 5, keys(&[release(1)]), BTreeSet::new())
+            .expect("the complete frame");
+        bridge.note_snapshot(member, repaired, 1, Recipient::Legacy);
+        assert_eq!(
+            bridge.accept(member, report(repaired, 2, Vec::new())),
+            Acceptance::Reconciled
+        );
+        assert!(!bridge.needs_round(member, 5, &|_| true));
+        assert!(bridge.live_packages(5).pending.is_empty());
     }
 
     /// A report that lists nothing, answering a frame that holds a release back, leaves nothing

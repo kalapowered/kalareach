@@ -206,9 +206,10 @@ pub(crate) const fn described_in(method: Method) -> Section {
         Method::QuestionRead => at(CONTACT, "Answering from the terminal"),
         Method::QuestionAnswer => at(CONTACT, "Questions"),
 
-        Method::AgentToolsInstall | Method::AgentToolsStatus | Method::AgentToolsRemove => {
-            at(CONTACT, "Installing the skill")
-        }
+        Method::AgentToolsInstall
+        | Method::AgentToolsInstallUser
+        | Method::AgentToolsStatus
+        | Method::AgentToolsRemove => at(CONTACT, "Installing the skill"),
 
         Method::SessionList
         | Method::SessionRead

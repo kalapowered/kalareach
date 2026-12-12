@@ -585,6 +585,8 @@ fn write<'a>(
     connection
         .execute_batch("PRAGMA synchronous = NORMAL;")
         .map_err(|error| describe(&error))?;
+    #[cfg(test)]
+    tests::observe_lock_wait(&mut connection);
     // The write lock is asked for at the begin, where the connection waits for another writer's. A
     // deferred begin would read the schema row first and ask at the first insert, which a
     // connection that holds a read is refused at once, with no wait, while another writer works.
@@ -890,57 +892,70 @@ mod tests {
         assert_eq!(spans, vec![(20, 30)]);
     }
 
-    /// The write asks for the file's write lock when it begins, under the connection's wait, so a
-    /// connection that holds the file is waited for. A write that read the schema row first and
-    /// asked at its first insert was refused at once, with no wait, by the same holder.
-    ///
-    /// The write opens a connection of its own, so the case cannot hear that connection's wait
-    /// begin. It holds the lock before the write's thread exists, hears that thread say it is about
-    /// to call, and keeps the lock until the write returns or two seconds have passed. A refusal
-    /// returns within milliseconds, so the two seconds only bound how long the case looks for one:
-    /// a write still out after them is waiting inside the store, which waits five seconds, and
-    /// they stand for no order of events. A write that reaches the lock only after the release is
-    /// not refused, so the case then passes without having met the fault.
-    ///
-    /// The held lock is a local of the scope and the write's thread belongs to it, so the lock is
-    /// let go and the thread joined on every path. Each wait of the case has a bound.
+    const END_BOUND: Duration = Duration::from_secs(10);
+
+    struct LockWait {
+        waiting: std::sync::mpsc::Sender<()>,
+        released: std::sync::mpsc::Receiver<()>,
+    }
+
+    thread_local! {
+        static NEXT_WRITE: std::cell::Cell<Option<LockWait>> = const { std::cell::Cell::new(None) };
+    }
+
+    // The writer opens a fresh connection. Only the thread that requested the observation
+    // replaces its busy timeout, after checking it, with a handler that allows one retry.
+    pub(super) fn observe_lock_wait(connection: &mut rusqlite::Connection) {
+        let Some(wait) = NEXT_WRITE.take() else {
+            return;
+        };
+        let timeout: u32 = connection
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .expect("the writer's busy timeout");
+        assert_eq!(
+            Duration::from_millis(timeout.into()),
+            kr_flush::release::PATIENCE
+        );
+        connection
+            .busy_handler(Some(move |attempt: i32| {
+                attempt == 0
+                    && wait.waiting.send(()).is_ok()
+                    && wait.released.recv_timeout(END_BOUND).is_ok()
+            }))
+            .expect("a busy handler is set");
+    }
+
+    /// SQLite waits for the lock at the start of the write. With a deferred transaction the
+    /// schema read comes first and SQLite refuses the upgrade at the insert without waiting.
     #[test]
     fn a_write_waits_for_a_connection_that_holds_the_file_and_is_not_refused() {
-        const REFUSAL_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
-        const END_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
         let (index, path, _kept) = index("held");
         index.note_at(0, 10, 1_000, true, 5_000);
         index.flush().expect("writes, and makes the file");
         index.note_at(20, 10, 2_000, true, 5_000);
-        let (called, early, let_go, late) = std::thread::scope(|scope| {
-            let holder = rusqlite::Connection::open(&path).expect("the index opens");
-            holder
-                .execute_batch("BEGIN IMMEDIATE")
-                .expect("the write lock is held");
-            let (calling, call) = std::sync::mpsc::channel();
-            let (returning, result) = std::sync::mpsc::channel();
-            let index = &index;
-            scope.spawn(move || {
-                // The last statement before the call.
-                let _ = calling.send(());
-                let _ = returning.send(index.flush());
-            });
-            let called = call.recv_timeout(END_BOUND);
-            let early = called.is_ok().then(|| result.recv_timeout(REFUSAL_BOUND));
-            let let_go = holder.execute_batch("COMMIT");
-            let late = matches!(early, Some(Err(std::sync::mpsc::RecvTimeoutError::Timeout)))
-                .then(|| result.recv_timeout(END_BOUND));
-            (called, early, let_go, late)
+        let holder = rusqlite::Connection::open(&path).expect("the index opens");
+        holder
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("the write lock is held");
+        let (waiting, wait) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let (finished, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            NEXT_WRITE.set(Some(LockWait { waiting, released }));
+            let _ = finished.send(index.flush());
         });
-        assert!(called.is_ok(), "the write's thread reached its call");
-        assert!(let_go.is_ok(), "the write lock was let go: {let_go:?}");
+        let observed = wait.recv_timeout(END_BOUND);
+        holder
+            .execute_batch("COMMIT")
+            .expect("the write lock was let go");
+        let _ = release.send(());
+        let flushed = result
+            .recv_timeout(END_BOUND)
+            .expect("the write ended after the lock was let go");
+        assert!(flushed.is_ok(), "the write was refused: {flushed:?}");
         assert!(
-            matches!(early, Some(Err(std::sync::mpsc::RecvTimeoutError::Timeout))),
-            "the write waits inside the store while the file is held, and was not refused: {early:?}"
-        );
-        assert!(
-            matches!(late, Some(Ok(Ok(())))),
-            "the write ends and is made once the lock is let go, within {END_BOUND:?}: {late:?}"
+            observed.is_ok(),
+            "SQLite did not wait for the held write lock: {observed:?}"
         );
         let read = read(&path, 0, 100, 16).expect("reads");
         assert_eq!(read.marks.len(), 2, "both intervals are in the file");

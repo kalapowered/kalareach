@@ -938,7 +938,11 @@ impl BrokerState {
                     self.rederive(binding_id, &target, frame, now)
                 }
             };
-            self.apply_revocation(binding_id, &state, policy);
+            // A missing index changes neither the previous decision nor its notice, even when
+            // the administrator changed policy in the meantime.
+            if !state.revocation_unknown {
+                self.apply_revocation(binding_id, &state, policy);
+            }
             if state.ends_at_next_boundary {
                 self.end_at_next_boundary(
                     binding_id,
@@ -967,8 +971,13 @@ impl BrokerState {
             .release
             .as_ref()
             .map_or_else(String::new, |release| release.version.clone());
+        let ending = binding.ending || state.ends_at_next_boundary;
         let Some(revocation) = state.revocation.0.as_ref() else {
-            // A revocation that no longer stands lifts what it did, and nothing a fault did.
+            // The host can end a binding without reading the index. Preserve the restriction
+            // and the notice until the binding closes.
+            if ending {
+                return;
+            }
             self.lift_revocation(binding_id);
             self.revoked_settled(&plugin_id, binding_id);
             return;
@@ -990,7 +999,11 @@ impl BrokerState {
         match policy {
             // Under the policy that only warns the binding keeps serving, whatever an earlier
             // policy did to it.
-            RevocationPolicy::WarnOnly => self.lift_revocation(binding_id),
+            RevocationPolicy::WarnOnly => {
+                if !ending {
+                    self.lift_revocation(binding_id);
+                }
+            }
             RevocationPolicy::DisableAtNextAdmission => {
                 if let Some(binding) = self.bindings.get_mut(&binding_id) {
                     // The release's standing is the revocation's alone: a fault that disabled the

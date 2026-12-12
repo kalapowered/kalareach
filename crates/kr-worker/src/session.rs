@@ -842,6 +842,7 @@ impl Session {
             trace: crate::trace::LockTrace::shared(),
             config,
         };
+        session.published.forget_names(privacy.generation());
         session.publish_summary();
         Ok(session)
     }
@@ -2083,6 +2084,14 @@ impl Session {
         {
             self.note_journal_failure(error);
         }
+    }
+
+    // The privacy transaction already removed the journal row. Publish the cleared name
+    // without a second store write, even when the next foreground look is a long way off.
+    fn forget_application(&mut self) {
+        self.application = None;
+        self.publish_summary();
+        self.published.forget_names(self.privacy.generation());
     }
 
     /// Returns the summary this session last published outside its own lock, which a read that
@@ -4635,6 +4644,7 @@ impl Session {
             group: self.pty.foreground_group()?,
             root_shell,
             answered: self.answered.for_line(line),
+            generation: self.privacy.generation(),
             // The mark is the line's own: a program started under privacy mode is still named by
             // its image when it holds the terminal after privacy mode is off.
             private: !self.retains_content() || self.command_records.line_left_out(),
@@ -5103,6 +5113,7 @@ impl Session {
                 };
                 journal.record_privacy(generation.get(), true, now)?;
                 self.privacy = privacy;
+                self.forget_application();
                 // What the shell's questions named for the line that ran before is the line's own
                 // content, and goes with the records.
                 self.answered = Answered::default();
@@ -5271,7 +5282,12 @@ impl Session {
         if let Some(journal) = self.journal.as_mut() {
             journal.record_privacy(generation.get(), false, now)?;
         }
+        if !self.privacy.is_enabled() {
+            // Two off notices can span an on notice this session missed.
+            self.answered = Answered::default();
+        }
         self.privacy = privacy;
+        self.forget_application();
         self.resume_retaining();
         // Read here, after the cleanup and the journal's write and not with the reading above:
         // a command the shell accepted while this was being applied is not one of the time after.
@@ -5328,6 +5344,7 @@ impl Session {
                             )
                         });
                     self.privacy_cleanup.unresolved = None;
+                    self.forget_application();
                     if let Some(lane) = self.observation.as_ref() {
                         lane.set_private(self.privacy.is_enabled());
                     }

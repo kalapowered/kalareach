@@ -13,7 +13,7 @@ use kr_protocol::admission::{LiveRelease, PluginAdmissions};
 use kr_protocol::catalogue::PluginLeftOutReason;
 use kr_protocol::ids::SessionId;
 
-use crate::catalogue::admissions::Snapshot;
+use crate::catalogue::admissions::{Recipient, Snapshot};
 use crate::catalogue::bridge::{Acceptance, LiveView, Report};
 
 use super::{Controller, LaunchPhase, UNACCOUNTED_WORKER, WORKER_EXCHANGE};
@@ -114,7 +114,7 @@ impl Controller {
     }
 
     /// The catalogue's evidence for the doctor: each enrolled repository, each installation the
-    /// admissions in force leave out for a reason other than being disabled, each package a worker
+    /// admissions leave out for a reason other than an owner choice, each package a worker
     /// said it would not read, bind or use in full, with its session, and each set of admissions
     /// this daemon could not hand over.
     pub(crate) async fn catalogue_evidence(&self) -> crate::catalogue::evidence::Evidence {
@@ -152,8 +152,7 @@ impl Controller {
                 snapshot
                     .left_out
                     .iter()
-                    // A disabled installation is its owner's decision, and nothing anybody needs
-                    // telling.
+                    // The owner can disable an installation or remove its tester repository.
                     .filter(|left| left.reason != PluginLeftOutReason::Disabled)
                     .filter(|left| !left.tester_repository_removed)
                     .filter(|left| !(said_once && left.tester_not_trusted))
@@ -226,14 +225,14 @@ impl Controller {
             snapshot.withheld.clone(),
         );
         self.plugin_bridge
-            .note_epoch(session_id, frame, snapshot.epoch);
+            .note_snapshot(session_id, frame, snapshot.epoch, Recipient::Launch);
         let environment_id = self.paths.environment_id();
-        match snapshot.parts(environment_id, frame) {
+        match snapshot.parts(environment_id, frame, Recipient::Launch) {
             Ok(parts) => parts,
             Err(why) => {
                 self.note_admissions(format!("session {session_id}: {why}"));
                 Snapshot::nothing(snapshot.revision)
-                    .parts(environment_id, frame)
+                    .parts(environment_id, frame, Recipient::Launch)
                     .unwrap_or_default()
             }
         }
@@ -273,35 +272,31 @@ impl Controller {
             snapshot.covered(),
             snapshot.withheld.clone(),
         )?;
+        // A wait for the link that runs out is not a loss of the path: another operation holds it.
+        let Ok(Ok(mut link)) =
+            tokio::time::timeout(WORKER_EXCHANGE, self.worker_client_of(session_id)).await
+        else {
+            return self.unanswered(session_id);
+        };
+        let recipient = Recipient::for_link(link.client());
         self.plugin_bridge
-            .note_epoch(session_id, frame, snapshot.epoch);
-        let parts = match snapshot.parts(self.paths.environment_id(), frame) {
+            .note_snapshot(session_id, frame, snapshot.epoch, recipient);
+        let parts = match snapshot.parts(self.paths.environment_id(), frame, recipient) {
             Ok(parts) => parts,
             Err(why) => {
+                link.give_back();
                 self.note_admissions(format!("session {session_id}: {why}"));
                 return self.unanswered(session_id);
             }
         };
-        // A wait for the link that runs out is not a loss of the path: another operation holds it.
-        let answered =
-            match tokio::time::timeout(WORKER_EXCHANGE, self.worker_client_of(session_id)).await {
-                Ok(Ok(mut link)) => {
-                    match link
-                        .client()
-                        .exchange_admissions(parts, WORKER_EXCHANGE)
-                        .await
-                    {
-                        Ok(report) => {
-                            link.give_back();
-                            Some(report)
-                        }
-                        // A client whose stream position nothing knows is closed, and its path
-                        // given up, as the link goes out of scope.
-                        Err(_) => None,
-                    }
-                }
-                Ok(Err(_)) | Err(_) => None,
-            };
+        let answered = link
+            .client()
+            .exchange_admissions(parts, WORKER_EXCHANGE)
+            .await
+            .ok();
+        if answered.is_some() {
+            link.give_back();
+        }
         let Some(parts) = answered else {
             return self.unanswered(session_id);
         };

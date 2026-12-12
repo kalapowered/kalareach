@@ -10,10 +10,30 @@
 //! kr-release sign     --tree T --checkout C --key KEY... [--plugins DIR] [--web DIR]
 //! kr-release verify   --tree T --root ROOT
 //! kr-release dev-keys --out DIR --signers N
+//! kr-release cut      --checkout C --target TRIPLE
+//! kr-release plugins-commit --checkout C --target TRIPLE
+//! kr-release channel  --tree T --checkout C --target TRIPLE
 //! ```
 //!
+//! `cut` prints the kind of release the checkout makes for a target, `tester` or `production`, which
+//! it reads from the target and from the channel folder the checkout carries; `plugins-commit`
+//! prints the commit of the plugins repository that the bundled catalogue of that kind was taken
+//! from. `record`, `manifest` and `channel` read the kind the same way from their `--target`, and
+//! `check` and `sign` from the target that the tree's manifest names; `verify`, `dev-keys`,
+//! `terminal`, `notice-gaps` and `companion-notice` do not read it. `check` and `sign` require every
+//! root-role key identifier of the tester catalogue in a tester controller. They refuse any in other
+//! files, including the manifest, or anywhere in a production tree. `channel` refuses an update root
+//! that the checkout commits for a channel other than the cut's own. The cut that `Cut::of` makes for
+//! a target that is not a Windows one has exactly one channel folder in its checkout, so only a
+//! Windows tree can meet this there. The function `guard::channel` takes any cut; the subcommand
+//! always takes its cut from the checkout and the target. A root that the checkout does not commit
+//! is not judged.
+//!
 //! `manifest` writes `release.json` with no signature. `sign` assembles the manifest again, refuses
-//! to sign a `release.json` that is not what the tree now makes, and signs it with each key.
+//! to sign a `release.json` that is not what the tree now makes, and signs it with each key. For
+//! either cut it then reads the text that it is about to save for the tester catalogue root's
+//! key identifiers, the signers' own included, and writes nothing where it finds one: `check` reads
+//! the manifest as it stands, and a path written with a JSON escape passes it.
 //! `verify` is a host's own check of a release: the signatures against the update channel's root,
 //! then every file against the manifest. `dev-keys` makes a root and the keys that sign for it, for
 //! a run that signs with nothing but keys of its own: a key for each of the root, snapshot and
@@ -28,6 +48,8 @@ use kr_protocol::update::{
     SignedMembers,
 };
 use kr_release::assemble::{Inputs, assemble};
+use kr_release::cut::Cut;
+use kr_release::guard;
 use kr_release::record;
 use kr_release::{Refusal, Result};
 
@@ -158,6 +180,31 @@ enum Command {
         #[arg(long, default_value_t = 2)]
         signers: u64,
     },
+    /// Prints the kind of release a checkout makes for a target: `tester` or `production`.
+    Cut {
+        #[arg(long)]
+        checkout: PathBuf,
+        #[arg(long)]
+        target: String,
+    },
+    /// Prints the commit of the plugins repository that the bundled catalogue of a target's cut was
+    /// taken from.
+    PluginsCommit {
+        #[arg(long)]
+        checkout: PathBuf,
+        #[arg(long)]
+        target: String,
+    },
+    /// Refuses a tree whose update root is a root that the checkout commits for a channel other than
+    /// the cut's own.
+    Channel {
+        #[arg(long)]
+        tree: PathBuf,
+        #[arg(long)]
+        checkout: PathBuf,
+        #[arg(long)]
+        target: String,
+    },
 }
 
 /// The other repositories' checkouts, where they are at hand.
@@ -247,13 +294,20 @@ fn run(command: Command) -> Result<()> {
             development,
         } => {
             let (document, _) = read_release(&tree)?;
-            fresh(
+            let (_, controller) = fresh(
                 &tree,
                 &checkout,
                 &document,
                 &elsewhere.at_hand(),
                 development,
             )?;
+            // The one line that shows a tester tree was held to the identifiers, as counts only.
+            if let Some(count) = controller {
+                println!(
+                    "the controller holds {count} of the tester catalogue root's {count} key \
+                     identifiers"
+                );
+            }
             Ok(())
         }
         Command::Sign {
@@ -264,7 +318,7 @@ fn run(command: Command) -> Result<()> {
             development,
         } => {
             let (document, _) = read_release(&tree)?;
-            let members = fresh(
+            let (members, _) = fresh(
                 &tree,
                 &checkout,
                 &document,
@@ -272,10 +326,30 @@ fn run(command: Command) -> Result<()> {
                 development,
             )?;
             let signed = sign(&members, &keys)?;
+            // What is saved is the members written again with the signatures, not the file that the
+            // scan of `fresh` read. Check those bytes too.
+            let target = members.manifest().map_err(refusal)?.target;
+            guard::saved(&checkout, Cut::of(&checkout, &target)?, signed.as_bytes())?;
             std::fs::write(tree.join(MANIFEST_FILE), signed).map_err(refusal)
         }
         Command::Verify { tree, root } => verify(&tree, &root),
         Command::DevKeys { out, signers } => dev_keys(&out, signers),
+        Command::Cut { checkout, target } => {
+            println!("{}", Cut::of(&checkout, &target)?.name());
+            Ok(())
+        }
+        Command::PluginsCommit { checkout, target } => {
+            println!(
+                "{}",
+                Cut::of(&checkout, &target)?.bundle().commit(&checkout)?
+            );
+            Ok(())
+        }
+        Command::Channel {
+            tree,
+            checkout,
+            target,
+        } => guard::channel(&tree, &checkout, Cut::of(&checkout, &target)?),
     }
 }
 
@@ -322,18 +396,25 @@ fn write(tree: &Path, members: &SignedMembers, signatures: &[serde_json::Value])
     std::fs::write(tree.join(MANIFEST_FILE), text).map_err(refusal)
 }
 
-/// The members the tree makes now, refused unless they are the ones `release.json` holds.
+/// The members the tree makes now, refused unless they are the ones `release.json` holds, and for a
+/// tester tree how many identifiers of the tester catalogue root its controller holds.
 fn fresh(
     tree: &Path,
     checkout: &Path,
     document: &Document,
     elsewhere: &record::Elsewhere,
     development: bool,
-) -> Result<SignedMembers> {
+) -> Result<(SignedMembers, Option<usize>)> {
     let written: ReleaseManifest = document
         .signed
         .manifest()
         .map_err(|error| Refusal(format!("release.json is not a release's manifest: {error}")))?;
+    let controller = guard::held(
+        tree,
+        checkout,
+        Cut::of(checkout, &written.target)?,
+        &written.target,
+    )?;
     record::held(tree, checkout, &written.target, elsewhere, development)?;
     let manifest = assemble(&Inputs {
         tree: tree.to_path_buf(),
@@ -353,7 +434,7 @@ fn fresh(
                 .to_owned(),
         ));
     }
-    Ok(members)
+    Ok((members, controller))
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {

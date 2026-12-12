@@ -2917,6 +2917,68 @@
       ],
       "type": "object"
     },
+    "AgentToolsInstallUserParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `agent_tools.install_user`.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentTarget",
+          "description": "The agent whose settings the host may change."
+        },
+        "intent": {
+          "$ref": "#/$defs/InstallIntent",
+          "description": "Required even when the host has no record of a removal."
+        }
+      },
+      "required": [
+        "agent",
+        "intent"
+      ],
+      "type": "object"
+    },
+    "AgentToolsInstallUserResult": {
+      "description": "The result of `agent_tools.install_user`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The installer ran. Unresolved changes still need attention.",
+          "properties": {
+            "install": {
+              "$ref": "#/$defs/AgentToolsInstallResult",
+              "description": "The same report as an installation at project scope."
+            },
+            "outcome": {
+              "const": "install",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "install"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Setup respected a removal and left the agent's files alone.",
+          "properties": {
+            "agent": {
+              "$ref": "#/$defs/AgentTarget",
+              "description": "The agent the owner removed."
+            },
+            "outcome": {
+              "const": "left_off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "agent"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "AgentToolsParams": {
       "additionalProperties": false,
       "description": "Parameters of `agent_tools.install`, `agent_tools.status` and `agent_tools.remove`.",
@@ -21622,6 +21684,21 @@
         }
       ]
     },
+    "InstallIntent": {
+      "description": "Who requested a user installation.",
+      "oneOf": [
+        {
+          "const": "setup",
+          "description": "Connect detected agents unless the owner removed the integration.",
+          "type": "string"
+        },
+        {
+          "const": "explicit",
+          "description": "The owner asked to install this agent, even after a removal.",
+          "type": "string"
+        }
+      ]
+    },
     "InstallScope": {
       "description": "Where an installation is written.",
       "oneOf": [
@@ -24698,6 +24775,11 @@
         {
           "const": "agent_tools.install",
           "description": "Install the contact skill for a target agent under an exact change manifest.",
+          "type": "string"
+        },
+        {
+          "const": "agent_tools.install_user",
+          "description": "Install a user's agent tools. Only an explicit request can reverse a removal.",
           "type": "string"
         },
         {
@@ -36361,6 +36443,10 @@
             }
           ],
           "description": "The revocation its own repository publishes, where it publishes one."
+        },
+        "revocation_unknown": {
+          "description": "The index could not be read. Keep the binding's previous revocation decision.\nSent only when the worker states [`crate::local::UNKNOWN_REVOCATION`].",
+          "type": "boolean"
         }
       },
       "required": [
@@ -48598,6 +48684,12 @@
     },
     "agent_tools_install_result": {
       "$ref": "#/$defs/AgentToolsInstallResult"
+    },
+    "agent_tools_install_user_params": {
+      "$ref": "#/$defs/AgentToolsInstallUserParams"
+    },
+    "agent_tools_install_user_result": {
+      "$ref": "#/$defs/AgentToolsInstallUserResult"
     },
     "agent_tools_params": {
       "$ref": "#/$defs/AgentToolsParams"

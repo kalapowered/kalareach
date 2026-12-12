@@ -4000,6 +4000,8 @@ mod native_bridges {
 
     #[cfg(unix)]
     use super::generations;
+    #[cfg(unix)]
+    use kr_controller::catalogue::admissions::Recipient;
 
     use kr_controller::catalogue::native_bridge::{BridgeHost, BridgeSurface, QualifiedExecutable};
 
@@ -4206,12 +4208,20 @@ mod native_bridges {
 
     /// What the daemon's start over the same environment and site answers.
     fn reopened(host: &Host, site: &Site) -> kr_controller::Result<CatalogueModule> {
+        reopened_with_broker(host, site, Arc::new(kr_plugin_catalogue::UnboundBroker))
+    }
+
+    fn reopened_with_broker(
+        host: &Host,
+        site: &Site,
+        broker: Arc<dyn kr_plugin_catalogue::BrokerBridge>,
+    ) -> kr_controller::Result<CatalogueModule> {
         let environment = host._temp.environment();
         CatalogueModule::open_with(
             &environment,
             &kr_controller::config::Outbound::Direct,
             site.bridges(&environment),
-            Arc::new(kr_plugin_catalogue::UnboundBroker),
+            broker,
             kr_protocol::hostinfo::configuration::EnrolmentBudgets::default(),
             None,
             None,
@@ -6400,7 +6410,7 @@ mod native_bridges {
         site: &Site,
         home: &Path,
         broker: Arc<dyn kr_plugin_catalogue::BrokerBridge>,
-    ) -> (Host, generations::KeySet) {
+    ) -> (Host, generations::KeySet, kr_plugin_catalogue::SeedTrust) {
         let host = host_with_broker(site, kr_ipc::testing::TempHost::create(), broker);
         let generation = built_again(&host, home, None, 1, None).await;
         let trust = generations::tester_trust_pinning_the_published(&generation);
@@ -6415,8 +6425,10 @@ mod native_bridges {
         // The seed waits for the catalogue's lock inside the module, so its whole run is bounded.
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(300),
-            host.module
-                .seed(&generations::seed_bundle_trusting(&generation, trust)),
+            host.module.seed(&generations::seed_bundle_trusting(
+                &generation,
+                trust.clone(),
+            )),
         )
         .await
         .expect("the seed ends within the bound");
@@ -6426,7 +6438,7 @@ mod native_bridges {
             "{}",
             outcome.report()
         );
-        (host, generation.keys())
+        (host, generation.keys(), trust)
     }
 
     /// The doctor says, once, that a build does not trust the tester catalogue it reads: in the
@@ -6838,7 +6850,9 @@ mod native_bridges {
                 revision: U64::new(snapshot.revision),
                 round: U64::new(round),
             };
-            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let parts = snapshot
+                .parts(environment_id, frame, Recipient::Explicit)
+                .expect("parts");
             let prepared = admissions
                 .prepare(&parts)
                 .expect("a frame newer than the one held");
@@ -7001,15 +7015,306 @@ mod native_bridges {
         }
     }
 
-    /// A person's withdrawal of a capability that is made while the index of the installation's
-    /// catalogue cannot be read is refused, with words that name the cause and say that a disable
-    /// works now, and the installation's record does not change: the withdrawal would commit and
-    /// reach no binding, because no state is sent for the release while its index cannot be read.
-    /// A disable in the same state commits (its end reaching a worker is the case before this
-    /// one), and once the index reads again and the package is enabled the withdrawal commits, a
-    /// whole frame carries it, and the worker's binding record no longer holds the grant. The
-    /// control: before the withdrawal the binding holds it. A widening is not tried here: a package
-    /// that asks for a native bridge gets none through `plugin.grant`, whatever the index says.
+    #[cfg(unix)]
+    fn prepare_prompt(
+        broker: &kr_worker::broker::Broker,
+        instance: kr_protocol::ids::ApplicationInstanceId,
+    ) {
+        use kr_protocol::broker::{
+            InstanceCapabilityIdentity, InstanceCapabilityRecord, InstanceCapabilityState,
+            InstanceEvidenceSource, InstanceInvalidation,
+        };
+        use kr_protocol::ids::{CapabilityId, CapabilityRevision};
+        use kr_protocol::scalars::TimestampMs;
+        use kr_worker::broker::{
+            BrokerError, PendingTransmission, UpstreamDispatch, UpstreamRequest,
+        };
+
+        /// A transport that takes an admission and carries nothing: the case sends no request.
+        #[derive(Debug)]
+        struct CarriesNothing;
+
+        impl UpstreamDispatch for CarriesNothing {
+            fn admit(&self, _request: &UpstreamRequest) -> Result<(), BrokerError> {
+                Ok(())
+            }
+
+            fn submit(
+                &self,
+                _request: &UpstreamRequest,
+            ) -> Result<PendingTransmission, BrokerError> {
+                Err(BrokerError::InvalidArgument(
+                    "this case sends nothing".to_owned(),
+                ))
+            }
+        }
+
+        broker
+            .bind_dispatch(instance, Arc::new(CarriesNothing))
+            .expect("the transport is bound");
+        broker
+            .record_capability(InstanceCapabilityRecord {
+                capability_id: CapabilityId::new("agent.prompt").expect("valid"),
+                capability_version: "1".to_owned(),
+                application_instance_id: instance,
+                identity: InstanceCapabilityIdentity::default(),
+                revision: CapabilityRevision::new(1),
+                state: InstanceCapabilityState::QualifiedAvailable,
+                source: InstanceEvidenceSource::HostProbe,
+                invalidated_by: [InstanceInvalidation::BindingChanged].into_iter().collect(),
+                disabled_reason: Nullable::null(),
+                observed_at: TimestampMs::new(1),
+            })
+            .expect("the evidence is recorded");
+    }
+
+    #[cfg(unix)]
+    fn prompt_call(
+        instance: kr_protocol::ids::ApplicationInstanceId,
+    ) -> (
+        kr_worker::broker::Caller,
+        kr_protocol::agent::PluginActionInvokeParams,
+    ) {
+        use kr_protocol::broker::ActionName;
+        use kr_protocol::ids::{AgentBindingRevision, SessionId};
+        use kr_protocol::scalars::Uuid;
+        use kr_worker::broker::Caller;
+        let caller = Caller {
+            actor_id: ActorId::new("device-1").expect("valid"),
+            grant_id: None,
+            ingress: ActorIngress::LocalIpc,
+            device_id: None,
+        };
+        let params = kr_protocol::agent::PluginActionInvokeParams {
+            target: kr_protocol::agent::AgentMutationTarget {
+                subject: kr_worker::broker::subject(
+                    SessionId::new(Uuid::from_bytes([1; 16])),
+                    instance,
+                ),
+                binding_revision: AgentBindingRevision::new(1),
+            },
+            plugin_id: claude_code(),
+            action: ActionName::new("prompt.send").expect("valid"),
+            draft_id: Nullable::null(),
+            resource_id: Nullable::null(),
+            parameters: kr_protocol::scalars::Bytes::from(b"{\"text\":\"hello\"}".to_vec()),
+        };
+        (caller, params)
+    }
+
+    #[cfg(unix)]
+    #[derive(Debug)]
+    struct PromptAfterWithdrawal {
+        restarted: bool,
+        held: Option<kr_worker::broker::Binding>,
+        refusal: Option<kr_worker::broker::BrokerError>,
+        covered: bool,
+    }
+
+    #[cfg(unix)]
+    impl PromptAfterWithdrawal {
+        fn refused_by_grant(&self, digest: Digest256) -> bool {
+            use kr_protocol::broker::BrokerGrant;
+            self.covered
+                && matches!(
+                    &self.refusal,
+                    Some(kr_worker::broker::BrokerError::Grant(_))
+                )
+                && self.held.as_ref().is_some_and(|held| {
+                    held.package_digest == digest
+                        && !held.grants.holds(BrokerGrant::UpstreamAction)
+                        && held.grants.holds(BrokerGrant::ApprovalInterpreter)
+                        && !held.ending
+                        && held.rich_disabled.is_none()
+                })
+        }
+    }
+
+    /// Each worker starts from the full grant. Damage occurs only after the change committed.
+    #[cfg(unix)]
+    async fn prompts_after_withdrawal(
+        host: &Host,
+        site: &Site,
+        trust: kr_plugin_catalogue::SeedTrust,
+        documents: &[(PathBuf, Vec<u8>)],
+        before: &kr_controller::catalogue::admissions::Snapshot,
+        live: &[kr_protocol::admission::LiveRelease],
+    ) -> Vec<PromptAfterWithdrawal> {
+        use kr_controller::catalogue::bridge::{Acceptance, Report, WorkerBridge};
+        use kr_protocol::admission::FrameId;
+        use kr_protocol::broker::IntegrationMode;
+        use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
+        use kr_protocol::ids::{
+            ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
+        };
+        use kr_protocol::scalars::Uuid;
+        use kr_worker::broker::Broker;
+        use kr_worker::broker::binder::MatchedExecutable;
+        use kr_worker::broker::catalogue::Admissions;
+        use kr_worker::broker::connectors::ConnectorSources;
+        use std::time::Duration;
+
+        let later = || tokio::time::Instant::now() + Duration::from_secs(30);
+        let package = before
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("admitted");
+        let mut attempts = Vec::new();
+        spoil_documents(documents);
+        for restart in [false, true] {
+            let session = SessionId::new(Uuid::from_bytes([1; 16]));
+            let broker = Broker::open(
+                None,
+                session,
+                kr_worker::persistence::JournalHealth::shared(),
+            )
+            .expect("broker");
+            let admissions = Admissions::new();
+            let sources = ConnectorSources::new();
+            let deliver = |snapshot: &kr_controller::catalogue::admissions::Snapshot,
+                           frame: FrameId| {
+                let parts = snapshot
+                    .parts(host.environment_id, frame, Recipient::Explicit)
+                    .expect("parts");
+                let prepared = admissions.prepare(&parts).expect("a newer frame");
+                admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
+            };
+            let first = FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(before.revision),
+                round: U64::new(1),
+            };
+            deliver(before, first);
+            let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+            let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
+            broker
+                .register_instance(instance, IntegrationMode::NativeBridge, None, None)
+                .expect("registered");
+            broker
+                .bind(
+                    binding,
+                    instance,
+                    package.package_digest,
+                    first,
+                    MatchedExecutable {
+                        path: "/usr/local/bin/claude".to_owned(),
+                        digest: Digest256::from_bytes([3; 32]),
+                    },
+                    kr_ipc::now_ms(),
+                )
+                .expect("binds");
+            prepare_prompt(&broker, instance);
+            let (caller, params) = prompt_call(instance);
+            let prompt =
+                || broker.admit_plugin_action(&caller, binding, &params, None, kr_ipc::now_ms());
+            let control = prompt();
+            assert!(
+                control.is_ok(),
+                "the initial prompt must pass: {:?}",
+                control.as_ref().err()
+            );
+            broker.abandon(&control.expect("admitted"));
+
+            let bridge = Arc::new(WorkerBridge::new(ControllerGeneration::new(if restart {
+                2
+            } else {
+                1
+            })));
+            let reopened_module;
+            let module = if restart {
+                // A new daemon protects the retired rows until it counts the surviving workers.
+                reopened_module =
+                    reopened_with_broker(host, site, bridge.clone()).expect("reopened");
+                {
+                    let mut catalogue =
+                        tokio::time::timeout_at(later(), reopened_module.catalogue().lock())
+                            .await
+                            .expect("catalogue lock");
+                    catalogue.trust_as(trust.clone());
+                    catalogue
+                        .settle_tester_standing(&Owner::acting())
+                        .expect("same tester trust");
+                }
+                &reopened_module
+            } else {
+                &host.module
+            };
+            bridge.recorded(
+                session,
+                ProcessStartIdentity::new(1, ProcessStartSource::LinuxProcStat, 1),
+            );
+            bridge.members_known();
+            let exchange = |snapshot: &kr_controller::catalogue::admissions::Snapshot| {
+                let frame = bridge
+                    .next_frame(
+                        session,
+                        snapshot.revision,
+                        snapshot.covered(),
+                        snapshot.withheld.clone(),
+                    )
+                    .expect("a new round");
+                bridge.note_snapshot(session, frame, snapshot.epoch, Recipient::Explicit);
+                deliver(snapshot, frame);
+                let reports = admissions
+                    .report(session, broker.live_bindings(), &BTreeMap::new())
+                    .expect("report");
+                let [reply] = reports.as_slice() else {
+                    panic!("one reply")
+                };
+                bridge.accept(
+                    session,
+                    Report {
+                        frame: reply.frame,
+                        report_seq: reply.report_seq.get(),
+                        bindings: reply.bindings.clone(),
+                        refusals: reply.refusals.clone(),
+                    },
+                )
+            };
+            let mut reported = live.to_vec();
+            if restart && !live.is_empty() {
+                let discovery = module
+                    .snapshot_within(&[], later())
+                    .await
+                    .expect("first round");
+                assert_eq!(exchange(&discovery), Acceptance::Discovered);
+                reported = bridge
+                    .live()
+                    .into_values()
+                    .map(|(release, _)| release)
+                    .collect();
+                assert_eq!(reported.as_slice(), live);
+            }
+            let partial = module
+                .snapshot_within(&reported, later())
+                .await
+                .expect("computed");
+            assert!(partial.is_partial(), "{partial:?}");
+            assert!(partial.revision > before.revision);
+            assert!(
+                partial
+                    .packages
+                    .iter()
+                    .all(|admitted| admitted.package_digest != package.package_digest)
+            );
+            let accepted = exchange(&partial);
+            let retry = bridge.needs_round(session, partial.revision, &|_| true);
+            attempts.push(PromptAfterWithdrawal {
+                restarted: restart,
+                held: broker.binding_record(binding),
+                refusal: prompt().err(),
+                covered: accepted == Acceptance::Reconciled
+                    && retry
+                    && partial.covered().is_superset(&partial.withheld),
+            });
+        }
+        put_indexes_back(documents);
+        attempts
+    }
+
+    /// An unreadable index prevents a grant change but permits a disable. Damage after a
+    /// withdrawal commits cannot keep the withdrawn capability on a live binding.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_grant_change_made_while_an_index_cannot_be_read_is_refused_and_a_disable_is_not() {
@@ -7026,7 +7331,12 @@ mod native_bridges {
 
         let site = Site::new();
         let home = tempfile::tempdir().expect("a temporary directory");
-        let host = tester_seeded(&site, home.path()).await;
+        let (host, _, trust) = tester_seeded_signed_by(
+            &site,
+            home.path(),
+            Arc::new(kr_plugin_catalogue::UnboundBroker),
+        )
+        .await;
         let digest = seeded_digest(&host).await;
         let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
         let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -7045,7 +7355,9 @@ mod native_bridges {
                 revision: U64::new(snapshot.revision),
                 round: U64::new(round),
             };
-            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let parts = snapshot
+                .parts(environment_id, frame, Recipient::Explicit)
+                .expect("parts");
             let prepared = admissions
                 .prepare(&parts)
                 .expect("a frame newer than the one held");
@@ -7202,6 +7514,15 @@ mod native_bridges {
         .await
         .expect("enabled");
         let _: wire::PluginGrantResult = ok(grant_call(narrower).await);
+        let attempts = prompts_after_withdrawal(&host, &site, trust, &kept, &before, &[]).await;
+        assert_eq!(attempts.len(), 2);
+        for (restart, attempt) in [false, true].into_iter().zip(attempts) {
+            assert_eq!(attempt.restarted, restart);
+            assert!(
+                attempt.refused_by_grant(package.package_digest),
+                "the committed withdrawal must refuse a fresh prompt, restart={restart}: {attempt:?}"
+            );
+        }
         let after = host
             .module
             .snapshot_within(&[], later())
@@ -7250,13 +7571,8 @@ mod native_bridges {
         std::fs::write(&path, text).expect("writable");
     }
 
-    /// A package that moved from one catalogue to another while a worker still holds the first
-    /// catalogue's release: a withdrawal through the second catalogue narrows the cap that the
-    /// first catalogue's release keeps, and no state reaches that release while the first
-    /// catalogue's index cannot be read. The withdrawal is refused then, with words that name that
-    /// catalogue, and nothing changes. Once the index reads again the withdrawal commits, a whole
-    /// frame carries it, and the worker's binding record on the first catalogue's release no
-    /// longer holds the grant. The control: before the withdrawal the binding holds it.
+    /// After a move, a withdrawal needs both indexes at commit. Damage to the first index
+    /// after commit cannot keep the withdrawn capability on the release the worker holds.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_withdrawal_waits_for_the_index_of_the_catalogue_a_package_moved_away_from() {
@@ -7276,7 +7592,7 @@ mod native_bridges {
         // The host's bridge would report the release a worker holds; this host has no worker, so
         // its broker is told which release is held once the package is installed.
         let holding = Arc::new(HoldingBroker::default());
-        let (host, official_keys) =
+        let (host, official_keys, trust) =
             tester_seeded_signed_by(&site, home.path(), holding.clone()).await;
         let official_digest = seeded_digest(&host).await;
         let _: wire::PluginInstallResult =
@@ -7321,7 +7637,9 @@ mod native_bridges {
                 revision: U64::new(snapshot.revision),
                 round: U64::new(round),
             };
-            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let parts = snapshot
+                .parts(environment_id, frame, Recipient::Explicit)
+                .expect("parts");
             let prepared = admissions
                 .prepare(&parts)
                 .expect("a frame newer than the one held");
@@ -7499,6 +7817,23 @@ mod native_bridges {
         // binding on the first catalogue's release holds the narrower grant.
         put_indexes_back(&official_documents);
         let _: wire::PluginGrantResult = ok(grant_call().await);
+        let attempts = prompts_after_withdrawal(
+            &host,
+            &site,
+            trust,
+            &official_documents,
+            &before,
+            std::slice::from_ref(&left_behind),
+        )
+        .await;
+        assert_eq!(attempts.len(), 2);
+        for (restart, attempt) in [false, true].into_iter().zip(attempts) {
+            assert_eq!(attempt.restarted, restart);
+            assert!(
+                attempt.refused_by_grant(package.package_digest),
+                "the committed withdrawal must refuse a fresh prompt, restart={restart}: {attempt:?}"
+            );
+        }
         let after = host
             .module
             .snapshot_within(std::slice::from_ref(&left_behind), later())
@@ -7525,14 +7860,8 @@ mod native_bridges {
 
     /// A binding that its repository's revocation has refused, on a release whose index then cannot
     /// be read, still ends when a person disables the package. The state the host makes from its
-    /// own records carries the empty cap and the end and no revocation; the worker, here the
-    /// worker's own broker and admissions in this process, reads the absent revocation as cleared
-    /// and applies the end in the same step. No rich work is served after that state: the binding
-    /// is gone and nothing binds the release again. The control: after the revocation the binding
-    /// is held, refused and not ending. The binding here has no open work, so it closes at the
-    /// boundary and no refusal on a binding that is still held with open work is asserted. The
-    /// worker's notices are printed: the one after the end says that the revocation was cleared,
-    /// which is the limit the documents name.
+    /// own records carries an empty cap and no revocation. The binding has no open work, so
+    /// it closes at the boundary and only then does the session stop holding a revoked release.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_revoked_binding_that_gets_the_end_while_an_index_cannot_be_read_ends_and_nothing_binds_the_release_again()
@@ -7570,7 +7899,9 @@ mod native_bridges {
                 revision: U64::new(snapshot.revision),
                 round: U64::new(round),
             };
-            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let parts = snapshot
+                .parts(environment_id, frame, Recipient::Explicit)
+                .expect("parts");
             let prepared = admissions
                 .prepare(&parts)
                 .expect("a frame newer than the one held");
@@ -7704,12 +8035,10 @@ mod native_bridges {
             format!("{again:?}").contains("do not admit"),
             "refused because the package is no longer admitted: {again:?}"
         );
-        for notice in broker.take_notices() {
-            println!(
-                "the worker's notice after the end: {:?} {}: {}",
-                notice.transition, notice.plugin_id, notice.text
-            );
-        }
+        let notices = broker.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].plugin_id, claude_code());
+        assert_eq!(notices[0].transition, AdapterTransition::Cleared);
     }
 
     /// `plugin.list`, answered with `view` as what the workers reported and the admissions in
@@ -7736,7 +8065,7 @@ mod native_bridges {
 
     /// What `plugin.list` says of a release that a worker reports live and no installation
     /// describes, while the index of its catalogue cannot be read. A release that the host's own
-    /// records do not end is listed with no state: not revoked, and not ending, though the
+    /// records do not end is listed without a revocation or an end, though the
     /// worker's report says it is ending, which is the limit the documents name. Once the person
     /// disables the package the records end the release, and the list says it is ending and
     /// the installation is disabled.
@@ -7786,8 +8115,11 @@ mod native_bridges {
         println!("what the list prints while the index cannot be read: {listed:#?}");
         assert_eq!(listed.live_releases.len(), 1, "{listed:?}");
         let release = &listed.live_releases[0];
-        assert!(!release.ending, "no state: not ending: {release:?}");
-        assert!(!release.revoked, "no state: not revoked: {release:?}");
+        assert!(!release.ending, "the records do not end it: {release:?}");
+        assert!(
+            !release.revoked,
+            "no published revocation is known: {release:?}"
+        );
         assert!(
             matches!(
                 &listed.plugins[0].admission,
@@ -8006,41 +8338,16 @@ mod native_bridges {
     async fn a_worker_holding_a_binding_of_an_untrusted_catalogue_loses_it_whatever_state_its_index_is_in()
      {
         use kr_protocol::admission::FrameId;
-        use kr_protocol::broker::{
-            ActionName, BrokerGrant, InstanceCapabilityIdentity, InstanceCapabilityRecord,
-            InstanceCapabilityState, InstanceEvidenceSource, InstanceInvalidation, IntegrationMode,
-        };
+        use kr_protocol::broker::{ActionName, BrokerGrant, IntegrationMode};
         use kr_protocol::ids::{
-            ActorId, AgentBindingRevision, ApplicationInstanceId, BrokerBindingId, CapabilityId,
-            CapabilityRevision, ControllerGeneration, SessionId,
+            ActorId, AgentBindingRevision, ApplicationInstanceId, BrokerBindingId,
+            ControllerGeneration, SessionId,
         };
-        use kr_protocol::scalars::{Digest256, TimestampMs, U64, Uuid};
+        use kr_protocol::scalars::{Digest256, U64, Uuid};
         use kr_worker::broker::binder::MatchedExecutable;
         use kr_worker::broker::catalogue::Admissions;
         use kr_worker::broker::connectors::ConnectorSources;
-        use kr_worker::broker::{
-            Broker, BrokerError, Caller, Invocation, PendingTransmission, UpstreamDispatch,
-            UpstreamRequest,
-        };
-
-        /// A transport that takes an admission and carries nothing: the case sends no request.
-        #[derive(Debug)]
-        struct CarriesNothing;
-
-        impl UpstreamDispatch for CarriesNothing {
-            fn admit(&self, _request: &UpstreamRequest) -> Result<(), BrokerError> {
-                Ok(())
-            }
-
-            fn submit(
-                &self,
-                _request: &UpstreamRequest,
-            ) -> Result<PendingTransmission, BrokerError> {
-                Err(BrokerError::InvalidArgument(
-                    "this case sends nothing".to_owned(),
-                ))
-            }
-        }
+        use kr_worker::broker::{Broker, Invocation};
 
         let site = Site::new();
         let home = tempfile::tempdir().expect("a temporary directory");
@@ -8066,7 +8373,9 @@ mod native_bridges {
                 revision: U64::new(snapshot.revision),
                 round: U64::new(round),
             };
-            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let parts = snapshot
+                .parts(environment_id, frame, Recipient::Explicit)
+                .expect("parts");
             let prepared = admissions
                 .prepare(&parts)
                 .expect("a frame newer than the one held");
@@ -8124,23 +8433,7 @@ mod native_bridges {
         // What a prepared action needs of the instance: a transport and the evidence of the
         // capability it acts through. Then one rich admission, as the control, and one admitted
         // action that stays open across the round.
-        broker
-            .bind_dispatch(instance, Arc::new(CarriesNothing))
-            .expect("the transport is bound");
-        broker
-            .record_capability(InstanceCapabilityRecord {
-                capability_id: CapabilityId::new("agent.prompt").expect("valid"),
-                capability_version: "1".to_owned(),
-                application_instance_id: instance,
-                identity: InstanceCapabilityIdentity::default(),
-                revision: CapabilityRevision::new(1),
-                state: InstanceCapabilityState::QualifiedAvailable,
-                source: InstanceEvidenceSource::HostProbe,
-                invalidated_by: [InstanceInvalidation::BindingChanged].into_iter().collect(),
-                disabled_reason: Nullable::null(),
-                observed_at: TimestampMs::new(1),
-            })
-            .expect("the evidence is recorded");
+        prepare_prompt(&broker, instance);
         let rich_work = || Invocation {
             actor_id: ActorId::new("device-1").expect("valid"),
             grant: BrokerGrant::UpstreamAction,
@@ -8158,26 +8451,7 @@ mod native_bridges {
             "the control: a rich admission passes before the restart: {:?}",
             allowed.as_ref().err()
         );
-        let caller = Caller {
-            actor_id: ActorId::new("device-1").expect("valid"),
-            grant_id: None,
-            ingress: ActorIngress::LocalIpc,
-            device_id: None,
-        };
-        let params = kr_protocol::agent::PluginActionInvokeParams {
-            target: kr_protocol::agent::AgentMutationTarget {
-                subject: kr_worker::broker::subject(
-                    SessionId::new(Uuid::from_bytes([1; 16])),
-                    instance,
-                ),
-                binding_revision: AgentBindingRevision::new(1),
-            },
-            plugin_id: claude_code(),
-            action: ActionName::new("prompt.send").expect("valid"),
-            draft_id: Nullable::null(),
-            resource_id: Nullable::null(),
-            parameters: kr_protocol::scalars::Bytes::from(b"{\"text\":\"hello\"}".to_vec()),
-        };
+        let (caller, params) = prompt_call(instance);
         let open_action =
             broker.admit_plugin_action(&caller, binding, &params, None, kr_ipc::now_ms());
         assert!(

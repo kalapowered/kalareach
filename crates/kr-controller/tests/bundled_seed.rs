@@ -201,6 +201,8 @@ async fn a_daemon_seeds_its_catalogue_from_the_bundle_only_when_started_with_see
 /// catalogue check without a warning; what was installed from the repository stays installed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
+    use kr_protocol::catalogue::{PluginAdmission, PluginLeftOutReason};
+
     let host = kr_ipc::testing::TempHost::create();
     let program = host.root().join("kr-controller");
     kr_ipc::testing::place_program(
@@ -233,8 +235,8 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
     drop(first);
     // The owner removes the seeded repository while the daemon is stopped, as `catalogue.remove`
     // does: what was installed from it stays installed.
-    {
-        let mut catalogue = kr_plugin_catalogue::Catalogue::open_environment(
+    let open = || {
+        kr_plugin_catalogue::Catalogue::open_environment(
             &host.environment().state_dir().join("catalogue"),
             std::sync::Arc::new(kr_plugin_catalogue::UnboundBroker),
             std::sync::Arc::new(
@@ -245,13 +247,12 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
             host.environment().environment_id(),
             host.environment().state_root(),
         )
-        .expect("the catalogue the daemon made");
-        catalogue
-            .remove_repository(
-                &kr_plugin_catalogue::RepositoryId::new("official").expect("an identifier"),
-            )
-            .expect("the owner removes the repository");
-    }
+        .expect("the catalogue the daemon made")
+    };
+    let id = kr_plugin_catalogue::RepositoryId::new("official").expect("an identifier");
+    let removed = open()
+        .remove_repository(&id)
+        .expect("the owner removes the repository");
 
     let second = Daemon::start(&program, &host, true);
     let (doctor, plugins) = answers(&host).await;
@@ -272,7 +273,7 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
         0
     );
     for plugin in &plugins.plugins {
-        use kr_protocol::catalogue::{PluginAdmission, PluginLeftOutReason};
+        assert!(plugin.enabled);
         if tester {
             assert!(
                 matches!(&plugin.admission.0, Some(PluginAdmission::LeftOut { reason: PluginLeftOutReason::NotAllowed, detail })
@@ -294,7 +295,63 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
         "no repository is enrolled again and nothing is warned about: {catalogue:?}"
     );
     drop(second);
+
+    // A new enrolment under the old name lacks a generation. Only that issue warrants a warning.
+    open().enrol(removed, true).expect("enrol again");
+    let third = Daemon::start(&program, &host, true);
+    let (doctor, plugins) = answers(&host).await;
+    let check = doctor
+        .checks
+        .iter()
+        .find(|check| check.id() == "catalogue")
+        .expect("catalogue");
+    assert_eq!(check.status, DoctorStatus::Warning);
+    assert_eq!(
+        check.detail().matches("[message withheld,").count(),
+        1,
+        "{check:?}"
+    );
+    assert_eq!(identities(&plugins), original);
     if tester {
+        for kept in &plugins.plugins {
+            assert!(
+                matches!(
+                    &kept.admission.0,
+                    Some(PluginAdmission::LeftOut {
+                        reason: PluginLeftOutReason::NotAllowed,
+                        ..
+                    })
+                ),
+                "a new enrolment must not restore trust: {kept:?}"
+            );
+        }
+        drop(third);
+        open()
+            .remove_repository(&id)
+            .expect("remove the new enrolment");
+        assert_eq!(
+            writer
+                .execute(
+                    "UPDATE settings SET value='0' WHERE name GLOB 'removed:*'",
+                    []
+                )
+                .expect("damage removal record"),
+            1
+        );
+        let invalid = Daemon::start(&program, &host, true);
+        let (doctor, _) = answers(&host).await;
+        let check = doctor
+            .checks
+            .iter()
+            .find(|check| check.id() == "catalogue")
+            .expect("catalogue");
+        assert_eq!(check.status, DoctorStatus::Warning);
+        assert_eq!(
+            check.detail().matches("[message withheld,").count(),
+            installed
+        );
+        drop(invalid);
+
         assert_eq!(
             writer
                 .execute("DELETE FROM settings WHERE name GLOB 'removed:*'", [])
@@ -320,7 +377,7 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
         );
         for plugin in &plugins.plugins {
             assert!(
-                matches!(&plugin.admission.0, Some(kr_protocol::catalogue::PluginAdmission::LeftOut { reason: kr_protocol::catalogue::PluginLeftOutReason::NotAllowed, detail })
+                matches!(&plugin.admission.0, Some(PluginAdmission::LeftOut { reason: PluginLeftOutReason::NotAllowed, detail })
                 if detail.contains(kr_plugin_catalogue::tester::NOT_TRUSTED))
             );
         }
@@ -345,8 +402,8 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
             .expect("disabled");
         assert!(matches!(
             disabled.admission.0,
-            Some(kr_protocol::catalogue::PluginAdmission::LeftOut {
-                reason: kr_protocol::catalogue::PluginLeftOutReason::Disabled,
+            Some(PluginAdmission::LeftOut {
+                reason: PluginLeftOutReason::Disabled,
                 ..
             })
         ));

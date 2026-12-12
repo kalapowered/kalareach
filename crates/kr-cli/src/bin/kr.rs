@@ -2787,7 +2787,7 @@ async fn skill(
     use kr_cli::skill;
 
     let arguments = match &command {
-        SkillCommand::Install(arguments)
+        SkillCommand::Install { arguments, .. }
         | SkillCommand::Status(arguments)
         | SkillCommand::Remove(arguments) => arguments,
     };
@@ -2799,8 +2799,38 @@ async fn skill(
     let environment = kr_cli::resolve::select(paths, None)?;
     let mut client = open_controller(&environment.paths, build_id()).await?;
     match command {
-        SkillCommand::Install(_) => {
-            let result = skill::install(&mut client, environment.environment_id, &params).await?;
+        SkillCommand::Install { from_setup, .. } => {
+            use kr_protocol::skill::{AgentToolsInstallUserResult, InstallIntent};
+            let intent = if from_setup {
+                InstallIntent::Setup
+            } else {
+                InstallIntent::Explicit
+            };
+            let result =
+                match skill::install(&mut client, environment.environment_id, &params, intent)
+                    .await?
+                {
+                    AgentToolsInstallUserResult::Install { install } => install,
+                    AgentToolsInstallUserResult::LeftOff { agent }
+                        if from_setup && agent == params.agent =>
+                    {
+                        if json {
+                            output::document(
+                                &Document::new()
+                                    .with("ok", true)
+                                    .with("left_off", agent.as_str()),
+                            );
+                        } else {
+                            output::say(&shown!("{} stays off.", agent.as_str()));
+                        }
+                        return Ok(Completion::Done);
+                    }
+                    AgentToolsInstallUserResult::LeftOff { .. } => {
+                        return Err(CliError::Other(Shown::said(
+                            "the host did not install the requested agent",
+                        )));
+                    }
+                };
             if json {
                 output::document(
                     &Document::new()

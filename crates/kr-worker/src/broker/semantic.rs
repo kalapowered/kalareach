@@ -379,6 +379,12 @@ pub struct Discarded {
     pub bytes: u64,
 }
 
+enum Retention {
+    Kept,
+    Private,
+    Stale,
+}
+
 /// One instance's retained semantic entries.
 ///
 /// Privacy mode disables content-history retention prospectively (section 24): while the broker's
@@ -405,6 +411,8 @@ pub struct SemanticLog {
     routed_by: VecDeque<(StreamCursor, crate::broker::PackageIdentity)>,
     /// The lane that knows whether privacy mode is on.
     lane: Arc<ObservationLane>,
+    #[cfg(test)]
+    after_spend: Option<fn(&ObservationLane)>,
 }
 
 /// What a formatted log says of one entry: its kind and the length of its text, never the text.
@@ -452,6 +460,8 @@ impl SemanticLog {
             words_seen: VecDeque::new(),
             routed_by: VecDeque::new(),
             lane,
+            #[cfg(test)]
+            after_spend: None,
         }
     }
 
@@ -490,6 +500,10 @@ impl SemanticLog {
         let following = self.next.checked_add(1).ok_or(Exhausted)?;
         let cursor = StreamCursor::new(self.next);
         self.next = following;
+        #[cfg(test)]
+        if let Some(change) = self.after_spend.take() {
+            change(&self.lane);
+        }
         Ok(cursor)
     }
 
@@ -514,11 +528,8 @@ impl SemanticLog {
         under: ObservedUnder,
         admitted: PrivacyMark,
     ) -> Result<StreamCursor, Exhausted> {
-        // Under privacy mode `append` keeps nothing and clears what is held, as it always does.
-        if self.lane.unchanged_since(admitted) || self.lane.is_private() {
-            return self.append(kind, text, at, under);
-        }
-        self.spend()
+        self.push(kind.as_str(), text, at, under, admitted)
+            .map(|(cursor, _)| cursor)
     }
 
     /// Appends one observed entry, made under `under`, and returns its cursor.
@@ -533,10 +544,10 @@ impl SemanticLog {
         at: TimestampMs,
         under: ObservedUnder,
     ) -> Result<StreamCursor, Exhausted> {
-        self.push(kind.as_str(), text, at, under)
+        self.append_reported(kind, text, at, under, self.lane.privacy_mark())
     }
 
-    /// Records one entry of a kind that the caller has decided, and returns its cursor.
+    /// Takes one cursor and decides whether to keep the entry and its associated metadata.
     ///
     /// Private to this module and the module of the one writer of an agent's words, so that no
     /// other code can name a kind the closed list does not hold.
@@ -546,13 +557,14 @@ impl SemanticLog {
         text: impl Into<String>,
         at: TimestampMs,
         under: ObservedUnder,
-    ) -> Result<StreamCursor, Exhausted> {
+        admitted: PrivacyMark,
+    ) -> Result<(StreamCursor, Retention), Exhausted> {
+        // Once private, this entry still leaves a gap if retention resumes during the write.
+        let private = self.lane.is_private();
         let cursor = self.spend()?;
-        if self.lane.is_private() {
-            // Nothing is recorded while privacy mode is on. What a reader asks for from before this
-            // is a gap, never an entry.
+        if private {
             self.discard();
-            return Ok(cursor);
+            return Ok((cursor, Retention::Private));
         }
         let mut text = text.into();
         let kept = text.floor_char_boundary(MAX_ENTRY_TEXT_BYTES);
@@ -560,6 +572,17 @@ impl SemanticLog {
         text.truncate(kept);
         // The prefix is all that is kept, so the allocation of a longer text is not.
         text.shrink_to_fit();
+        // Check the original mark after preparing the text. Read the epoch on both sides of
+        // the check so a complete on/off cycle during its flag read also invalidates the mark.
+        let epoch = self.lane.privacy_epoch();
+        if !self.lane.unchanged_since(admitted) || self.lane.privacy_epoch() != epoch {
+            if self.lane.is_private() {
+                self.discard();
+                return Ok((cursor, Retention::Private));
+            }
+            // A late entry must not clear history from the new generation.
+            return Ok((cursor, Retention::Stale));
+        }
         self.entries.push_back((
             cursor,
             AgentSnapshotEntry {
@@ -578,7 +601,7 @@ impl SemanticLog {
             }
         }
         self.drop_routes_of_evicted();
-        Ok(cursor)
+        Ok((cursor, Retention::Kept))
     }
 
     /// Returns the cursor the next entry will take.
@@ -767,9 +790,7 @@ mod tests {
             entries: VecDeque::new(),
             first_retained: StreamCursor::new(next),
             next,
-            words_seen: VecDeque::new(),
-            routed_by: VecDeque::new(),
-            lane: lane(),
+            ..SemanticLog::new(lane())
         }
     }
 
@@ -787,6 +808,62 @@ mod tests {
             binding_revision: AgentBindingRevision::new(1),
             turn_id: None,
         }
+    }
+
+    #[test]
+    fn a_report_cannot_outlive_privacy_at_its_cursor() {
+        let lane = lane();
+        let mut log = SemanticLog::new(Arc::clone(&lane));
+        let report = |log: &mut SemanticLog, text: &str, admitted| {
+            log.append_reported(
+                HistoryKind::Notification,
+                text,
+                TimestampMs::new(1),
+                first(),
+                admitted,
+            )
+            .expect("a cursor")
+        };
+        let before = lane.privacy_mark();
+        log.after_spend = Some(|lane| lane.set_private(true));
+        assert_eq!(report(&mut log, "before", before).get(), 1);
+        assert!(log.entries.is_empty());
+        let private = lane.privacy_mark();
+        log.after_spend = Some(|lane| lane.set_private(false));
+        assert_eq!(report(&mut log, "private", private).get(), 2);
+        assert!(log.entries.is_empty(), "private report entered history");
+        assert_eq!(log.first_retained.get(), 3);
+
+        let fresh = report(&mut log, "fresh", lane.privacy_mark());
+        assert_eq!(fresh.get(), 3);
+        assert_eq!(report(&mut log, "late", private).get(), 4);
+        let replay = whole(&log, None, &EverythingAdmitted);
+        assert!(replay.history_gap);
+        assert_eq!(replay.entries.len(), 1);
+        assert_eq!(replay.entries[0].text, "fresh");
+        assert_eq!(replay.consumed, fresh);
+    }
+
+    #[test]
+    fn a_report_cannot_cross_two_privacy_changes_at_its_cursor() {
+        let lane = lane();
+        let mut log = SemanticLog::new(Arc::clone(&lane));
+        log.after_spend = Some(|lane| {
+            lane.set_private(true);
+            lane.set_private(false);
+        });
+        let spent = log
+            .append_reported(
+                HistoryKind::Notification,
+                "stale",
+                TimestampMs::new(1),
+                first(),
+                lane.privacy_mark(),
+            )
+            .expect("a cursor");
+        assert_eq!(spent.get(), 1);
+        assert!(log.entries.is_empty(), "stale report entered history");
+        assert_eq!(log.next_cursor().get(), 2);
     }
 
     /// Appends one entry at `at`, which every log these tests write has numbers left for.

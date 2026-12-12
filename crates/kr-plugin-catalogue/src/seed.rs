@@ -57,9 +57,7 @@ pub const DECLINED: &str = "declined:";
 /// The prefix of the seed's package decisions and the owner's removals.
 pub const SEED_INSTALLED: &str = "seed_installed:";
 
-// The owner removes one installation. Replacing a root clears the seed's own per-plugin
-// decision but must keep the owner's decision in each environment.
-pub(crate) fn uninstalled(environment_id: EnvironmentId, plugin_id: &PluginId) -> String {
+pub(crate) fn scoped_decision(environment_id: EnvironmentId, plugin_id: &PluginId) -> String {
     format!("{SEED_INSTALLED}{environment_id}:{plugin_id}")
 }
 
@@ -1239,19 +1237,29 @@ impl Catalogue {
                     let Some(current) = changes.enrolment_by_key(&key)? else {
                         return Ok((Vec::new(), Transition::SeedRecorded));
                     };
-                    let installed: Vec<PluginId> = changes
-                        .installations()?
-                        .into_iter()
-                        .filter(|installation| installation.enrolment == key)
-                        .map(|installation| installation.plugin_id)
-                        .collect();
+                    let mut installed = Vec::new();
+                    for installation in changes.installations()? {
+                        if installation.enrolment != key {
+                            continue;
+                        }
+                        let plugin = installation.plugin_id;
+                        // A global decision in a shared store can belong to another
+                        // environment. Only clear this installation's own seed record.
+                        let name = match self.environment {
+                            Some(owner) if owner == installation.environment_id => {
+                                format!("{SEED_INSTALLED}{plugin}")
+                            }
+                            _ => scoped_decision(installation.environment_id, &plugin),
+                        };
+                        if changes.setting(&name)?.as_deref() == Some("installed") {
+                            changes.delete_setting(&name)?;
+                        }
+                        installed.push(plugin);
+                    }
                     changes.remove_enrolment(&key)?;
                     changes.delete_setting(&format!("{SEEDED}{key}"))?;
                     changes.put_setting(&format!("{LEFT_TESTER}{key}"), "1")?;
                     changes.delete_setting(&format!("{PROVENANCE}{key}"))?;
-                    for plugin_id in &installed {
-                        changes.delete_setting(&format!("{SEED_INSTALLED}{plugin_id}"))?;
-                    }
                     Ok((
                         installed.clone(),
                         Transition::Removed {
@@ -1430,19 +1438,17 @@ impl Catalogue {
         resuming: bool,
     ) -> CatalogueResult<Seeded> {
         let plugin_id = &package.plugin_id;
-        let record = format!("{SEED_INSTALLED}{plugin_id}");
-        let removal = uninstalled(environment_id, plugin_id);
         let (existing, recorded) = self.db.read(|records| {
             Ok((
                 records.installation(environment_id, plugin_id)?,
-                records.setting(&record)?.is_some() || records.setting(&removal)?.is_some(),
+                records.seed_decided(environment_id, plugin_id)?,
             ))
         })?;
         if recorded {
             return Ok(Seeded::Settled);
         }
         if existing.is_some() {
-            self.record_left(&record)?;
+            self.record_left(environment_id, plugin_id)?;
             return Ok(Seeded::Left);
         }
         let (store, _lock, enrolled) = self.locked(enrolled)?;
@@ -1516,11 +1522,16 @@ impl Catalogue {
                     .ok_or_else(|| CatalogueError::NotFound {
                         detail: format!("{id} was removed while the seed installed {plugin_id}"),
                     })?;
-                if changes.setting(&record)?.is_some() || changes.setting(&removal)?.is_some() {
+                if changes.seed_decided(environment_id, plugin_id)? {
                     return Ok((Seeded::Settled, Transition::SeedRecorded));
                 }
                 if let Some(existing) = changes.installation(environment_id, plugin_id)? {
-                    changes.put_setting(&record, "left")?;
+                    changes.record_seed_decision(
+                        self.environment,
+                        environment_id,
+                        plugin_id,
+                        "left",
+                    )?;
                     let view = crate::installation_view(&root, changes, existing)?;
                     return Ok((Seeded::Left, Transition::Changed(view)));
                 }
@@ -1528,7 +1539,7 @@ impl Catalogue {
                 // warrants a search only when this transaction would otherwise install.
                 if resuming && self.environment.is_some() {
                     changes.recover_removal_receipts(environment_id, Some(plugin_id))?;
-                    if changes.setting(&record)?.is_some() {
+                    if changes.seed_decided(environment_id, plugin_id)? {
                         return Ok((Seeded::Recovered, Transition::SeedRecorded));
                     }
                 }
@@ -1554,7 +1565,12 @@ impl Catalogue {
                         detail: "interrupted seed".to_owned(),
                     });
                 }
-                changes.put_setting(&record, "installed")?;
+                changes.record_seed_decision(
+                    self.environment,
+                    environment_id,
+                    plugin_id,
+                    "installed",
+                )?;
                 let view = crate::installation_view(&root, changes, installation)?;
                 Ok((Seeded::Installed, Transition::Installed(view)))
             },
@@ -1576,14 +1592,23 @@ impl Catalogue {
     }
 
     /// Records that the seed found an installation of this plugin and left it.
-    fn record_left(&mut self, record: &str) -> CatalogueResult<()> {
+    fn record_left(
+        &mut self,
+        environment_id: EnvironmentId,
+        plugin_id: &PluginId,
+    ) -> CatalogueResult<()> {
         committing(
             &mut self.db,
             &*self.broker,
             &mut Change::new(&SeedAuthority),
             |changes| {
-                if changes.setting(record)?.is_none() {
-                    changes.put_setting(record, "left")?;
+                if !changes.seed_decided(environment_id, plugin_id)? {
+                    changes.record_seed_decision(
+                        self.environment,
+                        environment_id,
+                        plugin_id,
+                        "left",
+                    )?;
                 }
                 Ok(((), Transition::SeedRecorded))
             },

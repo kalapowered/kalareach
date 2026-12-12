@@ -140,7 +140,16 @@ impl Call {
                 ]
             }
             Self::SkillInstall(agent) => {
-                vec!["skill", "install", "--agent", agent.id(), "--scope", "user"]
+                vec![
+                    "skill",
+                    "install",
+                    "--from-setup",
+                    "--agent",
+                    agent.id(),
+                    "--scope",
+                    "user",
+                    "--json",
+                ]
             }
             Self::Pair => vec!["pair"],
             Self::DeviceList => vec!["device", "list", "--json"],
@@ -250,9 +259,8 @@ pub trait Surface {
     /// Runs one command of this program that changes something, and waits for it, within a bound.
     /// In a run at a terminal what the command prints is held back and given in `output` (what it
     /// wrote on its standard output) and `errors` (what it wrote on its standard error), apart;
-    /// `run_action` shows both only where the command did not end with success. A run under
-    /// `--yes` lets the command write its own summary lines to the terminal as it goes, and gives
-    /// none back.
+    /// `run_action` shows failures. A run under `--yes` lets a command write its summary lines
+    /// to the terminal. A command that writes JSON always returns it to the step.
     fn act(&self, call: &Call) -> Ran;
     /// Shows what a command printed, line by line, as the command wrote it.
     fn show(&self, printed: &[u8]);
@@ -426,28 +434,90 @@ impl StartupOne {
 #[derive(Deserialize)]
 struct SkillDocument {
     ok: bool,
-    status: SkillOne,
-}
-
-impl SkillDocument {
-    /// Whether the agent is connected whole. Every other answer of this form is "not connected".
-    fn connected(&self) -> bool {
-        self.ok && self.status.is_connected()
-    }
+    status: Object<SkillOne>,
 }
 
 #[derive(Deserialize)]
 struct SkillOne {
+    agent: String,
+    scope: String,
     installed: bool,
-    /// What no longer matches the record: a hook element that is missing, or an older skill. An
-    /// agent that was connected before the hook elements existed has gaps here.
     drift: Vec<String>,
+    files: Vec<Object<SkillFile>>,
 }
 
-impl SkillOne {
-    /// Whether the agent is connected whole: installed, with nothing that no longer matches.
-    fn is_connected(&self) -> bool {
-        self.installed && self.drift.is_empty()
+#[derive(Deserialize)]
+struct SkillFile {
+    intact: bool,
+}
+
+impl SkillDocument {
+    fn connected(&self, agent: Agent) -> Option<bool> {
+        let status = &self.status.0;
+        let whole = status.installed
+            && status.drift.is_empty()
+            && status.files.iter().all(|file| file.0.intact);
+        (status.agent == agent.id() && status.scope == "user" && self.ok == whole).then_some(whole)
+    }
+}
+
+/// Only a deliberate skip can produce this answer.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LeftOffDocument {
+    ok: bool,
+    left_off: String,
+}
+
+/// The install command can succeed even when it leaves a hook unwritten.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallDocument {
+    ok: bool,
+    install: Object<SkillInstall>,
+}
+
+#[derive(Deserialize)]
+struct SkillInstall {
+    agent: String,
+    scope: String,
+    finished: bool,
+    unresolved: Vec<String>,
+    next_steps: Vec<String>,
+}
+
+enum Installation {
+    LeftOff,
+    Finished { trust_hooks: bool },
+    Unresolved(Vec<String>),
+    Unread,
+    Failed,
+}
+
+fn installation(ran: &Ran, agent: Agent) -> Installation {
+    if !ran.ok {
+        return Installation::Failed;
+    }
+    let Some(Object(document)) = read::<Object<InstallDocument>>(ran) else {
+        return match read::<Object<LeftOffDocument>>(ran) {
+            Some(Object(doc)) if doc.ok && doc.left_off == agent.id() => Installation::LeftOff,
+            _ => Installation::Unread,
+        };
+    };
+    let install = document.install.0;
+    if !document.ok
+        || install.agent != agent.id()
+        || install.scope != "user"
+        || install.finished != install.unresolved.is_empty()
+    {
+        return Installation::Unread;
+    }
+    if !install.finished {
+        return Installation::Unresolved(install.unresolved);
+    }
+    // Codex asks the person to trust the hooks after the installation finishes.
+    Installation::Finished {
+        trust_hooks: agent == Agent::Codex && !install.next_steps.is_empty(),
     }
 }
 
@@ -592,6 +662,8 @@ pub(super) fn run_action(surface: &dyn Surface, call: &Call, _go: Go) -> Ran {
     if !ran.ok {
         match serde_json::from_slice::<FailureDocument>(&ran.output) {
             Ok(failure) if !failure.ok => surface.show(failure.message.as_bytes()),
+            // An install answer can hold a full file manifest, even on an unsuccessful exit.
+            _ if matches!(call, Call::SkillInstall(_)) => {}
             _ => surface.show(&ran.output),
         }
         surface.show(&ran.errors);
@@ -903,17 +975,6 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
         at.before.holds(Step::Path) && at.before.path_files.contains(&profile.file)
     });
     let left: Vec<PathBuf> = named.iter().map(|profile| profile.file.clone()).collect();
-    // Where every file stays off, the line names the files that do.
-    let all_off = || {
-        Outcome::LeftOff(Words::plain(shown!(
-            "it was set up before and is off now in {}. Put {} first on your search path yourself to set it up again",
-            Shown::joined(left.iter().map(|file| Shown::root(file)), ", "),
-            Shown::root(&host.kr_directory)
-        )))
-    };
-    if missing.is_empty() {
-        return all_off();
-    }
     // Each file has its own result, and the record is brought up to date after each write: the files
     // of other shells, the files that hold the block, the files written so far, and the files that
     // the record names and that stay off (so that the next run leaves them off too).
@@ -959,22 +1020,22 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
             }
         }
     }
-    // Every file that was to be written was right already: nothing was changed.
-    if wrote == 0 {
-        return if left.is_empty() {
-            Outcome::AlreadyDone
-        } else {
-            all_off()
-        };
-    }
-    for profile in named {
-        surface.say(&shown!(
-            "{}: left off: it was set up before and is off now. Put {} first on your search path yourself to set it up again",
-            Shown::root(&profile.file),
+    // A profile that stays off can be the one the next terminal reads.
+    if !left.is_empty() {
+        let words = Words::plain(shown!(
+            "it was set up before and is off now in {}. Put {} first on your search path yourself to set it up again",
+            Shown::joined(left.iter().map(|file| Shown::root(file)), ", "),
             Shown::root(&host.kr_directory)
         ));
+        return Outcome::LeftOff(if wrote == 0 {
+            words
+        } else {
+            words.after_a_change()
+        });
     }
-    // One line for all the files, after every file line, the left-off ones too.
+    if wrote == 0 {
+        return Outcome::AlreadyDone;
+    }
     surface.say(&Shown::said("Open a new terminal to use it."));
     Outcome::Done
 }
@@ -1126,12 +1187,9 @@ enum Connected {
 /// identity.
 fn agent_status(surface: &dyn Surface, agent: Agent) -> Connected {
     let ran = surface.invoke(&Call::SkillStatus(agent));
-    match read::<SkillDocument>(&ran) {
-        // Connected means whole: installed, nothing drifted, every file intact. An agent that is
-        // not installed or has gaps gets the install (again); only an answer that cannot be read,
-        // or lacks a needed field, is unread.
-        Some(document) if document.connected() => Connected::Yes,
-        Some(_) => Connected::No,
+    match read::<Object<SkillDocument>>(&ran).and_then(|Object(doc)| doc.connected(agent)) {
+        Some(true) => Connected::Yes,
+        Some(false) => Connected::No,
         None => Connected::Unread(Unread::of(&ran)),
     }
 }
@@ -1152,8 +1210,9 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
         return outcome;
     }
     let mut connected = 0_u32;
+    let mut left_off = Vec::new();
     // The agents whose install failed, in the agents' order.
-    let mut failed_agents: Vec<&'static str> = Vec::new();
+    let mut failures = Vec::new();
     let mut not_read = false;
     // What each agent's own line told the person to run, in the agents' order.
     let mut next: Vec<Shown> = Vec::new();
@@ -1186,37 +1245,54 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
             }
             Connected::No => {}
         }
-        match act(surface, &Call::SkillInstall(agent), go) {
-            Outcome::Failed(words) => {
-                if let Some(text) = words.text() {
-                    surface.say(text);
-                }
-                next.extend(words.next().iter().cloned());
-                failed_agents.push(agent.label());
+        let call = Call::SkillInstall(agent);
+        let problem = match installation(&run_action(surface, &call, go), agent) {
+            Installation::LeftOff => {
+                left_off.push(shown!(
+                    "To reconnect {}, run `{}`.",
+                    agent.label(),
+                    call.retry()
+                ));
+                continue;
             }
-            _ => {
-                // Codex runs the hooks only after the person has opened it once and trusted them.
+            Installation::Finished { trust_hooks } => {
                 surface.say(&Shown::said(match agent {
                     Agent::ClaudeCode => "Claude Code is connected.",
-                    Agent::Codex => "Codex is connected. Open Codex once and trust its hooks.",
+                    Agent::Codex if trust_hooks => {
+                        "Codex is connected. Open Codex once and trust its hooks."
+                    }
+                    Agent::Codex => "Codex is connected.",
                 }));
                 connected += 1;
+                continue;
             }
-        }
+            Installation::Unresolved(notes) => {
+                for note in notes {
+                    surface.show(note.as_bytes());
+                }
+                "installation incomplete"
+            }
+            Installation::Unread => "could not read the installation result",
+            Installation::Failed => "installation failed",
+        };
+        let reason = shown!("{}: {}", agent.label(), problem);
+        surface.say(&shown!("{}. Run `{}`", reason.clone(), call.retry()));
+        next.push(Shown::said(call.retry()));
+        failures.push(reason);
     }
     // Each agent said its own result above, with its own command; the step line repeats neither.
     // An agent that was connected counts as an act, whatever the others came to (the record and
     // the notice follow it). An install that failed fails the run, whatever word the step has, and
     // the run's document says which agent failed.
-    let failed = !failed_agents.is_empty();
+    let failed = !failures.is_empty();
     if failed || not_read {
+        for line in left_off {
+            surface.say(&line);
+        }
         let words = |text| {
             let words = Words::of_lines(text, next);
             if failed {
-                words.after_a_failure(shown!(
-                    "the install failed for {}",
-                    Shown::joined(failed_agents.iter().map(|label| Shown::said(label)), ", ")
-                ))
+                words.after_a_failure(Shown::joined(failures, ". "))
             } else {
                 words
             }
@@ -1228,6 +1304,13 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
         } else {
             Outcome::CouldNotRead(words(Some(Shown::said("nothing was changed"))))
         }
+    } else if !left_off.is_empty() {
+        let words = Words::plain(Shown::joined(left_off, " "));
+        Outcome::LeftOff(if connected > 0 {
+            words.after_a_change()
+        } else {
+            words
+        })
     } else if connected > 0 {
         Outcome::Done
     } else {
@@ -2073,14 +2156,75 @@ mod tests {
             let written = Document::new()
                 .with("ok", skill::is_intact(&result))
                 .with("status", skill::reported(&result));
-            let read = read::<SkillDocument>(&said(&written)).expect("a document of this form");
+            let super::Object(read) = read::<super::Object<SkillDocument>>(&said(&written))
+                .expect("a document of this form");
             assert_eq!(read.ok, connected, "{installed} {drift:?} {file_intact}");
             assert_eq!(
-                read.connected(),
-                connected,
+                read.connected(super::Agent::Codex),
+                Some(connected),
                 "{installed} {drift:?} {file_intact}"
             );
         }
+    }
+
+    #[test]
+    fn only_a_consistent_install_document_for_this_agent_can_finish() {
+        use super::{Agent, Installation, installation};
+        let complete = serde_json::json!({
+            "ok": true, "install": {
+                "agent": "codex", "scope": "user", "finished": true,
+                "unresolved": [], "next_steps": []
+            }
+        });
+        let result = |value: &serde_json::Value, ok| {
+            installation(
+                &Ran {
+                    ok,
+                    output: value.to_string().into_bytes(),
+                    ..Ran::default()
+                },
+                Agent::Codex,
+            )
+        };
+        assert!(matches!(
+            result(&complete, true),
+            Installation::Finished { trust_hooks: false }
+        ));
+        assert!(matches!(result(&complete, false), Installation::Failed));
+        let skipped = serde_json::json!({"ok": true, "left_off": "codex"});
+        assert!(matches!(result(&skipped, true), Installation::LeftOff));
+        assert!(matches!(result(&skipped, false), Installation::Failed));
+        for invalid in [
+            serde_json::json!({"ok": false, "left_off": "codex"}),
+            serde_json::json!({"ok": true, "left_off": "claude-code"}),
+            serde_json::json!({"ok": true, "left_off": "codex", "install": complete["install"]}),
+        ] {
+            assert!(matches!(result(&invalid, true), Installation::Unread));
+        }
+        for (path, changed) in [
+            ("/ok", serde_json::json!(false)),
+            ("/install/agent", serde_json::json!("claude-code")),
+            ("/install/scope", serde_json::json!("project")),
+            ("/install/finished", serde_json::json!(false)),
+            ("/install/unresolved", serde_json::json!(["pending"])),
+            ("/install/next_steps", serde_json::Value::Null),
+            (
+                "/install",
+                serde_json::json!(["codex", "user", true, [], []]),
+            ),
+            ("", serde_json::json!([true, complete["install"]])),
+        ] {
+            let mut answer = complete.clone();
+            *answer.pointer_mut(path).expect("a field") = changed;
+            assert!(
+                matches!(result(&answer, true), Installation::Unread),
+                "{path}"
+            );
+        }
+        assert!(matches!(
+            result(&serde_json::json!({}), true),
+            Installation::Unread
+        ));
     }
 
     /// The document of `kr host startup --json`. The command writes it inline from a live

@@ -228,6 +228,7 @@ pub const fn result_content(method: Method) -> ResultContent {
         | Method::PluginDisable
         | Method::PluginGrant
         | Method::AgentToolsInstall
+        | Method::AgentToolsInstallUser
         | Method::AgentToolsRemove
         | Method::DraftCreate
         | Method::DraftUpdate

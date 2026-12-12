@@ -11,12 +11,13 @@
           "member": "version",
           "absent": 0
         },
-        "version": 2,
+        "version": 3,
         "migrates_from": 0
       },
-      "digest": "082ac03dfcacd62232ec9dba9591b469a14b95797faa9147b4b27b0f89cc6fdb",
+      "digest": "6233b41a82e60945f98a46f192f3e3289f311617f48afe8dc189398e0c58dc6f",
       "kept": [
         "AgentToolsInstallResult",
+        "AgentToolsInstallUserResult",
         "AgentToolsRemoveResult",
         "ActionRecord (crates/kr-controller/src/agent_tools.rs)"
       ]
@@ -31,13 +32,13 @@
           "member": "version",
           "absent": 0
         },
-        "version": 2,
+        "version": 3,
         "migrates_from": 0
       },
-      "digest": "e196baec5f87a0b899ccfce6eec82b6681aaf86ea7ea220176b22943c2b320be",
+      "digest": "d6599715b41621a25d8f12057bb695334bd188fd8215488a08549bcba374207c",
       "kept": [
         "ChangeManifest",
-        "InstallationRecord (crates/kr-controller/src/agent_tools.rs)"
+        "InstallationRecord, InstallationState (crates/kr-controller/src/agent_tools.rs)"
       ]
     },
     {

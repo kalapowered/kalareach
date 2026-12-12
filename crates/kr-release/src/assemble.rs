@@ -17,6 +17,7 @@ use kr_protocol::update::{
     ReleasePath, ReleaseStore, required_programs,
 };
 
+use crate::cut::Cut;
 use crate::refusal::{Refusal, Result, read_json, refuse, scalar};
 use crate::{agents, notices, pins, shells, terminal, tree};
 
@@ -88,6 +89,7 @@ pub fn assemble(inputs: &Inputs) -> Result<ReleaseManifest> {
     }
     terminal::held(&inputs.tree, &inputs.checkout)?;
     notices::held(&inputs.tree, &inputs.checkout)?;
+    let bundle = Cut::of(&inputs.checkout, &inputs.target)?.bundle();
 
     let manifest = ReleaseManifest {
         kind: ManifestKind::Release,
@@ -103,8 +105,9 @@ pub fn assemble(inputs: &Inputs) -> Result<ReleaseManifest> {
             .map(|row| row.major)
             .collect(),
         retained_levels: retained::levels(),
+        // The agents come first: the repository's own record of them is read before the built packages.
+        agents: agents::agents(&inputs.checkout, &inputs.target, bundle)?,
         shells: shells::packages(&inputs.tree, &inputs.checkout, &inputs.target)?,
-        agents: agents::agents(&inputs.checkout, &inputs.target)?,
         dependencies: Some(pins::dependencies(&inputs.checkout, &inputs.target)?),
         stores: stores(&inputs.checkout)?,
         files,

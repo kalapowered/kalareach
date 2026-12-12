@@ -4466,6 +4466,60 @@ async fn a_binding_that_is_revoked_or_ending_gives_no_standing_to_the_agents_wor
     );
 }
 
+/// A disable decided without the index must not move the last service past the revocation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_without_the_index_does_not_extend_service_of_revoked_words() {
+    use kr_protocol::admission::{AdmissionRevocation, ReleaseState, RevocationPolicy};
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    let world = World::routing_words(1 << 20);
+    let package = testing::admitted(&world.source);
+    let apply = |round, state| {
+        testing::hand_over(
+            &world.admissions,
+            &world.sources,
+            &world.broker,
+            testing::Snapshot {
+                policy: RevocationPolicy::DisableAtNextAdmission,
+                releases: vec![state],
+                ..testing::Snapshot::admitting(round, Vec::new())
+            },
+        );
+    };
+    assert_eq!(conversation_of(&world, &owner_view()), Served);
+    apply(
+        2,
+        ReleaseState {
+            revocation: kr_protocol::scalars::Nullable::some(AdmissionRevocation {
+                reason: "compromised".to_owned(),
+                revoked_at: kr_ipc::now_ms(),
+                statement: "Do not run this release.".to_owned(),
+            }),
+            ..testing::release_of(&package)
+        },
+    );
+    clock_passes(kr_ipc::now_ms()).await;
+    let start = kr_ipc::now_ms();
+    let since = history_from(start.get());
+    assert_eq!(conversation_of(&world, &since), Absent);
+    clock_passes(start).await;
+    apply(
+        3,
+        ReleaseState {
+            revocation_unknown: true,
+            grant_cap: Vec::new(),
+            ends_at_next_boundary: true,
+            ..testing::release_of(&package)
+        },
+    );
+    assert_eq!(
+        conversation_of(&world, &since),
+        Absent,
+        "the partial end must not move the last service past the revocation"
+    );
+    assert_eq!(conversation_of(&world, &owner_view()), Served);
+    assert!(world.broker.live_bindings().is_empty());
+}
+
 /// A binding of another package than the one the connection reads the table of gives no standing:
 /// the table is that package's claim, and what is bound is another's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

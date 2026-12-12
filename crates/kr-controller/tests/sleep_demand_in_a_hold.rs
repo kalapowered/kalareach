@@ -561,7 +561,14 @@ async fn a_question_whose_expiry_write_fails_beside_one_that_stays_open_keeps_th
         journal.stall_next_prune_blocking()
     };
     let service = Arc::clone(&worker.service);
-    let pass = tokio::spawn(async move { service.maintain_now() });
+    // A stalled synchronous pass on a runtime thread would also stall runtime shutdown.
+    let runtime = tokio::runtime::Handle::current();
+    let (finished, pass) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        service.maintain_now();
+        let _ = finished.send(());
+    });
     tokio::time::timeout(REACH, arrived)
         .await
         .expect("the prune reached its stall within a bound")
@@ -620,7 +627,10 @@ async fn a_question_whose_expiry_write_fails_beside_one_that_stays_open_keeps_th
     rig.counts_stay(ASKED, "after the ledger's expiry write failed")
         .await;
     let _ = release.send(());
-    pass.await.expect("the maintenance pass ended");
+    tokio::time::timeout(REACH, pass)
+        .await
+        .expect("the maintenance pass did not end after the prune was released")
+        .expect("the maintenance pass ended");
     rig.counts_become(ASKED, "after the hold ended: the long question is open")
         .await;
 }

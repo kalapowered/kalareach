@@ -820,8 +820,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_cli",
                 name: "mutate",
                 kinds: &[SightKind::Target],
-                now: "22c676faa91324edfe10c4dc79b20e47f58edd5cc76428d15946a90308f6b4bc",
-                why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers or a bridge; no text of `kr_cli` names one of the six, and none sets an application instance.",
+                now: "6d2987ba17b7e66a618780d143b75fa9d4b74a103109ec03e35c0cd70c000667",
+                why: "`skill::mutate` targets only the environment for local installations and removals under `HostManage`. The other helpers pass on requests or target the environment. None names one of the six or sets an application instance or binding revision.",
             },
             Account {
                 krate: "kr_cli",

@@ -201,11 +201,15 @@ impl Records<'_> {
              [environment.to_string(),key.to_string()],|row| row.get(0)).map_err(|source| self.failure(&source))
     }
 
-    fn removed_here(&self, environment: EnvironmentId, plugin: &PluginId) -> CatalogueResult<bool> {
+    fn has_scoped_decision(
+        &self,
+        environment: EnvironmentId,
+        plugin: &PluginId,
+    ) -> CatalogueResult<bool> {
         self.transaction
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM settings WHERE name=?1)",
-                [crate::seed::uninstalled(environment, plugin)],
+                [crate::seed::scoped_decision(environment, plugin)],
                 |row| row.get(0),
             )
             .map_err(|source| self.failure(&source))
@@ -219,7 +223,7 @@ impl Records<'_> {
     ) -> CatalogueResult<bool> {
         let plugin = &package.plugin_id;
         if self.setting(&format!("seed_installed:{plugin}"))?.is_some()
-            || self.removed_here(environment, plugin)?
+            || self.has_scoped_decision(environment, plugin)?
             || self.installation(environment, plugin)?.is_some()
         {
             return Ok(false);
@@ -263,6 +267,9 @@ impl Records<'_> {
 
     // Absence alone proves nothing. A root replacement has a different record.
     pub(crate) fn removed_tester_repository(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
+        if self.format()? < super::MARKED_SCHEMA_VERSION {
+            return Ok(false);
+        }
         self.transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM settings WHERE name='seeded:' || ?1 AND value='tester')
              AND EXISTS(SELECT 1 FROM settings WHERE name='removed:' || ?1 AND value='1')
@@ -313,7 +320,7 @@ impl Records<'_> {
         key: &EnrolmentKey,
         digest: PayloadDigest,
     ) -> CatalogueResult<Option<SetupHistory>> {
-        if !self.tracking(environment, key)? || self.removed_here(environment, plugin)? {
+        if !self.tracking(environment, key)? || self.has_scoped_decision(environment, plugin)? {
             return Ok(None);
         }
         let state = self.transaction.query_row(

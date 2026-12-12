@@ -101,7 +101,10 @@ impl Domain {
     /// None records in two. A method that is forwarded to a worker, and one that keeps no record
     /// of its action, are in none.
     fn of(method: Method) -> Option<Self> {
-        if matches!(method, Method::AgentToolsInstall | Method::AgentToolsRemove) {
+        if matches!(
+            method,
+            Method::AgentToolsInstall | Method::AgentToolsInstallUser | Method::AgentToolsRemove
+        ) {
             Some(Self::AgentTools)
         } else if RETAINED_AUTHORITY_ANSWERS.contains(&method)
             || RETAINED_MACHINE_ANSWERS.contains(&method)

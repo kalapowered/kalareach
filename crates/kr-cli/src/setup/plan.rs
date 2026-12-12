@@ -488,16 +488,11 @@ pub fn acted(results: &[(Step, Outcome)]) -> bool {
 }
 
 /// Whether the run took a step: a step other than the check changed something, or failed. A step
-/// that found its work done, had none, was skipped, was left off or could not read its state took
-/// none, and a run in which every step is of that kind writes nothing and starts no notice.
+/// that leaves a profile or an agent off can still change another in the same run.
 #[must_use]
 pub fn took_a_step(results: &[(Step, Outcome)]) -> bool {
     results.iter().any(|(step, outcome)| {
-        *step != Step::Check
-            && matches!(
-                outcome,
-                Outcome::Done | Outcome::PartlyDone(_) | Outcome::Failed(_)
-            )
+        *step != Step::Check && (outcome.changed() || matches!(outcome, Outcome::Failed(_)))
     })
 }
 

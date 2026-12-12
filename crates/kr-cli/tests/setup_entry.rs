@@ -1,7 +1,7 @@
 //! `kr setup` through the built program: what the entry refuses before a release is admitted to a
-//! store.
+//! store and how it honours a removal after installation.
 //!
-//! Each case works in a host tree of its own, whose home folder, state root and store lie inside the
+//! Each admission case works in a host tree of its own, whose home folder, state root and store lie inside the
 //! case's own temporary folder, and runs the `kr` of a package manager's prefix, which a first
 //! command would admit to the store. The `kr` has one empty folder as its whole search path, so
 //! that no program of the machine can be reached from it.
@@ -131,4 +131,89 @@ fn setup_with_json_and_without_yes_is_refused_before_a_release_is_admitted() {
         text(&refused)
     );
     assert!(!world.host.store.is_store(), "no release was admitted");
+}
+
+/// Setup connects one agent, then the owner removes it.
+/// A replacement daemon still sees that choice, even with an unusable setup summary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_leaves_removed_codex_off_after_restart_and_connects_new_claude_code() {
+    let mut host = Host::bare();
+    let home = StartedEnvironment::within(host.tree.root())
+        .home()
+        .to_path_buf();
+    host.store = Store::at(home.join("store"));
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
+    host.install(&one);
+    let controller = host.store.stable(Program::Controller);
+    host.start_daemon(&controller).await;
+    let search = host.scratch("search");
+    kr_ipc::testing::place_script(&search.join("codex"), "#!/bin/sh\nexit 1\n");
+    let setup = |host: &Host, json| {
+        let mut args = vec!["setup", "--yes"];
+        if json {
+            args.push("--json");
+        }
+        for step in kr_cli::setup::plan::Step::ALL {
+            if step != kr_cli::setup::plan::Step::Agents {
+                args.extend(["--skip", step.id()]);
+            }
+        }
+        let (output, report) = host.kr_json_with(&[("PATH", search.as_os_str())], &args);
+        assert!(output.status.success(), "{}", text(&output));
+        if json {
+            assert_eq!(report["ok"], true, "{report}");
+            let row = report["steps"]
+                .as_array()
+                .expect("steps")
+                .iter()
+                .find(|step| step["step"] == "agents")
+                .expect("agents");
+            row["outcome"].as_str().expect("outcome").to_owned()
+        } else {
+            text(&output)
+        }
+    };
+    let hooks = home.join(".codex/hooks.json");
+    let skill = home.join(".agents/skills/kalareach-contact/SKILL.md");
+    assert_eq!(setup(&host, true), "done");
+    assert!(hooks.is_file() && skill.is_file());
+    let user = |verb| {
+        [
+            "skill", verb, "--agent", "codex", "--scope", "user", "--json",
+        ]
+    };
+    let (end, removed) = host.kr_json(&user("remove"));
+    assert!(end.status.success() && removed["ok"] == true, "{removed}");
+    assert!(!hooks.exists() && !skill.exists());
+    assert!(host.stop_the_daemon().await);
+    host.start_daemon(&controller).await;
+    let words = setup(&host, false);
+    assert!(
+        words.contains("left off") && words.contains("kr skill install --agent codex --scope user"),
+        "{words}"
+    );
+    assert!(!words.contains("Codex is connected") && !words.contains("--from-setup"));
+    assert!(
+        !hooks.exists() && !skill.exists(),
+        "setup restored a removal"
+    );
+    std::fs::write(host.tree.paths().state_root().join("setup.json"), "{")
+        .expect("damage the summary");
+    kr_ipc::testing::place_script(&search.join("claude"), "#!/bin/sh\nexit 1\n");
+    assert_eq!(setup(&host, true), "left off");
+    assert!(
+        !hooks.exists() && !skill.exists(),
+        "a new agent restored Codex"
+    );
+    assert!(
+        home.join(".claude/settings.json").is_file(),
+        "missed the new agent"
+    );
+    let (end, installed) = host.kr_json(&user("install"));
+    assert!(
+        end.status.success() && installed["install"]["finished"] == true,
+        "{installed}"
+    );
+    assert!(hooks.is_file() && skill.is_file());
+    assert_eq!(setup(&host, true), "already done");
 }

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use clap::Parser as _;
 use kr_cli::cli::{Cli, SetupArguments};
 use kr_cli::error::CliError;
+use kr_cli::output::{self, Document};
 use kr_cli::report::Completion;
 use kr_cli::setup::OPENING_PROMPT;
 use kr_cli::setup::course::{Course, Go};
@@ -28,7 +29,9 @@ use kr_cli::setup::plan::{
 use kr_cli::setup::start::{Machine, battery_from, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface};
 use kr_cli::setup::{first_run, run_course, run_steps};
+use kr_cli::skill;
 use kr_client::shown::Shown;
+use kr_controller::agent_tools::Installer;
 use kr_ipc::paths::HostPaths;
 use kr_shell_integration::host::startup::HomeLayout;
 
@@ -88,6 +91,8 @@ struct Stand {
     /// What the setup record held when the sign-in command started: nothing where the stand-in did
     /// not see a sign-in start, and `Some(None)` where no record stood.
     record_at_sign_in: RefCell<Option<Option<String>>>,
+    /// Where a case exercises the real skill writer, both status and install use this tree.
+    installer: Option<Installer>,
     /// What the sign-in command prints where it ends with success, in place of its document.
     sign_in_prints: Option<&'static str>,
     /// What the identity's file says now: a file read that the stand-in answers at once.
@@ -147,19 +152,9 @@ const READS_WITHOUT_END: usize = 1000;
 /// The address that the stand-in's sign-in command gives.
 const SIGN_IN_ADDRESS: &str = "https://account.example/sign-in?code=1";
 
-/// What the real command of `call` prints for the person: its own summary lines and, for the skill
-/// install, its change lines and the step that is the person's. A run at a terminal holds these
-/// back, so a case that sees one on the screen has found a summary that shows.
+/// The summary a command prints when it runs without JSON.
 fn summary_of(call: &Call) -> String {
-    match call {
-        Call::SkillInstall(agent) => {
-            let name = agent.id();
-            format!(
-                "Installed the contact skill for {name}.\nThe tool server is set up for {name}.\nOne step is yours: open {name} once and trust its hooks.\n"
-            )
-        }
-        other => format!("{} finished; nothing more to do.\n", other.retry()),
-    }
+    format!("{} finished; nothing more to do.\n", call.retry())
 }
 
 impl Stand {
@@ -185,6 +180,7 @@ impl Stand {
             bounded_reads: RefCell::new(Vec::new()),
             watched: None,
             record_at_sign_in: RefCell::new(None),
+            installer: None,
             sign_in_prints: None,
             identity: RefCell::new(Environment::Recorded),
             identity_after_enter: RefCell::new(None),
@@ -493,6 +489,27 @@ impl Surface for Stand {
 
     fn invoke(&self, call: &Call) -> Ran {
         self.events.borrow_mut().push(Event::Ran(call.clone()));
+        if let Some(installer) = &self.installer
+            && let Call::SkillStatus(agent) | Call::SkillInstall(agent) = call
+        {
+            let params = skill::parse(agent.id(), "user", None).expect("user scope");
+            let document = if matches!(call, Call::SkillStatus(_)) {
+                let status = installer.status(&params).expect("status");
+                Document::new()
+                    .with("ok", skill::is_intact(&status))
+                    .with("status", skill::reported(&status))
+            } else {
+                let install = installer.install(&params).expect("install");
+                Document::new()
+                    .with("ok", true)
+                    .with("install", skill::installed(&install))
+            };
+            // The structured result exposes the same document that the CLI sends to stdout.
+            let value = output::tool_result(document)
+                .structured_content
+                .expect("a document");
+            return self.answer(value.to_string());
+        }
         let status = matches!(
             call,
             Call::ShellStatus
@@ -617,12 +634,31 @@ impl Surface for Stand {
                 } else {
                     ""
                 };
+                let files = if installed {
+                    format!(r#"{{"intact":{}}}"#, !damaged)
+                } else {
+                    String::new()
+                };
                 self.answer(format!(
-                    r#"{{"ok":{},"status":{{"installed":{installed},"drift":[{drift}]}}}}"#,
-                    installed && !gap && !damaged
+                    r#"{{"ok":{},"status":{{"agent":"{}","scope":"user","installed":{installed},"drift":[{drift}],"files":[{files}]}}}}"#,
+                    installed && !gap && !damaged, agent.id()
                 ))
             }
-            Call::SkillInstall(agent) => make(agent.id().to_owned()),
+            Call::SkillInstall(agent) => {
+                if done(&format!("removed-{}", agent.id())) {
+                    return self.answer(format!(r#"{{"ok":true,"left_off":"{}"}}"#, agent.id()));
+                }
+                let made = make(agent.id().to_owned());
+                let next = if *agent == Agent::Codex {
+                    r#""trust the hooks""#
+                } else {
+                    ""
+                };
+                Ran {
+                    output: format!(r#"{{"ok":true,"install":{{"agent":"{}","scope":"user","finished":true,"unresolved":[],"next_steps":[{next}]}}}}"#, agent.id()).into_bytes(),
+                    ..made
+                }
+            }
             Call::Pair => make("pair".to_owned()),
             // The paired devices: one that is not revoked where the world holds `paired`.
             Call::DeviceList => self.answer(
@@ -737,9 +773,7 @@ impl Surface for Stand {
                 ..ran
             };
         }
-        // The sign-in command and the command that turns lingering on print their documents. Any
-        // other command prints what the real one prints. A run at a terminal holds it back: it is
-        // given as the command's output, and shown only if the product shows it.
+        // A command that writes a document gives it back even under --yes.
         let output = if *call == Call::AccountSignIn && ran.ok {
             match self.sign_in_prints {
                 Some(text) => text.as_bytes().to_vec(),
@@ -749,7 +783,7 @@ impl Surface for Stand {
                 )
                 .into_bytes(),
             }
-        } else if *call == Call::LingerEnable {
+        } else if matches!(call, Call::LingerEnable | Call::SkillInstall(_)) {
             ran.output.clone()
         } else {
             summary_of(call).into_bytes()
@@ -1336,11 +1370,11 @@ fn call_argument_lists_are_fixed() {
         ),
         (
             Call::SkillInstall(Agent::ClaudeCode),
-            "skill install --agent claude-code --scope user",
+            "skill install --from-setup --agent claude-code --scope user --json",
         ),
         (
             Call::SkillInstall(Agent::Codex),
-            "skill install --agent codex --scope user",
+            "skill install --from-setup --agent codex --scope user --json",
         ),
         (Call::Pair, "pair"),
         (Call::DeviceList, "device list --json"),
@@ -1389,9 +1423,9 @@ fn each_step_runs_the_fixed_list_of_its_step() {
             "host power --json",
             "host power --set mains_only",
             "skill status --agent claude-code --scope user --json",
-            "skill install --agent claude-code --scope user",
+            "skill install --from-setup --agent claude-code --scope user --json",
             "skill status --agent codex --scope user --json",
-            "skill install --agent codex --scope user",
+            "skill install --from-setup --agent codex --scope user --json",
             // The sign-in reads where it stands, starts the sign-in, and reads until it stands.
             "account show --json",
             "account sign-in --json",
@@ -5611,7 +5645,7 @@ fn what_a_command_printed_is_shown_only_where_it_did_not_finish() {
         "{lines:?}"
     );
     assert!(
-        lines.iter().all(|line| !line.contains("One step is yours")),
+        lines.iter().all(|line| !line.contains("\"next_steps\"")),
         "{lines:?}"
     );
 }
@@ -6680,6 +6714,11 @@ fn a_status_answer_that_lacks_a_needed_field_could_not_be_read_and_nothing_is_ch
                 r#"{"ok":true}"#,
                 r#"{"status":{"installed":false}}"#,
                 r#"{"ok":true,"status":{}}"#,
+                r#"{"ok":false,"status":{"agent":"codex","scope":"user","installed":false,"drift":[],"files":[]}}"#,
+                r#"{"ok":false,"status":{"agent":"claude-code","scope":"project","installed":false,"drift":[],"files":[]}}"#,
+                r#"{"ok":true,"status":{"agent":"claude-code","scope":"user","installed":false,"drift":[],"files":[]}}"#,
+                r#"{"ok":true,"status":{"agent":"claude-code","scope":"user","installed":true,"drift":[],"files":[{"intact":false}]}}"#,
+                r#"{"ok":false,"status":["claude-code","user",false,[],[]]}"#,
             ],
         ),
     ];
@@ -9222,7 +9261,7 @@ fn two_written_files_say_to_open_a_new_terminal_once_after_the_file_lines() {
 }
 
 #[test]
-fn the_new_terminal_line_comes_after_every_file_line_the_left_off_ones_too() {
+fn a_profile_left_off_prevents_a_promise_about_the_next_terminal() {
     let world = World::new();
     let mut host = world.with_everything();
     host.shell = Some("bash".to_owned());
@@ -9239,7 +9278,7 @@ fn the_new_terminal_line_comes_after_every_file_line_the_left_off_ones_too() {
     let stand = Stand::new();
     let results = execute(&host, &only(&[Step::Path], false), &stand, &mut record);
     assert!(
-        matches!(outcome(&results, Step::Path), Outcome::Done),
+        matches!(outcome(&results, Step::Path), Outcome::LeftOff(_)),
         "{:?}",
         outcome(&results, Step::Path)
     );
@@ -9252,12 +9291,35 @@ fn the_new_terminal_line_comes_after_every_file_line_the_left_off_ones_too() {
         .iter()
         .position(|line| line.contains(": left off: "))
         .unwrap_or_else(|| panic!("the left-off file's line: {said:?}"));
-    let terminal = said
-        .iter()
-        .position(|line| line == "Open a new terminal to use it.")
-        .unwrap_or_else(|| panic!("the new terminal line: {said:?}"));
-    assert!(written < terminal && left < terminal, "{said:?}");
-    assert_eq!(terminal, said.len() - 1, "{said:?}");
+    assert!(written < left, "{said:?}");
+    assert!(
+        said[left].contains(&files[0].file.display().to_string()),
+        "{said:?}"
+    );
+    assert!(
+        said[written].contains(&files[1].file.display().to_string()),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .all(|line| !line.contains("Open a new terminal")),
+        "{said:?}"
+    );
+    assert!(acted(&results));
+    assert!(
+        record.path_files.contains(&files[0].file) && record.path_files.contains(&files[1].file)
+    );
+    let first = fs::read(&files[1].file).expect("the new profile");
+    let again = execute(
+        &host,
+        &only(&[Step::Path], true),
+        &Stand::new(),
+        &mut record,
+    );
+    assert!(matches!(outcome(&again, Step::Path), Outcome::LeftOff(_)));
+    assert!(!acted(&again));
+    assert_eq!(fs::read(&files[1].file).expect("the profile"), first);
+    assert!(!files[0].file.exists());
 }
 
 #[test]
@@ -9320,7 +9382,7 @@ fn the_record_keeps_the_files_of_other_shells_and_a_file_that_stays_off_is_said_
     let stand = Stand::new();
     let results = execute(&host, &only(&[Step::Path], false), &stand, &mut record);
     assert!(
-        matches!(outcome(&results, Step::Path), Outcome::Done),
+        matches!(outcome(&results, Step::Path), Outcome::LeftOff(_)),
         "{:?}",
         outcome(&results, Step::Path)
     );
@@ -9383,6 +9445,158 @@ fn two_agents_with_one_done_and_one_unread_give_each_agent_its_line_and_count_as
         "{:?}",
         next_commands(&results)
     );
+}
+
+#[test]
+fn interactive_setup_leaves_a_removed_agent_off_and_connects_a_new_one() {
+    let world = World::new();
+    world.program("codex");
+    let host = world.host();
+    for new_agent in [false, true] {
+        if new_agent {
+            world.program("claude");
+        }
+        let stand = Stand::new().holding("removed-codex");
+        let run = run_course(&host, &only(&[Step::Agents], false), &stand, false);
+        assert!(matches!(run.completion, Completion::Done));
+        assert_eq!(run.took_a_step, new_agent);
+        assert_eq!(stand.asks(), 1);
+        let lines = stand.said().join("\n");
+        assert!(
+            !lines.contains("Codex is connected") && !lines.contains("trust its hooks"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("left off")
+                && lines.contains("kr skill install --agent codex --scope user"),
+            "{lines}"
+        );
+        assert_eq!(lines.contains("Claude Code is connected"), new_agent);
+        assert!(!lines.contains("--from-setup"));
+    }
+}
+
+/// A store under this home lets the real installer add hooks once the foreign one is gone.
+fn skill_writer(world: &World) -> Installer {
+    let store = world.home().join("store");
+    let bin = store.join("current/bin");
+    fs::create_dir_all(&bin).expect("a store");
+    fs::write(store.join("install.json"), "{}").expect("a store record");
+    let program = bin.join("kr");
+    fs::write(&program, "#!/bin/sh\n").expect("a program");
+    for path in [&store, &store.join("current"), &bin, &program] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("a mode");
+    }
+    Installer::new(
+        world.home(),
+        world.state().join("agent-tools"),
+        program.display().to_string(),
+    )
+}
+
+const INSTALL_OBSERVER: &str = "the_results_of_setup_with_a_foreign_codex_hook";
+
+#[test]
+#[ignore = "the observer of setup's report, started by the case that reads it"]
+fn the_results_of_setup_with_a_foreign_codex_hook() {
+    if std::env::var_os(CLOSING_OBSERVER).is_none() {
+        return;
+    }
+    println!();
+    for (name, mixed, json) in [("alone", false, false), ("both", true, true)] {
+        println!("== {name}");
+        let world = World::new();
+        world.program("git");
+        world.program("codex");
+        if mixed {
+            world.program("claude");
+        }
+        let hooks = world.home().join(".codex/hooks.json");
+        fs::create_dir_all(hooks.parent().expect("a parent")).expect("a directory");
+        let foreign = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/usr/local/bin/kr agent hook codex"}]}]}}"#;
+        fs::write(&hooks, foreign).expect("a foreign hook");
+        let writer = skill_writer(&world);
+        let run = |json| {
+            let mut stand = Stand::new();
+            stand.installer = Some(writer.clone());
+            let end = run_steps(&world.host(), &only(&[Step::Agents], json), &stand, json);
+            (end, stand)
+        };
+        let (end, stand) = run(json);
+        let params = skill::parse("codex", "user", None).expect("Codex");
+        let status = writer.status(&params).expect("the partial install");
+        assert!(status.installed && !status.drift.is_empty());
+        assert_eq!(fs::read_to_string(&hooks).expect("the hook"), foreign);
+        assert!(
+            matches!(end, Completion::Reported(error) if error.exit_code() != 0),
+            "unfinished Codex install succeeded"
+        );
+        let lines = stand.said().join("\n");
+        assert!(
+            !lines.contains("Codex is connected") && !lines.contains("trust its hooks"),
+            "{lines}"
+        );
+        assert!(lines.contains("no hook element is written"), "{lines}");
+        assert_eq!(lines.contains("Claude Code is connected"), mixed);
+        if mixed {
+            assert!(found(&world).holds(Step::Agents));
+        } else {
+            assert!(matches!(Record::read(&world.state()), Loaded::Absent));
+        }
+
+        println!("== retry {name}");
+        fs::write(&hooks, "{}").expect("the owner removes the conflict");
+        let (end, stand) = run(false);
+        assert!(matches!(end, Completion::Done));
+        assert_eq!(stand.actions(), [Call::SkillInstall(Agent::Codex)]);
+        assert!(
+            stand
+                .said()
+                .iter()
+                .any(|line| line.contains("trust its hooks"))
+        );
+        assert!(skill::is_intact(&writer.status(&params).expect("repaired")));
+        assert!(found(&world).holds(Step::Agents));
+
+        // A stop before the final journal write leaves an unfinished installation.
+        let journal = world.state().join("agent-tools/codex-user.json");
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&journal).expect("journal")).expect("JSON");
+        record["state"] = serde_json::json!("installing");
+        fs::write(&journal, record.to_string()).expect("a stopped install");
+        assert!(!writer.status(&params).expect("stopped").installed);
+        let (end, stand) = run(true);
+        assert!(matches!(end, Completion::Done));
+        assert_eq!(stand.actions(), [Call::SkillInstall(Agent::Codex)]);
+        assert!(skill::is_intact(&writer.status(&params).expect("finished")));
+    }
+    println!("== end");
+}
+
+#[test]
+fn a_foreign_hook_keeps_setup_unfinished_until_the_install_can_finish() {
+    let runs = closing_words_of_each_run(INSTALL_OBSERVER);
+    assert_eq!(
+        runs["alone"].last().expect("a retry"),
+        Call::SkillInstall(Agent::Codex).retry()
+    );
+    assert!(!runs["alone"].iter().any(|line| line.contains("is ready")));
+    let report: serde_json::Value =
+        serde_json::from_str(&runs["both"].join("\n")).expect("the report");
+    assert_eq!(report["ok"], false);
+    let agents = report["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .find(|row| row["step"] == "agents")
+        .expect("agents");
+    assert_eq!(agents["outcome"], "partly done");
+    let detail = agents["detail"].as_str().expect("which agent");
+    assert!(
+        detail.contains("Codex") && !detail.contains("Claude"),
+        "{detail}"
+    );
+    assert_eq!(report["record"]["written"], true);
 }
 
 #[test]

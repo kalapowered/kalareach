@@ -295,6 +295,21 @@ export type ChangeOperation =
       path: string
     }
 /**
+ * The result of `agent_tools.install_user`.
+ */
+export type AgentToolsInstallUserResult =
+  | {
+      install: AgentToolsInstallResult1
+      outcome: 'install'
+    }
+  | {
+      /**
+       * The agent the owner removed.
+       */
+      agent: 'codex' | 'claude-code' | 'opencode' | 'gemini-cli' | 'kimi-code-cli' | 'qoder-cli'
+      outcome: 'left_off'
+    }
+/**
  * What an attachment asks to be able to do.
  *
  * A request is not a grant. The host intersects these with the actor's rights, and an attachment
@@ -3460,6 +3475,8 @@ export interface KalaReachProtocol {
   agent_terminal_commands_params?: AgentTerminalCommandsParams
   agent_terminal_commands_result?: AgentTerminalCommandsResult
   agent_tools_install_result?: AgentToolsInstallResult
+  agent_tools_install_user_params?: AgentToolsInstallUserParams
+  agent_tools_install_user_result?: AgentToolsInstallUserResult
   agent_tools_params?: AgentToolsParams
   agent_tools_remove_result?: AgentToolsRemoveResult
   agent_tools_status_result?: AgentToolsStatusResult
@@ -6617,6 +6634,44 @@ export interface ChangeManifest {
    * The skill version installed.
    */
   skill_version: string
+}
+/**
+ * Parameters of `agent_tools.install_user`.
+ */
+export interface AgentToolsInstallUserParams {
+  /**
+   * The agent whose settings the host may change.
+   */
+  agent: 'codex' | 'claude-code' | 'opencode' | 'gemini-cli' | 'kimi-code-cli' | 'qoder-cli'
+  /**
+   * Required even when the host has no record of a removal.
+   */
+  intent: 'setup' | 'explicit'
+}
+/**
+ * The same report as an installation at project scope.
+ */
+export interface AgentToolsInstallResult1 {
+  /**
+   * True when the installation was already present and unchanged.
+   */
+  already_installed: boolean
+  manifest: ChangeManifest
+  /**
+   * What the person does next, outside this host, once the installation is done.
+   *
+   * Empty in the ordinary case. A line here does not make the installation unfinished: the
+   * files and entries are written and recorded, and this is the step that only the person can
+   * take, as trusting a hook in the agent's own settings is.
+   */
+  next_steps: string[]
+  /**
+   * What an earlier attempt may have written and this one could not account for.
+   *
+   * Empty in the ordinary case. A line here means the installation is not finished: the change
+   * it names is neither owned nor undone, and somebody has to look at it.
+   */
+  unresolved: string[]
 }
 /**
  * Parameters of `agent_tools.install`, `agent_tools.status` and `agent_tools.remove`.
@@ -10784,6 +10839,11 @@ export interface ReleaseState {
    * The revocation its own repository publishes, where it publishes one.
    */
   revocation: AdmissionRevocation | null
+  /**
+   * The index could not be read. Keep the binding's previous revocation decision.
+   * Sent only when the worker states [`crate::local::UNKNOWN_REVOCATION`].
+   */
+  revocation_unknown?: boolean
 }
 /**
  * Where it came from.
@@ -21691,6 +21751,7 @@ export interface MethodEntry {
     | 'question.answer'
     | 'question.cancel'
     | 'agent_tools.install'
+    | 'agent_tools.install_user'
     | 'agent_tools.status'
     | 'agent_tools.remove'
     | 'session.list'
@@ -31427,6 +31488,7 @@ export interface ServiceRequestPayload {
     | 'question.answer'
     | 'question.cancel'
     | 'agent_tools.install'
+    | 'agent_tools.install_user'
     | 'agent_tools.status'
     | 'agent_tools.remove'
     | 'session.list'
