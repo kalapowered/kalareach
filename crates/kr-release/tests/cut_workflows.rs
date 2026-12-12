@@ -60,7 +60,8 @@ fn workflows() -> Vec<(String, String)> {
 
 /// Where the feature is set: the one build step of the controller, in the branch for a tester cut.
 /// No other workflow line holds it, and in that step it stands alone between the test of the kind
-/// and of the program and the end of that branch.
+/// and of the program and the end of that branch. The step holds the build's arguments once: one
+/// array that it defines at the start of each turn, prints and runs, and no second build line.
 #[test]
 fn the_feature_is_set_in_the_controllers_build_step_of_a_tester_cut_alone() {
     let mut places = Vec::new();
@@ -82,34 +83,58 @@ fn the_feature_is_set_in_the_controllers_build_step_of_a_tester_cut_alone() {
         r#"if [ "$CUT" = tester ] && [ "$executable" = kr-controller/kr-controller ]; then"#
     );
     assert_eq!(lines[at + 1].trim(), "fi");
-    // The assignment, the reset of the list at the start of each turn, and the expansion at the end
-    // of the line that builds the turn's program.
+    // The build's arguments are defined once, made anew at the start of each turn; the tester
+    // branch adds the feature to that array and to nothing else.
     assert_eq!(
         lines[at].trim(),
-        "features=(--features kr-plugin-catalogue/tester-trust)"
+        "build+=(--features kr-plugin-catalogue/tester-trust)"
     );
     assert_eq!(
         lines[at - 2].trim(),
-        "features=()",
-        "the reset of each turn"
+        r#"build=(cargo build --locked --release --target "$TARGET" -p "${executable%/*}" --bin "${executable#*/}")"#,
+        "the one definition of the build's arguments, made anew at each turn"
     );
     assert_eq!(lines[at - 3].trim(), "for executable in $EXECUTABLES; do");
-    // The turn prints its build line, with the list that the build is given, and then builds.
-    let shown = lines[at + 2].trim();
-    assert!(
-        shown.starts_with(r#"echo "build line: cargo build "#),
-        "{shown}"
+    // The turn prints the array that it then runs.
+    assert_eq!(
+        lines[at + 2].trim(),
+        r#"echo "build line: ${build[*]}""#,
+        "the print of the array"
     );
-    assert!(shown.ends_with(r#" ${features[*]}""#), "{shown}");
-    let build = lines[at + 3].trim();
-    assert!(build.starts_with("cargo build "), "{build}");
-    assert!(build.ends_with(r#""${features[@]}""#), "{build}");
+    assert_eq!(
+        lines[at + 3].trim(),
+        r#""${build[@]}""#,
+        "the run of the array"
+    );
     assert_eq!(lines[at + 4].trim(), "done");
     let step = lines[..at]
         .iter()
         .rposition(|line| line.trim_start().starts_with("- name:"))
         .expect("the step that holds the line");
     assert_eq!(lines[step].trim(), "- name: Build the host executables");
+
+    // Nothing else in the step builds or prints a build: one definition, one print, one run of the
+    // array, and no second build line.
+    let end = lines[at..]
+        .iter()
+        .position(|line| {
+            let line = line.trim_start();
+            line.starts_with('#') || line.starts_with("- name:")
+        })
+        .map_or(lines.len(), |after| at + after);
+    let own = lines[step..end].join("\n");
+    assert_eq!(own.matches("cargo build").count(), 1, "build lines");
+    assert_eq!(
+        own.matches("build=(").count(),
+        1,
+        "definitions of the array"
+    );
+    assert_eq!(own.matches("${build[*]}").count(), 1, "prints of the array");
+    assert_eq!(
+        own.matches(r#""${build[@]}""#).count(),
+        1,
+        "runs of the array"
+    );
 }
 
 /// The release tool is built, and the kind of the cut settled, before the first program is built:
@@ -300,7 +325,7 @@ fn no_cargo_configuration_and_no_flags_variable_sets_the_tester_feature() {
         naming,
         [(
             "release-tree.yml".to_owned(),
-            "features=(--features kr-plugin-catalogue/tester-trust)".to_owned()
+            "build+=(--features kr-plugin-catalogue/tester-trust)".to_owned()
         )],
         "the workflow lines that name the tester feature"
     );

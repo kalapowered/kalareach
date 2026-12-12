@@ -241,7 +241,9 @@ jobs:
       # gives the builds the address, read from the file, and it writes the stamp that the step after
       # it holds the program and the compiler's record to be newer than. It is also the one place
       # that sets the feature which compiles the tester catalogue root into a program: the
-      # controller of a tester cut gets it, and no other program and no other cut does.
+      # controller of a tester cut gets it, and no other program and no other cut does. The arguments
+      # of each build stand once, in one array that the step prints and then runs, so the printed
+      # line is the one that was run.
       - name: Build the host executables
         run: |
           : "${CUT:?the kind of this cut is not settled}"
@@ -249,12 +251,12 @@ jobs:
           export KR_TESTER_POINTER_ADDRESS
           : > "$RUNNER_TEMP/host-build-started"
           for executable in $EXECUTABLES; do
-            features=()
+            build=(cargo build --locked --release --target "$TARGET" -p "${executable%/*}" --bin "${executable#*/}")
             if [ "$CUT" = tester ] && [ "$executable" = kr-controller/kr-controller ]; then
-              features=(--features kr-plugin-catalogue/tester-trust)
+              build+=(--features kr-plugin-catalogue/tester-trust)
             fi
-            echo "build line: cargo build --locked --release --target $TARGET -p ${executable%/*} --bin ${executable#*/} ${features[*]}"
-            cargo build --locked --release --target "$TARGET" -p "${executable%/*}" --bin "${executable#*/}" "${features[@]}"
+            echo "build line: ${build[*]}"
+            "${build[@]}"
           done
 
       # This check reads `kr` and starts nothing: the program's doctor needs a host that runs, and the
