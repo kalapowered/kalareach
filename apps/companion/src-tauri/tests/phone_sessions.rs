@@ -6200,12 +6200,18 @@ async fn an_opening_that_replaces_another_closes_the_earlier_link_as_it_is_admit
 }
 
 /// KR-REQ-19.08: an opening that is let go before its dial is first polled answers that it was
-/// superseded and asks for no connection to the host. The rounds are many, so that a choice of the
-/// branch to poll first by chance would ask for a connection in at least one of them.
+/// superseded and asks for no connection to the host. The case first shows that the count can move:
+/// the dial of an opening that stands counts one connection at the link on its first poll, and the
+/// link holds it there. Then each round counts what an opening that was let go asked for, and fails
+/// at the round that counts one. The rounds are many, so that a choice of the branch to poll first
+/// by chance would ask for a connection in at least one of them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_opening_that_is_let_go_before_its_dial_asks_for_no_connection() {
     use companion_tauri::standing::{Dial, SessionStanding, StandingEvent};
     use tauri::Manager as _;
+
+    /// How many openings are let go before their dial, one after the other.
+    const ROUNDS: usize = 64;
 
     let adopted = Adopted::start(1).await;
     let session = adopted.workers[0].session_id;
@@ -6217,16 +6223,63 @@ async fn an_opening_that_is_let_go_before_its_dial_asks_for_no_connection() {
         .expect("the host in use is known")
         .expect("a host is in use");
     let dial = Dial::new(context.device, context.host);
+    let links = Arc::clone(state.paired_links());
     let asked = control.asked();
+    // Each connection asked for from here is held at the link, so no opening reaches the host.
+    control.hold();
 
-    for round in 0..16 {
+    // An opening that stands is dialled: its first poll of the dial counts one connection.
+    let admitted = state
+        .under_the_choice_gate(|| links.admit(session, "the-opening-that-stands"))
+        .expect("the opening is admitted");
+    let dialling = {
+        let links = Arc::clone(&links);
+        let dial = dial.clone();
+        tokio::spawn(async move {
+            links
+                .open(
+                    &dial,
+                    Arc::new(|_event: StandingEvent| {}),
+                    session,
+                    None,
+                    "the-opening-that-stands",
+                    admitted,
+                )
+                .await
+        })
+    };
+    tokio::time::timeout(WATCHDOG, async {
+        while control.asked() == asked {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the dial of an opening that stands asks for a connection");
+    assert_eq!(
+        control.asked(),
+        asked + 1,
+        "the first poll of a dial counts one connection at the link"
+    );
+    links.close_all();
+    let standing = tokio::time::timeout(WATCHDOG, dialling)
+        .await
+        .expect("the opening that was let go answers within its bound")
+        .expect("the opening's task ran")
+        .expect("the opening is answered");
+    assert_eq!(
+        standing,
+        SessionStanding::Superseded,
+        "the dial that was held is let go with the opening"
+    );
+    let counted = control.asked();
+
+    for round in 0..ROUNDS {
         let opening = format!("let-go-before-the-dial-{round}");
         let admitted = state
-            .under_the_choice_gate(|| state.paired_links().admit(session, &opening))
+            .under_the_choice_gate(|| links.admit(session, &opening))
             .expect("the opening is admitted");
-        state.paired_links().close_all();
-        let standing = state
-            .paired_links()
+        links.close_all();
+        let standing = links
             .open(
                 &dial,
                 Arc::new(|_event: StandingEvent| {}),
@@ -6238,12 +6291,14 @@ async fn an_opening_that_is_let_go_before_its_dial_asks_for_no_connection() {
             .await
             .expect("the opening is answered");
         assert_eq!(standing, SessionStanding::Superseded, "round {round}");
+        assert_eq!(
+            control.asked(),
+            counted,
+            "round {round}: a connection was asked for to the host that the close let go"
+        );
     }
-    assert_eq!(
-        control.asked(),
-        asked,
-        "a connection was asked for to the host that the close let go"
-    );
+    control.stop_holding();
+    control.release_all();
     adopted.stop().await;
 }
 
