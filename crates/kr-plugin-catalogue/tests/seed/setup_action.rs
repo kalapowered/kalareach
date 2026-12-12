@@ -349,3 +349,57 @@ async fn setup_checks_the_claim_and_repository_before_spending_or_staging() {
         assert!(store.cached_payloads().expect("payloads").is_empty());
     }
 }
+
+#[tokio::test]
+async fn setup_requires_the_published_bytes_and_a_readable_seed() {
+    for prior in [SetupPrior::NeverInstalled, SetupPrior::UntouchedSeed] {
+        let (home, mut catalogue, plan, key) = fixture(prior).await;
+        let store = catalogue
+            .store(&kr_plugin_catalogue::RepositoryId::new("official").expect("repo"))
+            .expect("store");
+        let digest = plan
+            .params
+            .package_digest
+            .parse::<PayloadDigest>()
+            .expect("digest");
+        let directory = store.package_dir(digest);
+        let moved = home.path().join("moved");
+        let displace = move || std::fs::rename(&directory, &moved).expect("move");
+        let before = installed(&catalogue);
+        let mut answer = Answer {
+            digest: plan.action_digest().expect("digest"),
+            confirmed: true,
+            stand: true,
+            spent: AtomicUsize::new(0),
+            published: AtomicBool::new(false),
+            after_package: None,
+        };
+        if prior == SetupPrior::UntouchedSeed {
+            displace();
+        } else {
+            answer.after_package = Some(Box::new(displace));
+        }
+        let result = apply(&mut catalogue, &plan, &key, &answer, true);
+        assert!(
+            matches!(result, Err(CatalogueError::InvalidArgument { .. })),
+            "{prior:?}: {result:?}"
+        );
+        assert_eq!(
+            answer.spent.load(Ordering::SeqCst),
+            usize::from(prior == SetupPrior::NeverInstalled)
+        );
+        assert_eq!(
+            catalogue.admission_revision().expect("revision"),
+            plan.admission_revision.get()
+        );
+        assert_eq!(installed(&catalogue), before);
+        assert_eq!(
+            catalogue
+                .receipt(&key)
+                .expect("read")
+                .expect("receipt")
+                .state,
+            ReceiptState::Dispatching
+        );
+    }
+}

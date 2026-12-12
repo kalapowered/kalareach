@@ -560,9 +560,6 @@ impl Catalogue {
             .ok_or_else(changed)?;
         let id = RepositoryId::new(OFFICIAL)?;
         let (store, _lock, enrolled) = self.locked(&self.enrolled(&id)?)?;
-        if enrolled.key.as_str() != plan.enrolment {
-            return Err(changed());
-        }
         let source = SetupSource {
             root: &self.root,
             trust: &self.trust,
@@ -640,32 +637,48 @@ impl Catalogue {
         };
         drop(pending);
         authority.check()?;
-        crate::committing_checked(&mut self.db, &*self.broker, change, validate, |changes| {
-            if changes.admission_revision()? != plan.admission_revision.get()
-                || changes.setup_history(
+        crate::committing_checked(
+            &mut self.db,
+            &*self.broker,
+            change,
+            |records| {
+                validate(records)?;
+                // The in-memory package cannot prove that its files survived publication.
+                if !matches!(
+                    store.check_package(digest, self.limits.get().package)?,
+                    PackageCheck::Complete(_)
+                ) {
+                    return Err(changed());
+                }
+                Ok(())
+            },
+            |changes| {
+                if changes.admission_revision()? != plan.admission_revision.get()
+                    || changes.setup_history(
+                        params.environment_id,
+                        &params.plugin_id,
+                        &enrolled.key,
+                        digest,
+                    )? != Some(match params.prior {
+                        SetupPrior::NeverInstalled => SetupHistory::NeverInstalled,
+                        SetupPrior::UntouchedSeed => SetupHistory::UntouchedSeed,
+                    })
+                {
+                    return Err(changed());
+                }
+                let mut installation = Installation::from_package(
+                    &ready,
+                    enrolled.key,
+                    id,
                     params.environment_id,
-                    &params.plugin_id,
-                    &enrolled.key,
-                    digest,
-                )? != Some(match params.prior {
-                    SetupPrior::NeverInstalled => SetupHistory::NeverInstalled,
-                    SetupPrior::UntouchedSeed => SetupHistory::UntouchedSeed,
-                })
-            {
-                return Err(changed());
-            }
-            let mut installation = Installation::from_package(
-                &ready,
-                enrolled.key,
-                id,
-                params.environment_id,
-                setup_grant(params)?,
-                enrolled.enrolment.ceiling,
-            );
-            installation.enabled = true;
-            changes.install(&installation)?;
-            let view = crate::installation_view(source.root, changes, installation)?;
-            Ok((view.clone(), Transition::Installed(view)))
-        })
+                    setup_grant(params)?,
+                    enrolled.enrolment.ceiling,
+                );
+                installation.enabled = true;
+                changes.install(&installation)?;
+                let view = crate::installation_view(source.root, changes, installation)?;
+                Ok((view.clone(), Transition::Installed(view)))
+            },
+        )
     }
 }
