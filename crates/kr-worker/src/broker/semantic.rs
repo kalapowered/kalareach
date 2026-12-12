@@ -405,6 +405,8 @@ pub struct SemanticLog {
     routed_by: VecDeque<(StreamCursor, crate::broker::PackageIdentity)>,
     /// The lane that knows whether privacy mode is on.
     lane: Arc<ObservationLane>,
+    #[cfg(test)]
+    after_spend: Option<fn(&ObservationLane)>,
 }
 
 /// What a formatted log says of one entry: its kind and the length of its text, never the text.
@@ -452,6 +454,8 @@ impl SemanticLog {
             words_seen: VecDeque::new(),
             routed_by: VecDeque::new(),
             lane,
+            #[cfg(test)]
+            after_spend: None,
         }
     }
 
@@ -490,6 +494,10 @@ impl SemanticLog {
         let following = self.next.checked_add(1).ok_or(Exhausted)?;
         let cursor = StreamCursor::new(self.next);
         self.next = following;
+        #[cfg(test)]
+        if let Some(change) = self.after_spend.take() {
+            change(&self.lane);
+        }
         Ok(cursor)
     }
 
@@ -767,9 +775,7 @@ mod tests {
             entries: VecDeque::new(),
             first_retained: StreamCursor::new(next),
             next,
-            words_seen: VecDeque::new(),
-            routed_by: VecDeque::new(),
-            lane: lane(),
+            ..SemanticLog::new(lane())
         }
     }
 
@@ -787,6 +793,62 @@ mod tests {
             binding_revision: AgentBindingRevision::new(1),
             turn_id: None,
         }
+    }
+
+    #[test]
+    fn a_report_cannot_outlive_privacy_at_its_cursor() {
+        let lane = lane();
+        let mut log = SemanticLog::new(Arc::clone(&lane));
+        let report = |log: &mut SemanticLog, text: &str, admitted| {
+            log.append_reported(
+                HistoryKind::Notification,
+                text,
+                TimestampMs::new(1),
+                first(),
+                admitted,
+            )
+            .expect("a cursor")
+        };
+        let before = lane.privacy_mark();
+        log.after_spend = Some(|lane| lane.set_private(true));
+        assert_eq!(report(&mut log, "before", before).get(), 1);
+        assert!(log.entries.is_empty());
+        let private = lane.privacy_mark();
+        log.after_spend = Some(|lane| lane.set_private(false));
+        assert_eq!(report(&mut log, "private", private).get(), 2);
+        assert!(log.entries.is_empty(), "private report entered history");
+        assert_eq!(log.first_retained.get(), 3);
+
+        let fresh = report(&mut log, "fresh", lane.privacy_mark());
+        assert_eq!(fresh.get(), 3);
+        assert_eq!(report(&mut log, "late", private).get(), 4);
+        let replay = whole(&log, None, &EverythingAdmitted);
+        assert!(replay.history_gap);
+        assert_eq!(replay.entries.len(), 1);
+        assert_eq!(replay.entries[0].text, "fresh");
+        assert_eq!(replay.consumed, fresh);
+    }
+
+    #[test]
+    fn a_report_cannot_cross_two_privacy_changes_at_its_cursor() {
+        let lane = lane();
+        let mut log = SemanticLog::new(Arc::clone(&lane));
+        log.after_spend = Some(|lane| {
+            lane.set_private(true);
+            lane.set_private(false);
+        });
+        let spent = log
+            .append_reported(
+                HistoryKind::Notification,
+                "stale",
+                TimestampMs::new(1),
+                first(),
+                lane.privacy_mark(),
+            )
+            .expect("a cursor");
+        assert_eq!(spent.get(), 1);
+        assert!(log.entries.is_empty(), "stale report entered history");
+        assert_eq!(log.next_cursor().get(), 2);
     }
 
     /// Appends one entry at `at`, which every log these tests write has numbers left for.

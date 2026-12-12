@@ -712,6 +712,76 @@ mod tests {
     }
 
     #[test]
+    fn agent_words_cannot_outlive_privacy_at_their_cursor() {
+        let (mut log, lane) = log();
+        let held = instance();
+        let write = |log: &mut SemanticLog, item: &str, mark: PrivacyMark| {
+            log.append_agent_words(
+                &an_entry(),
+                words_of(held, item, "said"),
+                held,
+                Some(&thread()),
+                TimestampMs::new(1),
+                under(1),
+                mark,
+            )
+        };
+        let before = lane.privacy_mark();
+        assert_eq!(write(&mut log, "prior", before).expect("kept").get(), 1);
+        log.after_spend = Some(|lane| lane.set_private(true));
+        assert_eq!(write(&mut log, "start", before).expect("spent").get(), 2);
+        assert!(log.entries.is_empty());
+        assert!(log.words_seen.is_empty());
+        assert!(log.routed_by.is_empty());
+
+        let private = lane.privacy_mark();
+        log.after_spend = Some(|lane| lane.set_private(false));
+        let spent = write(&mut log, "same", private).expect("spent");
+        assert_eq!(spent.get(), 3);
+        assert!(log.entries.is_empty(), "private words entered history");
+        assert!(log.words_seen.is_empty());
+        assert!(log.routed_by.is_empty());
+        assert_eq!(log.first_retained.get(), 4);
+
+        let fresh = write(&mut log, "same", lane.privacy_mark()).expect("kept");
+        assert_eq!(fresh.get(), 4);
+        assert_eq!(
+            write(&mut log, "late", private),
+            Err(WordsRefused::PrivacyChanged)
+        );
+        assert_eq!(log.next_cursor().get(), 6);
+        assert_eq!(log.first_retained, fresh);
+        assert_eq!(log.entries.len(), 1);
+        assert_eq!(log.words_seen.len(), 1);
+        assert_eq!(log.routed_by.len(), 1);
+        assert_eq!(log.routing_package_of(fresh), Some(&package()));
+    }
+
+    #[test]
+    fn agent_words_cannot_cross_two_privacy_changes_at_their_cursor() {
+        let (mut log, lane) = log();
+        let held = instance();
+        log.after_spend = Some(|lane| {
+            lane.set_private(true);
+            lane.set_private(false);
+        });
+        let result = log.append_agent_words(
+            &an_entry(),
+            words(held, "stale"),
+            held,
+            Some(&thread()),
+            TimestampMs::new(1),
+            under(1),
+            lane.privacy_mark(),
+        );
+        assert!(log.entries.is_empty(), "stale words entered history");
+        assert_eq!(result, Err(WordsRefused::PrivacyChanged));
+        assert!(log.words_seen.is_empty());
+        assert!(log.routed_by.is_empty());
+        assert_eq!(log.next_cursor().get(), 2);
+    }
+
+    #[test]
     fn privacy_mode_keeps_no_words_and_enabling_it_removes_what_was_kept() {
         let (mut log, lane) = log();
         let held = instance();
