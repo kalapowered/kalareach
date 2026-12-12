@@ -627,9 +627,9 @@ async fn a_forget_whose_records_fail_after_the_rename_is_told_and_brings_no_conn
         told["message"]
             .as_str()
             .is_some_and(|words| words.contains("this computer forgot the host.")
-                && words.contains("data for the host is gone")
+                && !words.contains("data for the host")
                 && words.contains("The host may come back after a restart.")),
-        "the failure says what the step read of the list (not listed), that the data is gone and that the host may come back: {told}"
+        "the failure says what the step read of the list (not listed) and that the host may come back, and says nothing of the data: {told}"
     );
     assert!(
         listed_by(companion).is_empty(),
@@ -1453,6 +1453,67 @@ async fn a_forget_whose_records_cannot_be_read_again_ends_the_connection_and_lea
         None,
         "no decision takes up the forgotten host"
     );
+    first.stop().await;
+}
+
+/// A forget whose removal is not proved, and whose settle step still reads the host as listed, ends
+/// the connection as it does for a removal that is proved, and the connection's state does not say
+/// that the person forgot the host: the answer of the forget tells the person. The removal fails
+/// before it writes anything, and the read after that failure fails too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unproved_forget_whose_read_still_lists_the_host_says_nothing_of_a_host_forgotten() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let first = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&first, &LinkControl::new());
+    let companion = &phone.companion;
+    pair(&phone, &first, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&first)),
+        "the host is taken up"
+    );
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        until_connected(companion, TAKEN_WITHIN).await,
+        "the connection is up"
+    );
+
+    let reference = reference_for(companion, &first);
+    let before = views_of(companion);
+    let device = companion.device();
+    let hosts = &device.pairing().hosts;
+    let write = hosts.fail_hosts_write();
+    let reread = hosts.fail_the_read_after_a_failed_write();
+    let (answered, after, waiting) = forgotten_by_hand(companion, &before, &reference);
+    drop(reread);
+    drop(write);
+    let told = answered.expect_err("the forget did not come to proof");
+    assert!(
+        told["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("did not finish forgetting the host: try again.")),
+        "the answer says that the step read the host as listed: {told}"
+    );
+    assert_eq!(
+        listed_by(companion).len(),
+        1,
+        "the host is still listed: the removal did not write"
+    );
+    assert!(
+        !after.keeper && !after.connected,
+        "the connection is ended as for a removal that is proved: {after:?}"
+    );
+    assert!(
+        after.choice > before.choice,
+        "the choice number moved, so a keeper that connects late is refused as stale"
+    );
+    assert!(
+        !after.words.contains("you forgot"),
+        "the connection's state says nothing of a host that was forgotten: {}",
+        after.words
+    );
+
+    waiting.release();
     first.stop().await;
 }
 
@@ -2335,10 +2396,10 @@ async fn a_forget_whose_removal_of_the_waiting_attempt_cannot_be_flushed_says_th
     assert!(
         refusal["message"].as_str().is_some_and(|words| words
             .contains("this computer forgot the host.")
-            && words.contains("This computer's data for the host is gone.")
+            && !words.contains("data for the host")
             && words.contains("The host may come back after a restart.")
             && !words.contains("try again")),
-        "the forget says that the host is forgotten and may come back: {refusal}"
+        "the forget says that the host is forgotten and may come back, and says nothing of the data: {refusal}"
     );
     assert!(
         matches!(device.pairing().hosts.waiting_attempt(), Ok(None)),
@@ -4749,9 +4810,13 @@ async fn a_forget_over_a_file_that_holds_the_state_already_flushes_its_folder_fi
     let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
     let refused = companion.call("hosts_forget", json!({ "reference": reference }));
     drop(refused_flush);
+    let refusal = refused.expect_err("a file that may not be durable is not relied on");
     assert!(
-        refused.is_err(),
-        "a file that may not be durable is not relied on"
+        !refusal["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Nothing was written"),
+        "the answer says nothing of what was written: {refusal}"
     );
     assert_eq!(
         listed_by(companion).len(),
