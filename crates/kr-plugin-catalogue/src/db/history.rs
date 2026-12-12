@@ -321,13 +321,13 @@ impl Changes<'_> {
             AND NOT EXISTS(SELECT 1 FROM enrolments)
             AND NOT EXISTS(SELECT 1 FROM installations)
             AND NOT EXISTS(SELECT 1 FROM retired_releases)
-            AND NOT EXISTS(SELECT 1 FROM receipts)
             AND NOT EXISTS(SELECT 1 FROM settings WHERE name GLOB 'seeded:*' OR name GLOB 'removed:*'
                 OR name GLOB 'seed_installed:*' OR name GLOB 'tester_left:*'
                 OR (name GLOB 'setup:*' AND name NOT IN ('setup:pending','setup:checkpoint')))",
             [environment.to_string()], |row| row.get(0),
         ).map_err(|source| self.failure(&source))?;
         Ok(witnessed
+            && self.only_refused_receipts()?
             && self.continuous(environment)?
             && (SETUP_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&self.format()?)
             && intact(self.transaction).map_err(|source| self.failure(&source))?)

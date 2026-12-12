@@ -1673,6 +1673,60 @@ impl Changes<'_> {
         }
     }
 
+    // A refused action has no committed effect. Unknown versions, damaged
+    // records and incomplete settlements cannot establish that fact.
+    fn only_refused_receipts(&self) -> CatalogueResult<bool> {
+        use kr_protocol::authority::EffectClass;
+        use kr_protocol::ids::ActionId;
+        use kr_protocol::method::{Method, MethodGroup, MethodVersion};
+
+        let failed = |source| self.failure(&source);
+        let mut statement = self
+            .transaction
+            .prepare(
+                "SELECT actor, action, method, error, state=?1 AND revision=2 AND result IS NULL
+             AND method_version=?2 AND typeof(updated_at_ms)='integer' AND updated_at_ms>=0
+             AND (deadline_ms IS NULL OR (typeof(deadline_ms)='integer' AND deadline_ms>=0))
+             AND typeof(digest)='blob' AND length(digest)=32 FROM receipts",
+            )
+            .map_err(failed)?;
+        let mut rows = statement
+            .query(params![ReceiptState::Refused.as_str(), MethodVersion::V1.0])
+            .map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            if !row.get::<_, bool>(4).map_err(failed)? {
+                return Ok(false);
+            }
+            let (Ok(actor), Ok(action), Ok(method), Ok(error)) = (
+                row.get_ref(0).map_err(failed)?.as_str(),
+                row.get_ref(1).map_err(failed)?.as_str(),
+                row.get_ref(2).map_err(failed)?.as_str(),
+                row.get_ref(3).map_err(failed)?.as_str(),
+            ) else {
+                return Ok(false);
+            };
+            if actor.len() > 256
+                || !receipt_actor(actor)
+                || !action
+                    .parse::<ActionId>()
+                    .is_ok_and(|id| id.to_string() == action)
+                || !Method::from_wire(method).is_some_and(|m| {
+                    matches!(
+                        m.group(),
+                        MethodGroup::PluginCatalogues | MethodGroup::Plugins
+                    ) && m.entry().effect == EffectClass::Write
+                })
+                || error.len() > kr_protocol::frame::StreamKind::Control.max_payload_len()
+                || !serde_json::from_str::<ProtocolError>(error).is_ok_and(|e| {
+                    e.is_consistent() && e.code != kr_protocol::error::ErrorCode::OutcomeUnknown
+                })
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     // A controller knows the environment of its receipts. At enrolment recover all removals
     // from hosts that omitted the decision. On resume check only the candidate for installation.
     // Retire the enrolment scan when upgrades from those hosts end.
@@ -1713,7 +1767,7 @@ impl Changes<'_> {
             ) else {
                 continue;
             };
-            if !removal_actor(&actor)
+            if !receipt_actor(&actor)
                 || !action
                     .parse::<ActionId>()
                     .is_ok_and(|id| id.to_string() == action)
@@ -2150,7 +2204,7 @@ impl InstallationRow {
     }
 }
 
-fn removal_actor(actor: &str) -> bool {
+fn receipt_actor(actor: &str) -> bool {
     use kr_protocol::scalars::from_base64url;
     use kr_protocol::sharing::{LOCAL_PRINCIPAL_PREFIX, local_actor};
 

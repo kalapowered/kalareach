@@ -5290,3 +5290,91 @@ fn a_missing_or_unrecognised_witness_does_not_prove_a_new_store() {
         }
     }
 }
+
+#[tokio::test]
+async fn only_a_complete_no_effect_receipt_preserves_setup_history() {
+    use kr_plugin_catalogue::{Claimed, ReceiptClaim, ReceiptKey, Recording};
+    use kr_protocol::error::{ErrorCode, ProtocolError};
+    let source = tempfile::tempdir().expect("generation");
+    let generation = adapter(source.path()).await;
+    let bundle = seed_bundle(&generation);
+    for change in [
+        "",
+        "state='unknown'",
+        "state='dispatching'",
+        "state='applied'",
+        "revision=1",
+        "result=X'01'",
+        "error=NULL",
+        "error='{}'",
+        "error=X'ff'",
+        "unknown error",
+        "inconsistent error",
+        "actor='unrecognised'",
+        "action='invalid'",
+        "method='plugin.list'",
+        "method='other.method'",
+        "method='session.create'",
+        "method_version=2",
+        "digest=X'01'",
+        "updated_at_ms=-1",
+        "deadline_ms='invalid'",
+    ] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        let claim = ReceiptClaim {
+            key: ReceiptKey::new(
+                kr_protocol::sharing::local_actor(501).as_str(),
+                kr_ipc::new_uuid().to_string(),
+            ),
+            digest: vec![7; 32],
+            method: "catalogue.remove".into(),
+            method_version: 1,
+            deadline_ms: None,
+        };
+        assert!(matches!(
+            catalogue.claim(&claim, 1).expect("claim"),
+            Claimed::Fresh
+        ));
+        let error = ProtocolError::new(ErrorCode::ResourceUnavailable, "absent");
+        let failure = Recording::new(&Owner::acting()).failure(&error);
+        catalogue
+            .settle_failure(&claim, &failure, 2)
+            .expect("refusal");
+        drop(catalogue);
+        if !change.is_empty() {
+            let db = old_connection(home.path());
+            if matches!(change, "unknown error" | "inconsistent error") {
+                let mut invalid = ProtocolError::new(ErrorCode::OutcomeUnknown, "not settled");
+                if change == "inconsistent error" {
+                    invalid.code = ErrorCode::PermissionDenied;
+                }
+                let unknown = serde_json::to_string(&invalid).expect("error");
+                assert_eq!(
+                    db.execute("UPDATE receipts SET error=?1", [unknown])
+                        .expect("contradiction"),
+                    1
+                );
+            } else {
+                assert_eq!(
+                    db.execute(&format!("UPDATE receipts SET {change}"), [])
+                        .expect("damage"),
+                    1
+                );
+            }
+        }
+        let mut restarted = offline(home.path());
+        let outcome = restarted.seed(&bundle, environment(), budgets()).await;
+        assert_eq!(
+            outcome.installed,
+            [plugin()],
+            "{change}: {}",
+            outcome.report()
+        );
+        assert_eq!(
+            history(&restarted, generation.manifest_digest()),
+            change.is_empty().then_some(UntouchedSeed),
+            "{change}"
+        );
+    }
+}
