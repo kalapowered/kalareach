@@ -2336,6 +2336,131 @@ async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_work
         .expect("the new limit");
 }
 
+/// A reserved round can lose its snapshot while it waits for the worker's link. Its
+/// report must not replace the last live report, and the next pass must retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_snapshot_overtaken_during_the_link_wait_does_not_reach_the_worker() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start().await;
+    let member = hosted.session().await.session.session_id;
+    assert!(hosted.counted_once_known().await.is_present());
+    passes(&hosted, 2).await;
+    let controller = hosted.controller();
+    let (entered, entering) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::Reserved && entered.send(()).is_ok() {
+            tokio::task::block_in_place(|| {
+                let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+            });
+        }
+    });
+
+    // The marker makes a pass due. The worker's own next report omits it.
+    assert!(controller.report_ending_binding(member, hosted.example.clone()));
+    let before = controller.passes_done();
+    controller.ask_for_admissions_pass();
+    tokio::task::spawn_blocking(move || entering.recv_timeout(PATIENCE))
+        .await
+        .expect("the wait ends")
+        .expect("the frame is reserved");
+    assert!(controller.admission_round_out(member));
+    let documents = index_documents(&hosted.tree.environment());
+    damage(&documents);
+    let newer = controller
+        .catalogue()
+        .snapshot_within(&[], tokio::time::Instant::now() + PATIENCE)
+        .await
+        .expect("the changed live set");
+    assert!(newer.is_partial());
+    drop(release);
+    until("the reserved round ends", || {
+        controller.passes_done() > before && !controller.admission_round_out(member)
+    })
+    .await;
+    assert_eq!(
+        controller.reported_releases(),
+        vec![(hosted.example.clone(), true)],
+        "the obsolete frame must not elicit a new report"
+    );
+    assert_eq!(hosted.pending().await.len(), 1);
+    passes(&hosted, 1).await;
+    assert!(
+        controller.reported_releases().is_empty(),
+        "a fresh partial round reaches the worker"
+    );
+    repair(&documents);
+    assert_eq!(
+        hosted.counted_once_known().await,
+        Nullable::some(U64::new(0))
+    );
+}
+
+/// A partial plan can include candidates from a second catalogue. If that catalogue's
+/// index fails before the plan finishes, those candidates also need a new check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_partial_plan_cannot_republish_candidates_from_another_damaged_index() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start_with_second().await;
+    let documents = index_documents(&hosted.tree.environment());
+    let second = hosted.second.as_ref().expect("the second catalogue");
+    damage(&documents_of(&documents, &second.origin.enrolment_key));
+    let controller = hosted.controller();
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let initial = controller
+        .catalogue()
+        .snapshot_within(&[], deadline)
+        .await
+        .expect("one unreadable index");
+    assert!(initial.is_partial());
+    assert!(
+        initial
+            .packages
+            .iter()
+            .any(|package| package.plugin_id == plugin())
+    );
+
+    let (entered, entering) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::PackageChecks && entered.send(()).is_ok() {
+            let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+        }
+    });
+    let first = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.catalogue().snapshot_within(&[], deadline).await })
+    };
+    tokio::task::spawn_blocking(move || entering.recv_timeout(PATIENCE))
+        .await
+        .expect("the wait ends")
+        .expect("the original plan is ready");
+    damage(&documents_of(
+        &documents,
+        &hosted.example.origin.enrolment_key,
+    ));
+    let latest = controller
+        .catalogue()
+        .snapshot_within(&[], deadline)
+        .await
+        .expect("two unreadable indexes");
+    assert!(latest.is_partial() && latest.packages.is_empty());
+    drop(release);
+    let result = first
+        .await
+        .expect("the task ends")
+        .expect("the plan is retried");
+    assert!(
+        result.packages.is_empty(),
+        "the earlier plan must not restore the first candidate"
+    );
+    assert_eq!(result.withheld, latest.withheld);
+    assert_eq!(result.revision, latest.revision);
+    assert!(result.epoch > latest.epoch);
+}
+
 /// A refresh whose one computation of the admissions fails starts no round from it: a round that
 /// finds no snapshot given computes one of its own, so each worker would cost a computation after
 /// the shared attempt. The first computation is held past the bound of the read, two workers are

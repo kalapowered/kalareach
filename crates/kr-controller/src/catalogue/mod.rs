@@ -565,6 +565,8 @@ pub enum TestingPoint {
     /// A snapshot that the cache has recorded, before the caller that asked for it takes a frame
     /// from it.
     Recorded,
+    /// A round reserved a frame and has not acquired its link yet.
+    Reserved,
     /// The start of a change, a read or a seed that holds the catalogue, once it holds a thread
     /// of its own and the executor's other tasks have been handed on.
     Held,
@@ -852,6 +854,16 @@ impl CatalogueModule {
         }
     }
 
+    /// Order frame reservations and report acceptance against partial snapshot publication.
+    /// Acquire the cache before the worker bridge. Never wait for a link under either lock.
+    pub(crate) fn with_snapshot_epoch<T>(&self, use_epoch: impl FnOnce(u64) -> T) -> T {
+        let cache = self
+            .snapshots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        use_epoch(cache.epoch)
+    }
+
     /// Returns the admissions in force now, as records on the wire, for this host: what new
     /// bindings may use and the state of every admitted release and of every release in `live`.
     ///
@@ -865,7 +877,7 @@ impl CatalogueModule {
     /// # Errors
     ///
     /// Returns `RESOURCE_UNAVAILABLE` when the catalogue stays busy or the computation runs past
-    /// `deadline`, and the refusal the catalogue decided when its records cannot be read. A whole
+    /// `deadline`, and the refusal the catalogue decided when its records cannot be read. A
     /// result whose computation began before a snapshot that holds a release back was recorded is
     /// not given: the admissions are computed again, up to three computations in all in one call,
     /// the first included, and the caller then gets `RESOURCE_UNAVAILABLE` and no result; its round
@@ -887,7 +899,7 @@ impl CatalogueModule {
         ))
     }
 
-    /// One computation of the admissions, or `None` where its whole result is out of date.
+    /// One computation of the admissions, or `None` where its result is out of date.
     async fn snapshot_once(
         &self,
         live: &[kr_protocol::admission::LiveRelease],
@@ -962,25 +974,24 @@ impl CatalogueModule {
                 let mut cache = snapshots
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // Even a partial result can carry candidates from an index that another
+                // computation has since found unreadable. Never assign them the new epoch.
+                if cache.epoch != began {
+                    return Ok(None);
+                }
                 if snapshot.is_partial() {
                     // What the cache holds says what an index held before it could not be read, and
                     // must not be served when the same releases are asked for again.
                     cache.epoch = cache.epoch.saturating_add(1);
                     cache.held = None;
                     snapshot.epoch = cache.epoch;
-                } else if cache.epoch == began {
+                } else {
                     snapshot.epoch = began;
                     cache.held = Some(CachedSnapshot {
                         revision,
                         live: key,
                         snapshot: snapshot.clone(),
                     });
-                } else {
-                    // A whole result that began before a snapshot holding a release back was
-                    // recorded says what an index held before it could not be read: no frame
-                    // may carry it, or the worker would take it for the whole set and the host
-                    // would stop asking for it.
-                    return Ok(None);
                 }
                 drop(cache);
                 #[cfg(feature = "testing")]

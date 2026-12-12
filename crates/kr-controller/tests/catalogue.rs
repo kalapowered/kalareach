@@ -7250,11 +7250,12 @@ mod native_bridges {
                     .next_frame(
                         session,
                         snapshot.revision,
+                        snapshot.epoch,
                         snapshot.covered(),
                         snapshot.withheld.clone(),
                     )
                     .expect("a new round");
-                bridge.note_snapshot(session, frame, snapshot.epoch, Recipient::Explicit);
+                bridge.note_recipient(session, frame, Recipient::Explicit);
                 deliver(snapshot, frame);
                 let reports = admissions
                     .report(session, broker.live_bindings(), &BTreeMap::new())
