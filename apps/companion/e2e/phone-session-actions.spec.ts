@@ -12,6 +12,7 @@ import type { Locator } from '@playwright/test'
 import { expect, test, type Page } from './page-errors'
 
 import { SETTLE_MS } from '../src/mobile/session/settle'
+import { androidWindow } from './keyboard'
 import { overrunning } from './layout'
 import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
@@ -279,3 +280,49 @@ test('a session opened from Needs you leads back to Needs you once its close is 
   await expect(page.getByRole('heading', { level: 1, name: 'Needs you' })).toBeVisible()
   await expect(page.locator('.m-session')).toHaveCount(0)
 })
+
+for (const [height, ime] of [[300, false], [560, true]] as const) {
+  test(`Tab reaches Close session in a terminal at height ${String(height)} before the window grows`, async ({ page }) => {
+    await openInControl(page, 'android', SIZES[1], 2)
+    await androidWindow(page, height, ime)
+    const actions = page.getByTestId('session-actions')
+    const terminal = page.getByRole('tab', { name: 'Terminal' })
+    const bar = page.locator('.m-sessionbar')
+    const back = bar.locator('.m-back')
+    const settings = bar.getByRole('button', { name: 'Settings' })
+    await expect(terminal).toHaveAttribute('aria-selected', 'true')
+    await expectReached(actions, TARGET.android)
+    await back.focus()
+    await page.keyboard.press('Tab')
+    await expect(actions, 'Tab reaches the session actions').toBeFocused()
+    await expect(actions).toHaveCSS('clip-path', 'none')
+    await expect.poll(async () => (await reach(actions)).reached).toBe(true)
+    await page.keyboard.press('Enter')
+    const sheet = page.getByTestId('sheet')
+    await expect(sheet).toHaveAttribute('data-presentation', 'here')
+    await page.keyboard.press('Tab')
+    const close = page.getByTestId('close-session-action')
+    await expect(close).toBeFocused()
+    await page.keyboard.press('Enter')
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true })
+    await expect(cancel).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(sheet).toHaveCount(0)
+    await expect(actions).toBeFocused()
+    await expect(actions).toHaveCSS('clip-path', 'none')
+    await expect(terminal).toHaveAttribute('aria-selected', 'true')
+    expect(await page.evaluate(() => window.krTestHost?.standings.carried.filter((c) => c.command === 'sessionClose')))
+      .toEqual([])
+    await page.keyboard.press('Shift+Tab')
+    await expect(back).toBeFocused()
+    await expect(actions).toHaveCSS('clip-path', 'none')
+    await page.keyboard.press('Tab')
+    await expect(actions).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(settings).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(actions).toBeFocused()
+    await androidWindow(page, 568, false)
+    await expectReached(actions, TARGET.android)
+  })
+}

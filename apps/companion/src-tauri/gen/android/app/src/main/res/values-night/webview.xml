@@ -1,6 +1,10 @@
 <resources>
     <color name="update_background">#171819</color>
     <color name="update_text">#F1F2F1</color>
+    <color name="update_muted">#C8CBC9</color>
+    <color name="update_secondary">#252729</color>
+    <color name="update_primary_press">#33FFFFFF</color>
+    <color name="update_secondary_press">#30F1F2F1</color>
     <color name="update_primary">#80E3BE</color>
     <color name="update_on_primary">#10271C</color>
 </resources>

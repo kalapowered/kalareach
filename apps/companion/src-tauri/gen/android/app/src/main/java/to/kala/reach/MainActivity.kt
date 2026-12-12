@@ -1,5 +1,7 @@
 package to.kala.reach
 
+import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.os.Environment
 import android.webkit.WebView
@@ -10,20 +12,31 @@ import androidx.lifecycle.ViewModel
 import app.tauri.AppPlugin
 import to.kala.reach.companion.mobile.CallBridgeHolder
 import to.kala.reach.companion.mobile.CurrentTokenHolder
+import to.kala.reach.companion.mobile.PendingBack
 import to.kala.reach.companion.push.FirebaseCurrentToken
 import to.kala.reach.companion.voice.PeerHook
 import to.kala.reach.companion.voice.VoiceCallBridge
+import to.kala.reach.platform.rememberAttention
+import to.kala.reach.platform.requestsAttention
 
-private const val AFTER_UPDATE = "to.kala.reach.webview.returned"
+internal fun Bundle.saveMainRoute(launch: Intent) {
+  putBoolean(MAIN_ATTENTION, launch.requestsAttention())
+}
+
+internal fun Activity.restoreMainLaunch(saved: Bundle?) {
+  // Android may supply the original task intent again, even after the page consumed a tap.
+  if (saved != null) setIntent(freshLaunch(this, saved.pendingAttention(intent)))
+}
 
 // A replacement activity inherits this flag. A new process starts with its own Tauri setup.
 internal class BackRegistration : ViewModel() {
   var bound = false
+  val pending = PendingBack()
 }
 
 class MainActivity : TauriActivity() {
   private val backRegistration by viewModels<BackRegistration>()
-  private var afterUpdate = false
+  private val startupBack by lazy { StartupBack(this, backRegistration.pending) }
   private var page: WebView? = null
 
   override fun onWebViewCreate(webView: WebView) {
@@ -35,18 +48,14 @@ class MainActivity : TauriActivity() {
       getPluginManager().load(null, "app", AppPlugin(this), "null")
     }
     backRegistration.bound = true
+    startupBack.attach(webView)
     page = webView
     ViewCompat.requestApplyInsets(findViewById(android.R.id.content))
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    val restored = savedInstanceState?.takeUnless { it.containsKey(UPDATE_STATE) }
-    // Android may supply the original task intent again on a later recreation.
-    if (savedInstanceState != null && (restored == null || restored.containsKey(AFTER_UPDATE))) {
-      afterUpdate = true
-      val pending = savedInstanceState.getBoolean(if (restored == null) UPDATE_STATE else AFTER_UPDATE)
-      setIntent(freshLaunch(this, pending))
-    }
+    val restored = savedInstanceState.mainState()
+    restoreMainLaunch(savedInstanceState)
     enableEdgeToEdge()
     // Before the platform plugin loads, which finds the voice call through this. It holds the
     // application's context and no activity, so a call outlives the activity that started it, and
@@ -62,17 +71,23 @@ class MainActivity : TauriActivity() {
     // view exists, so a chooser cannot make a file while this runs.
     if (restored == null) removeCameraPhotos()
     super.onCreate(restored)
+    startupBack.install()
     installKeyboardInsets(findViewById(android.R.id.content)) { page }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    // If the plugin has not loaded yet, the tap is still on the incoming intent.
+    rememberAttention(intent)
   }
 
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
-    // PlatformPlugin removes the route from this intent as soon as it reads it.
-    if (afterUpdate) outState.putBoolean(AFTER_UPDATE, intent.requestsAttention())
+    outState.saveMainRoute(intent)
   }
 
   override fun onRestoreInstanceState(savedInstanceState: Bundle) {
-    super.onRestoreInstanceState(if (savedInstanceState.containsKey(UPDATE_STATE)) Bundle() else savedInstanceState)
+    super.onRestoreInstanceState(savedInstanceState.mainState() ?: Bundle())
   }
 
   /**

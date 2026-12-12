@@ -271,47 +271,66 @@ interface PublishedEvent {
   readonly revision: number
 }
 
-/**
- * The platform's Back, as the framework gives it to the page.
- *
- * On Android the framework hands the page each Back as an event and does nothing else with it, so the
- * page decides what a Back closes. This is the one place that asks for the event. It asks once for
- * each page load, when the port is built, and never takes the request back: a Back that came while
- * the request was taken back would reach the system's own Back with a surface still open.
- *
- * A limit of the framework: after a reload it keeps the channel of the old page. Until the new
- * page's request is taken, a Back can end in that dead channel and do nothing (the framework logs
- * one line, `Couldn't find callback id`, for each earlier load; it is harmless).
- *
- * A request that fails is logged once and is not asked again. What a person sees then depends on the
- * load. On a first load the framework holds no channel for the page, so its own Back acts: with no
- * history entry it sends the application away, a surface open or not. After a reload the
- * old page's channel stays the only one, and a Back does nothing until the page is loaded again.
- *
- * Other platforms ask for nothing: the phone of Apple has no Back key and its web view's swipe-back
- * is off, and a computer has no Back.
- */
-const backListeners = new Set<() => void>()
+// The native activity holds early presses. Only Tauri delivers a Back to the stack.
+type BackState = 'opening' | 'ready' | 'failed' | 'gone'
+type BackWindow = Window & { krBackState?: { postMessage: (state: BackState) => void } }
 let backAsked = false
+let registered = false
+let announced = false
+let retired = false
+let pendingBack = 0
+let stack: { receive: () => void } | null = null
 
-/** Asks the framework for the Back event on Android, once for the life of this page. */
+function reportBack(state: BackState): void {
+  if (window.top === window) (window as BackWindow).krBackState?.postMessage(state)
+}
+
+function readyForBack(): void {
+  if (retired || !registered || announced || !stack) return
+  announced = true
+  reportBack('ready')
+}
+
+/** Ask once per Android document. A late answer belongs only to that document. */
 function startBackEvent(): void {
   if (backAsked) return
   backAsked = true
   if (typeof navigator === 'undefined') return
   if (detectSurface(navigator.userAgent, navigator.maxTouchPoints) !== 'android') return
+  reportBack('opening')
+  window.addEventListener('pagehide', () => {
+    retired = true
+    pendingBack = 0
+    stack = null
+    reportBack('gone')
+  }, { once: true })
   onBackButtonPress(() => {
-    for (const listener of [...backListeners]) listener()
-  }).catch((error: unknown) => {
+    if (retired) return
+    if (stack && pendingBack === 0) stack.receive()
+    else pendingBack = Math.min(8, pendingBack + 1)
+  }).then(() => {
+    registered = true
+    readyForBack()
+  }, (error: unknown) => {
+    if (retired) return
+    reportBack('failed')
     console.error('The Back event could not be asked for; the page gets no Back until it is loaded again.', error)
   })
 }
 
-/** Tells `listener` each Back that reaches the page. Returns the function that stops it. */
+/** Drain after the layout commit, when a Back can synchronously close the top surface. */
 function subscribeBack(listener: () => void): () => void {
-  backListeners.add(listener)
+  const subscriber = { receive: listener }
+  stack = subscriber
+  queueMicrotask(() => {
+    if (retired || stack !== subscriber) return
+    const count = pendingBack
+    pendingBack = 0
+    for (let i = 0; i < count && stack === subscriber; i++) subscriber.receive()
+    readyForBack()
+  })
   return () => {
-    backListeners.delete(listener)
+    if (stack === subscriber) stack = null
   }
 }
 

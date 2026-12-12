@@ -17,10 +17,11 @@ import android.util.Base64
 import android.util.Log
 import android.view.WindowManager
 import android.webkit.WebView
-import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.fragment.app.FragmentActivity
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
 import androidx.core.app.NotificationManagerCompat
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
@@ -47,13 +48,14 @@ import to.kala.reach.companion.mobile.CallRefused
 import to.kala.reach.companion.mobile.CallWire
 import to.kala.reach.companion.mobile.CurrentTokenHolder
 import to.kala.reach.companion.mobile.KeyFilings
-import to.kala.reach.companion.mobile.NotificationRoute
 import to.kala.reach.companion.mobile.OwnerAuthenticators
 import to.kala.reach.companion.mobile.PreviewKeySet
 import to.kala.reach.companion.mobile.PushStores
 import to.kala.reach.companion.mobile.PushToken
 import to.kala.reach.companion.mobile.SecretFiles
+import to.kala.reach.companion.mobile.AuthTabResult
 import to.kala.reach.companion.mobile.SignInSession
+import java.util.UUID
 
 @InvokeArg
 class SessionArguments {
@@ -120,7 +122,8 @@ class WrittenArguments {
         Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications"),
     ],
 )
-class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
+class PlatformPlugin(activity: Activity) : Plugin(activity) {
+    private val application = activity.applicationContext
     @Volatile private var background: Channel? = null
 
     @Command
@@ -129,7 +132,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject())
     }
 
-    override fun onStop(activity: androidx.appcompat.app.AppCompatActivity) {
+    override fun onStop(activity: AppCompatActivity) {
         if (!activity.isChangingConfigurations) background?.send(JSObject())
     }
 
@@ -155,7 +158,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     private val keyFilings = KeyFilings { PushStores.limited(noBackup, KeystoreSealer()) }
 
     private val secrets by lazy {
-        SecretFiles(File(activity.noBackupFilesDir, "secrets"), KeystoreSealer())
+        SecretFiles(File(application.noBackupFilesDir, "secrets"), KeystoreSealer())
     }
 
     private val session = SignInSession()
@@ -163,17 +166,12 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     private val queued = ArrayDeque<JSObject>()
 
     override fun load(webView: WebView) {
-        // The screen a tap on a notification opened the application on, if it did: kept until the
-        // application asks, which is once.
-        activity.intent?.getStringExtra(NotificationRoute.EXTRA)?.let {
-            route = it
-            activity.intent.removeExtra(NotificationRoute.EXTRA)
-        }
+        PluginManager.activity?.let { current -> current.rememberAttention(current.intent) }
         // Without its start the verifier refuses every certificate, so an HTTPS request fails and
         // says so; everything that needs no request keeps working, rather than the application
         // failing to start. The log says which happened.
         try {
-            TlsVerifier.start(activity.applicationContext)
+            TlsVerifier.start(application)
             Log.i(LOG_TAG, "the platform TLS verifier has the application context")
         } catch (failure: RuntimeException) {
             Log.e(LOG_TAG, "the platform TLS verifier could not start", failure)
@@ -182,12 +180,36 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
 
     // Reading a QR code. The scanner is shown over the application, one at a time, and answers once.
 
-    private var scanning: CodeScanner? = null
+    private var scanning: CameraRequest? = null
+
+    private fun current() = PluginManager.activity?.takeUnless {
+        it.isFinishing || it.isDestroyed || it.isChangingConfigurations
+    }
+
+    private fun foreground() = current()?.takeIf {
+        it.lifecycle.currentState == Lifecycle.State.RESUMED && !it.supportFragmentManager.isStateSaved
+    }
+
+    override fun onDestroy(activity: AppCompatActivity) {
+        scanning?.destroyed(activity)
+        ownerPrompt?.destroyed(activity)
+        authTab?.destroyed(activity)
+    }
+
+    override fun onResume(activity: AppCompatActivity) {
+        if (activity !== current()) return
+        if (ownerPrompt == null) OwnerPrompt.discardRestored(activity)
+        authTab?.let { if (session.result(it.attempt)) bindAuthTab(activity, it) }
+        // ComponentActivity enters RESUMED after its onResume returns.
+        deadlines.post {
+            if (activity === foreground()) scanning?.resume()
+        }
+    }
 
     /** Which sources this device reads a code from: its camera, when it has one. */
     @Command
     fun scanSources(invoke: Invoke) {
-        val camera = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+        val camera = application.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
         invoke.resolve(JSObject().put("camera", camera).put("photo", false))
     }
 
@@ -210,21 +232,20 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     /** Shows the scanner, after the camera is allowed, and answers when it closes. */
     @Command
     fun scanCamera(invoke: Invoke) {
-        // One at a time: a newer request ends the older one, which answers with a cancel.
-        scanning?.cancel()
-        if (getPermissionState("camera") == PermissionState.GRANTED) {
-            showScanner(invoke)
-        } else {
-            requestPermissionForAlias("camera", invoke, "cameraAnswered")
+        val host = foreground()
+        if (host == null || scanning != null) {
+            invoke.resolve(scanAnswer(ScanOutcome.Cancelled))
+            return
         }
-    }
-
-    @PermissionCallback
-    fun cameraAnswered(invoke: Invoke) {
-        if (getPermissionState("camera") == PermissionState.GRANTED) {
-            showScanner(invoke)
-        } else {
-            invoke.resolve(scanAnswer(ScanOutcome.CameraDenied))
+        val request = CameraRequest(host, ::foreground) { outcome ->
+            scanning = null
+            invoke.resolve(scanAnswer(outcome))
+        }
+        scanning = request
+        try {
+            request.start()
+        } catch (failure: RuntimeException) {
+            request.destroyed(host)
         }
     }
 
@@ -241,8 +262,17 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun keepAwake(invoke: Invoke) {
         val arguments = invoke.parseArgs(KeepAwakeArguments::class.java)
-        activity.runOnUiThread {
-            val window = activity.window
+        val host = current()
+        if (host == null) {
+            invoke.reject("the application has no screen")
+            return
+        }
+        host.runOnUiThread {
+            if (host !== current()) {
+                invoke.reject("the application has no screen")
+                return@runOnUiThread
+            }
+            val window = host.window
             if (arguments.on) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } else {
@@ -260,27 +290,30 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
      */
     @Command
     fun leave(invoke: Invoke) {
-        val current = PluginManager.activity
+        val current = current()
         if (current == null) {
             invoke.reject("the application has no screen to leave")
             return
         }
         current.runOnUiThread {
+            if (current !== this.current()) {
+                invoke.reject("the application has no screen to leave")
+                return@runOnUiThread
+            }
             current.moveTaskToBack(true)
             invoke.resolve(done())
         }
     }
 
     // The owner's presence. The system draws the prompt; one at a time. A request that comes while one
-    // is up is not confirmed, and the one that is up is left alone: the library keeps one callback for
-    // every prompt of an activity, so a second prompt would take the first one's answer.
+    // is up cannot displace it or use its answer.
 
     private var ownerPrompt: OwnerPrompt? = null
 
     /** Which ceremony this phone offers its owner: a strong biometric, the screen lock, or none. */
     @Command
     fun presenceKind(invoke: Invoke) {
-        val host = activity as? FragmentActivity
+        val host = current()
         val kind = if (host == null) "none" else OwnerAuthenticators.kind(OwnerPrompt.ask(host))
         invoke.resolve(JSObject().put("kind", kind))
     }
@@ -289,14 +322,18 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun presence(invoke: Invoke) {
         val arguments = invoke.parseArgs(PresenceArguments::class.java)
-        activity.runOnUiThread {
-            if (ownerPrompt != null) {
+        val host = foreground()
+        if (host == null) {
+            invoke.resolve(JSObject().put("outcome", "not_confirmed"))
+            return
+        }
+        host.runOnUiThread {
+            if (ownerPrompt != null || host !== foreground()) {
                 invoke.resolve(JSObject().put("outcome", "not_confirmed"))
                 return@runOnUiThread
             }
-            val host = activity as? FragmentActivity
-            val ask = if (host == null) null else OwnerPrompt.ask(host)
-            if (host == null || ask == null) {
+            val ask = OwnerPrompt.ask(host)
+            if (ask == null) {
                 invoke.resolve(JSObject().put("outcome", "unavailable"))
                 return@runOnUiThread
             }
@@ -305,17 +342,26 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolve(JSObject().put("outcome", outcome))
             }
             ownerPrompt = prompt
-            prompt.show()
+            try {
+                prompt.show()
+            } catch (failure: RuntimeException) {
+                prompt.destroyed(host)
+            }
         }
     }
 
     /** Opens this application's own page in the system's settings, where the camera is allowed. */
     @Command
     fun openSettings(invoke: Invoke) {
+        val host = foreground()
+        if (host == null) {
+            invoke.reject("the settings page could not be opened")
+            return
+        }
         try {
-            val page = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null))
+            val page = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", host.packageName, null))
             page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            activity.startActivity(page)
+            host.startActivity(page)
             invoke.resolve(JSObject().put("done", true))
         } catch (failure: ActivityNotFoundException) {
             invoke.reject("the settings page could not be opened")
@@ -327,14 +373,12 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     // (which the receiver reads without the application running), the limited key store, and the
     // screen a tap on a notification opened the application on.
 
-    private var route: String? = null
-
     private val noBackup: File
-        get() = activity.noBackupFilesDir
+        get() = application.noBackupFilesDir
 
     /** Where the person's answer stands: `granted`, `denied` or `unknown`, read without asking. */
     private fun notificationState(): String {
-        val enabled = NotificationManagerCompat.from(activity).areNotificationsEnabled()
+        val enabled = NotificationManagerCompat.from(application).areNotificationsEnabled()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             return if (enabled) "granted" else "denied"
         }
@@ -372,7 +416,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
      */
     @Command
     fun pushToken(invoke: Invoke) {
-        val preferences = activity.getSharedPreferences(PushStores.TOKEN_STORE, Context.MODE_PRIVATE)
+        val preferences = application.getSharedPreferences(PushStores.TOKEN_STORE, Context.MODE_PRIVATE)
         Thread {
             val token = PushToken.read(
                 stored = { preferences.getString(PushStores.TOKEN_KEY, null) },
@@ -449,23 +493,8 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     /** The screen a tap on a notification opened the application on, once. */
     @Command
     fun pushRoute(invoke: Invoke) {
-        val taken = route
-        route = null
+        val taken = PluginManager.activity?.intent?.takeAttention()
         invoke.resolve(JSObject().put("route", taken ?: JSONObject.NULL))
-    }
-
-    private fun showScanner(invoke: Invoke) {
-        val host = activity as? ComponentActivity
-        if (host == null) {
-            invoke.reject("there is no screen to show the scanner on")
-            return
-        }
-        val scanner = CodeScanner(host) { outcome ->
-            scanning = null
-            invoke.resolve(scanAnswer(outcome))
-        }
-        scanning = scanner
-        scanner.show()
     }
 
     /** The one answer a request to read a code gets, in the words the plugin's Rust half reads. */
@@ -556,7 +585,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
             if (opening.end()) invoke.reject(failure.message ?: failure.toString(), "engine")
             return
         }
-        val notifications = NotificationManagerCompat.from(activity).areNotificationsEnabled()
+        val notifications = NotificationManagerCompat.from(application).areNotificationsEnabled()
         carryOut(invoke, afterwards = { opening.end() }) { bridge ->
             bridge.open(arguments.call, CallNews { frame -> arguments.events.send(JSObject(frame)) })
             CallWire.opened(notifications)
@@ -650,7 +679,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun deviceFacts(invoke: Invoke) {
         val given = try {
-            Settings.Global.getString(activity.contentResolver, Settings.Global.DEVICE_NAME)
+            Settings.Global.getString(application.contentResolver, Settings.Global.DEVICE_NAME)
         } catch (refused: SecurityException) {
             null
         }
@@ -666,15 +695,15 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     fun capabilities(invoke: Invoke) {
         val facts = JSObject()
         facts.put("sdk", Build.VERSION.SDK_INT)
-        val browser = CustomTabsClient.getPackageName(activity, null)
+        val browser = CustomTabsClient.getPackageName(application, null)
         facts.put("customTabs", browser != null)
         facts.put(
             "authTab",
-            browser != null && CustomTabsClient.isAuthTabSupported(activity, browser),
+            browser != null && CustomTabsClient.isAuthTabSupported(application, browser),
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val state = activity.getSystemService(DomainVerificationManager::class.java)
-                ?.getDomainVerificationUserState(activity.packageName)
+            val state = application.getSystemService(DomainVerificationManager::class.java)
+                ?.getDomainVerificationUserState(application.packageName)
             facts.put(
                 "linkVerified",
                 state?.hostToStateMap?.get(CALLBACK_HOST) ==
@@ -696,6 +725,13 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
                 return
             }
         }
+        val host = foreground()
+        if (host == null) {
+            invoke.resolve(event(arguments.attempt, "failed"))
+            return
+        }
+        authTab?.cancel()
+        authTab = null
         session.begin(arguments.attempt, mode)?.let { earlier -> deliver(event(earlier, "cancelled")) }
         queued.clear()
         waiting = invoke
@@ -709,38 +745,51 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
                     tab.intent.data = address
                     tab.intent.putExtra(AuthTabIntent.EXTRA_HTTPS_REDIRECT_HOST, arguments.httpsHost)
                     tab.intent.putExtra(AuthTabIntent.EXTRA_HTTPS_REDIRECT_PATH, arguments.httpsPath)
-                    launchAuthTab(arguments.attempt, tab.intent)
+                    launchAuthTab(host, arguments.attempt, tab.intent)
                 }
                 SignInSession.Mode.CUSTOM_TAB ->
-                    CustomTabsIntent.Builder().build().launchUrl(activity, address)
+                    CustomTabsIntent.Builder().build().launchUrl(host, address)
             }
-        } catch (failure: ActivityNotFoundException) {
+        } catch (failure: RuntimeException) {
             end(arguments.attempt, event(arguments.attempt, "failed"))
         }
     }
 
-    private fun launchAuthTab(launchedFor: String, intent: Intent) {
-        val registry = (activity as ComponentActivity).activityResultRegistry
-        lateinit var launcher: ActivityResultLauncher<Intent>
-        launcher = registry.register(
-            "to.kala.reach.platform.sign-in.$launchedFor",
-            ActivityResultContracts.StartActivityForResult(),
-        ) { result ->
-            launcher.unregister()
-            if (!session.result(launchedFor)) return@register
-            val answer = event(launchedFor, "result")
-            answer.put("code", result.resultCode)
-            result.data?.data?.let { answer.put("url", it.toString()) }
-            end(launchedFor, answer)
+    private var authTab: AuthTabResult<AppCompatActivity, ActivityResult>? = null
+
+    private fun launchAuthTab(host: AppCompatActivity, attempt: String, intent: Intent) {
+        val key = "to.kala.reach.platform.sign-in.${UUID.randomUUID()}"
+        val tab = AuthTabResult<AppCompatActivity, ActivityResult>(attempt, key) { result ->
+            if (session.result(attempt)) {
+                val answer = event(attempt, "result")
+                answer.put("code", result.resultCode)
+                result.data?.data?.let { answer.put("url", it.toString()) }
+                end(attempt, answer)
+            }
         }
-        launcher.launch(intent)
+        authTab = tab
+        bindAuthTab(host, tab)?.launch(intent)
+    }
+
+    private fun bindAuthTab(
+        host: AppCompatActivity,
+        tab: AuthTabResult<AppCompatActivity, ActivityResult>,
+    ): ActivityResultLauncher<Intent>? {
+        var launcher: ActivityResultLauncher<Intent>? = null
+        tab.bind(host) { key, receive ->
+            val registered = host.activityResultRegistry.register(
+                key, ActivityResultContracts.StartActivityForResult(),
+            ) { result ->
+                if (host === current()) receive(result)
+            }
+            launcher = registered
+            registered::unregister
+        }
+        return launcher.takeIf { authTab === tab }
     }
 
     override fun onNewIntent(intent: Intent) {
-        intent.getStringExtra(NotificationRoute.EXTRA)?.let {
-            route = it
-            intent.removeExtra(NotificationRoute.EXTRA)
-        }
+        PluginManager.activity?.rememberAttention(intent)
         val data = intent.data ?: return
         if (intent.action != Intent.ACTION_VIEW || data.scheme != "https" ||
             data.host != CALLBACK_HOST || data.path != CALLBACK_PATH
@@ -824,6 +873,8 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     /** Ends [attempt] with [answer]: the waiting call is answered, and nothing of it is kept. */
     private fun end(attempt: String, answer: JSObject) {
         if (!session.ended(attempt)) return
+        authTab?.cancel()
+        authTab = null
         deliver(answer)
         queued.clear()
     }

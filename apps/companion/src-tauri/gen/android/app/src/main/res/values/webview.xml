@@ -1,12 +1,15 @@
 <resources>
     <color name="update_background">#FCFDFC</color>
     <color name="update_text">#14201B</color>
+    <color name="update_muted">#43544B</color>
+    <color name="update_secondary">#F0F3EF</color>
+    <color name="update_primary_press">#33000000</color>
+    <color name="update_secondary_press">#2414201B</color>
     <color name="update_primary">#0B6E4A</color>
     <color name="update_on_primary">#FFFFFF</color>
     <string name="webview_title">Update WebView</string>
     <string name="webview_help">KalaReach needs Android System WebView %1$d or later.</string>
     <string name="webview_system_update">Check for system updates in Settings.</string>
-    <string name="webview_retry">WebView still needs an update. %1$s</string>
     <string name="webview_store">Open Google Play</string>
     <string name="webview_again">Try again</string>
 </resources>

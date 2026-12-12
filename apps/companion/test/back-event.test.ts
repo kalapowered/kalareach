@@ -2,12 +2,6 @@
  * The platform's Back as the framework gives it to the page: asked for once for each page load, when
  * the host port is built, on Android only, and never taken back.
  *
- * A limit of the framework, which no case here can change: after a reload it keeps the channel of the
- * old page, and until the new page's request is taken a Back can end in that dead channel and do
- * nothing. A request that fails leaves the page with no event: on a first load the framework's own
- * Back then acts, and after a reload a Back does nothing. The cases hold what the page does: it asks
- * again at each load, and asks no more after a failure.
- *
  * A case that needs the framework's call of the function that the page gave it makes that call by
  * hand, as the framework does at a Back: after the request was answered in most cases, and before it
  * in one. The failure case calls nothing, since a refused request is never answered.
@@ -37,6 +31,8 @@ const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebK
 const DESKTOP = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36'
 
 afterEach(() => {
+  window.dispatchEvent(new Event('pagehide'))
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
   asked.mockReset()
 })
@@ -75,21 +71,85 @@ describe('the Back event of the framework', () => {
     expect(unregister).not.toHaveBeenCalled()
   })
 
-  it('reaches each listener that stands at the Back, and none that has stopped', async () => {
+  it('delivers to the current stack only, even if the old stack stops late', async () => {
     asked.mockResolvedValue({ unregister: () => Promise.resolve() })
     const { build } = await pageLoad(ANDROID)
     const port = build()
     const first = vi.fn()
     const second = vi.fn()
-    port.onPlatformBack(first)
+    const retire = port.onPlatformBack(first)
     const stop = port.onPlatformBack(second)
+    retire()
     frameworkBack()()
-    expect(first).toHaveBeenCalledTimes(1)
+    expect(first).not.toHaveBeenCalled()
     expect(second).toHaveBeenCalledTimes(1)
     stop()
     frameworkBack()()
-    expect(first).toHaveBeenCalledTimes(2)
     expect(second).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for both listeners and drains early Back presses once in order', async () => {
+    const post = vi.fn()
+    vi.stubGlobal('krBackState', { postMessage: post })
+    asked.mockResolvedValue({ unregister: () => Promise.resolve() })
+    const { build } = await pageLoad(ANDROID)
+    const port = build()
+    await Promise.resolve()
+    expect(post.mock.calls).toEqual([['opening']])
+    frameworkBack()()
+    frameworkBack()()
+    const stale = vi.fn()
+    port.onPlatformBack(stale)()
+    const actions = ['sheet', 'page', 'root']
+    const closed: (string | undefined)[] = []
+    port.onPlatformBack(() => { closed.push(actions.shift()) })
+    expect(closed).toEqual([])
+    frameworkBack()()
+    await Promise.resolve()
+    expect(stale).not.toHaveBeenCalled()
+    expect(closed).toEqual(['sheet', 'page', 'root'])
+    expect(post.mock.calls).toEqual([['opening'], ['ready']])
+    window.dispatchEvent(new Event('pagehide'))
+    frameworkBack()()
+    await Promise.resolve()
+    expect(post.mock.calls).toEqual([['opening'], ['ready'], ['gone']])
+    expect(closed).toHaveLength(3)
+  })
+
+  it('bounds the queue and ignores stale registration after the page leaves', async () => {
+    const post = vi.fn()
+    vi.stubGlobal('krBackState', { postMessage: post })
+    let finish: () => void = () => undefined
+    asked.mockReturnValue(new Promise((resolve) => {
+      finish = () => { resolve({ unregister: () => Promise.resolve() }) }
+    }))
+    const { build } = await pageLoad(ANDROID)
+    const port = build()
+    for (let i = 0; i < 20; i++) frameworkBack()()
+    const heard = vi.fn()
+    port.onPlatformBack(heard)
+    await Promise.resolve()
+    expect(heard).toHaveBeenCalledTimes(8)
+    expect(post.mock.calls).toEqual([['opening']])
+    window.dispatchEvent(new Event('pagehide'))
+    finish()
+    await Promise.resolve()
+    expect(post.mock.calls).toEqual([['opening'], ['gone']])
+  })
+
+  it('ignores a late failure from a document that already left', async () => {
+    const post = vi.fn()
+    vi.stubGlobal('krBackState', { postMessage: post })
+    let refuse: () => void = () => undefined
+    asked.mockReturnValue(new Promise((_, reject) => {
+      refuse = () => { reject(new Error('the old document was replaced')) }
+    }))
+    const { build } = await pageLoad(ANDROID)
+    build().onPlatformBack(vi.fn())
+    window.dispatchEvent(new Event('pagehide'))
+    refuse()
+    await Promise.resolve()
+    expect(post.mock.calls).toEqual([['opening'], ['gone']])
   })
 
   it('reaches a listener that came after the request, and is not lost to one that is still unanswered', async () => {
@@ -131,10 +191,9 @@ describe('the Back event of the framework', () => {
     expect(unregister).not.toHaveBeenCalled()
   })
 
-  // The framework refused the request, so it never calls the function that the module gave it: the
-  // page gets no Back event, and a failed request is not asked again. On a first load the framework's
-  // own Back then acts; after a reload the old page's channel is the only one, and a Back does nothing.
   it('logs a request that fails once and asks no more, so that the page gets no Back from the framework', async () => {
+    const post = vi.fn()
+    vi.stubGlobal('krBackState', { postMessage: post })
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     asked.mockRejectedValue(new Error('no listener may be registered'))
     const { build } = await pageLoad(ANDROID)
@@ -149,5 +208,6 @@ describe('the Back event of the framework', () => {
     await Promise.resolve()
     expect(asked).toHaveBeenCalledTimes(1)
     expect(logged).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls).toEqual([['opening'], ['failed']])
   })
 })
