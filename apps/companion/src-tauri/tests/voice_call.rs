@@ -3815,8 +3815,18 @@ async fn a_call_is_not_ended_while_the_choice_of_host_is_not_known() {
         scene.phone.companion.device().host_in_use().is_err(),
         "the choice is not known while the file is damaged"
     );
-    // A tick of the call's own check is 100 ms: this is fifteen of them.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Each tick of the call's own check reads the host first and then asks native code for a sign
+    // of life, so fifteen more signs are fifteen ticks that ended nothing.
+    let signs = scene.platform.count("alive");
+    tokio::time::timeout(WATCHDOG, async {
+        while scene.platform.count("alive") < signs + 15 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect(
+        "fifteen ticks of the call's own check ran within their bound, and the call did not end",
+    );
     let state = scene.state();
     assert_eq!(state["running"], true, "the call went on: {state}");
     assert!(

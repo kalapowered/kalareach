@@ -2933,12 +2933,16 @@ async fn seen_before_it_is_recorded(phone: &Phone, record: &PairedHost) {
     };
     let file = phone.data.path().join("command-host");
     let handle = phone.companion.app.handle().clone();
-    tokio::task::spawn_blocking(move || {
-        handle
-            .state::<companion_tauri::AppState>()
-            .under_the_choice_gate(|| companion_tauri::device::usefile::write(&file, &state))
-    })
+    tokio::time::timeout(
+        WATCHDOG,
+        tokio::task::spawn_blocking(move || {
+            handle
+                .state::<companion_tauri::AppState>()
+                .under_the_choice_gate(|| companion_tauri::device::usefile::write(&file, &state))
+        }),
+    )
     .await
+    .expect("the choice gate is taken within its bound")
     .expect("the choice gate is taken")
     .expect("the file that keeps the choice is written");
 }
@@ -3139,13 +3143,23 @@ async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_its_session_t
         .join(companion_tauri::device::HOSTS_DIRECTORY)
         .join("hosts.json");
     let aside = list.with_file_name("hosts.aside");
+    // A cycle that read the list has ended its visits and its prune, so the next cycle that cannot
+    // read it finds the session the watcher holds.
+    until_list_read(&watcher, true).await;
     std::fs::copy(&list, &aside).expect("the list is kept aside");
     std::fs::write(&list, b"this is not a list").expect("the list is spoiled");
-    // Three visits hold at least two cycles that read no list.
-    tokio::time::sleep(Rates::PRODUCT.visit_every * 3).await;
+    // A cycle that read no list has decided what to do with the session.
+    until_list_read(&watcher, false).await;
     std::fs::rename(&aside, &list).expect("the list is back");
-    // Two visits hold at least one cycle that visits the host again.
-    tokio::time::sleep(Rates::PRODUCT.visit_every * 2).await;
+    // A request that the host is sent after the list is back is a visit that came after it.
+    let visits = owner.control.sent(Method::OwnerConfirmationPending);
+    tokio::time::timeout(WATCHDOG, async {
+        while owner.control.sent(Method::OwnerConfirmationPending) == visits {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a visit follows the list's return within its bound");
 
     let again = support::listed(&watcher, |request| request.reference == waiting.reference).await;
     assert_eq!(
@@ -3159,6 +3173,18 @@ async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_its_session_t
         opened,
         "a cycle that could not read the list let the session go, and the next visit opened another"
     );
+}
+
+/// Waits until the watcher's view says `wanted` of its last cycle's read of the list of paired
+/// hosts, for at most the watchdog.
+async fn until_list_read(watcher: &Owner, wanted: bool) {
+    tokio::time::timeout(WATCHDOG, async {
+        while watcher.view().hosts_known != wanted {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a cycle of the watcher says what it read within its bound");
 }
 
 /// Whether the pairing screen's row says in its words that the account must sign in.
