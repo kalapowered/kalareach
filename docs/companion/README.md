@@ -388,8 +388,8 @@ module:
 - The service it pairs through is `https://reach.kala.to` until the person picks another, and the
   choice is kept in `pairing-origin`.
 - The host its commands go to, and the pairings that the last decision of the application saw, are
-  kept in `command-host`, written whole and renamed into place, and a choice that could not be kept
-  is not made. The file is one JSON object with three members, each required: `version` (1),
+  kept in `command-host`, written whole and renamed into place. The file is one JSON object with
+  three members, each required: `version` (1),
   `in_use` (a digest or null) and `seen` (a sorted list of digests). A pairing is one SHA-256
   digest over a label of the file and the host's identity, the host's endpoint and the identity
   the host gave the device, so no endpoint key stands in the file in the clear, which the phone's
@@ -406,11 +406,12 @@ module:
   that step reads is what the application remembers of the host in use. A file or list that cannot
   be read leaves the choice not known, which is not none. When a read or a write fails, the
   connection's state says in one plain sentence that the decision could not choose a computer and
-  tries again by itself, at the pace of the keeper's own retries. Where the step read the choice as
-  not known, it says instead that the saved choice is damaged and to pick a computer by hand.
-  Neither sentence names a host, a path or a system number; those go to the log. A sentence is
-  shown only while no connection is held and no choice or keeper has words of its own. Every end
-  of a choice, every forget and a choice by hand takes it away.
+  tries again by itself, at the pace of the keeper's own retries. Where the decision read the saved
+  choice as damaged and the step read the choice as not known, it says instead that the saved
+  choice is damaged and to pick a computer by hand. Neither sentence names a host, a path or a
+  system number; those go to the log. A sentence is shown only while no connection is held and no
+  choice or keeper has words of its own. Every end of a choice, every forget that goes through, a
+  choice by hand and a step that reads the choice otherwise than before takes it away.
 - The last release matrix this computer accepted from the managed service is kept in
   `release-matrix`, and it is read again at start, when a pairing attempt starts, when the
   application comes to the front and when the phone unlocks, whenever the kept copy is six hours old

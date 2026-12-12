@@ -559,7 +559,7 @@ fn read_and_decide<R: Runtime>(
             return failed(
                 step,
                 "the file that keeps the choice of computer is of an older shape".to_owned(),
-                Told::ChoiceDamaged,
+                Told::Unchosen,
             );
         }
     };
