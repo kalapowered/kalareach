@@ -1378,6 +1378,11 @@ impl OwnerConfirmations {
             }
             // No reply, one that does not know, a transient refusal, or none from the host: it may
             // have taken the answer all the same.
+            // The pending list carries no signed presence result. Setup cannot
+            // infer one from a flag, even when every displayed field matches.
+            Ok(Err(_)) | Err(_) if matches!(subject, Subject::PluginSetup(_)) => {
+                ReviewOutcome::Unknown
+            }
             Ok(Err(_)) | Err(_) => self.settled(listed).await,
         }
     }
@@ -3020,6 +3025,27 @@ mod tests {
             assert_eq!(check(&shown, &host), Err(CannotCheck::Unreadable), "{name}");
         }
         let good = pending(plan.clone());
+        let channel = Arc::new(Listing {
+            pending: Mutex::new(vec![good.clone()]),
+            completions: AtomicUsize::new(0),
+            takes: std::sync::atomic::AtomicBool::new(true),
+            reply: Mutex::new(Reply::OutcomeUnknown),
+        });
+        let confirmations = OwnerConfirmations::new(
+            host.clone(),
+            DeviceKeys::generate().expect("keys").authorisation,
+            channel.clone(),
+            Arc::new(Fixed(NOW)),
+        );
+        let shown = confirmations.pending().await.expect("pending").remove(0);
+        assert_eq!(
+            confirmations
+                .review(&shown, &Asked(Mutex::new(Vec::new())))
+                .await,
+            ReviewOutcome::Unknown
+        );
+        assert!(channel.pending.lock().expect("pending")[0].answered);
+        assert_eq!(channel.completions.load(Ordering::SeqCst), 1);
         let mut answered = good.clone();
         answered.answered = true;
         assert_eq!(
