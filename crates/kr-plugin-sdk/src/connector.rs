@@ -809,6 +809,18 @@ pub struct ConnectorManifest {
     /// table lists for this member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp: Option<crate::acp::AcpMember>,
+    /// The commands the package's agent takes at its own terminal, each a name and a summary,
+    /// for the build the table is qualified for.
+    ///
+    /// The list describes commands. It registers no operation and grants nothing, and no host
+    /// writes a command to a terminal from it. A table that does not state it leaves the member
+    /// out and declares no commands, so a connector written before the member existed reads and
+    /// hashes exactly as it did. The member arrived at SDK 0.1.14: a package that states it
+    /// declares an `sdk_range` written in release versions only that admits no SDK version
+    /// before the one the contract's `arrivals` table lists for it. A member that lists no
+    /// command is refused: a table that declares none leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_commands: Option<Vec<crate::terminal_commands::TerminalCommand>>,
     /// Whether the connector has a tested volatile forwarding mode.
     ///
     /// Without one it is not a resilient managed gateway, so this host serves no gateway for it:
@@ -1151,6 +1163,7 @@ mod tests {
             placement: None,
             launch_variables: None,
             acp: None,
+            terminal_commands: None,
             volatile_forwarding: false,
             qualification_note: Nullable(None),
         }

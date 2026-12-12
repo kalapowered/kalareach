@@ -3138,6 +3138,11 @@ fn check_connector(connector: &ConnectorManifest, report: &mut Report) {
             ));
         }
     }
+    if let Some(commands) = &connector.terminal_commands {
+        for problem in crate::terminal_commands::problems(commands) {
+            table_invalid(report, problem);
+        }
+    }
     if connector.methods.len() > MAX_CLASSIFIED_METHODS {
         report.push(Finding::at(
             FindingCode::ConnectorTableInvalid,

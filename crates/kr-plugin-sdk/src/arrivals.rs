@@ -120,6 +120,15 @@ pub const ARRIVALS: &[Arrival] = &[
         sdk_version: AGENT_MESSAGE,
         carried_by: |table| table["observation"].get("agent_message").is_some(),
     },
+    // The commands the agent takes at its own terminal. A table that does not state them declares
+    // none, as before; a host that predates the member refuses a package that states it for its
+    // range.
+    Arrival {
+        definition: "ConnectorManifest",
+        member: "terminal_commands",
+        sdk_version: crate::terminal_commands::ARRIVAL,
+        carried_by: |table| table.get("terminal_commands").is_some(),
+    },
 ];
 
 /// The table as the package contract carries it.

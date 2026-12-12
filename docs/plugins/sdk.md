@@ -78,6 +78,18 @@ version or has a prerelease part, and a host on an earlier SDK refuses such a pa
 before it reads the table. [What the host reads from a stream](#what-the-host-reads-from-a-stream)
 has the grammar.
 
+Version 0.1.14 adds the `terminal_commands` member to a connector table. It lists the commands that
+the package's agent takes at its own terminal, each as a `name` and a `summary`, for the build the
+table is qualified for. A name is one token written without its marker, at most 64 characters, with
+no `/` or `$`, no white space and no control character; a summary is the package format's summary
+text. No two entries have one name, and the list holds from one to 64 entries. The list describes
+commands and nothing more: it registers no operation, grants nothing, and no host writes a command
+to a terminal from it. A host shows the list to a device that may view the session, and only where
+the installed build of the agent is one the package is qualified for. A table that leaves the member
+out declares no commands, as before. A table that states it needs an `sdk_range` that names release
+versions only and admits nothing below 0.1.14, such as `">=0.1.14, <0.2.0"`; the package check
+refuses a range that admits an earlier version or has a prerelease part.
+
 The `hidden_when` member of a selection route is in version 0.1.7. It lists conditions on the
 request: each names a place in the request's message and the strings, booleans or integers that
 place may hold. A request that meets every condition starts a thread that the terminal never shows,

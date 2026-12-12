@@ -731,6 +731,11 @@ component fault disables rich meaning without stalling or discarding valid nativ
   `attachments`: the array of its parameters that receives a prompt's files, and what each file is
   written as ([SDK reference](sdk.md#what-the-host-writes-for-its-own-operations)). A package that
   states it declares `"sdk_range": ">=0.1.12, <0.2.0"`.
+- **Terminal commands:** the commands the package's agent takes at its own terminal, each a name
+  without its marker and a summary, for the build the table is qualified for. The list describes
+  commands: it registers no operation and no host writes a command to a terminal from it. A table
+  that declares none leaves the member out, and a package that declares it states
+  `"sdk_range": ">=0.1.14, <0.2.0"` ([SDK reference](sdk.md)).
 - **Messages:** The `messages` member of an application server's table names the top-level members,
   other than the message identifier and method, that a message is read by: `params`, `result` and
   `error` each hold the name of one. A request names the method member, and a response names exactly
