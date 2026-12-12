@@ -3276,19 +3276,12 @@ async fn setup_history_follows_only_the_first_seed_commit() {
     );
     let mut catalogue = offline(home.path());
     let writer = old_connection(home.path());
-    writer
-        .execute_batch(
-            "CREATE TRIGGER stop_seed BEFORE UPDATE ON setup_history WHEN NEW.seeded = 1
-        BEGIN SELECT RAISE(ABORT, 'stop'); END;",
-        )
-        .expect("interrupt the seed");
+    catalogue.stop_seed_at(Some(SeedPoint::BeforeInstallCommit));
     let aborted = catalogue.seed(&bundle, environment(), budgets()).await;
     assert!(aborted.installed.is_empty());
     assert!(installed(&catalogue).is_none());
     assert_eq!(history(&catalogue, digest), Some(NeverInstalled));
-    writer
-        .execute_batch("DROP TRIGGER stop_seed")
-        .expect("allow retry");
+    catalogue.stop_seed_at(None);
     let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
     assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
     assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
@@ -3717,6 +3710,9 @@ async fn a_decision_outlives_restoration_of_the_history_row() {
         writer
             .execute_batch("INSERT OR REPLACE INTO setup_history SELECT * FROM stale")
             .expect("stale restore");
+        if never {
+            catalogue.seed(&bundle, environment(), budgets()).await;
+        }
         assert_eq!(history(&catalogue, generation.manifest_digest()), None);
     }
 }
@@ -3799,6 +3795,31 @@ async fn a_changed_tester_root_retires_an_untouched_seed() {
 }
 
 #[tokio::test]
+async fn malformed_decisions_do_not_stop_the_ordinary_seed() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = adapter(home.path()).await;
+    let bundle = seed_bundle(&generation);
+    let mut catalogue = offline(home.path());
+    catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    let digest = generation.manifest_digest();
+    assert_eq!(history(&catalogue, digest), Some(NeverInstalled));
+    assert_eq!(
+        old_connection(home.path())
+            .execute(
+                "UPDATE settings SET value=X'ff' WHERE name GLOB 'setup:decision:*'",
+                []
+            )
+            .expect("damage"),
+        1
+    );
+    catalogue.stop_seed_at(None);
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+    assert_eq!(history(&catalogue, digest), None);
+}
+
+#[tokio::test]
 async fn an_unmarked_catalogue_must_exclude_every_tester_origin() {
     let home = tempfile::tempdir().expect("directory");
     let generation = adapter(home.path()).await;
@@ -3866,9 +3887,9 @@ async fn damaged_history_cannot_block_a_write_before_the_next_read() {
     writer.execute_batch("DROP TRIGGER setup_update;
         CREATE TRIGGER setup_update AFTER UPDATE ON installations BEGIN DELETE FROM setup_history; END;
         DROP TABLE setup_history").expect("old broken dependency");
-    catalogue
-        .pin_package(environment(), &plugin(), Some(generation.manifest_digest()))
-        .expect("pin before read");
+    let pinned =
+        catalogue.pin_package(environment(), &plugin(), Some(generation.manifest_digest()));
+    assert!(pinned.is_ok(), "{pinned:?}");
     let retired: String = writer
         .query_row(
             "SELECT value FROM settings WHERE name='setup:origin'",

@@ -853,6 +853,19 @@ impl Records<'_> {
             .transpose()
     }
 
+    // A damaged seed mark or decision still occupies its key. Keep it distinct from
+    // absence and from every recognised value, even when SQLite stored binary data.
+    fn setting_value(
+        name: &str,
+        row: &rusqlite::Row<'_>,
+        column: usize,
+    ) -> rusqlite::Result<String> {
+        if name.starts_with("setup:decision:") {
+            return Ok(row.get_ref(column)?.as_str().unwrap_or_default().to_owned());
+        }
+        row.get(column)
+    }
+
     /// Returns one named setting, where it is set.
     ///
     /// # Errors
@@ -863,7 +876,7 @@ impl Records<'_> {
             .query_row(
                 "SELECT value FROM settings WHERE name = ?1",
                 params![name],
-                |row| row.get(0),
+                |row| Self::setting_value(name, row, 0),
             )
             .optional()
             .map_err(|source| self.failure(&source))

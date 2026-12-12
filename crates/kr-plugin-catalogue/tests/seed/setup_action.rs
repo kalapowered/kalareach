@@ -461,3 +461,97 @@ async fn setup_rejects_a_reversed_owner_write_even_at_the_original_revision() {
         ReceiptState::Dispatching
     );
 }
+
+#[tokio::test]
+async fn damaged_setup_refuses_each_read_before_recovery_and_a_failed_write_cannot_undo_it() {
+    const SUBSTITUTE: &str = "DROP TABLE setup_history;
+        CREATE TABLE setup_history (env TEXT, plugin TEXT,
+        FOREIGN KEY(env,plugin) REFERENCES installations(environment_id,plugin_id) ON DELETE RESTRICT);
+        INSERT INTO setup_history SELECT environment_id,plugin_id FROM installations";
+    const SUPPRESS: &str = "CREATE TRIGGER extra BEFORE UPDATE ON settings
+        WHEN NEW.name GLOB 'setup:decision:*' BEGIN SELECT RAISE(IGNORE); END";
+    const BLOCK: &str = "CREATE TRIGGER blocker BEFORE DELETE ON installations
+        BEGIN SELECT RAISE(ABORT, 'blocked'); END";
+    for damage in [
+        "DROP TABLE setup_history",
+        "DROP TRIGGER setup_delete",
+        "PRAGMA user_version=3",
+        SUPPRESS,
+        BLOCK,
+        SUBSTITUTE,
+    ] {
+        let (home, mut catalogue, plan, _) = fixture(SetupPrior::UntouchedSeed).await;
+        let revision = plan.admission_revision.get();
+        let view = catalogue
+            .discovery(environment(), Some(revision))
+            .expect("control");
+        assert_eq!(view.candidates.len(), 1);
+        let writer = old_connection(home.path());
+        let version = || {
+            writer
+                .pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+                .expect("version")
+        };
+        let origin = || {
+            writer
+                .query_row(
+                    "SELECT value FROM settings WHERE name='setup:origin'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .expect("origin")
+        };
+        let witness = kr_ipc::paths::allocation_path(home.path(), environment());
+        let checkpoint = std::fs::read(&witness).expect("checkpoint");
+        writer.execute_batch(damage).expect("damage");
+        let before = version();
+        assert_eq!(origin(), environment().to_string());
+        assert!(suggestions(&catalogue).is_empty(), "{damage}");
+        assert!(
+            !catalogue
+                .discovery_current(environment(), &view.evidence)
+                .expect("recheck"),
+            "{damage}"
+        );
+        let planned = catalogue.setup_plan(
+            &plan.params,
+            plan.host_device_id,
+            &plan.actor_id,
+            plan.pairing_digest,
+            plan.selection_digest,
+        );
+        assert!(
+            matches!(planned, Err(CatalogueError::InvalidArgument { .. })),
+            "{damage}"
+        );
+        assert_eq!(
+            history(
+                &catalogue,
+                installed(&catalogue).expect("installation").package_digest
+            ),
+            None
+        );
+        assert_eq!(version(), before, "{damage}");
+        assert_eq!(std::fs::read(&witness).expect("unchanged"), checkpoint);
+
+        let pin = catalogue.pin_package(
+            environment(),
+            &plugin(),
+            Some(PayloadDigest::of(b"wrong hash")),
+        );
+        assert!(
+            matches!(pin, Err(CatalogueError::InvalidArgument { .. })),
+            "{damage}: {pin:?}"
+        );
+        assert_eq!(origin(), "retired", "{damage}");
+        assert_ne!(std::fs::read(&witness).expect("retired"), checkpoint);
+        assert_eq!(recorded_format(home.path()), 4);
+        assert!(suggestions(&catalogue).is_empty());
+        let removed = catalogue.uninstall(environment(), &plugin());
+        assert!(removed.is_ok(), "{damage}: {removed:?}");
+        drop(catalogue);
+        let reopened = offline(home.path());
+        assert!(installed(&reopened).is_none());
+        assert_eq!(origin(), "retired");
+    }
+}

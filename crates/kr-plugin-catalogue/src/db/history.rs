@@ -2,7 +2,7 @@
 //! A trigger never needs the optional table to let an owner manage a package.
 
 use kr_plugin_sdk::bundle::BundledPackage;
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::{Changes, Db, Records, SCHEMA_VERSION, SETUP_SCHEMA_VERSION, SetupHistory, failed};
 use crate::{CatalogueResult, EnrolmentKey, EnvironmentId, Installation, PayloadDigest, PluginId};
@@ -67,7 +67,12 @@ fn intact(connection: &Connection) -> rusqlite::Result<bool> {
             return Ok(false);
         }
     }
-    Ok(true)
+    let triggers: i64 = connection.query_row(
+        "SELECT count(*) FROM main.sqlite_schema WHERE type='trigger'",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(usize::try_from(triggers) == Ok(HISTORY.len() - 1))
 }
 
 /// Whether this catalogue needs a reader that understands package setup.
@@ -93,7 +98,7 @@ pub fn has_setup_state(connection: &Connection) -> rusqlite::Result<bool> {
 }
 
 // A downgrade by a connected old writer or damage to optional objects must not grant
-// a second first start. Retire proof and detach only our triggers, under the write lock.
+// a second first start. Retire proof and detach broken dependencies, under the write lock.
 pub(super) fn reconcile(
     tx: &Transaction<'_>,
     allocation: Option<&Allocation>,
@@ -111,8 +116,26 @@ pub(super) fn reconcile(
     } else if intact(tx)? {
         return Ok(false);
     }
-    for &(name, _) in &HISTORY[1..] {
-        tx.execute_batch(&format!("DROP TRIGGER IF EXISTS main.{name}"))?;
+    // The catalogue owns this schema. No other persistent triggers belong to these tables.
+    // Quote names from sqlite_schema even when a damaged trigger has an unexpected name.
+    let drops = tx.prepare(
+        r#"SELECT 'DROP TRIGGER main."' || replace(name, '"', '""') || '"'
+           FROM main.sqlite_schema WHERE type='trigger' AND
+           (tbl_name IN ('installations','enrolments','settings','setup_history') OR name GLOB 'setup_*')"#)?
+        .query_map([], |row| row.get::<_,String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for sql in &drops {
+        tx.execute(sql, [])?;
+    }
+    // A substitute table can hold a foreign key which blocks an uninstall.
+    let incompatible: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table'
+         AND name='setup_history' COLLATE NOCASE AND sql IS NOT ?1)",
+        [HISTORY[0].1],
+        |row| row.get(0),
+    )?;
+    if incompatible {
+        tx.execute("DROP TABLE main.setup_history", [])?;
     }
     let retired = tx.execute(
         "INSERT INTO settings VALUES ('setup:origin','retired')
@@ -125,7 +148,7 @@ pub(super) fn reconcile(
     {
         allocation.publish(tx)?;
     }
-    Ok(retired != 0 || downgraded)
+    Ok(retired != 0 || downgraded || incompatible || !drops.is_empty())
 }
 
 impl Db {
@@ -146,21 +169,6 @@ impl Db {
         Err(crate::CatalogueError::StorageUnavailable {
             detail: "the catalogue format changed during recovery".to_owned(),
         })
-    }
-
-    pub(crate) fn read_history<T>(
-        &self,
-        read: impl FnOnce(&Records<'_>) -> CatalogueResult<T>,
-    ) -> CatalogueResult<T> {
-        let error = |source| failed(&self.path, &source);
-        let tx = self.locked_history()?;
-        let value = read(&Records {
-            transaction: &tx,
-            allocation: self.allocation.as_ref(),
-            path: &self.path,
-        })?;
-        tx.commit().map_err(error)?;
-        Ok(value)
     }
 }
 
@@ -377,10 +385,9 @@ impl Allocation {
     }
 
     fn current(&self, tx: &Transaction<'_>) -> rusqlite::Result<bool> {
-        use rusqlite::OptionalExtension as _;
         let nonce = tx.query_row(
             "SELECT value FROM settings WHERE name='setup:checkpoint' AND typeof(value)='text' AND length(value)=36",
-            [], |row|row.get::<_,String>(0)).optional()?;
+            [], |row|Ok(row.get_ref(0)?.as_str().unwrap_or_default().to_owned())).optional()?;
         Ok(nonce.is_some_and(|value| {
             value.parse::<kr_protocol::scalars::Uuid>().is_ok() && self.matches(&value)
         }))
