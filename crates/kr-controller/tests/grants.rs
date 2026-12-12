@@ -1877,7 +1877,7 @@ fn a_method_is_decided_from_the_registry_table_and_never_from_a_capability() {
 }
 
 /// KR-REQ-23.33: the agent-tools methods need the host owner at the machine. The authority
-/// decision refuses all three to a paired device whatever its grant holds, host management
+/// decision refuses them all to a paired device whatever its grant holds, host management
 /// included.
 #[test]
 fn a_paired_device_cannot_reach_the_agent_tools_whatever_its_grant_holds() {
@@ -1885,6 +1885,7 @@ fn a_paired_device_cannot_reach_the_agent_tools_whatever_its_grant_holds() {
     let mut policy = HostPolicy::personal(AuthorityRevision::new(1));
     for method in [
         Method::AgentToolsInstall,
+        Method::AgentToolsInstallUser,
         Method::AgentToolsStatus,
         Method::AgentToolsRemove,
     ] {

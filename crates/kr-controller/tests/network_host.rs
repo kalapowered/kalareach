@@ -262,7 +262,7 @@ async fn kr_req_26_43_the_hosts_metrics_reach_a_paired_device_only_under_host_ma
 }
 
 /// KR-REQ-23.33: the skill setup group needs the host owner at the machine. A paired device whose
-/// grant manages the host is refused `agent_tools.install`, `agent_tools.status` and
+/// grant manages the host is refused `agent_tools.install`, `agent_tools.install_user`, `agent_tools.status` and
 /// `agent_tools.remove` through the daemon, and the refused installation writes nothing: no action
 /// record and no file in the project it named. The control: the owner's own install of the same
 /// target at the same scope is served, and reported installed.
@@ -300,7 +300,13 @@ async fn a_paired_device_is_refused_the_skill_setup_and_nothing_is_written_for_i
     .await;
     let raw = RawDevice::connect(&host, &device, &record).await;
     raw.claim();
-    for method in [Method::AgentToolsInstall, Method::AgentToolsRemove] {
+    // The local-only check must precede decoding. No payload here can install in the
+    // account that runs this test, even if the device is admitted by mistake.
+    for method in [
+        Method::AgentToolsInstall,
+        Method::AgentToolsInstallUser,
+        Method::AgentToolsRemove,
+    ] {
         let refused = net_support::refusal(
             raw.mutate(
                 method,
