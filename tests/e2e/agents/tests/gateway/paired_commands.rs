@@ -180,13 +180,13 @@ fn bridge_script(ctx: &Context, thread: &str) -> PathBuf {
         &path,
         script
             + r#"
-stty raw -echo || exit 5
+stty raw -echo min 0 time 10 || exit 5
 start first direct
 feed first "$(payload "$t1" SessionStart ',"source":"startup"')"
 wait_for read_done
-timeout 1 dd bs=1 count=1 of=seen 2>/dev/null
+timeout --foreground 4 dd bs=1 count=1 of=seen 2>/dev/null
 rc=$?
-if [ "$rc" -eq 124 ] && [ -f seen ] && [ ! -s seen ]; then say pty=quiet; else say pty=input; fi
+if [ "$rc" -eq 0 ] && [ -f seen ] && [ ! -s seen ]; then say pty=quiet; else say pty=input; fi
 wait_for finish
 "#,
     )
