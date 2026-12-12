@@ -1234,50 +1234,6 @@ standing of a store the development seed made, as the sentence above says. On th
 package the host does not allow; the doctor's catalogue check gives the true reason once, in the
 repository's own line: "this build does not trust the tester catalogue".
 
-**While an index cannot be read.** Admission reads the current index of each enrolment. Where the
-index of one enrolment cannot be read (a document damaged or missing), the host still makes the
-admissions of every other enrolment and sends them to its workers, and holds back only the releases
-that index would decide: no package is made from one, and no state but the one end below;
-`plugin.list` shows its installations as not whole (or as disabled, or as not allowed, where the
-host's own records say so) and shows no revocation, the answer and the companion name the cause
-(the command line's text and JSON forms say only that the installation is not whole in this host's
-store), and the doctor says it once for the catalogue. This isolates an index, not a record: where an
-enrolment's own record cannot be read, a marked tester enrolment is not honoured and its releases
-get the empty cap and the end, but the plan stops whole where the enrolment is the owner's, or a
-seeded one in a build with no tester set (its record is read to look the index up), and for one
-unreadable installation row of any environment: no worker is sent a round while it lasts, and an
-unrelated disable waits too. That is a named limit. The host keeps sending a round at each pass while the
-index stays unreadable, and the whole set follows at the first pass after it can be read, at the
-same admission revision: that needs a computation that succeeds, a frame that fits the package
-limit and an exchange that the worker answers, so it is no deadline. While the cache serves a whole
-result from before the damage, none of this happens (no hold-back, no round, no note) until the
-revision or the reported releases change. Two sentences say what that comes to. *The set of
-packages:* with the withheld enrolment's packages gone, the survivor of a tie, of a ranking or of a
-command conflict binds, a worker binds each unbound instance that has a profile and stands outside
-a launch to a survivor at once, where the bind does not fail, and that binding stays after the
-repair, while a command that two packages declare is in conflict again at the first whole frame; a
-typed path that only a withheld package declares is answered as not known now, and the answer is not
-kept, and so is every undeclared typed path while any key is withheld. A damaged package copy that
-fails its check before admission is left out as incomplete and holds nothing back, so a typed path
-that only it declares is refused and the same action keeps that refusal; a new action after the
-repair is judged again: this is a named limit. *The states:* for a withheld release nothing a
-binding may do is lifted and nothing is granted. Its only state is the empty cap and the end, and
-only where the host's own records and the build's pin decide it with no entry of the index: the
-person's disable, an installation removed while a binding still holds its release, the allowlist's
-exclusion, and an identity that differs from the pin (another package, version or manifest digest
-needs no entry). A build that does not honour the enrolment reads no index of it, so none of its
-releases is withheld: each gets the empty cap and the end whatever state its index is in. A release
-that is the pinned one and whose build records cannot be shown is held back with its index, as is a
-revocation or a cap that is not empty: nothing of them is sent; a narrowing needs no
-entry, but a state needs a revocation, so it is not sent either; and a stricter revocation policy
-does not reach a withheld release before the repair. The states of the readable enrolments are made
-as a whole round makes them, and can restore a grant or lift a restriction as a whole round does;
-the policy that only warns lifts a revocation's restriction too. A worker's notice can say that a
-revocation was cleared beside such an end, and the worker's internal revocation flag is cleared by
-it: they are a named limit, and the worker is not changed. This promises no unchanged service of the
-withheld enrolment, no closing at once, and no protection against a person or a program that
-damages the store on purpose.
-
 **What is refused.** No repository sync runs for a marked enrolment, or for any enrolment whose
 present root names a key of the tester set that the build knows: not over the network, not from a
 file address, and not for a second enrolment. The refusal is made inside the sync, before
@@ -1319,6 +1275,75 @@ disabled and that a confirmed install of each agent from the new catalogue, and 
 new installation takes the old one's disabled state), restores it, from the start that did it until
 the daemon's next start. A build with no tester set replaces nothing: the admission rule above acts
 alone.
+
+### While an index cannot be read
+
+If the index of a catalogue is missing or damaged, it will not cause the terminal to close,
+though it may interrupt a plugin. If an approval is pending, check the application's prompt in
+the terminal. You can answer there if you have permission to send terminal input. An older
+worker can clear a revocation warning while the request is still unanswered.
+
+The controller will not send any package for which it cannot read or verify the current index,
+but it will send the state of each affected installed or reported live release to running
+workers. It checks the worker's reply on that connection. It will only mark the revocation as
+unknown if the connection uses the current protocol level and the worker explicitly advertises
+`plugin.unknown-revocation/1`. This allows two workers running at the same protocol level to
+respond differently.
+
+If the worker supports unknown revocations, it will apply the grant cap for the package as
+recorded, which may remove permissions if the host recorded a withdrawal before the index was
+damaged, but will not grant any permissions. (After a move or upgrade, the grant cap for a live
+retired release will be taken from the record of the original enrolment, keyed on the exact hash
+of the package. If it was retired without leaving a record, the grant cap will be empty.)
+
+The worker will also retain the decision and warning about revocation for the binding while its
+status is unknown. This means that a change in revocation policy will not take effect for that
+release until the revocation status is known. A disable, a removal or exclusion of the package
+from the organisation's adapter allowlist empties the cap and marks the binding to end. Also, if
+the package's identity, version or manifest digest differs from the build's tester pin, the
+worker will treat the grant cap as empty and the binding as ending, though it should be noted
+that the identity match is not sufficient to validate the signed build records of the package. A
+build that rejects the enrolment skips its index and orders an empty cap and an end
+independently.
+
+If the worker does not support unknown revocations, it will treat the grant cap as empty and
+will order all affected bindings to end under all policies, which may clear a revocation warning
+while an approval request is still pending. Even if the policy is Disable at the next admission,
+observation can stop. The worker will refuse new plugin actions and rich approval responses
+through that binding, and will also close the binding at the next admission boundary where no
+work it admitted is outstanding. (Closing a binding does not respond to or cancel a pending
+request. After it closes, a prompt can still be delivered over a native transport authorised
+separately. This does not restore the plugin's permissions.)
+
+The controller will not send any packages, even from readable catalogues, in a partial update to
+an older worker, so that they cannot take over an application. It will however send the state of
+installed and reported live releases from readable catalogues, including known revocations. A
+new worker has no bindings at launch. Its initial snapshot may include packages from readable
+catalogues, though it will exclude the affected releases.
+
+On a worker that receives the readable packages, a package that was previously tied with another
+package or ranked lower can now win. The worker may bind that package to an unbound application
+with a profile once no launch holds the application. Restoring the index will not break the
+binding, even if two packages again claim the same command.
+
+If no admitted package declares a typed attachment path while any release is withheld, the host
+will report that it is unable to determine whether the path is declared. This response will not
+be saved. A damaged package copy alone leaves the snapshot complete. If only that package
+declared the path, the host keeps the refusal for the same action. To try again after repairing
+the package, you will need to initiate a new action.
+
+If the controller has a cached copy of a complete snapshot, the damage to an index may not be
+noticed until the admission revision changes, or until the set of releases reported by the
+workers changes. Once the controller notices the damage, it will retry until the worker responds
+to a complete snapshot, even if the revision is the same. There is no fixed recovery time. The
+controller must calculate a new snapshot within the size limits and deliver it to the worker.
+
+Damage to the catalogue records may also cause the update to fail entirely, even if you are
+disabling a package from a different repository. This will happen if the host is unable to read
+the row for a package installation in any environment, an owner's enrolment record or a seeded
+enrolment record in a build with no tester set. If the host cannot read the record of a marked
+tester enrolment it rejects that enrolment. Note that these precautions are not designed to
+prevent deliberate tampering with the store.
 
 ### Granting a seeded bridge
 

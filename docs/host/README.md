@@ -1211,6 +1211,15 @@ the default. A document that does not use the setting has no `disable_policy` me
 rich admission; under `disable_at_once` it ends at its next admission boundary once the request it
 admitted has completed.
 
+If the host cannot read a [plugin catalogue index](../plugins/catalogue.md#revocation),
+and is running a worker that supports unknown revocations,
+then the worker will retain the last decision it made for the affected binding. A
+change to the revocation policy for that release will wait until its status can be ascertained.
+On an older worker without that support, the warning may disappear while approval is pending.
+The worker ends the binding at the next admission boundary once its open work finishes.
+Observation can stop even under `disable_at_next_admission`. Check the application's prompt in
+the terminal.
+
 `description_budgets` is the owner's own choice, written in the document: there is no command that
 sets it. Both budgets are numbers of bytes, and each may be left out or written as `null` for the
 default. A document that holds a ceiling of 0 or above 4 GiB, or a reserve below 1 GiB, is refused
