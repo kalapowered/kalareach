@@ -220,9 +220,11 @@ for (const place of PLACES) {
       expect(overlaps, 'what the state line lies over').toEqual([])
     }
     // The conversation got shorter by the line, and the reader stays at its end: the newest row is whole in view.
+    // WebKit keeps the pane's scroll in whole pixels: the end it scrolls to is the content's height less the pane's, each rounded, and each rounding is at most half a pixel.
+    // The newest row's foot can so stand below the pane's foot by less than one pixel, with any number of rows.
     await expect
       .poll(() => newestRowBelowPane(page), { message: "the newest row's foot below the foot of the pane, in pixels" })
-      .toBeLessThanOrEqual(0.5)
+      .toBeLessThanOrEqual(1)
   })
 }
 
