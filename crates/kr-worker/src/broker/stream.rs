@@ -155,6 +155,27 @@ impl TurnMarks {
     }
 }
 
+impl super::Instance {
+    // A restart or completion must not put the identifier of a private turn into history.
+    // A turn set outside this stream has no recorded start, so use the frame's own mark.
+    fn note_turn(
+        &mut self,
+        kind: HistoryKind,
+        turn: &AgentTurnId,
+        now: TimestampMs,
+        frame: PrivacyMark,
+    ) {
+        let admitted = self.turn_marks.of(turn).unwrap_or(frame);
+        let _ = self.semantic.append_reported(
+            kind,
+            turn.as_str(),
+            now,
+            self.observed_under(),
+            admitted,
+        );
+    }
+}
+
 /// What a request of the terminal's that is still open is, as far as the broker's reading goes.
 #[derive(Clone, Debug)]
 enum OpenKind {
@@ -941,6 +962,24 @@ impl Broker {
         frame: &[u8],
         now: TimestampMs,
     ) {
+        self.read_marked_upstream_frame(
+            connection,
+            method,
+            frame,
+            now,
+            self.observation.privacy_mark(),
+        );
+    }
+
+    /// The duplex reader saw the first bytes before it forwarded the frame.
+    pub(super) fn read_marked_upstream_frame(
+        &self,
+        connection: GatewayConnectionId,
+        method: &UpstreamMethod,
+        frame: &[u8],
+        now: TimestampMs,
+        privacy: PrivacyMark,
+    ) {
         let mut state = self.state();
         let Some(reading) = state
             .gateway
@@ -965,8 +1004,6 @@ impl Broker {
             .and_then(|instance| instance.thread_id.as_ref().map(ToString::to_string));
         // A clone shares the clock and reads no counter: the instance below borrows the state.
         let clock = state.order_clock.clone();
-        // Where privacy mode stands as a turn starts, which the words of that turn are held to.
-        let privacy = self.observation.privacy_mark();
         // The conversations this notification names that the terminal is not bound to, and the one
         // it ends.
         let mut mentioned: Vec<String> = Vec::new();
@@ -1000,17 +1037,16 @@ impl Broker {
                 {
                     continue;
                 }
-                let text = turn.to_string();
                 instance.turn_marks.first_start(&turn, privacy);
-                instance.turn_id = Some(turn);
-                instance.note(HistoryKind::TurnStarted, &text, now);
+                instance.turn_id = Some(turn.clone());
+                instance.note_turn(HistoryKind::TurnStarted, &turn, now, privacy);
                 state.component_changes.notify_one();
                 state.application_changed();
             } else if instance.turn_id.as_ref() == Some(&turn) {
                 // Read first, before the entry and the notice name the turn.
                 let stamp = clock.as_ref().map(crate::production::OrderClock::stamp);
                 // Recorded while the turn is still the one running, so the entry names it.
-                instance.note(HistoryKind::TurnEnded, turn.as_str(), now);
+                instance.note_turn(HistoryKind::TurnEnded, &turn, now, privacy);
                 // The turn's result is waiting to be reviewed. A turn dropped with its binding
                 // is not a completion and is not queued.
                 if let Some(notices) = self.session_notices.get() {
