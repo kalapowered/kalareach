@@ -2067,19 +2067,31 @@ fn checkout_naming(identifier: &str) -> tempfile::TempDir {
     stand_in
 }
 
-/// A production tree whose manifest spells an identifier of the tester catalogue root with a JSON
-/// escape: the tree holds a file whose name is the identifier and whose contents are plain, and the
-/// manifest, written by the tool's own `manifest` command, lists that file by its path. `check`
-/// refuses the manifest as written. With one character of that path written as a JSON escape, the
-/// manifest's bytes no longer hold the identifier's text and `check` passes: the scan reads the
-/// manifest's bytes as they stand, and that is its limit. `sign` writes the manifest again from its
-/// members, which hold the path in the one spelling that serde gives it, finds the identifier in the
-/// text it is about to save, refuses with the file and the count and no value, and leaves the manifest
-/// on disk byte for byte as it was.
 #[test]
 fn a_manifest_that_spells_an_identifier_with_an_escape_passes_check_and_is_refused_by_sign() {
     let (directory, tree) = windows_tree();
-    let keys = directory.path().join("keys");
+    check_manifest_escape(
+        &tree,
+        &directory.path().join("keys"),
+        &manifest_arguments_for(&tree, WINDOWS, "windows=10.0"),
+    );
+}
+
+#[test]
+#[ignore = "builds a tree of this checkout's shell packages; it runs with --include-ignored where they are built"]
+fn a_tester_tree_excludes_identifiers_from_both_forms_of_the_manifest() {
+    let release = tree_of();
+    check_manifest_escape(
+        &release.tree(),
+        &release.keys(),
+        &manifest_arguments(&release.tree()),
+    );
+}
+
+/// The manifest lists a file whose name is an identifier. Both commands refuse its plain
+/// spelling. A JSON escape hides it from the byte scan in `check`, but `sign` must find it
+/// in the serialised output before writing anything.
+fn check_manifest_escape(tree: &Path, keys: &Path, arguments: &[String]) {
     let identifiers = tester_identifiers();
     let name = identifiers[0].as_str();
     let manifest = tree.join(MANIFEST_FILE);
@@ -2089,46 +2101,51 @@ fn a_manifest_that_spells_an_identifier_with_an_escape_passes_check_and_is_refus
         "a file with plain contents\n",
     )
     .expect("a file named by an identifier");
-    let written = run_bounded(
-        &manifest_arguments_for(&tree, WINDOWS, "windows=10.0"),
-        "manifest",
-    );
+    let written = run_bounded(arguments, "manifest");
     assert!(
         written.status.success(),
         "{}",
         without(&why(&written), &identifiers)
     );
     let plain = std::fs::read_to_string(&manifest).expect("the manifest");
-    let as_written = check_or_sign("check", &tree, &checkout(), &keys);
-    assert!(
-        !as_written.status.success(),
-        "check passed a manifest that holds an identifier as text"
-    );
-    assert!(
-        why(&as_written).contains("release.json holds 1"),
-        "{}",
-        without(&why(&as_written), &identifiers)
-    );
+    for command in ["check", "sign"] {
+        let as_written = check_or_sign(command, tree, &checkout(), keys);
+        assert!(
+            !as_written.status.success(),
+            "{command} passed a manifest that holds an identifier as text"
+        );
+        let words = why(&as_written);
+        assert!(
+            words.contains("release.json holds 1"),
+            "{}",
+            without(&words, &identifiers)
+        );
+        assert!(!words.contains(name), "a value is shown");
+        assert!(
+            std::fs::read_to_string(&manifest).expect("the manifest") == plain,
+            "{command} changed the manifest"
+        );
+    }
 
     // The first character of the entry's path, written as a JSON escape of one character.
     let escaped = plain.replace(
         &format!("share/{name}"),
         &format!("share/\\u{:04x}{}", name.as_bytes()[0], &name[1..]),
     );
-    assert_ne!(escaped, plain, "the escape changed nothing");
+    assert!(escaped != plain, "the escape changed nothing");
     assert!(
         !escaped.contains(name),
         "the escaped manifest still holds an identifier as text"
     );
     std::fs::write(&manifest, &escaped).expect("the escaped manifest");
 
-    let passed = check_or_sign("check", &tree, &checkout(), &keys);
+    let passed = check_or_sign("check", tree, &checkout(), keys);
     assert!(
         passed.status.success(),
         "{}",
         without(&why(&passed), &identifiers)
     );
-    let refused = check_or_sign("sign", &tree, &checkout(), &keys);
+    let refused = check_or_sign("sign", tree, &checkout(), keys);
     assert!(
         !refused.status.success(),
         "sign saved a manifest that holds an identifier"
@@ -2140,9 +2157,8 @@ fn a_manifest_that_spells_an_identifier_with_an_escape_passes_check_and_is_refus
         without(&words, &identifiers)
     );
     assert!(!words.contains(name), "a value is shown");
-    assert_eq!(
-        std::fs::read(&manifest).expect("the manifest"),
-        escaped.into_bytes(),
+    assert!(
+        std::fs::read(&manifest).expect("the manifest") == escaped.into_bytes(),
         "sign wrote the manifest"
     );
 }
