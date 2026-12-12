@@ -20,6 +20,8 @@ enum Scenario {
     Cancel,
     NoCeremony,
     LostAsk,
+    LostCompletion,
+    CancelCompletion,
     LostSpend,
     CancelAsk,
     ReplaceSpend,
@@ -199,6 +201,27 @@ async fn paired(scenario: Scenario) {
         );
         assert!(page.call("setup_finish", review.clone()).is_err());
         let completions = control.sent(Method::OwnerConfirmationComplete);
+        if scenario == Scenario::CancelCompletion {
+            control.hold_next_request(Method::OwnerConfirmationComplete);
+            let queued = page.start_call("owner_confirmation_review", review.clone());
+            control.until_request_held().await;
+            page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
+                .expect("cancel");
+            control.release_request();
+            let reply = queued.await.expect("review");
+            assert!(reply.is_err() || reply.expect("answer") != "confirmed");
+            assert_eq!(ceremony.asked().len(), 1);
+            assert_eq!(control.sent(Method::OwnerConfirmationComplete), completions);
+            assert!(page.call("owner_confirmation_review", review).is_err());
+            assert!(page.call("setup_finish", ask).is_err());
+            assert_eq!(control.sent(Method::PluginSetup), 0);
+            drop(phone);
+            adopted.stop().await;
+            return;
+        }
+        if scenario == Scenario::LostCompletion {
+            control.lose_the_answer_to(Some(Method::OwnerConfirmationComplete));
+        }
         if matches!(
             scenario,
             Scenario::Cancel | Scenario::ReplacePrompt | Scenario::ForgetPrompt
@@ -236,6 +259,22 @@ async fn paired(scenario: Scenario) {
             .expect("review");
         assert_eq!(ceremony.asked().len(), 1);
         assert!(page.call("owner_confirmation_review", review).is_err());
+        if scenario == Scenario::LostCompletion {
+            control
+                .until_the_host_answers(1, Method::OwnerConfirmationComplete)
+                .await;
+            assert_eq!(answer, "unknown");
+            assert_eq!(
+                control.sent(Method::OwnerConfirmationComplete),
+                completions + 1
+            );
+            assert!(page.call("setup_finish", ask).is_err());
+            assert_eq!(control.sent(Method::PluginSetup), 0);
+            assert!(!marker.exists());
+            drop(phone);
+            adopted.stop().await;
+            return;
+        }
         if outcome == CeremonyOutcome::Confirmed {
             assert_eq!(answer, "confirmed");
             assert!(
@@ -462,6 +501,20 @@ async fn an_uncertain_write_needs_an_exact_receipt() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_definite_host_refusal_allows_a_fresh_decision() {
     tokio::time::timeout(Duration::from_secs(180), paired(Scenario::RefusedSpend))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn cancelling_a_queued_completion_withholds_the_signature() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::CancelCompletion))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_completion_does_not_authorise_setup() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::LostCompletion))
         .await
         .expect("bounded setup");
 }

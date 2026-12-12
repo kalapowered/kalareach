@@ -275,7 +275,7 @@ impl Owner {
         host_id: DeviceId,
         listed: &Listed,
         expected: Option<&PairedHost>,
-        active: impl Fn() -> bool + Send,
+        active: impl Fn() -> bool + Send + Sync,
     ) -> Result<ReviewOutcome> {
         if self
             .reviewing

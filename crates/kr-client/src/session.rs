@@ -1742,7 +1742,7 @@ impl Session {
         if composed.composed_on != Some(self.id) {
             return Err(ClientError::Misdirected { repeating: false });
         }
-        self.submit_written(composed, None).await
+        self.submit_written(composed, None, true).await
     }
 
     /// Sends a composed mutation for the first time as [`Session::send`] does, and returns once its
@@ -1786,7 +1786,22 @@ impl Session {
         if composed.composed_on != Some(self.id) {
             return Err(ClientError::Misdirected { repeating: false });
         }
-        self.submit_written(composed, Some((not_after, wanted)))
+        self.submit_written(composed, Some((not_after, wanted)), true)
+            .await
+    }
+
+    /// The session settles this send on a definite response, even if the caller stops waiting.
+    pub(crate) async fn send_once_before(
+        &self,
+        composed: &ComposedMutation,
+        not_after: tokio::time::Instant,
+        wanted: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Settled> {
+        if composed.composed_on != Some(self.id) {
+            return Err(ClientError::Misdirected { repeating: false });
+        }
+        self.submit_written(composed, Some((not_after, wanted)), false)
+            .await?
             .await
     }
 
@@ -1933,7 +1948,7 @@ impl Session {
         composed: &ComposedMutation,
         limit: Option<(tokio::time::Instant, &(dyn Fn() -> bool + Send + Sync))>,
     ) -> Result<Settled> {
-        self.submit_written(composed, limit).await?.await
+        self.submit_written(composed, limit, true).await?.await
     }
 
     /// Records a composed mutation and sends it as [`Session::submit_composed`] does, and returns
@@ -1942,6 +1957,7 @@ impl Session {
         &self,
         composed: &ComposedMutation,
         limit: Option<(tokio::time::Instant, &(dyn Fn() -> bool + Send + Sync))>,
+        held: bool,
     ) -> Result<Answering> {
         let Some(method) = composed.request.method.method() else {
             return Err(ClientError::Cbor(crate::shown::Shown::said(
@@ -1955,6 +1971,7 @@ impl Session {
         let mut request = composed.request.clone();
         request.request_id = request_id;
         self.check_frame(&request)?;
+        let sent = (!held).then(|| SentRequest(request.clone()));
         let frame = ControlFrame::Mutation(Box::new(request));
         {
             let mut outcomes = self.state.outcomes.lock().await;
@@ -1968,10 +1985,10 @@ impl Session {
                     target: composed.request.target.clone(),
                     params: composed.request.params.clone(),
                     request_id,
-                    held: true,
+                    held,
                     refused_for_now: false,
                 },
-                None,
+                sent,
             )?;
         }
         let written = match limit {

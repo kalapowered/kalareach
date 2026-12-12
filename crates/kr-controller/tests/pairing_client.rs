@@ -2436,9 +2436,10 @@ impl OwnerChannel for WatchedChannel {
     fn complete<'a>(
         &'a self,
         params: &'a OwnerConfirmationCompleteParams,
+        wanted: &'a (dyn Fn() -> bool + Send + Sync),
     ) -> BoxFuture<'a, Result<Option<OwnerConfirmationCompleteResult>, ClientError>> {
         self.completions.fetch_add(1, Ordering::SeqCst);
-        self.inner.complete(params)
+        self.inner.complete(params, wanted)
     }
 
     fn host_states_placement_reading(&self) -> bool {
@@ -2553,6 +2554,7 @@ async fn an_owner_device_answers_through_the_product_client() {
         ReviewOutcome::Confirmed
     );
     assert_eq!(channel.completions.load(Ordering::SeqCst), 1);
+    assert!(channel.inner.session().submitted_actions().await.is_empty());
     let invited: PairInviteResult = calls::mutate(
         environment,
         &mut client,

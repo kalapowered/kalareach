@@ -77,10 +77,11 @@ pub trait OwnerChannel: Send + Sync {
     /// Reads the challenges the host holds open.
     fn pending(&self) -> BoxFuture<'_, Result<OwnerConfirmationPendingResult, ClientError>>;
 
-    /// Returns the typed completion. A receipt alone proves no answer.
+    /// Checks `wanted` at the writer. A receipt alone proves no answer.
     fn complete<'a>(
         &'a self,
         params: &'a OwnerConfirmationCompleteParams,
+        wanted: &'a (dyn Fn() -> bool + Send + Sync),
     ) -> BoxFuture<'a, Result<Option<OwnerConfirmationCompleteResult>, ClientError>>;
 
     /// Whether the host's hello says it writes the placement reading under its own label. A
@@ -141,17 +142,24 @@ impl OwnerChannel for SessionChannel {
     fn complete<'a>(
         &'a self,
         params: &'a OwnerConfirmationCompleteParams,
+        wanted: &'a (dyn Fn() -> bool + Send + Sync),
     ) -> BoxFuture<'a, Result<Option<OwnerConfirmationCompleteResult>, ClientError>> {
         Box::pin(async move {
-            self.session
-                .mutate(
+            let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
+            let composed = self
+                .session
+                .compose(
                     Method::OwnerConfirmationComplete,
+                    kr_protocol::ids::ActionId::new(kr_transport::random::fresh_uuid_v4()?),
                     ActionTarget::environment(self.environment),
                     None,
                     &NoParams {},
                     params,
                     COMPLETION_TTL,
                 )
+                .await?;
+            self.session
+                .send_once_before(&composed, deadline, wanted)
                 .await
                 .map(|settled| settled.result().and_then(|value| value.to_typed().ok()))
         })
@@ -1318,7 +1326,7 @@ impl OwnerConfirmations {
         &self,
         listed: &Listed,
         ceremony: &dyn Ceremony,
-        current: impl Fn() -> bool + Send,
+        current: impl Fn() -> bool + Send + Sync,
     ) -> ReviewOutcome {
         if !current() {
             return ReviewOutcome::CannotCheck;
@@ -1368,7 +1376,9 @@ impl OwnerConfirmations {
             proof,
             bootstrap_signer: Nullable::null(),
         };
-        let sent = tokio::time::timeout(ANSWER_WITHIN, self.channel.complete(&params)).await;
+        let wanted = || current() && self.clock.wall_clock_ms() < expires_at_ms;
+        let sent =
+            tokio::time::timeout(ANSWER_WITHIN, self.channel.complete(&params, &wanted)).await;
         match sent {
             Ok(Ok(Some(answer)))
                 if answer.confirmation_id == listed.request.confirmation_id
@@ -2859,7 +2869,7 @@ mod tests {
     async fn reviewed_while(
         host: &PairedHost,
         pending: PendingConfirmation,
-        current: impl Fn() -> bool + Send,
+        current: impl Fn() -> bool + Send + Sync,
     ) -> (ReviewOutcome, usize, usize) {
         let listing = Arc::new(Listing {
             pending: Mutex::new(vec![pending]),
@@ -3185,7 +3195,11 @@ mod tests {
         fn complete<'a>(
             &'a self,
             params: &'a OwnerConfirmationCompleteParams,
+            wanted: &'a (dyn Fn() -> bool + Send + Sync),
         ) -> BoxFuture<'a, Result<Option<OwnerConfirmationCompleteResult>, ClientError>> {
+            if !wanted() {
+                return Box::pin(async { Err(ClientError::Withheld) });
+            }
             self.completions.fetch_add(1, Ordering::SeqCst);
             if self.takes.load(Ordering::SeqCst) {
                 for pending in self.pending.lock().expect("the listing").iter_mut() {
@@ -3407,6 +3421,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_answer_that_expires_at_dispatch_never_reaches_the_host() {
+        let (mut owner, channel) = listed_device(
+            candidate("Pixel 8"),
+            grant(&[ActionRight::SessionView], an_hour()),
+        );
+        let clock = Arc::new(kr_pairing::platform::TestClock::new());
+        owner.clock = clock.clone();
+        let shown = owner.pending().await.expect("pending").remove(0);
+        let asked = Asked(Mutex::new(Vec::new()));
+        let current = || {
+            if !asked.0.lock().expect("prompt").is_empty() && clock.wall_clock_ms() == NOW {
+                clock.advance(shown.request.expires_at_ms.get() - NOW);
+            }
+            true
+        };
+        let outcome = owner.review_while(&shown, &asked, current).await;
+        assert_eq!(asked.0.lock().expect("prompt").len(), 1);
+        assert_eq!(channel.completions.load(Ordering::SeqCst), 0);
+        assert_ne!(outcome, ReviewOutcome::Confirmed);
+    }
+
+    #[tokio::test]
     async fn a_completion_requires_a_timely_matching_presence_result_or_exact_recovery() {
         for reply in [
             Reply::WrongChannel,
@@ -3431,26 +3467,27 @@ mod tests {
                 }
             );
         }
-        for change in 0..=3 {
+        for change in 0..=4 {
             let (owner, channel) = listed_device(
                 candidate("Pixel 8"),
                 grant(&[ActionRight::SessionView], an_hour()),
             );
             *channel.reply.lock().expect("reply") = Reply::OutcomeUnknown;
-            let shown = owner.pending().await.expect("pending").remove(0);
+            let mut shown = owner.pending().await.expect("pending").remove(0);
             {
                 let mut list = channel.pending.lock().expect("pending");
                 match change {
                     0 => list[0].request.nonce = Nonce256::from_bytes([22; 32]),
                     1 => list[0].display = ConfirmationDisplay::EstablishClock,
                     2 => channel.takes.store(false, Ordering::SeqCst),
+                    3 => shown.host_states_placement_reading = true,
                     _ => {}
                 }
             }
             let result = owner.review(&shown, &Asked(Mutex::new(Vec::new()))).await;
             assert_eq!(
                 result,
-                if change == 3 {
+                if change == 4 {
                     ReviewOutcome::Confirmed
                 } else {
                     ReviewOutcome::Unknown
