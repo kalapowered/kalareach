@@ -13,8 +13,9 @@
  * reader back, and where its window is away from the live end the view reads the next newer page by
  * itself, one read at a time, until the text overflows the pane or the window reaches the end, and at
  * the end it follows again. Where the fill's reads ended and the text still does not fill the pane,
- * the pane shows what it has; the terminal's own view reads earlier rows. Where the host no longer keeps output, the view
- * says so in the host's terms rather than showing a shorter history as if it were all there was.
+ * the pane shows what it has; the terminal's own view reads earlier rows. Where the host no longer
+ * keeps output, the view says so in the host's terms rather than showing a shorter history as if it
+ * were all there was.
  *
  * A live session's output is read from its own worker and an ended one's from the host's archive,
  * by native code, with the same method and the same answer. Over a host this device is paired with,
