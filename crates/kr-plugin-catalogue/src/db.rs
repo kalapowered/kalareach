@@ -55,14 +55,14 @@ pub const DATABASE_FILE: &str = "catalogue.sqlite3";
 /// and the stored-format lock (`stored-formats.lock`) fails until it has been raised.
 ///
 /// A controller's database rises to it with the first tester mark. A shared catalogue also
-/// requires this format for an environment-specific removal, which older seeds cannot read.
+/// requires this format for environment-specific package decisions, which older seeds cannot read.
 pub const SCHEMA_VERSION: i64 = MARKED_SCHEMA_VERSION;
 
 /// The format of a database that holds no tester mark, which opening it stamps where it records
 /// an older one.
 pub const UNMARKED_SCHEMA_VERSION: i64 = 2;
 
-/// The first format that can hold a tester mark or an environment-specific removal.
+/// The first format that can hold a tester mark or an environment-specific package decision.
 pub const MARKED_SCHEMA_VERSION: i64 = 3;
 
 /// The oldest format this build opens. A database that records none, as every one written before
@@ -871,6 +871,21 @@ impl Records<'_> {
             .map_err(|source| self.failure(&source))
     }
 
+    // Older shared stores have only the global key, even after an uninstall. Keep it
+    // until upgrades from those stores end. A controller still uses the global key.
+    pub(crate) fn seed_decided(
+        &self,
+        environment: EnvironmentId,
+        plugin: &PluginId,
+    ) -> CatalogueResult<bool> {
+        Ok(self
+            .setting(&format!("{}{plugin}", crate::seed::SEED_INSTALLED))?
+            .is_some()
+            || self
+                .setting(&crate::seed::scoped_decision(environment, plugin))?
+                .is_some())
+    }
+
     /// Whether an installation or a retired release came through the enrolment whose key reads
     /// `key`: asked of the key column alone, so no row is read as a record.
     fn holds_key(&self, key: &str) -> CatalogueResult<bool> {
@@ -1536,15 +1551,23 @@ impl Changes<'_> {
         environment: EnvironmentId,
         plugin: &PluginId,
     ) -> CatalogueResult<()> {
+        self.record_seed_decision(owner, environment, plugin, "left")
+    }
+
+    pub(crate) fn record_seed_decision(
+        &self,
+        owner: Option<EnvironmentId>,
+        environment: EnvironmentId,
+        plugin: &PluginId,
+        value: &str,
+    ) -> CatalogueResult<()> {
         match owner {
             Some(id) if id != environment => Err(CatalogueError::InvalidArgument {
                 detail: "the catalogue belongs to another environment".to_owned(),
             }),
-            Some(_) => {
-                self.put_setting(&format!("{}{plugin}", crate::seed::SEED_INSTALLED), "left")
-            }
+            Some(_) => self.put_setting(&format!("{}{plugin}", crate::seed::SEED_INSTALLED), value),
             None => {
-                self.put_setting(&crate::seed::uninstalled(environment, plugin), "left")?;
+                self.put_setting(&crate::seed::scoped_decision(environment, plugin), value)?;
                 self.require_current_format()
             }
         }
@@ -1634,6 +1657,9 @@ impl Changes<'_> {
     }
 
     fn require_current_format(&self) -> CatalogueResult<()> {
+        if self.format()? >= MARKED_SCHEMA_VERSION {
+            return Ok(());
+        }
         self.0
             .transaction
             .execute_batch(&format!("PRAGMA user_version = {MARKED_SCHEMA_VERSION}"))
