@@ -665,6 +665,32 @@ for (const surface of ['ios', 'android'] as const) {
   }
 }
 
+test('Android resizes the whole WebView once and Back stays reachable at the largest text size', async ({ page }) => {
+  await withSystemTextScale(page, LARGEST)
+  await page.setViewportSize(NARROWEST)
+  await page.goto('/harness.html?surface=android&first_run=1&scan=both')
+  await page.getByRole('button', { name: 'Enter code' }).click()
+  const field = page.getByTestId('code-input')
+  await expect(field).toBeFocused()
+  await field.fill('123')
+  // Native padding shrinks the layout and visual viewports together.
+  await page.setViewportSize({ width: 320, height: 300 })
+  const form = page.getByRole('main')
+  await expect.poll(async () => (await form.boundingBox())?.height).toBe(300)
+  await aboveKeyboard(field, false)
+  await expect(field).toBeFocused()
+  await expect(field).toHaveValue('123')
+  await picture(page, 'android-resized-field')
+  await form.evaluate((node) => { node.scrollTop = node.scrollHeight })
+  const back = page.getByTestId('enter-back')
+  await aboveKeyboard(back, false)
+  await picture(page, 'android-resized-back')
+  await back.click()
+  await page.setViewportSize(NARROWEST)
+  await expect(page.getByRole('heading', { name: 'Pair your computer' })).toBeInViewport()
+  expect(await page.evaluate(() => window.krTestHost?.startedCodes)).toEqual([])
+})
+
 test('in the dark, the first launch keeps its words and its controls', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.setViewportSize({ width: 390, height: 844 })
