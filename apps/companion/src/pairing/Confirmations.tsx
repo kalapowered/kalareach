@@ -105,7 +105,10 @@ function outcomeTone(outcome: ReviewOutcome): 'success' | 'pending' | 'danger' {
 export function useConfirmations(): {
   readonly ceremony: CeremonyKind
   readonly requests: readonly ConfirmationRequest[]
-  /** False while the last visit could not read the list of hosts: no request is then known to be absent. */
+  /**
+   * False until a visit has read the list of hosts, and where the last visit could not: no request
+   * is then known to be absent.
+   */
   readonly hosts_known: boolean
 } | null {
   const { confirmations } = useApp()
