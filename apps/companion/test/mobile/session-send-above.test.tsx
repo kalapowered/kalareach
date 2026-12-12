@@ -76,12 +76,14 @@ type Person = ReturnType<typeof userEvent.setup>
  * commands. A held move reaches the stand-in host only as the case answers it. While `gate.holdsWrite`
  * is set the write of the draft's text, which a prompt with a bound file makes before its command, waits for
  * the case too, and is written down as 'write'; so does the next save of a stored draft while `gate.holdsClaim`
- * is set, which is the claim that a prompt waits for before it is sent.
+ * is set, which is the claim that a prompt waits for before it is sent. Each 'answered' in the order has its move's
+ * place in `held` written down in `answers`, so a case can say which move was answered last before a command.
  */
 function gated(port: HostPort) {
   const order: string[] = []
   const held: { readonly move: TerminalMove; readonly answer: () => void; readonly refuse: (failure: unknown) => void }[] =
     []
+  const answers: number[] = []
   const writes: { readonly release: () => void }[] = []
   const claims: { readonly release: () => void }[] = []
   const gate = { holding: false, holdsWrite: false, holdsClaim: false }
@@ -105,6 +107,7 @@ function gated(port: HostPort) {
         move: (move) => {
           if (!gate.holding) return view.move(move)
           order.push('move')
+          const place = held.length
           return new Promise<void>((resolve, reject) => {
             held.push({
               move,
@@ -112,6 +115,7 @@ function gated(port: HostPort) {
               answer: () => {
                 view.move(move).then(() => {
                   order.push('answered')
+                  answers.push(place)
                   resolve()
                 }, reject)
               },
@@ -152,7 +156,7 @@ function gated(port: HostPort) {
       return port.composerInterrupt(params, opening)
     }
   }
-  return { port: wrapped, order, held, writes, claims, gate }
+  return { port: wrapped, order, held, answers, writes, claims, gate }
 }
 
 /**
@@ -326,7 +330,7 @@ describe("what the phone's composer and Stop send from a window above the live s
     })
   }
 
-  it('holds Send back while the first press waits for its claim, and sends once after one move', async () => {
+  it('holds Send back while the first press waits for its claim and then for its move, and sends once', async () => {
     const { person, order, held, claims, gate } = await scene('above, tray shut')
     await written(person, 'ls')
     // The claim of the stored draft, which the press waits for before it does anything else, waits for the case.
@@ -346,6 +350,14 @@ describe("what the phone's composer and Stop send from a window above the live s
     await waitFor(() => {
       expect(order).toEqual(['move'])
     })
+    expect(held).toHaveLength(1)
+    // The move is made and not answered, and the prompt is not sent: Send is still held back, and a second press makes
+    // neither a second move nor a second prompt. That press ends in the turn of the press, with no record and no call,
+    // so nothing it does can be waited for: the wait is only for a call that came late.
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    await quiet()
+    expect(order).toEqual(['move'])
     expect(held).toHaveLength(1)
     await act(async () => {
       held[0]?.answer()
@@ -496,7 +508,7 @@ async function boundFileScene() {
 
 describe('what a prompt with a bound file on a paired host sends from a window above the live screen (KR-REQ-13.12)', () => {
   it('returns again before the prompt goes, where a drag put the window above while the draft was written', async () => {
-    const { person, order, held, writes } = await boundFileScene()
+    const { person, order, held, answers, writes } = await boundFileScene()
     await written(person, 'read the file')
     await person.click(screen.getByRole('button', { name: /^Send/ }))
     // Moves are answered in the order they were made, one at a time, until the write of the draft's text is on its
@@ -530,9 +542,66 @@ describe('what a prompt with a bound file on a paired host sends from a window a
       await quiet()
     }
     expect(order).toContain('submit')
-    // The prompt goes with the window at the live screen: the last move before it is a return, made after the drag
-    // and answered, and the host is given nothing else between the two.
+    // The prompt goes with the window at the live screen: the last move before it is a return, made after the drag,
+    // and the host is given nothing else between the answer and the prompt. That answer is the return's own, not the
+    // drag's: the move answered last is the last one that was made.
     expect(held.at(-1)?.move).toEqual(expect.objectContaining({ live: true }))
+    expect(held.length - 1).toBeGreaterThan(moved)
     expect(order.slice(-2)).toEqual(['answered', 'submit'])
+    expect(answers.at(-1)).toBe(held.length - 1)
+  })
+
+  it('sends nothing, and says so, where the return is refused after the draft was written, and sends once on a second press', async () => {
+    const { person, order, held, writes } = await boundFileScene()
+    await written(person, 'read the file')
+    await person.click(screen.getByRole('button', { name: /^Send/ }))
+    // The draft's text is written first, and the write waits for the case. Nothing else has been asked of the host.
+    await waitFor(() => {
+      expect(writes).toHaveLength(1)
+    })
+    expect(order).toEqual(['write'])
+    await act(async () => {
+      writes[0]?.release()
+    })
+    // The window is above the live screen, so the page returns it, and the return is refused.
+    await waitFor(() => {
+      expect(held).toHaveLength(1)
+    })
+    expect(held[0]?.move).toEqual(expect.objectContaining({ live: true }))
+    await act(async () => {
+      held[0]?.refuse(REFUSED)
+    })
+    // The page's own words say that nothing was sent; that line is the signal that the press has ended.
+    await waitFor(() => {
+      expect(screen.getByTestId('send-state')).toHaveTextContent(NOT_SENT)
+    })
+    expect(order).toEqual(['write', 'move', 'refused'])
+    expect(screen.getByRole('button', { name: 'Back to the live screen' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Message this session')).toHaveValue('read the file')
+    // The text stays, and a second press writes it again, returns the window and sends the prompt once.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Send/ })).toBeEnabled()
+    })
+    await person.click(screen.getByRole('button', { name: /^Send/ }))
+    await waitFor(() => {
+      expect(writes).toHaveLength(2)
+    })
+    await act(async () => {
+      writes[1]?.release()
+    })
+    await waitFor(() => {
+      expect(held).toHaveLength(2)
+    })
+    expect(held[1]?.move).toEqual(expect.objectContaining({ live: true }))
+    await act(async () => {
+      held[1]?.answer()
+    })
+    await waitFor(() => {
+      expect(order).toContain('submit')
+    })
+    // One prompt in all: read once the second press has ended in the line that a person reads of it.
+    await sendEnded()
+    expect(order).toEqual(['write', 'move', 'refused', 'write', 'move', 'answered', 'submit'])
+    expect(held).toHaveLength(2)
   })
 })
