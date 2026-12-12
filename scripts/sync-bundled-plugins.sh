@@ -372,7 +372,9 @@ def render_trust(release_keys, threshold, development_keys, metadata_url, target
         f'pub const OFFICIAL_TARGETS_URL: &str = "{targets_url}";\n'
         "\n"
         "/// The root key identifiers a release trusts without the owner. Empty until the production\n"
-        "/// root exists, so a release build refuses every seed bundle.\n"
+        "/// root exists, so a release build without the feature `tester-trust` refuses every seed\n"
+        "/// bundle. A release build with the feature names the tester root and seeds the tester\n"
+        "/// bundle.\n"
         f"pub const PRODUCTION_ROOT_KEYS: &[&str] = {listing(release_keys)};\n"
         "\n"
         "/// The signatures of those keys a production root has to carry.\n"
@@ -863,8 +865,8 @@ if release_scan is not None:
 if generated == "true":
     if flavour == "tester":
         top_role = (root_document or {}).get("roles", {}).get("root", {})
-        # A root that is refused above is not rendered: its finding stands, and nothing of it is
-        # put into source even as the text that the held file is compared with.
+        # A root whose shape is refused above is not rendered: its finding stands, and nothing of
+        # it is put into source even as the text that the held file is compared with.
         wanted = {}
         if root_document is not None and not tester_root_shape("", top_role):
             wanted[trust_out] = render_tester_trust(top_role["keyids"], top_role["threshold"])

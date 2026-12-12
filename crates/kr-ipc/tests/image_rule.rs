@@ -86,9 +86,10 @@ const PRODUCT_FEATURES: [(&str, &str); 4] = [
     ("kr-client", "terminal"),
     ("kr-flush", "sqlite"),
     ("kr-term", "conformance"),
-    // A feature of the product for a tester cut alone: it compiles the tester set's root keys. A
-    // production build never sets it and no member of the workspace does; it is no seam a test
-    // acts through.
+    // A feature of the product for a tester cut alone: it compiles the tester set's root keys and
+    // embeds the tester bundle in place of the development one. A production build never sets it
+    // and no member of the workspace does; the shipped-hold gate sets it for its held tester build
+    // only. It is no seam a test acts through.
     ("kr-plugin-catalogue", "tester-trust"),
 ];
 

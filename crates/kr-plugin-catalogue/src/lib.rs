@@ -82,7 +82,7 @@ pub mod trust;
 #[cfg(not(feature = "tester-trust"))]
 #[rustfmt::skip]
 mod bundled_files;
-/// The tester generation, compiled in where the build has the tester set.
+/// The tester generation, compiled in wherever the feature is on, with a tester set or without.
 #[cfg(feature = "tester-trust")]
 #[rustfmt::skip]
 mod bundled_files_tester;
@@ -90,7 +90,8 @@ mod publisher;
 /// The trust a build commits.
 #[rustfmt::skip]
 mod seed_trust;
-/// The trust of the tester set, compiled in where the build has it.
+/// The trust of the tester set, compiled in wherever the feature is on, with a tester set or
+/// without.
 #[cfg(feature = "tester-trust")]
 #[rustfmt::skip]
 mod seed_trust_tester;

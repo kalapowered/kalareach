@@ -9,7 +9,9 @@ pub const OFFICIAL_METADATA_URL: &str = "https://plugins.reach.kala.to/metadata/
 pub const OFFICIAL_TARGETS_URL: &str = "https://plugins.reach.kala.to/targets/";
 
 /// The root key identifiers a release trusts without the owner. Empty until the production
-/// root exists, so a release build refuses every seed bundle.
+/// root exists, so a release build without the feature `tester-trust` refuses every seed
+/// bundle. A release build with the feature names the tester root and seeds the tester
+/// bundle.
 pub const PRODUCTION_ROOT_KEYS: &[&str] = &[];
 
 /// The signatures of those keys a production root has to carry.

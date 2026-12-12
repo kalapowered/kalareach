@@ -1392,7 +1392,9 @@ jobs:
   # The programs a release ships hold none of the refusal that test builds carry for the account's
   # own launchd: each is built alone, in a target directory of its own, as a release tree builds
   # it, and the whole workspace is built in the release profile too, and the bytes of both are
-  # searched, after the test programs that carry the refusal are shown to hold it. The check was
+  # searched, after the test programs that carry the refusal are shown to hold it. A fourth build,
+  # the control daemon with the tester set, is shown to hold the key identifiers of the tester
+  # root, which no shipped program may hold. The check was
   # the last step of the rust job and began after that job's tests: 67 of the 236 minutes the job
   # took in its last passing run. It reads nothing the other steps made:
   # `scripts/shipped-hold-gate.sh` builds from nothing, in a new temporary directory, and compiles
@@ -5466,9 +5468,10 @@ jobs:
 
   # The programs a release ships for macOS hold none of the refusal that test builds carry for the
   # account's own launchd. `scripts/shipped-hold-gate.sh` builds from nothing, in a new temporary
-  # directory, the two test programs that carry the refusal (one target directory), the whole
-  # workspace in the release profile (a second) and each shipped program alone (a third, one program
-  # after another), and reads the bytes of all of them. The check stands in a job of its own because
+  # directory, the two test programs that carry the refusal (one target directory), the control
+  # daemon with the tester set (a second), the whole workspace in the release profile (a third) and
+  # each shipped program alone (a fourth, one program after another), and reads the bytes of all of
+  # them. The check stands in a job of its own because
   # it did not fit at the end of the macos-demonstrations leg: after the demonstrations, the release
   # build of the measurements (37 minutes) and the measurements, the 90 minutes it had there ran out
   # on a hosted runner (07:25 to 08:55 UTC on 21 November). Here it needs no other job, and in
