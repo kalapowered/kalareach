@@ -174,7 +174,7 @@ async function bring(thing: Locator, block: 'start' | 'center' | 'end'): Promise
       }
       return { top, bottom }
     }
-    // A pass can leave a fraction of a pixel where the engine puts a scroll on a device pixel: a second pass takes it.
+    // The outer scroll can change the visible room. Measure it again after the first pass.
     for (let pass = 0; pass < 2; pass += 1) {
       const box = node.getBoundingClientRect()
       const seen = room()
@@ -184,7 +184,8 @@ async function bring(thing: Locator, block: 'start' | 'center' | 'end'): Promise
       for (const scroller of fingers) {
         if (Math.abs(owed) < 0.01) break
         const before = scroller.scrollTop
-        scroller.scrollTo({ top: before + owed, behavior: 'instant' })
+        // WebKit can drop the fractional part of a scroll offset. Aim at the nearest whole CSS pixel.
+        scroller.scrollTo({ top: Math.round(before + owed), behavior: 'instant' })
         owed -= scroller.scrollTop - before
       }
     }
