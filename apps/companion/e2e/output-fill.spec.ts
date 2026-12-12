@@ -168,6 +168,57 @@ test.describe("a session's retained output of returns and erases with nothing pr
     await page.screenshot({ path: screenshotPath(`scrollback-output-overflow-${test.info().project.name}`) })
   })
 
+  test('keeps every page and the foot while the pane grows and shrinks at a full window', async ({ page }) => {
+    await page.goto('/harness.html')
+    await page.waitForSelector('.app-shell')
+    // Rows of exactly 20 px in a pane of 400 px at most: the thirteen lines at the end fit it, and the
+    // pane is as high as its text.
+    await page.addStyleTag({ content: '.output-scroll { max-height: 400px; } .output-text { line-height: 20px; }' })
+    const endRows = Array.from({ length: 12 }, (_, row) => `end row ${String(row).padStart(2, '0')}\r\n`).join('')
+    // More than the window holds: thirteen pages of repaints, then the rows.
+    await write(page, `${REPAINT.repeat(220_000)}${endRows}`)
+    await holdReads(page)
+    await openOutput(page)
+    const scroll = page.getByTestId('output-scroll')
+    const cursors = () =>
+      scroll.locator('[data-from]').evaluateAll((spans) => spans.map((span) => span.getAttribute('data-from')))
+    const foot = () => scroll.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)
+
+    // Each read is answered as it arrives. Where the host's reads are answered, a read that the view
+    // makes after its fill has ended shows in the pages it holds, not only in a count.
+    let answered = 0
+    const settle = async () => {
+      for (let round = 0; round < 3; round += 1) {
+        const arrived = await heldCount(page)
+        for (; answered < arrived; answered += 1) await answerRead(page, answered)
+        await afterFrames(page)
+      }
+    }
+    await expect
+      .poll(async () => {
+        await settle()
+        return (await cursors()).length
+      })
+      .toBe(8)
+    await settle()
+    const full = await cursors()
+    expect(full).toHaveLength(8)
+    await expect(scroll).toContainText('end row 11')
+    expect(Math.abs(await foot())).toBeLessThan(2)
+
+    // The pane shrinks under the text, and grows past it, again and again; the newest row stands at
+    // the foot after each change, every page is still there, and the pane still follows.
+    for (const height of ['200px', '400px', '240px', '400px']) {
+      await scroll.evaluate((element, each) => {
+        element.style.maxHeight = each
+      }, height)
+      await settle()
+      expect(await cursors()).toEqual(full)
+      await expect(scroll).toHaveAttribute('data-following', 'true')
+      expect(Math.abs(await foot())).toBeLessThan(2)
+    }
+  })
+
   test('keeps the line being read in place when an older page that ends inside a line comes in', async ({ page }) => {
     await page.goto('/harness.html')
     await page.waitForSelector('.app-shell')

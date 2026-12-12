@@ -1194,3 +1194,173 @@ describe('the view reading older pages by itself while its text does not fill it
     }
   })
 })
+
+describe('an older page and the live end, at a window that is full (KR-REQ-13.15)', () => {
+  /** The pages of a full window of three: the page at the end and the two before it. */
+  const FULL = ['8215', '12311', '16407']
+
+  /** Opens the build session's output in a window of three pages, and waits for the fill to end on the room. */
+  async function openFull(port: HostPort, asked: readonly HistoryPageParams[]): Promise<void> {
+    openFilling(port, 12_288)
+    await waitFor(
+      () => {
+        expect(held()).toHaveLength(3)
+      },
+      { timeout: 4000 }
+    )
+    await turn()
+    // The probe, the page at the end and the two older pages the room allowed.
+    expect(held()).toEqual(FULL)
+    expect(asked).toHaveLength(4)
+  }
+
+  /** What stands: no older request was made, the newest page is still there, and the pane still follows. */
+  function expectLiveEnd(asked: readonly HistoryPageParams[], reads: number): void {
+    expect(olderReads(asked)).toBe(2)
+    expect(asked).toHaveLength(reads)
+    expect(held()).toEqual(FULL)
+    expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
+  }
+
+  it('asks for no older page on a scroll event that the browser raised after a size change', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted()
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    await openFull(port, asked)
+    // The text fits the view and the pane follows it. The browser moved the scroller to the top, as it
+    // does where a pane grows and its position is past the new end: an event that neither the view's own
+    // writes nor a person made, at the foot of a text that does not overflow.
+    act(() => {
+      const element = screen.getByTestId('output-scroll')
+      element.scrollTop = 0
+      fireEvent.scroll(element)
+    })
+    await turn()
+    expectLiveEnd(asked, 4)
+  })
+
+  it('asks for no older page on a scroll event that finds the foot of a text a few pixels over the view', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted()
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    await openFull(port, asked)
+    act(() => {
+      const element = screen.getByTestId('output-scroll')
+      // Ten pixels over, scrolled the ten pixels: the foot, with the top of the text under 120 px away.
+      Object.defineProperty(element, 'scrollHeight', { configurable: true, value: 210 })
+      Object.defineProperty(element, 'clientHeight', { configurable: true, value: 200 })
+      element.scrollTop = 10
+      fireEvent.scroll(element)
+    })
+    await turn()
+    expectLiveEnd(asked, 4)
+  })
+
+  it('goes on filling after a scroll event that finds the foot of a text that fits', async () => {
+    laidOut()
+    const { port, asked, controls, release } = holding(3)
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port)
+    await waitFor(() => {
+      expect(asked).toHaveLength(3)
+    })
+    act(() => {
+      const element = screen.getByTestId('output-scroll')
+      element.scrollTop = 0
+      fireEvent.scroll(element)
+    })
+    act(() => {
+      release()
+    })
+    // The event was no reader's: the fill reads on to the start of the output.
+    await waitFor(
+      () => {
+        expect(held()[0]).toBe('0')
+      },
+      { timeout: 4000 }
+    )
+    await turn()
+    expect(asked).toHaveLength(7)
+  })
+
+  it('asks for no older page when the view changes size, the fill having ended on the room', async () => {
+    resized.length = 0
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    laidOut()
+    const { port, asked, controls } = scripted()
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    await openFull(port, asked)
+    expect(resized.length).toBeGreaterThan(0)
+    act(() => {
+      for (const each of resized) each()
+    })
+    await turn()
+    expectLiveEnd(asked, 4)
+  })
+
+  it('repeats a read at the live end that failed, and not a read of older output', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted((call, _params, real, host) => {
+      if (call === 5) host.setConnected(false)
+      return real()
+    })
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    await openFull(port, asked)
+    const person = userEvent.setup()
+    // The read at the live end fails.
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(await screen.findByText("This session's output could not be read")).toBeInTheDocument()
+    expect(asked).toHaveLength(5)
+    controls.setConnected(true)
+    await person.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => {
+      expect(screen.queryByText("This session's output could not be read")).toBeNull()
+    })
+    // The sixth read is the live end's again, from where the output ends, and the window is as it was.
+    expect(asked[5]?.from_cursor).toBe(String(controls.records.outputEnd(SESSION_BUILD)))
+    expectLiveEnd(asked, 6)
+  })
+
+  it('repeats a failed read of the fill as the fill, which goes on to the start of the output', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted((call, _params, real, host) => {
+      if (call === 3) host.setConnected(false)
+      return real()
+    })
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port)
+    expect(await screen.findByText("This session's output could not be read", {}, { timeout: 4000 })).toBeInTheDocument()
+    await turn()
+    expect(held()).toEqual(['16407'])
+    controls.setConnected(true)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }))
+    // The read is made again as the fill's own: the fill that it began goes on, and the start is met.
+    await waitFor(
+      () => {
+        expect(held()[0]).toBe('0')
+      },
+      { timeout: 4000 }
+    )
+    await turn()
+    expect(held()).toEqual(['0', '23', '4119', '8215', '12311', '16407'])
+    // The probe, the page at the end, the read that failed and the five older pages.
+    expect(asked).toHaveLength(8)
+  })
+
+  it('still reads an older page when a person scrolls a text that overflows, at a full window', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted()
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    await openFull(port, asked)
+    // The person is 50 px down a text that is far over the view: the rule that keeps the live end
+    // must not stop them, and the newest page goes to make room for the older one.
+    scrollTo(50)
+    await waitFor(() => {
+      expect(held()).toEqual(['4119', '8215', '12311'])
+    })
+    expect(asked).toHaveLength(5)
+    expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'false')
+  })
+})
