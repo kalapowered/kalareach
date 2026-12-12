@@ -1691,6 +1691,18 @@ for (const surface of ['ios', 'android'] as const) {
       await expect(toast).toHaveAttribute('data-compact', 'title')
       await toast.getByRole('button', { name: 'Review' }).click()
       await expect(page.locator('.m-sessionbar')).toHaveCount(0)
+      await expect(page.getByRole('heading', { name: 'Needs you', exact: true })).toBeVisible()
+      const row = page.getByTestId('confirmation-row')
+      await expect(row).toHaveAttribute('aria-labelledby', 'confirmation-request-2')
+      await expect(row).toHaveAccessibleName('Pair a new device · studio')
+      await expect(row).toBeFocused()
+      await expect(row.getByTestId('confirm-request')).toBeEnabled()
+      expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual([])
+      expect(await page.evaluate(() =>
+        window.krTestHost?.terminalViews.flatMap((view) =>
+          view.inputs.filter((input) => input.kind !== 'take' && input.kind !== 'release')
+        )
+      )).toEqual([])
       expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1)).toBe(0)
     })
   }

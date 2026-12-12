@@ -100,7 +100,7 @@ export function MobileApp(props: MobileAppProps): ReactNode {
 }
 
 function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps): ReactNode {
-  const { port, toast, dismissToast, rememberRights } = useApp()
+  const { port, toast, dismissToast, rememberRights, confirmations } = useApp()
   const resolved =
     surface ??
     detectSurface(
@@ -125,6 +125,17 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   const lifecycle = useLifecycle(storage)
   useRebind(connection?.connected === true, lifecycle)
   useKeyboardInset()
+
+  // Review requests focus on a confirmation row. The phone keeps its own place,
+  // so open Needs you for that request, without navigating on ordinary updates.
+  useEffect(() => {
+    let previous = confirmations.current().focusing
+    return confirmations.subscribe(() => {
+      const { focusing } = confirmations.current()
+      if (focusing !== null && focusing !== previous) setPlace({ tab: 'attention' })
+      previous = focusing
+    })
+  }, [confirmations])
 
   // A tap on a notification opened the application. What needs the person is on the attention
   // screen, so that is where it opens: the system says it once, at the start or on coming to the
