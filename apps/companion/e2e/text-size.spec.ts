@@ -1481,6 +1481,26 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
             .toBe(true)
           await toast.getByRole('button', { name: 'Dismiss' }).click({ trial: true, timeout: PRESENTATION_DEADLINE })
 
+          if (width === 390 && ratio === 1) {
+            // A control occupies the space where the receipt would rest. A full card higher up
+            // would detach it from the file. Only the compact notice can move there.
+            await page.locator('.m-session').evaluate((session) => {
+              const composer = session.querySelector('.m-composer')
+              if (!composer) throw new Error('Missing composer')
+              const control = document.createElement('button')
+              control.id = 'receipt-obstacle'
+              control.textContent = 'More'
+              const top = composer.getBoundingClientRect().top - 58
+              control.style.cssText = `position:absolute;left:40px;top:0;width:90px;height:48px`
+              session.append(control)
+              control.style.top = `${String(top - control.getBoundingClientRect().top)}px`
+            })
+            await expect(toast, 'the file receipt stays compact above an intervening control')
+              .toHaveAttribute('data-compact', /row|title/)
+            await expectNoticeRoom(page)
+            await page.locator('#receipt-obstacle').evaluate((node) => { node.remove() })
+          }
+
           // The platform's inset under the foot grows (a device turned upright, a home indicator): the foot is
           // taller by the difference, and the message stays above it.
           await page.evaluate(() => {
