@@ -12603,18 +12603,29 @@ impl WorkerService {
     /// where the agent's installed build is one the package is qualified for.
     ///
     /// The right and the door are the standing read's, and the list is derived at the read from
-    /// the instance's current binding and the connectors this worker holds.
+    /// the instance's current binding.
     fn agent_terminal_commands(
         &self,
         state: &ConnectionState,
         params: &ParamsValue,
     ) -> Result<ParamsValue> {
         let params: kr_protocol::agent::AgentTerminalCommandsParams = parse(params)?;
-        let answer = self
-            .broker
-            .agent_terminal_commands(&params, &self.connector_sources)?;
-        Self::within_the_frame(state, &answer)?;
-        encode(&answer)
+        let answer = self.broker.agent_terminal_commands(&params)?;
+        Self::terminal_commands_response(state, &answer)
+    }
+
+    fn terminal_commands_response(
+        state: &ConnectionState,
+        answer: &kr_protocol::agent::AgentTerminalCommandsResult,
+    ) -> Result<ParamsValue> {
+        let measured = Self::answer_bytes(answer);
+        let frame = Self::frame_bytes(state);
+        if measured > frame {
+            return Err(WorkerError::InvalidArgument(format!(
+                "the terminal commands need {measured} bytes but this frame holds {frame}"
+            )));
+        }
+        encode(answer)
     }
 
     /// Answers `agent.approval.inspect`: what an approval's decoder read and what it offered.
@@ -16287,15 +16298,14 @@ mod tests {
             commands,
         };
         state.peer_limits.max_control_frame_len = U64::new(262144);
-        assert!(WorkerService::within_the_frame(&state, &answer).is_ok());
-        let wire = super::encode(&answer).expect("wire");
+        let wire = WorkerService::terminal_commands_response(&state, &answer).expect("wire");
         assert_eq!(
             super::parse::<AgentTerminalCommandsResult>(&wire).expect("read"),
             answer
         );
         state.peer_limits.max_control_frame_len = U64::new(1024);
         assert!(matches!(
-            WorkerService::within_the_frame(&state, &answer),
+            WorkerService::terminal_commands_response(&state, &answer),
             Err(crate::WorkerError::InvalidArgument(_))
         ));
     }

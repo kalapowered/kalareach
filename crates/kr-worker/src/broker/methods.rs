@@ -36,7 +36,7 @@ use kr_protocol::scalars::{Nullable, TimestampMs, U64};
 use kr_protocol::semantic::{SemanticContinuation, SemanticLimit};
 
 use crate::broker::arbitration::Claim;
-use crate::broker::connectors::{ConnectorSources, qualified_build};
+use crate::broker::connectors::qualified_build;
 use crate::broker::error::{BrokerError, Result};
 use crate::broker::semantic::{HistoryFilter, SnapshotCarried};
 use crate::broker::tokens::Invocation;
@@ -1553,12 +1553,8 @@ impl Broker {
 
     /// Answers `agent.commands`.
     ///
-    /// The list has no production writer and stays empty, on purpose: every installed application
-    /// reads this list as completion for its message field, so a writer would make each of them
-    /// send a slash line through the prompt path, which does not reach an agent's own command
-    /// reader. The commands an agent's package declares are read through
-    /// [`Broker::agent_terminal_commands`]. Remove `set_commands` and this field once no supported
-    /// application calls this read.
+    /// Older clients send message completions as prompts. Keep `Instance::commands` empty
+    /// in production. Remove it and `set_commands` when no supported client uses this read.
     ///
     /// # Errors
     ///
@@ -1571,16 +1567,8 @@ impl Broker {
         })
     }
 
-    /// Answers `agent.terminal_commands`: the commands the package bound to the instance declares
-    /// for the agent's own terminal, where the agent's installed build is one it is qualified for.
-    ///
-    /// The list is derived here, from the instance's current binding and the package's table, at
-    /// each read; the broker keeps no copy. A package declares commands, and the build is
-    /// qualified, when the same test that opens a channel and builds the gateway's tables says so
-    /// of the version the binding's signed record named for the executable's digest
-    /// ([`qualified_build`]). A package that declares none, or an instance with no live binding,
-    /// is `NoneDeclared` whatever the build; a build that no signed record names, or a newer one,
-    /// is `BuildNotQualified` and gets no list.
+    /// Derives slash commands from the current binding. A hold or a missing, invalid or
+    /// out-of-range version hides declared commands. Ending and revoked bindings do not count.
     ///
     /// # Errors
     ///
@@ -1588,44 +1576,45 @@ impl Broker {
     pub fn agent_terminal_commands(
         &self,
         params: &AgentTerminalCommandsParams,
-        connectors: &ConnectorSources,
     ) -> Result<AgentTerminalCommandsResult> {
-        self.check_subject(&params.subject)?;
+        let state = self.state();
+        if state.session_id != params.subject.session_id {
+            return Err(BrokerError::unknown(format!(
+                "this worker does not serve session {}",
+                params.subject.session_id
+            )));
+        }
         let instance = params.subject.application_instance_id;
-        let binding = self.binding_state(instance)?;
-        let live = self
-            .state()
-            .bindings
-            .values()
-            .find(|binding| {
-                binding.application_instance_id == instance && !binding.ending && !binding.revoked
-            })
-            .map(|binding| {
-                (
-                    binding.package(),
-                    binding
-                        .executable
-                        .as_ref()
-                        .and_then(|executable| executable.version.clone()),
-                )
-            });
+        let binding = state.binding_state(instance)?;
+        let live = state.bindings.values().find(|candidate| {
+            candidate.application_instance_id == instance && !candidate.ending && !candidate.revoked
+        });
         let answer = |state, commands| AgentTerminalCommandsResult {
             binding: binding.clone(),
             state,
             commands,
         };
         let none = || answer(AgentTerminalCommandsState::NoneDeclared, Vec::new());
-        let Some((package, version)) = live else {
+        let Some(live) = live else {
             return Ok(none());
         };
-        let Some(connector) = connectors.for_package(&package) else {
+        let Some(connector) = live.connector.as_ref().filter(|source| {
+            let package = source.package();
+            package.plugin_id == live.plugin_id
+                && package.publisher_id == live.publisher_id
+                && package.package_digest == live.package_digest
+        }) else {
             return Ok(none());
         };
         let table = connector.table();
         let Some(declared) = table.terminal_commands.as_deref() else {
             return Ok(none());
         };
-        if qualified_build(table, version.as_deref()).is_err() {
+        let version = live
+            .executable
+            .as_ref()
+            .and_then(|program| program.version.as_deref());
+        if state.capabilities.is_held(instance) || qualified_build(table, version).is_err() {
             return Ok(answer(
                 AgentTerminalCommandsState::BuildNotQualified,
                 Vec::new(),
@@ -3457,12 +3446,9 @@ fn terminal_commands_require_a_live_binding_with_matching_identity() {
         .expect("bind");
     let read = || {
         broker
-            .agent_terminal_commands(
-                &AgentTerminalCommandsParams {
-                    subject: subject(session, instance),
-                },
-                &sources,
-            )
+            .agent_terminal_commands(&AgentTerminalCommandsParams {
+                subject: subject(session, instance),
+            })
             .expect("read")
     };
     assert_eq!(read().state, AgentTerminalCommandsState::Listed);
@@ -3473,7 +3459,11 @@ fn terminal_commands_require_a_live_binding_with_matching_identity() {
     let result = read();
     assert_eq!(result.state, AgentTerminalCommandsState::BuildNotQualified);
     assert!(result.commands.is_empty());
-    for mut changed in [
+    for changed in [
+        crate::broker::Binding {
+            connector: None,
+            ..original.clone()
+        },
         crate::broker::Binding {
             ending: true,
             ..original.clone()
@@ -3491,7 +3481,6 @@ fn terminal_commands_require_a_live_binding_with_matching_identity() {
             ..original.clone()
         },
     ] {
-        changed.revoked = false;
         broker.state().bindings.insert(id, changed);
         let answer = read();
         assert_eq!(answer.state, AgentTerminalCommandsState::NoneDeclared);

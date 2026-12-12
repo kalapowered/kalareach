@@ -187,12 +187,9 @@ impl Worker {
     /// The new read for the instance numbered `number`.
     fn terminal_commands(&self, number: u8) -> AgentTerminalCommandsResult {
         self.broker
-            .agent_terminal_commands(
-                &AgentTerminalCommandsParams {
-                    subject: subject(number),
-                },
-                &self.sources,
-            )
+            .agent_terminal_commands(&AgentTerminalCommandsParams {
+                subject: subject(number),
+            })
             .expect("the read is answered")
     }
 
@@ -283,9 +280,7 @@ fn an_instance_with_no_package_bound_declares_none() {
     let params = AgentTerminalCommandsParams {
         subject: subject(9),
     };
-    let result = worker
-        .broker
-        .agent_terminal_commands(&params, &worker.sources);
+    let result = worker.broker.agent_terminal_commands(&params);
     assert!(result.is_err());
     let refused = result.expect_err("no such instance");
     let standing = worker
@@ -409,10 +404,7 @@ fn the_read_checks_session_instance_revision_and_image_hold() {
     assert!(
         worker
             .broker
-            .agent_terminal_commands(
-                &AgentTerminalCommandsParams { subject: wrong },
-                &worker.sources
-            )
+            .agent_terminal_commands(&AgentTerminalCommandsParams { subject: wrong },)
             .is_err()
     );
     assert_eq!(worker.terminal_commands(2).commands, entries());

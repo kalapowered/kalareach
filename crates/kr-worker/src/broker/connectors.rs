@@ -990,21 +990,6 @@ impl ConnectorSources {
             .cloned()
     }
 
-    /// Returns the connector of the package a binding runs, where this worker holds one.
-    ///
-    /// A package is the identifier, the publisher and the hash together, so a binding of one
-    /// release finds that release's table and no other's.
-    #[must_use]
-    pub fn for_package(&self, package: &PackageIdentity) -> Option<Arc<InstalledConnector>> {
-        self.held
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .connectors
-            .iter()
-            .find(|connector| connector.package() == package)
-            .cloned()
-    }
-
     /// Returns what a person could start an agent with: one offer for each distinct command among
     /// the connectors held, in the order of the command.
     ///
@@ -2074,9 +2059,7 @@ pub mod fixture {
                     table.contains("\"agent_message\"") || table.contains("\"terminal_commands\"")
                 })
         }) {
-            // A table that routes the agent's own words, or lists the commands the agent takes at
-            // its terminal, carries a member that arrived at this crate's own SDK, so the range
-            // starts there.
+            // The fixture selects the current SDK for either member.
             manifest["sdk_range"] =
                 serde_json::json!(format!(">={}, <0.2.0", kr_plugin_sdk::version::SDK_VERSION));
         }

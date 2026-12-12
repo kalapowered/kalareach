@@ -52,8 +52,8 @@ pub fn told_until(
     (told, announced)
 }
 
-/// What a paired device pulls of one instance while it is up, of the four answers the broker's own
-/// functions serve: `agent.snapshot`, `agent.capabilities`, `agent.commands` and
+/// What a paired device pulls of one instance while it is up, of the five answers the broker's own
+/// functions serve: `agent.snapshot`, `agent.capabilities`, `agent.commands`, `agent.terminal_commands` and
 /// `agent.approval.inspect`, for each pending resource and for one the broker does not hold. Each
 /// answer is serialised as JSON, a refusal as its debug text. Where `holds_approval` is true the
 /// instance has a pending approval, whose inspection must answer with its record, and where it is
@@ -66,7 +66,7 @@ pub fn pulled_from_the_broker(
 ) -> Read {
     use kr_protocol::agent::{
         AgentApprovalInspectParams, AgentCapabilitiesParams, AgentCommandsParams,
-        AgentSnapshotParams,
+        AgentSnapshotParams, AgentTerminalCommandsParams,
     };
     use kr_protocol::scalars::{Nullable, Uuid};
     use kr_worker::history_filter::{HistoryFilter, ViewerScope};
@@ -90,13 +90,16 @@ pub fn pulled_from_the_broker(
     );
     let capabilities = broker.agent_capabilities(&AgentCapabilitiesParams { subject: subject() });
     let commands = broker.agent_commands(&AgentCommandsParams { subject: subject() });
+    let terminal =
+        broker.agent_terminal_commands(&AgentTerminalCommandsParams { subject: subject() });
     assert!(
-        snapshot.is_ok() && capabilities.is_ok() && commands.is_ok(),
-        "the control: the worker answers the three methods for a running instance"
+        terminal.is_ok() && snapshot.is_ok() && capabilities.is_ok() && commands.is_ok(),
+        "the control: the worker answers the four methods for a running instance"
     );
     let mut pulled = vec![
         ("the answer to agent.snapshot", json(snapshot)),
         ("the answer to agent.capabilities", json(capabilities)),
+        ("the answer to agent.terminal_commands", json(terminal)),
         ("the answer to agent.commands", json(commands)),
     ];
     let mut pending: Vec<PendingResourceId> = broker
