@@ -145,9 +145,17 @@ const SHEETS: readonly PhoneSheet[] = [
       }, 'completed')
       render(frame(<AgentSetup port={port} session={SESSION} opening="visit" openings={{ tokenOf: () => 'visit' }} prompt="free" />))
       const button = await screen.findByRole('button', { name: 'Set up OpenCode' })
-      const press = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 })
-      Object.defineProperty(press, 'timeStamp', { value: performance.now() + SETTLE_MS + 1 })
-      fireEvent(button, press)
+      const settled = performance.now() + SETTLE_MS + 1
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(settled)
+      try {
+        const press = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 })
+        Object.defineProperty(press, 'timeStamp', { value: settled })
+        fireEvent(button, press)
+      } finally {
+        clock.mockRestore()
+      }
+      expect(controls.setupCalls).toEqual([`list:${SESSION}:visit`, 'ask:offer'])
+      expect(controls.reviewed).toEqual([])
     }
   },
   {
