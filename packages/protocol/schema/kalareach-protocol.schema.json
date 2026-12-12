@@ -2622,6 +2622,86 @@
         }
       ]
     },
+    "AgentTerminalCommand": {
+      "additionalProperties": false,
+      "description": "One command that a bound agent takes at its own terminal, as the agent's package declares it.",
+      "properties": {
+        "name": {
+          "description": "The command's name, without its marker.",
+          "type": "string"
+        },
+        "summary": {
+          "description": "What it does, for a person.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "AgentTerminalCommandsParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `agent.terminal_commands`.",
+      "properties": {
+        "subject": {
+          "$ref": "#/$defs/AgentSubject",
+          "description": "The session and instance."
+        }
+      },
+      "required": [
+        "subject"
+      ],
+      "type": "object"
+    },
+    "AgentTerminalCommandsResult": {
+      "additionalProperties": false,
+      "description": "The result of `agent.terminal_commands`.\n\nThe list describes commands and registers no operation: nothing in it is written to a terminal,\nand no entry is a message to the agent.",
+      "properties": {
+        "binding": {
+          "$ref": "#/$defs/AgentBindingState",
+          "description": "The binding this answer is about."
+        },
+        "commands": {
+          "description": "The commands the agent's package declares, in the order it declares them. Empty unless the\nstate is `listed`.",
+          "items": {
+            "$ref": "#/$defs/AgentTerminalCommand"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/AgentTerminalCommandsState",
+          "description": "Which of three holds. The list follows only for `listed`."
+        }
+      },
+      "required": [
+        "binding",
+        "state",
+        "commands"
+      ],
+      "type": "object"
+    },
+    "AgentTerminalCommandsState": {
+      "description": "Which of three holds for the terminal commands of a bound agent.",
+      "oneOf": [
+        {
+          "const": "listed",
+          "description": "The agent's installed build is one its package is qualified for, and the package declares\ncommands: the list follows.",
+          "type": "string"
+        },
+        {
+          "const": "build_not_qualified",
+          "description": "The package declares commands, and the agent's installed build is not one it is qualified\nfor: a newer build, or one that no signed build record names. The list is empty.",
+          "type": "string"
+        },
+        {
+          "const": "none_declared",
+          "description": "The package declares no commands, or the instance has no package bound. The list is empty.",
+          "type": "string"
+        }
+      ]
+    },
     "AgentThreadId": {
       "description": "The upstream agent's conversation identifier, where available. Correlation data, not authority.",
       "maxLength": 256,
@@ -24506,6 +24586,11 @@
         {
           "const": "agent.commands",
           "description": "The commands the bound agent advertises.",
+          "type": "string"
+        },
+        {
+          "const": "agent.terminal_commands",
+          "description": "The commands the bound agent's package declares for the agent's own terminal, only where the agent's installed build is one the package is qualified for, with the state that says which of three holds. It describes commands and writes nothing to a terminal.",
           "type": "string"
         },
         {
@@ -47964,6 +48049,12 @@
     },
     "agent_steer_params": {
       "$ref": "#/$defs/AgentSteerParams"
+    },
+    "agent_terminal_commands_params": {
+      "$ref": "#/$defs/AgentTerminalCommandsParams"
+    },
+    "agent_terminal_commands_result": {
+      "$ref": "#/$defs/AgentTerminalCommandsResult"
     },
     "agent_tools_install_result": {
       "$ref": "#/$defs/AgentToolsInstallResult"
