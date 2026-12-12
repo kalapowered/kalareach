@@ -207,6 +207,7 @@ pub struct Selection {
     plugin_id: PluginId,
     installed: bool,
     admitted: Arc<[kr_protocol::admission::AdmittedPackage]>,
+    standings: Arc<[Standing]>,
 }
 
 impl Selection {
@@ -235,19 +236,19 @@ impl Selection {
 
     /// Runs the effect only while the command and its trusted executable still match.
     pub fn while_current<T>(&self, effect: impl FnOnce() -> T) -> Option<T> {
-        use kr_protocol::root::LaunchCommand;
+        let commands = self.commands()?;
+        self.with_commands(&commands, effect)
+    }
+
+    fn commands(&self) -> Option<Commands> {
         let reading = super::integrations::Integrations::new().read(&self.admitted);
-        if reading.packages.iter().any(|(_, result)| result.is_err()) {
-            return None;
-        }
-        let winner = reading.sources.launch_offers().into_iter().find(|offer| {
-            let LaunchCommand::Arguments(words) = &offer.command else {
-                return false;
-            };
-            matches!(words.as_slice(),[command] if lookup_name(command)==lookup_name(&self.command))
-        });
-        if winner.as_ref().map(|offer| &offer.plugin_id)
-            != self.installed.then_some(&self.plugin_id)
+        worker_commands(&reading, &self.standings)
+    }
+
+    fn with_commands<T>(&self, commands: &Commands, effect: impl FnOnce() -> T) -> Option<T> {
+        let name = lookup_name(&self.command);
+        if commands.blocked.contains(&*name)
+            || commands.current.get(&*name) != self.installed.then_some(&self.plugin_id)
         {
             return None;
         }
@@ -258,8 +259,14 @@ impl Selection {
         self.path.while_current(effect)
     }
 
-    pub(crate) fn path_current(&self) -> bool {
-        self.path.while_current(|| ()).is_some()
+    pub(crate) fn retain_current(selections: &mut BTreeMap<PluginId, Self>) {
+        let commands = selections.values().next().and_then(Self::commands);
+        selections.retain(|_, selection| {
+            commands
+                .as_ref()
+                .and_then(|current| selection.with_commands(current, || ()))
+                .is_some()
+        });
     }
 }
 
@@ -361,13 +368,14 @@ pub fn offered_command(manifest: &PluginManifest) -> Option<String> {
 #[must_use]
 #[cfg(test)]
 fn assemble(inputs: &Inputs<'_>, candidates: Vec<Candidate>) -> HostAgentProgramsListResult {
-    resolve_programs(inputs, candidates, Arc::from([])).0
+    resolve_programs(inputs, candidates, Arc::from([]), Arc::from([])).0
 }
 
 pub(crate) fn resolve_programs(
     inputs: &Inputs<'_>,
     candidates: Vec<Candidate>,
     admitted: Arc<[kr_protocol::admission::AdmittedPackage]>,
+    standings: Arc<[Standing]>,
 ) -> (HostAgentProgramsListResult, BTreeMap<PluginId, Selection>) {
     // The directories and the record's facts of ONE record: a report that arrives meanwhile cannot
     // give a look on one record the facts of another.
@@ -475,6 +483,7 @@ pub(crate) fn resolve_programs(
                     plugin_id: offer.plugin_id.clone(),
                     installed: row.installed,
                     admitted: Arc::clone(&admitted),
+                    standings: Arc::clone(&standings),
                 },
             );
         }
@@ -490,41 +499,31 @@ pub(crate) fn resolve_programs(
     )
 }
 
-pub(crate) fn worker_candidates(
-    reading: Option<&kr_worker::broker::catalogue::Reading>,
+struct Commands {
+    current: BTreeMap<String, PluginId>,
+    blocked: std::collections::BTreeSet<String>,
+}
+
+fn worker_commands(
+    reading: &kr_worker::broker::catalogue::Reading,
     standings: &[Standing],
-    mut candidates: Vec<Candidate>,
-) -> Vec<Candidate> {
-    use kr_protocol::agent_programs::SetupPrior;
+) -> Option<Commands> {
     use kr_protocol::root::LaunchCommand;
     use kr_worker::broker::catalogue::ReadPackage;
-
-    let Some(reading) = reading else {
-        return Vec::new();
-    };
-    if candidates.is_empty() {
-        return candidates;
-    }
     let by_id: BTreeMap<_, _> = standings.iter().map(|row| (&row.plugin_id, row)).collect();
     let mut blocked = std::collections::BTreeSet::new();
     for (package, read) in &reading.packages {
-        let Some(row) = by_id.get(&package.plugin_id) else {
-            return Vec::new();
-        };
+        let row = by_id.get(&package.plugin_id)?;
         if row.package_digest.as_bytes() != package.package_digest.as_bytes() {
-            return Vec::new();
+            return None;
         }
-        let Some(manifest) = &row.manifest else {
-            return Vec::new();
-        };
+        let manifest = row.manifest.as_ref()?;
         match read {
             Ok(ReadPackage::Connector(connector))
                 if connector.plugin_id() == row.plugin_id && connector.manifest() == manifest => {}
             Ok(ReadPackage::Declarative(_)) => {}
             _ => {
-                let Some(command) = offered_command(manifest) else {
-                    return Vec::new();
-                };
+                let command = offered_command(manifest)?;
                 blocked.insert(lookup_name(&command).into_owned());
             }
         }
@@ -537,6 +536,26 @@ pub(crate) fn worker_candidates(
             current.insert(lookup_name(command).into_owned(), launch.plugin_id);
         }
     }
+    Some(Commands { current, blocked })
+}
+
+pub(crate) fn worker_candidates(
+    reading: Option<&kr_worker::broker::catalogue::Reading>,
+    standings: &[Standing],
+    mut candidates: Vec<Candidate>,
+) -> Vec<Candidate> {
+    use kr_protocol::agent_programs::SetupPrior;
+    use kr_protocol::root::LaunchCommand;
+
+    let Some(reading) = reading else {
+        return Vec::new();
+    };
+    if candidates.is_empty() {
+        return candidates;
+    }
+    let Some(Commands { current, blocked }) = worker_commands(reading, standings) else {
+        return Vec::new();
+    };
     let mut connectors = Vec::new();
     for item in &mut candidates {
         let Some(package) = item.prospective.take() else {
@@ -1184,6 +1203,7 @@ mod tests {
                 &inputs,
                 vec![candidate(&generation[0], false)],
                 Arc::from([]),
+                Arc::from([]),
             )
             .1
             .remove(&generation[0].plugin_id)
@@ -1203,7 +1223,17 @@ mod tests {
         assert_ne!(selection.identity(), before);
         selection.command.pop();
         path.report_at(&[directory.display().to_string()], Instant::now())
-            .expect("same path, new report");
+            .expect("same path, refreshed report");
+        assert_eq!(selection.while_current(|| 7), Some(7));
+        assert_eq!(pick().identity(), before);
+        path.report_at(
+            &[
+                directory.display().to_string(),
+                top.folder("other").display().to_string(),
+            ],
+            Instant::now(),
+        )
+        .expect("different report");
         assert!(selection.while_current(|| 7).is_none());
         let next = pick();
         assert_ne!(next.identity(), before);

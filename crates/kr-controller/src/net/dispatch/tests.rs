@@ -9732,7 +9732,7 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
     use kr_protocol::rights::ActionRight;
     use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
-    for scenario in ["viewer", "expired", "changed", "revoked"] {
+    for scenario in ["viewer", "expired", "changed", "revoked", "missing"] {
         let (temp, controller, _clock) = daemon().await;
         let (_, owner) = admitted(&controller).await;
         let environment = temp.environment_id();
@@ -9791,13 +9791,32 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
                 .is_err()
         );
         if matches!(scenario, "viewer" | "expired") {
-            refusal(connection.read(&request).await);
+            assert_eq!(
+                refusal(connection.read(&request).await).code,
+                kr_protocol::error::ErrorCode::PermissionDenied,
+                "{scenario}"
+            );
             continue;
         }
         let first: HostAgentProgramsListResult = answered(connection.read(&request).await);
         assert_eq!(first.setup.len(), 1, "{first:?}");
         assert_eq!(first.setup[0].plugin_id.as_str(), "kalareach/codex");
         let plugin = first.setup[0].plugin_id.clone();
+        if scenario == "missing" {
+            let db = catalogue.catalogue().lock().await;
+            let seed = db
+                .installation(environment, &plugin)
+                .expect("read")
+                .expect("installed");
+            let directory = db.store_of(&seed).package_dir(seed.package_digest);
+            drop(db);
+            let connector = directory.join("connector.json");
+            std::fs::rename(&connector, directory.join("removed")).expect("remove connector");
+            let second: HostAgentProgramsListResult = answered(connection.read(&request).await);
+            assert!(second.setup.is_empty(), "{second:?}");
+            assert!(directory.join("plugin.json").exists());
+            continue;
+        }
         let weak = Arc::downgrade(&controller);
         let registration = connection.connection_id();
         let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -9844,10 +9863,20 @@ async fn setup_needs_a_live_paired_manager_and_fresh_admissions() {
                 row.integration,
                 kr_protocol::hostinfo::CommandIntegrationState::Unknown
             );
-        } else if let Some(reply) = reply {
-            let _ = connection.write_answer(connection.output(), reply).await;
-            for frame in kept.frames() {
-                refusal(frame);
+        } else {
+            let reply = reply.expect("a read produces one answer");
+            let open = connection.write_answer(connection.output(), reply).await;
+            let frames = kept.frames();
+            if open {
+                assert_eq!(frames.len(), 1);
+            } else {
+                assert!(frames.is_empty());
+            }
+            for frame in frames {
+                assert_eq!(
+                    refusal(frame).code,
+                    kr_protocol::error::ErrorCode::PermissionDenied
+                );
             }
         }
     }

@@ -45,6 +45,8 @@ pub struct Discovery {
 pub struct Evidence {
     /// Admission revision at the installation read.
     pub revision: u64,
+    /// Failures that prevent checking a particular setup request.
+    pub failures: BTreeMap<PluginId, kr_protocol::error::ErrorCode>,
     enrolled: Option<Enrolled>,
     prior: Vec<(PluginId, PayloadDigest, SetupHistory)>,
 }
@@ -55,7 +57,7 @@ struct Index {
     store: Store,
     index: CatalogueIndex,
     ledger: BudgetLedger,
-    capacity: std::cell::OnceCell<Option<Capacity>>,
+    capacity: std::cell::OnceCell<CatalogueResult<Capacity>>,
 }
 
 struct Capacity {
@@ -64,37 +66,38 @@ struct Capacity {
 }
 
 impl Index {
-    fn capacity(&self) -> Option<Capacity> {
+    fn capacity(&self) -> CatalogueResult<Capacity> {
         let mut ledger = self.ledger.clone();
-        let cached = self.store.cached_payloads().ok()?;
-        for size in cached
-            .values()
-            .chain(self.store.package_trees().ok()?.values())
-        {
+        let cached = self.store.cached_payloads()?;
+        for size in cached.values().chain(self.store.package_trees()?.values()) {
             ledger.add_payload_bytes(*size);
         }
-        Some(Capacity { ledger, cached })
+        Ok(Capacity { ledger, cached })
     }
 
-    fn fits(&self, package: &BundledPackage) -> Option<()> {
+    fn fits(&self, package: &BundledPackage) -> CatalogueResult<()> {
         // Discovery never assumes it can evict another package.
-        let capacity = self.capacity.get_or_init(|| self.capacity()).as_ref()?;
+        let capacity = self
+            .capacity
+            .get_or_init(|| self.capacity())
+            .as_ref()
+            .map_err(Clone::clone)?;
         let mut needed = 0_u64;
         let mut unseen = BTreeSet::new();
         for file in package.files() {
             let size = file.size_bytes.get();
-            needed = needed.checked_add(size)?;
+            needed = needed.checked_add(size).ok_or_else(changed)?;
             if unseen.insert(file.digest)
                 && !(capacity.cached.get(&file.digest) == Some(&size)
-                    && self.store.holds_payload(file.digest, size).ok()?)
+                    && self.store.holds_payload(file.digest, size)?)
             {
-                needed = needed.checked_add(size)?;
+                needed = needed.checked_add(size).ok_or_else(changed)?;
             }
         }
         capacity
             .ledger
             .check_payload_bytes(needed, Stage::Declared, package.plugin_id.as_str())
-            .ok()
+            .map_err(Into::into)
     }
 }
 
@@ -125,6 +128,7 @@ impl Catalogue {
                 .collect();
             let mut evidence = Evidence {
                 revision: records.admission_revision()?,
+                failures: BTreeMap::new(),
                 enrolled: None,
                 prior: Vec::new(),
             };
@@ -140,11 +144,14 @@ impl Catalogue {
                     allowed: self.allowed_adapters.as_ref(),
                     limits: &self.limits,
                 };
-                if let Some(index) = source.prepare(records) {
-                    for package in bundle.packages() {
-                        if let Some((candidate, history)) =
-                            source.candidate(records, environment, package, &index)
-                        {
+                let checked = source.prepare(records);
+                for package in bundle.packages() {
+                    let result = checked
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(|index| source.candidate(records, environment, package, index));
+                    match result {
+                        Ok((candidate, history)) => {
                             evidence.prior.push((
                                 package.plugin_id.clone(),
                                 package.manifest.digest,
@@ -152,9 +159,21 @@ impl Catalogue {
                             ));
                             candidates.push(candidate);
                         }
+                        Err(error) => {
+                            use kr_protocol::error::ErrorCode;
+                            let code = error.code();
+                            if matches!(
+                                code,
+                                ErrorCode::StorageUnavailable
+                                    | ErrorCode::ResourceUnavailable
+                                    | ErrorCode::QuotaExceeded
+                            ) {
+                                evidence.failures.insert(package.plugin_id.clone(), code);
+                            }
+                        }
                     }
-                    evidence.enrolled = Some(index.enrolled);
                 }
+                evidence.enrolled = checked.ok().map(|index| index.enrolled);
             }
             Ok(Discovery {
                 installations,
@@ -196,53 +215,52 @@ impl Catalogue {
 }
 
 impl SetupSource<'_> {
-    fn prepare(&self, records: &Records<'_>) -> Option<Index> {
+    fn prepare(&self, records: &Records<'_>) -> CatalogueResult<Index> {
         let bundle = self.bundle;
-        let permission = self.trust.permit(bundle.highest_root()).ok()?;
+        let permission = self.trust.permit(bundle.highest_root())?;
         let enrolled = records
-            .enrolment(&RepositoryId::new(OFFICIAL).ok()?)
-            .ok()??;
+            .enrolment(&RepositoryId::new(OFFICIAL)?)?
+            .ok_or_else(changed)?;
         let repository = &enrolled.enrolment;
         let key = &enrolled.key;
-        let origin = tester::origin(records, key).ok()?;
+        let origin = tester::origin(records, key)?;
         if origin == tester::Origin::Owner
             || (origin == tester::Origin::Tester) != (permission == Permitted::Tester)
             || self
                 .trust
-                .permit_met(&repository.root, crate::trust::Met::Rotation)
-                .ok()?
+                .permit_met(&repository.root, crate::trust::Met::Rotation)?
                 != permission
         {
-            return None;
+            return Err(changed());
         }
-        let active = enrolled.active?;
+        let active = enrolled.active.ok_or_else(changed)?;
         let signed = records
-            .accepted_target(key, active.generation, crate::trust::INDEX_TARGET)
-            .ok()??;
+            .accepted_target(key, active.generation, crate::trust::INDEX_TARGET)?
+            .ok_or_else(missing_evidence)?;
         if signed.record.length == 0
             || signed.record.length > repository.budgets.metadata_bytes.get()
         {
-            return None;
+            return Err(changed());
         }
         if active.generation == bundle.generation().get() {
-            let original = bundle.file("targets/index.json")?;
+            let original = bundle.file("targets/index.json").ok_or_else(changed)?;
             if active.index_digest != bundle.index_digest()
                 || signed.record.digest != PayloadDigest::of(original)
                 || signed.record.length != original.len() as u64
             {
-                return None;
+                return Err(changed());
             }
         }
         let store = Store::at(self.root, key);
-        let index = store.index(&active).ok()?;
+        let index = store.index(&active)?;
         if index.generation.get() != active.generation
             || index.entries.len() as u64 != active.entries
         {
-            return None;
+            return Err(changed());
         }
         let ledger =
             BudgetLedger::new(repository.budgets).with_package_limits(self.limits.get().package);
-        Some(Index {
+        Ok(Index {
             enrolled,
             active,
             store,
@@ -258,7 +276,7 @@ impl SetupSource<'_> {
         environment: EnvironmentId,
         package: &BundledPackage,
         checked: &Index,
-    ) -> Option<(Candidate, SetupHistory)> {
+    ) -> CatalogueResult<(Candidate, SetupHistory)> {
         let bundle = self.bundle;
         let active = checked.active;
         let repository = &checked.enrolled.enrolment;
@@ -266,20 +284,32 @@ impl SetupSource<'_> {
         let plugin = &package.plugin_id;
         let digest = package.manifest.digest;
         let history = records
-            .setup_history(environment, plugin, key, digest)
-            .ok()??;
+            .setup_history(environment, plugin, key, digest)?
+            .ok_or_else(changed)?;
         if self
             .allowed
             .is_some_and(|allowed| !allowed.contains(plugin))
         {
-            return None;
+            return Err(changed());
         }
-        let entry = checked.index.find(plugin, &package.version)?;
+        let entry = checked
+            .index
+            .find(plugin, &package.version)
+            .ok_or_else(changed)?;
         if entry.manifest_digest != digest || entry.revocation.0.is_some() {
-            return None;
+            return Err(changed());
         }
-        tester::refuse_unpinned(self.trust, records, key, entry).ok()?;
-        extract::check_declared(entry, &checked.ledger).ok()?;
+        extract::check_sdk_range(entry)?;
+        crate::publisher::check(
+            records,
+            self.root,
+            key,
+            &[&repository.root],
+            &BTreeSet::from([entry.publisher_id.to_string()]),
+            crate::publisher::Doing::Installing,
+        )?;
+        tester::refuse_unpinned(self.trust, records, key, entry)?;
+        extract::check_declared(entry, &checked.ledger)?;
         let mut files = BTreeMap::new();
         for file in package.files() {
             let name = format!(
@@ -290,26 +320,33 @@ impl SetupSource<'_> {
                 file.path
             );
             let signed = records
-                .accepted_target(key, active.generation, &name)
-                .ok()??;
+                .accepted_target(key, active.generation, &name)?
+                .ok_or_else(missing_evidence)?;
             if signed.record.digest != file.digest || signed.record.length != file.size_bytes.get()
             {
-                return None;
+                return Err(changed());
             }
-            let bytes = bundle.payload(file.digest, file.size_bytes.get())?;
+            let bytes = bundle
+                .payload(file.digest, file.size_bytes.get())
+                .ok_or_else(changed)?;
             files.insert(file.path, bytes);
         }
         let validated = kr_plugin_sdk::validate::validate_package_bytes(&files);
         if !validated.report.is_valid() {
-            return None;
+            return Err(changed());
         }
-        let verified = validated.package?;
+        let verified = validated.package.ok_or_else(changed)?;
         let manifest = &verified.manifest;
-        extract::reconcile(entry, manifest, plugin.as_str()).ok()?;
-        if entry.manifest_size_bytes != package.manifest.size_bytes {
-            return None;
+        if manifest.native_bridge.0.is_some() {
+            return Err(changed());
         }
-        crate::this_host().check(&manifest.platforms).ok()?;
+        extract::reconcile(entry, manifest, plugin.as_str())?;
+        if entry.manifest_size_bytes != package.manifest.size_bytes {
+            return Err(changed());
+        }
+        crate::this_host()
+            .check(&manifest.platforms)
+            .map_err(|_| changed())?;
         let grant = InstallationGrant::with(
             ceiling::decide(
                 &entry.capabilities,
@@ -321,19 +358,31 @@ impl SetupSource<'_> {
             .map(|decision| decision.capability),
         );
         if grant.holds(PluginCapability::NativeBridgeInstall) {
-            return None;
+            return Err(changed());
         }
-        let previous = records.installation(environment, plugin).ok()?;
+        let previous = records.installation(environment, plugin)?;
         let prior = match (history, previous.as_ref()) {
             (SetupHistory::NeverInstalled, None) => {
-                if !matches!(
-                    checked
-                        .store
-                        .check_package(digest, self.limits.get().package)
-                        .ok()?,
-                    PackageCheck::Complete(_)
-                ) {
-                    checked.fits(package)?;
+                match checked
+                    .store
+                    .check_package(digest, self.limits.get().package)?
+                {
+                    PackageCheck::Complete(_) => {}
+                    PackageCheck::PastALimit(limit) => return Err(limit.into()),
+                    PackageCheck::Missing { .. }
+                        if !checked.store.package_dir(digest).try_exists().map_err(
+                            |error| {
+                                CatalogueError::storage(&checked.store.package_dir(digest), &error)
+                            },
+                        )? =>
+                    {
+                        checked.fits(package)?
+                    }
+                    _ => {
+                        return Err(CatalogueError::StorageUnavailable {
+                            detail: "the existing package needs repair".to_owned(),
+                        });
+                    }
                 }
                 SetupPrior::NeverInstalled
             }
@@ -352,7 +401,7 @@ impl SetupSource<'_> {
             {
                 SetupPrior::UntouchedSeed
             }
-            _ => return None,
+            _ => return Err(changed()),
         };
         crate::check_installation(
             entry,
@@ -361,9 +410,8 @@ impl SetupSource<'_> {
             previous.as_ref(),
             true,
             true,
-        )
-        .ok()?;
-        Some((
+        )?;
+        Ok((
             Candidate {
                 prospective: (prior == SetupPrior::NeverInstalled).then_some(verified),
                 version: entry.version.to_string(),
@@ -389,6 +437,12 @@ use kr_protocol::confirmation::PluginSetupPlan;
 use kr_protocol::ids::{ActorId, DeviceId};
 use kr_protocol::scalars::{Digest256, Nullable, U64};
 
+fn missing_evidence() -> CatalogueError {
+    CatalogueError::StorageUnavailable {
+        detail: "the catalogue has no accepted target for this release".to_owned(),
+    }
+}
+
 fn changed() -> CatalogueError {
     CatalogueError::InvalidArgument {
         detail: "the verified setup offer no longer matches this action".to_owned(),
@@ -411,10 +465,8 @@ impl SetupSource<'_> {
             .iter()
             .find(|package| package.plugin_id == params.plugin_id)
             .ok_or_else(changed)?;
-        let checked = self.prepare(records).ok_or_else(changed)?;
-        let (candidate, _) = self
-            .candidate(records, params.environment_id, package, &checked)
-            .ok_or_else(changed)?;
+        let checked = self.prepare(records)?;
+        let (candidate, _) = self.candidate(records, params.environment_id, package, &checked)?;
         if params.catalogue_id != OFFICIAL
             || params.version != candidate.version
             || params.package_digest != candidate.digest
@@ -429,15 +481,6 @@ impl SetupSource<'_> {
             .index
             .find(&package.plugin_id, &package.version)
             .ok_or_else(changed)?;
-        extract::check_sdk_range(entry)?;
-        crate::publisher::check(
-            records,
-            self.root,
-            &enrolled.key,
-            &[&enrolled.enrolment.root],
-            &BTreeSet::from([entry.publisher_id.to_string()]),
-            crate::publisher::Doing::Installing,
-        )?;
         let manifest: PluginManifest = serde_json::from_slice(
             self.bundle
                 .payload(entry.manifest_digest, entry.manifest_size_bytes.get())
@@ -446,9 +489,6 @@ impl SetupSource<'_> {
         .map_err(|_| changed())?;
         let grant = setup_grant(params)?;
         let subject = package.plugin_id.as_str();
-        if manifest.native_bridge.0.is_some() {
-            return Err(changed());
-        }
         let publisher = Catalogue::publisher_statement(&manifest, &grant, subject)?;
         let statement =
             Catalogue::manifest_statement(&manifest, &grant, publisher.as_deref(), None, subject)?;
@@ -617,7 +657,7 @@ impl Catalogue {
                 staged.write(&file.path, bytes)?;
             }
             let verified = extract::check_staged(staged.path(), subject)?;
-            let checked = pending.read(|records| source.prepare(records).ok_or_else(changed))?;
+            let checked = pending.read(|records| source.prepare(records))?;
             let entry = checked
                 .index
                 .find(&params.plugin_id, &release.version)
