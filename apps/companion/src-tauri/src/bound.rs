@@ -263,7 +263,7 @@ impl ControlTransport for BoundTransport {
                 return Ok(SendOutcome::NoneWent);
             }
             let authorised =
-                || wanted() && self.binding.gate(frame).is_none() && self.binding.check().is_none();
+                || self.binding.gate(frame).is_none() && self.binding.check().is_none() && wanted();
             self.binding
                 .inner
                 .send_before(frame, not_after, &authorised)
@@ -378,6 +378,21 @@ mod tests {
             unreachable!("the connection is only asked whether it ended")
         }
 
+        fn send_before<'a>(
+            &'a self,
+            _: &'a ControlFrame,
+            _: tokio::time::Instant,
+            wanted: &'a (dyn Fn() -> bool + Send + Sync),
+        ) -> TransportFuture<'a, SendOutcome> {
+            Box::pin(async move {
+                Ok(if wanted() {
+                    SendOutcome::Whole
+                } else {
+                    SendOutcome::NoneWent
+                })
+            })
+        }
+
         fn claim_receiver(&self) -> Result<()> {
             unreachable!("the connection is only asked whether it ended")
         }
@@ -460,6 +475,49 @@ mod tests {
             assert!(binding.gate(&frame).is_some());
             assert!(binding.inner.is_closed());
         }
+    }
+
+    #[tokio::test]
+    async fn the_writer_checks_the_visit_after_the_lease_read() {
+        use kr_protocol::envelope::{ParamsValue, Request};
+        let (_account, status) = watch::channel(signed_in("first"));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = reads.clone();
+        let bound = BoundTransport {
+            binding: Binding::new(
+                Arc::new(Closing::default()),
+                "first".to_owned(),
+                status,
+                Arc::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
+            ),
+            over: Arc::new(Notify::new()),
+        };
+        let method = Method::PluginSetup;
+        let frame = ControlFrame::Request(Request {
+            request_id: kr_protocol::ids::RequestId::new(1),
+            method: method.into(),
+            method_version: method.entry().version,
+            params: ParamsValue::empty(),
+        });
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        // The visit ends during the second lease read, inside the writer.
+        let current = || reads.load(Ordering::SeqCst) < 2;
+        let sent = bound
+            .send_before(&frame, until, &current)
+            .await
+            .expect("write");
+        assert_eq!(sent, SendOutcome::NoneWent);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            bound
+                .send_before(&frame, until, &|| true)
+                .await
+                .expect("write"),
+            SendOutcome::Whole
+        );
     }
 
     #[tokio::test]

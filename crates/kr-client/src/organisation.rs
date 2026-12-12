@@ -407,8 +407,6 @@ struct Kept {
     accepted: Option<Held>,
     /// The lease last got from the service that the host has not taken yet.
     pending: Option<Held>,
-    /// Whether the host has taken a lease from this keeper that nothing has spoiled since.
-    took_a_lease: bool,
     /// A stop that sends nothing until the moment it names, in UTC milliseconds.
     held_back: Option<(u64, LeaseStop)>,
     /// No request goes to the service before this moment, in UTC milliseconds: the keeper is
@@ -417,6 +415,12 @@ struct Kept {
 }
 
 impl Kept {
+    fn holds_at(&self, now: u64) -> bool {
+        self.accepted.as_ref().is_some_and(|held| {
+            now < held.ends_at_ms && now < held.lease.payload.expires_at_ms.get()
+        })
+    }
+
     /// The lease to present again as it is at `now_ms`: one the host has not taken yet, and
     /// otherwise the one it took, where `reuse` allows that.
     fn reusable(&self, now_ms: u64, reuse: Reuse) -> Option<Held> {
@@ -501,11 +505,12 @@ impl LeaseKeeper {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the host has taken a lease from this keeper that no stop has spoiled since. A
-    /// connection that presents no lease of its own serves the person only while it is.
+    /// Whether the accepted lease still lasts by both the signed deadline and
+    /// this device's limit measured from receipt. A pending renewal grants nothing.
     #[must_use]
-    pub fn took_a_lease(&self) -> bool {
-        self.kept().took_a_lease
+    pub fn holds_a_lease(&self) -> bool {
+        let kept = self.kept();
+        kept.holds_at(self.timer.now_ms())
     }
 
     /// Why this keeper holds no lease the host took: the stop that is held against the service,
@@ -744,7 +749,6 @@ impl LeaseKeeper {
             if stop.spoils_the_lease() {
                 kept.accepted = None;
                 kept.pending = None;
-                kept.took_a_lease = false;
             }
             let held = stop.holds_for();
             if !held.is_zero() {
@@ -939,7 +943,6 @@ impl LeaseKeeper {
                 kept.pending = None;
             }
             kept.accepted = Some(held.clone());
-            kept.took_a_lease = true;
         }
         (self.report)(LeaseEvent::Held {
             expires_at_ms: taken.expires_at_ms.get(),
@@ -1193,4 +1196,48 @@ fn by_rule(rule: &str, presented: Presented) -> Next {
 #[cfg(any(test, feature = "testing"))]
 pub fn known_rules() -> Vec<&'static str> {
     RULES.iter().map(|(name, _)| *name).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_protocol::account::{MembershipLeasePayload, TeamRole};
+    use kr_protocol::ids::{AccountId, PolicyKeyRevision};
+    use kr_protocol::scalars::{Signature64, TimestampMs};
+
+    #[test]
+    fn only_an_accepted_lease_before_both_deadlines_counts() {
+        let held = Held {
+            lease: MembershipLease {
+                payload: MembershipLeasePayload {
+                    organisation_id: OrganisationId::new(kr_ipc::new_uuid()),
+                    account_id: AccountId::new("3c9f2b7a-5d18-4a62-9c07-1f5b8e2d4a90")
+                        .expect("account"),
+                    device_key: AuthorisationKey::from_bytes([4; 32]),
+                    role: TeamRole::Owner,
+                    maximum_grants: TeamRole::Owner.maximum_grants(),
+                    issued_at_ms: TimestampMs::new(100),
+                    expires_at_ms: TimestampMs::new(500),
+                    key_revision: PolicyKeyRevision::new(1),
+                },
+                signature: Signature64::from_bytes([1; 64]),
+            },
+            authority: None,
+            advised: SHORTEST_REFRESH,
+            ends_at_ms: 600,
+            due_at_ms: Some(200),
+        };
+        let mut kept = Kept {
+            accepted: Some(held.clone()),
+            ..Kept::default()
+        };
+        assert!(kept.holds_at(499));
+        assert!(!kept.holds_at(500));
+        kept.accepted.as_mut().expect("accepted").ends_at_ms = 400;
+        assert!(kept.holds_at(399));
+        assert!(!kept.holds_at(400));
+        kept.drop_lease(&held);
+        kept.pending = Some(held);
+        assert!(!kept.holds_at(399));
+    }
 }

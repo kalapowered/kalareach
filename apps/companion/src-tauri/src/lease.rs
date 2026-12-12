@@ -217,7 +217,7 @@ impl LeaseDesk {
     ) -> Result<(), LeaseStop> {
         match self.hosts().get(&host) {
             Some(kept) if kept.is_for(organisation, key, mark, sign_in) => {
-                if kept.keeper.took_a_lease() {
+                if kept.keeper.holds_a_lease() {
                     Ok(())
                 } else {
                     Err(kept.keeper.why_no_lease())
