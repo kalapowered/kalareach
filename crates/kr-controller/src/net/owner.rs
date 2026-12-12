@@ -938,6 +938,18 @@ impl OwnerAuthority {
         if !now.may_confirm_display(&resolved.display) {
             return Err(now.refusal_to_confirm());
         }
+        // A pending list hides other devices. Unanswered and answered challenges
+        // both reserve the same prior state until consumption or expiry.
+        if let ConfirmationDisplay::PluginSetup(next) = &resolved.display
+            && state.entries.values().any(|entry| {
+                matches!(&entry.display,
+                ConfirmationDisplay::PluginSetup(old)
+                    if old.params.environment_id == next.params.environment_id
+                        && old.params.plugin_id == next.params.plugin_id)
+            })
+        {
+            return Err(confirmation_required("setup is unavailable at present"));
+        }
         // The standing is asked inside the transaction that records the request, after every wait
         // before it; nothing is issued unless that record is written.
         let recorded = self.rows.record_requested(
@@ -1002,6 +1014,9 @@ impl OwnerAuthority {
     /// Returns `HOST_NOT_CONFIGURED` for a host with no owner device, and an error when the random
     /// generator or the records are unavailable.
     pub fn challenge(&self, resolved: Resolved) -> Result<OwnerConfirmationRequest> {
+        if matches!(resolved.display, ConfirmationDisplay::PluginSetup(_)) {
+            return Err(confirmation_required("setup requires a paired request"));
+        }
         if self.owner_devices()?.is_empty() {
             return Err(ControllerError::NotConfigured(
                 "this host has no owner device to confirm this; pair one first".to_owned(),

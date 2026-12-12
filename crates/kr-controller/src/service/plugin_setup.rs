@@ -37,9 +37,16 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
         .record_for_device(record.device_id)
         .expect("directory")
         .expect("paired");
-    let sibling = Caller::device(pair(&other, 42))
-        .with_setup(true)
-        .landed_for_ever();
+    let other_record = pair(&other, 42);
+    let sibling = Caller::device(
+        controller
+            .devices()
+            .record_for_device(other_record.device_id)
+            .expect("directory")
+            .expect("second pairing"),
+    )
+    .with_setup(true)
+    .landed_for_ever();
     let caller = Caller::device(record.clone())
         .with_setup(true)
         .landed_for_ever();
@@ -78,17 +85,46 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
     };
     let action = SensitiveAction::GrantExecutableCapability;
     let digest = plan.action_digest().expect("digest");
-    let display = ConfirmationDisplay::PluginSetup(Box::new(plan.clone()));
-    let request = owner
-        .challenge(Resolved {
-            action,
-            digest,
-            destination: None,
-            rights: CanonicalSet::new(),
-            display: display.clone(),
-            bootstrap: false,
-        })
-        .expect("challenge");
+    let resolved = |next: &PluginSetupPlan| Resolved {
+        action,
+        digest: next.action_digest().expect("setup digest"),
+        destination: None,
+        rights: CanonicalSet::new(),
+        display: ConfirmationDisplay::PluginSetup(Box::new(next.clone())),
+        bootstrap: false,
+    };
+    assert!(owner.challenge(resolved(&plan)).is_err());
+    let ask = |who: &Caller, next: &PluginSetupPlan| {
+        owner.request(
+            who,
+            resolved(next),
+            (
+                ActionId::new(kr_ipc::new_uuid()),
+                next.action_digest().expect("digest"),
+            ),
+            &AtomicBool::new(false),
+        )
+    };
+    let request = ask(&caller, &plan).expect("challenge").request;
+    let mut competing = plan.clone();
+    let second = sibling.device.as_ref().expect("second owner");
+    competing.actor_id = sibling.actor_id.clone();
+    competing.params.action_id = ActionId::new(kr_ipc::new_uuid());
+    competing.params.device_id = second.device_id;
+    competing.params.grant_id = second.grant.grant_id;
+    competing.pairing_digest = owner
+        .setup_pairing(&competing.params, &competing.actor_id)
+        .expect("second grant");
+    let blocked = || {
+        let error = ask(&sibling, &competing)
+            .expect_err("same plugin")
+            .to_protocol_error();
+        assert_eq!(
+            error.code,
+            kr_protocol::error::ErrorCode::OwnerConfirmationRequired
+        );
+    };
+    blocked();
     let pending =
         |who: &Caller, setup| owner.pending_for(who, setup).expect("pending").full.pending;
     assert!(pending(&caller, false).is_empty());
@@ -125,6 +161,16 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
     assert!(!pending(&caller, true)[0].answered);
     answer(&caller, &first, ConfirmationChannel::OwnerDevicePresence).expect("presence");
     assert!(pending(&caller, true)[0].answered);
+    blocked();
+    let mut independent = competing.clone();
+    independent.params.plugin_id = PluginId::new("kalareach/other").expect("plugin");
+    independent.params.action_id = ActionId::new(kr_ipc::new_uuid());
+    ask(&sibling, &independent).expect("other plugin");
+    independent.params = competing.params.clone();
+    independent.params.environment_id = kr_protocol::ids::EnvironmentId::new(kr_ipc::new_uuid());
+    independent.params.action_id = ActionId::new(kr_ipc::new_uuid());
+    ask(&sibling, &independent).expect("other environment");
+    assert_eq!(pending(&sibling, true).len(), 2);
     let mut altered = plan.clone();
     altered.params.version.push('1');
     let required = kr_protocol::error::ErrorCode::OwnerConfirmationRequired;
@@ -158,6 +204,38 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
             .is_err()
     );
     assert!(owner.covers(&confirmed, digest, "setup").is_ok());
+    let mut delayed = plan.clone();
+    delayed.params.action_id = ActionId::new(kr_ipc::new_uuid());
+    let waiting = ask(&caller, &delayed).expect("later request");
+    let proof = kr_pairing::confirm::sign_confirmation(
+        &first.authorisation,
+        &waiting.request,
+        ConfirmationChannel::OwnerDevicePresence,
+    )
+    .expect("sign later request");
+    owner
+        .complete(
+            &caller,
+            &OwnerConfirmationCompleteParams {
+                proof,
+                bootstrap_signer: Nullable::null(),
+            },
+            (
+                ActionId::new(kr_ipc::new_uuid()),
+                Digest256::from_bytes([5; 32]),
+            ),
+            &AtomicBool::new(false),
+        )
+        .expect("answered before expiry");
+    owner.pass(std::time::Duration::from_secs(121));
+    assert!(pending(&sibling, true).is_empty());
+    ask(&sibling, &competing).expect("new request after expiry");
+    assert!(
+        owner
+            .spend_setup(&delayed, delayed.action_digest().expect("delayed digest"))
+            .is_err()
+    );
+    assert_eq!(pending(&sibling, true).len(), 1);
     owner.pass_the_wall(std::time::Duration::from_secs(600));
     assert!(owner.covers(&confirmed, digest, "setup").is_err());
     controller

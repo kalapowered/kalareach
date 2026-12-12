@@ -1262,6 +1262,7 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
             &programs.path().join("codex"),
             "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n",
         );
+        check_program_path(&programs.path().join("codex"));
         host.controller()
             .catalogue()
             .search_path()
@@ -1429,6 +1430,18 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
             let request = OwnerConfirmationRequestParams {
                 subject: ConfirmationSubject::PluginSetup(Box::new(params.clone())),
             };
+            let (reached, release) = host
+                .controller()
+                .pause_before_the_challenges_of_a_confirmation();
+            let check = std::sync::Arc::clone(host.controller().catalogue().catalogue());
+            let held = tokio::task::spawn_blocking(move || {
+                reached
+                    .recv_timeout(std::time::Duration::from_secs(20))
+                    .expect("owner reached");
+                let held = check.try_lock().is_err();
+                release.send(()).expect("release");
+                held
+            });
             let challenge: OwnerConfirmationRequestResult = typed(
                 &raw.mutate_naming_in(
                     grant,
@@ -1441,6 +1454,7 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                 .await
                 .expect("setup challenge"),
             );
+            assert!(held.await.expect("catalogue check"));
             let pending = async |setup| {
                 typed::<OwnerConfirmationPendingResult>(
                     &raw.read(
@@ -1451,6 +1465,18 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                     .expect("pending"),
                 )
             };
+            let competing = async || {
+                let next = wire::PluginSetupParams {
+                    action_id: new_id(),
+                    ..params.clone()
+                };
+                assert_eq!(
+                    refused(ask(&raw, new_id(), next).await),
+                    Some(ErrorCode::OwnerConfirmationRequired)
+                );
+                assert_eq!(pending(true).await.pending.len(), 1);
+            };
+            competing().await;
             assert!(pending(false).await.pending.is_empty());
             let old: OwnerConfirmationPendingResult = typed(
                 &legacy
@@ -1501,6 +1527,7 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
             .await
             .expect("recorded");
             assert!(pending(true).await.pending[0].answered);
+            competing().await;
             assert_eq!(
                 refused(
                     raw.mutate_naming_in(
@@ -1709,11 +1736,13 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
             raw.claim();
             let programs = program_directory();
             let bin = programs.path().join("codex");
-            let earlier = programs.path().join("first");
-            std::fs::create_dir(&earlier).expect("first directory");
+            let first = kr_ipc::testing::PrivateTempDir::create_in(programs.path());
+            let earlier = first.path().to_path_buf();
             let marker = programs.path().join("started");
             kr_ipc::testing::place_script(&bin, "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n");
             let path = host.controller().catalogue().search_path();
+            check_program_path(&bin);
+            check_program_path(&earlier);
             let directories = [
                 earlier.display().to_string(),
                 programs.path().display().to_string(),
@@ -1928,4 +1957,15 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
 fn program_directory() -> kr_ipc::testing::PrivateTempDir {
     // The host checks every ancestor. The system temporary directory can be world-writable.
     kr_ipc::testing::PrivateTempDir::create_in(&std::env::home_dir().expect("home directory"))
+}
+
+#[cfg(unix)]
+fn check_program_path(path: &std::path::Path) {
+    kr_client::writers::check(
+        path,
+        std::path::Path::new(kr_client::writers::ROOT),
+        kr_ipc::paths::current_uid(),
+        cfg!(target_os = "macos").then_some(kr_client::writers::ADMIN_GROUP),
+    )
+    .expect("the executable and every ancestor must pass the host writer check");
 }

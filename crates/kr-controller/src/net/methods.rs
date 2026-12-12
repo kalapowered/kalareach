@@ -501,10 +501,14 @@ impl Controller {
                         .await
                         .map_err(|error| ControllerError::refused(&error))?;
                     claim_setup()?;
-                    return blocking(move || {
-                        pairing.request_resolved(&caller, resolved, action, &copied)
-                    })
-                    .await;
+                    let request = self
+                        .catalogue
+                        .issue_setup(resolved, move |resolved| {
+                            pairing.request_resolved(&caller, resolved, action, &copied)
+                        })
+                        .await
+                        .map_err(|error| ControllerError::refused(&error))??;
+                    return encode(&request);
                 }
                 // A repository's root and an installation are described by the catalogue, from
                 // the exact request and the records it holds, and the pairing service issues the

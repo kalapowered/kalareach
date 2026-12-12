@@ -1273,7 +1273,10 @@ impl CatalogueModule {
         host: kr_protocol::ids::DeviceId,
         pairing: Digest256,
         winner: (u64, agent_programs::Selection),
-    ) -> Answer<crate::service::net::owner::Resolved> {
+    ) -> Answer<(
+        kr_protocol::confirmation::PluginSetupPlan,
+        agent_programs::Selection,
+    )> {
         self.check_environment(params.environment_id)?;
         self.read_within(
             tokio::time::Instant::now() + std::time::Duration::from_secs(30),
@@ -1285,19 +1288,55 @@ impl CatalogueModule {
                 if winner.1.while_current(|| ()).is_none() {
                     return Err(setup_refused());
                 }
-                Ok(crate::service::net::owner::Resolved {
-                    action: kr_protocol::pairing::SensitiveAction::GrantExecutableCapability,
-                    digest: plan.action_digest().map_err(plan_error)?,
-                    destination: None,
-                    rights: kr_protocol::scalars::CanonicalSet::new(),
-                    display: kr_protocol::confirmation::ConfirmationDisplay::PluginSetup(Box::new(
-                        plan,
-                    )),
-                    bootstrap: false,
-                })
+                Ok((plan, winner.1))
             },
         )
         .await
+    }
+
+    // The route claim takes the device lock outside the catalogue. Resolve again after
+    // that wait and hold the catalogue until the owner has recorded the challenge.
+    pub(crate) async fn issue_setup<T: Send + 'static>(
+        &self,
+        (plan, selection): (
+            kr_protocol::confirmation::PluginSetupPlan,
+            agent_programs::Selection,
+        ),
+        issue: impl FnOnce(crate::service::net::owner::Resolved) -> T + Send + 'static,
+    ) -> Answer<T> {
+        let catalogue = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            Arc::clone(&self.catalogue).lock_owned(),
+        )
+        .await
+        .map_err(|_| busy())?;
+        // After issuance starts only the pairing transaction can decide its outcome.
+        tokio::task::spawn_blocking(move || {
+            let current = catalogue
+                .setup_plan(
+                    &plan.params,
+                    plan.host_device_id,
+                    &plan.actor_id,
+                    plan.pairing_digest,
+                    selection.identity(),
+                )
+                .map_err(ProtocolError::from)?;
+            if current != plan || selection.while_current(|| ()).is_none() {
+                return Err(setup_refused());
+            }
+            Ok(issue(crate::service::net::owner::Resolved {
+                action: kr_protocol::pairing::SensitiveAction::GrantExecutableCapability,
+                digest: plan.action_digest().map_err(plan_error)?,
+                destination: None,
+                rights: kr_protocol::scalars::CanonicalSet::new(),
+                display: kr_protocol::confirmation::ConfirmationDisplay::PluginSetup(Box::new(
+                    plan,
+                )),
+                bootstrap: false,
+            }))
+        })
+        .await
+        .map_err(|error| ProtocolError::new(ErrorCode::OutcomeUnknown, error.to_string()))?
     }
 
     /// Returns the disable policy in force.
