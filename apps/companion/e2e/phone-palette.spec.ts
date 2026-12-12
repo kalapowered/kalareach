@@ -11,6 +11,7 @@
 import { expect, test, type Locator, type Page } from './page-errors'
 
 import { SETTLE_MS } from '../src/mobile/session/settle'
+import { askForConfirmation, expectNoticeRoom } from './notice-room'
 import { screenshotPath } from './evidence'
 import { LARGEST, withSystemTextScale } from './phone-sizes'
 
@@ -478,13 +479,23 @@ for (const phone of PHONES) {
         expect(await pictures.evaluate((node) => node.getBoundingClientRect().top)).toBeGreaterThan(bottom)
         await page.addStyleTag({ content: '.m-shell { --safe-top: 20px; --safe-bottom: 34px; }' })
         await starts.first().focus()
+        await askForConfirmation(page, 'launcher')
+        const toast = page.locator('.m-shell > .toast')
+        await toast.hover()
+        await expect(starts.first()).toBeFocused()
+        await expectNoticeRoom(page)
         await page.keyboard.press('Tab')
         await expect(starts.last()).toBeFocused()
+        expect(await standsStill(starts.last())).toBe(true)
+        await expectNoticeRoom(page)
+        await picture(page, `launcher-notice-${colorScheme}`, phone, text)
         await page.keyboard.press('Tab')
         await expect(pictures).toBeFocused()
         await page.keyboard.press('Enter')
         await expect(pictures).toHaveAttribute('aria-expanded', 'true')
         expect(await page.evaluate(() => window.krTestHost?.launches.length)).toBe(0)
+        expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual([])
+        expect(await page.evaluate(() => window.krTestHost?.terminalViews.flatMap((view) => view.inputs))).toEqual([])
       })
     }
   }
