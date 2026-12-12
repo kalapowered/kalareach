@@ -4031,12 +4031,20 @@ mod native_bridges {
 
     /// What the daemon's start over the same environment and site answers.
     fn reopened(host: &Host, site: &Site) -> kr_controller::Result<CatalogueModule> {
+        reopened_with_broker(host, site, Arc::new(kr_plugin_catalogue::UnboundBroker))
+    }
+
+    fn reopened_with_broker(
+        host: &Host,
+        site: &Site,
+        broker: Arc<dyn kr_plugin_catalogue::BrokerBridge>,
+    ) -> kr_controller::Result<CatalogueModule> {
         let environment = host._temp.environment();
         CatalogueModule::open_with(
             &environment,
             &kr_controller::config::Outbound::Direct,
             site.bridges(&environment),
-            Arc::new(kr_plugin_catalogue::UnboundBroker),
+            broker,
             kr_protocol::hostinfo::configuration::EnrolmentBudgets::default(),
             None,
             None,
@@ -6818,8 +6826,10 @@ mod native_bridges {
         before: &kr_controller::catalogue::admissions::Snapshot,
         live: &[kr_protocol::admission::LiveRelease],
     ) -> Vec<PromptAfterWithdrawal> {
+        use kr_controller::catalogue::bridge::{Acceptance, Report, WorkerBridge};
         use kr_protocol::admission::FrameId;
         use kr_protocol::broker::IntegrationMode;
+        use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
         use kr_protocol::ids::{
             ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
         };
@@ -6839,27 +6849,27 @@ mod native_bridges {
         let mut attempts = Vec::new();
         spoil_documents(documents);
         for restart in [false, true] {
+            let session = SessionId::new(Uuid::from_bytes([1; 16]));
             let broker = Broker::open(
                 None,
-                SessionId::new(Uuid::from_bytes([1; 16])),
+                session,
                 kr_worker::persistence::JournalHealth::shared(),
             )
             .expect("broker");
             let admissions = Admissions::new();
             let sources = ConnectorSources::new();
-            let deliver =
-                |snapshot: &kr_controller::catalogue::admissions::Snapshot, generation, round| {
-                    let frame = FrameId {
-                        generation: ControllerGeneration::new(generation),
-                        revision: U64::new(snapshot.revision),
-                        round: U64::new(round),
-                    };
-                    let parts = snapshot.parts(host.environment_id, frame).expect("parts");
-                    let prepared = admissions.prepare(&parts).expect("a newer frame");
-                    admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
-                    frame
-                };
-            let first = deliver(before, 1, 1);
+            let deliver = |snapshot: &kr_controller::catalogue::admissions::Snapshot,
+                           frame: FrameId| {
+                let parts = snapshot.parts(host.environment_id, frame).expect("parts");
+                let prepared = admissions.prepare(&parts).expect("a newer frame");
+                admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
+            };
+            let first = FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(before.revision),
+                round: U64::new(1),
+            };
+            deliver(before, first);
             let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
             let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
             broker
@@ -6890,9 +6900,16 @@ mod native_bridges {
             );
             broker.abandon(&control.expect("admitted"));
 
+            let bridge = Arc::new(WorkerBridge::new(ControllerGeneration::new(if restart {
+                2
+            } else {
+                1
+            })));
             let reopened_module;
             let module = if restart {
-                reopened_module = reopened(host, site).expect("reopened");
+                // A new daemon protects the retired rows until it counts the surviving workers.
+                reopened_module =
+                    reopened_with_broker(host, site, bridge.clone()).expect("reopened");
                 {
                     let mut catalogue =
                         tokio::time::timeout_at(later(), reopened_module.catalogue().lock())
@@ -6907,8 +6924,54 @@ mod native_bridges {
             } else {
                 &host.module
             };
+            bridge.recorded(
+                session,
+                ProcessStartIdentity::new(1, ProcessStartSource::LinuxProcStat, 1),
+            );
+            bridge.members_known();
+            let exchange = |snapshot: &kr_controller::catalogue::admissions::Snapshot| {
+                let frame = bridge
+                    .next_frame(
+                        session,
+                        snapshot.revision,
+                        snapshot.covered(),
+                        snapshot.withheld.clone(),
+                    )
+                    .expect("a new round");
+                bridge.note_epoch(session, frame, snapshot.epoch);
+                deliver(snapshot, frame);
+                let reports = admissions
+                    .report(session, broker.live_bindings(), &BTreeMap::new())
+                    .expect("report");
+                let [reply] = reports.as_slice() else {
+                    panic!("one reply")
+                };
+                bridge.accept(
+                    session,
+                    Report {
+                        frame: reply.frame,
+                        report_seq: reply.report_seq.get(),
+                        bindings: reply.bindings.clone(),
+                        refusals: reply.refusals.clone(),
+                    },
+                )
+            };
+            let mut reported = live.to_vec();
+            if restart && !live.is_empty() {
+                let discovery = module
+                    .snapshot_within(&[], later())
+                    .await
+                    .expect("first round");
+                assert_eq!(exchange(&discovery), Acceptance::Discovered);
+                reported = bridge
+                    .live()
+                    .into_values()
+                    .map(|(release, _)| release)
+                    .collect();
+                assert_eq!(reported.as_slice(), live);
+            }
             let partial = module
-                .snapshot_within(live, later())
+                .snapshot_within(&reported, later())
                 .await
                 .expect("computed");
             assert!(partial.is_partial(), "{partial:?}");
@@ -6919,27 +6982,23 @@ mod native_bridges {
                     .iter()
                     .all(|admitted| admitted.package_digest != package.package_digest)
             );
-            deliver(&partial, if restart { 2 } else { 1 }, 2);
+            let accepted = exchange(&partial);
+            let retry = bridge.needs_round(session, partial.revision, &|_| true);
             attempts.push(PromptAfterWithdrawal {
                 restarted: restart,
                 held: broker.binding_record(binding),
                 refusal: prompt().err(),
-                covered: partial.covered().is_superset(&partial.withheld),
+                covered: accepted == Acceptance::Reconciled
+                    && retry
+                    && partial.covered().is_superset(&partial.withheld),
             });
         }
         put_indexes_back(documents);
         attempts
     }
 
-    /// A person's withdrawal of a capability that is made while the index of the installation's
-    /// catalogue cannot be read is refused, with words that name the cause and say that a disable
-    /// works now, and the installation's record does not change: the withdrawal would commit and
-    /// reach no binding, because no state is sent for the release while its index cannot be read.
-    /// A disable in the same state commits (its end reaching a worker is the case before this
-    /// one), and once the index reads again and the package is enabled the withdrawal commits, a
-    /// whole frame carries it, and the worker's binding record no longer holds the grant. The
-    /// control: before the withdrawal the binding holds it. A widening is not tried here: a package
-    /// that asks for a native bridge gets none through `plugin.grant`, whatever the index says.
+    /// An unreadable index prevents a grant change but permits a disable. Damage after a
+    /// withdrawal commits cannot keep the withdrawn capability on a live binding.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_grant_change_made_while_an_index_cannot_be_read_is_refused_and_a_disable_is_not() {
@@ -7194,13 +7253,8 @@ mod native_bridges {
         std::fs::write(&path, text).expect("writable");
     }
 
-    /// A package that moved from one catalogue to another while a worker still holds the first
-    /// catalogue's release: a withdrawal through the second catalogue narrows the cap that the
-    /// first catalogue's release keeps, and no state reaches that release while the first
-    /// catalogue's index cannot be read. The withdrawal is refused then, with words that name that
-    /// catalogue, and nothing changes. Once the index reads again the withdrawal commits, a whole
-    /// frame carries it, and the worker's binding record on the first catalogue's release no
-    /// longer holds the grant. The control: before the withdrawal the binding holds it.
+    /// After a move, a withdrawal needs both indexes at commit. Damage to the first index
+    /// after commit cannot keep the withdrawn capability on the release the worker holds.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_withdrawal_waits_for_the_index_of_the_catalogue_a_package_moved_away_from() {
@@ -7689,7 +7743,7 @@ mod native_bridges {
 
     /// What `plugin.list` says of a release that a worker reports live and no installation
     /// describes, while the index of its catalogue cannot be read. A release that the host's own
-    /// records do not end is listed with no state: not revoked, and not ending, though the
+    /// records do not end is listed without a revocation or an end, though the
     /// worker's report says it is ending, which is the limit the documents name. Once the person
     /// disables the package the records end the release, and the list says it is ending and
     /// the installation is disabled.
@@ -7739,8 +7793,11 @@ mod native_bridges {
         println!("what the list prints while the index cannot be read: {listed:#?}");
         assert_eq!(listed.live_releases.len(), 1, "{listed:?}");
         let release = &listed.live_releases[0];
-        assert!(!release.ending, "no state: not ending: {release:?}");
-        assert!(!release.revoked, "no state: not revoked: {release:?}");
+        assert!(!release.ending, "the records do not end it: {release:?}");
+        assert!(
+            !release.revoked,
+            "no published revocation is known: {release:?}"
+        );
         assert!(
             matches!(
                 &listed.plugins[0].admission,
