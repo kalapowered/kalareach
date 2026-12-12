@@ -253,7 +253,9 @@ export function RetainedOutput({
   /**
    * Whether a read that fills a short view must ask for nothing more: the reader scrolled, a request
    * failed, the view closed, the opening it runs under changed, was replaced or is not open, or a
-   * budget is spent.
+   * budget is spent. It reads the opening as the commit before set it, so a read that is due in the
+   * commit in which the opening began to run asks for nothing then, and the next change of the pages or
+   * of the pane's size asks again.
    */
   const stopped = useCallback(
     (fill: Fill): boolean =>
