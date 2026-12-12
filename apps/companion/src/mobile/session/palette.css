@@ -83,14 +83,39 @@
 }
 
 .m-stream[data-launcher] > .m-images > .btn {
-  background: transparent;
-  text-align: start;
-  color: var(--faint);
+  inline-size: 100%;
+  justify-content: space-between;
+  gap: var(--gap-3);
   padding-inline: var(--gap-3);
+  border-color: var(--line);
+  background: var(--raised);
+  text-align: start;
+  font-size: calc(0.625rem + 4px);
+  line-height: 1.25;
+}
+
+.m-stream[data-launcher] > .m-images > .btn::after {
+  content: '';
+  flex: none;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-inline-end: 4px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.m-stream[data-launcher] > .m-images > .btn[aria-expanded='true']::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+.m-stream[data-launcher] > .m-images > .btn:focus-visible {
+  outline-offset: -3px;
 }
 
 .m-stream[data-launcher] > .m-images > .btn:active {
   background: var(--subtle);
+  transform: none;
 }
 
 .m-setup {

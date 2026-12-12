@@ -51,14 +51,14 @@ export function SessionImagesPanel({
     <section className="m-images" data-testid="session-images" data-status={listing.status}>
       <Button
         aria-expanded={open}
-        aria-controls={bodyId}
+        aria-controls={open ? bodyId : undefined}
         data-testid="session-images-toggle"
         style={{ minBlockSize: target }}
         onClick={() => {
           setOpen(!open)
         }}
       >
-        Pictures in this session
+        <span>Pictures in this session</span>
       </Button>
       {open ? (
         <div id={bodyId} className="m-images-body">

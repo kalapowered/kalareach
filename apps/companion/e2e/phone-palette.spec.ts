@@ -13,9 +13,10 @@ import { platform } from 'node:os'
 import { expect, test, type Locator, type Page } from './page-errors'
 
 import { SETTLE_MS } from '../src/mobile/session/settle'
+import { listed } from '../test/fixtures/png'
 import { askForConfirmation, expectNoticeRoom } from './notice-room'
 import { screenshotPath } from './evidence'
-import { LARGEST, withSystemTextScale } from './phone-sizes'
+import { LARGEST, TARGET, withSystemTextScale } from './phone-sizes'
 
 const PHONES = [
   { label: '390x844', width: 390, height: 844 },
@@ -209,7 +210,7 @@ async function openSession(
   text: (typeof TEXTS)[number],
   scene: Scene,
   surface: Surface
-): Promise<void> {
+): Promise<string> {
   await page.setViewportSize({ width: phone.width, height: phone.height })
   await withSystemTextScale(page, text.scale)
   await page.goto(`/harness.html?surface=${surface}&tab=attention`)
@@ -230,6 +231,7 @@ async function openSession(
   await page.locator(`.pl-row[data-session="${id}"]`).click()
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
   await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(1)
+  return id
 }
 
 /** Keeps a picture of the page in the evidence folder, in its state, for the size and the text. */
@@ -465,6 +467,63 @@ for (const surface of ['ios', 'android'] as const) {
 for (const phone of PHONES) {
   for (const text of TEXTS) {
     for (const colorScheme of ['light', 'dark'] as const) {
+      test(`launcher picture disclosure, ${phone.label}, ${text.label}, ${colorScheme}`, async ({ page, browserName }) => {
+        const surface = browserName === 'webkit' ? 'ios' : 'android'
+        await page.emulateMedia({ colorScheme, reducedMotion: colorScheme === 'dark' ? 'reduce' : 'no-preference' })
+        const id = await openSession(page, phone, text, 'lit', surface)
+        const env = await page.evaluate(() => window.krTestHost?.connectionHistory().at(-1)?.environment_id)
+        if (!env) throw new Error('No host environment')
+        await page.evaluate(({ id, image }) => window.krTestHost?.images.set(id, [image]), { id, image: listed(env, id, 1) })
+        const pictures = page.getByRole('button', { name: 'Pictures in this session', exact: true })
+        const reads = () => page.evaluate(() => window.krTestHost?.images.asked.length)
+        const arrow = () => pictures.evaluate((node) => {
+          const mark = getComputedStyle(node, '::after')
+          return mark.content === 'none' || mark.display === 'none' ? 'none' : mark.transform
+        })
+        await bringToCentre(pictures)
+        expect(await standsStill(pictures)).toBe(true)
+        const hit = await touchAtCentre(pictures)
+        expect(hit.cutBy).toBe('')
+        expect(hit.cut).toBeLessThanOrEqual(1)
+        expect(hit.met).toBe(NOTHING_ELSE)
+        const size = await pictures.boundingBox()
+        expect(size?.height).toBeGreaterThanOrEqual(TARGET[surface])
+        expect(size?.width).toBeGreaterThan(phone.width * 0.8)
+        await page.mouse.move(hit.x, hit.y)
+        await page.mouse.down()
+        await page.mouse.move(1, hit.y)
+        await page.mouse.up()
+
+        await page.getByRole('button', { name: 'Start Codex CLI' }).focus()
+        await page.keyboard.press(buttonTab(browserName))
+        await expect(pictures).toBeFocused()
+        await expect(pictures).toHaveAttribute('aria-expanded', 'false')
+        await expect(pictures).toHaveCSS('outline-style', 'solid')
+        expect(await standsStill(pictures)).toBe(true)
+        expect((await touchAtCentre(pictures)).cutBy).toBe('')
+        expect(await reads()).toBe(0)
+        const closed = await arrow()
+        expect(closed).not.toBe('none')
+        await picture(page, `pictures-closed-${colorScheme}`, phone, text)
+        await page.keyboard.press('Enter')
+        await expect(pictures).toHaveAttribute('aria-expanded', 'true')
+        await expect(pictures).toBeFocused()
+        expect(await arrow()).not.toBe('none')
+        expect(await arrow()).not.toBe(closed)
+        const image = page.getByRole('img', { name: 'shot-1.png' })
+        await expect(image).toBeVisible()
+        await image.evaluate((node: HTMLImageElement) => node.decode())
+        await pictures.evaluate((node) => node.scrollIntoView({ block: 'start', behavior: 'instant' }))
+        expect(await standsStill(pictures)).toBe(true)
+        await picture(page, `pictures-open-${colorScheme}`, phone, text)
+        await page.keyboard.press('Space')
+        await expect(pictures).toHaveAttribute('aria-expanded', 'false')
+        await expect(pictures).toBeFocused()
+        await expect(image).toHaveCount(0)
+        expect(await arrow()).toBe(closed)
+        expect(await reads()).toBe(1)
+      })
+
       test(`launcher order and keyboard, ${phone.label}, ${text.label}, ${colorScheme}`, async ({ page, browserName }) => {
         const tab = buttonTab(browserName)
         await page.emulateMedia({ colorScheme, reducedMotion: colorScheme === 'dark' ? 'reduce' : 'no-preference' })

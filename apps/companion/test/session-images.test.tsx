@@ -609,8 +609,13 @@ describe("the phone's list of a session's pictures", () => {
         <OnSession />
       </AppProvider>
     )
-    await userEvent.click(await screen.findByTestId('session-images-toggle'))
-    await screen.findByTestId('session-images-list')
+    const toggle = await screen.findByRole('button', { name: 'Pictures in this session', expanded: false })
+    expect(toggle).not.toHaveAttribute('aria-controls')
+    expect(w.controls.images.asked).toHaveLength(0)
+    await userEvent.click(toggle)
+    const list = await screen.findByTestId('session-images-list')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(document.getElementById(toggle.getAttribute('aria-controls') ?? '')).toContainElement(list)
     const drawn = pictures()
     expect(drawn).toHaveLength(1)
     const sent = png(8, 8)
