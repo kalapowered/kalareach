@@ -11,7 +11,7 @@ mod net_support;
 mod support;
 
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use companion_tauri::acquisition::Rates;
@@ -204,8 +204,25 @@ async fn until_hosts_known(owner: &Owner, wanted: bool) -> bool {
     .is_ok()
 }
 
+/// Waits until the owner's hook was called `calls` times, for at most the suite's watchdog, and
+/// answers whether it was.
+async fn until_told(told: &Mutex<Vec<bool>>, calls: usize) -> bool {
+    tokio::time::timeout(support::WATCHDOG, async {
+        loop {
+            if told.lock().expect("the calls").len() >= calls {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
 /// The owner's view says that its cycle did not read the list of hosts: before the first cycle, and
-/// at each cycle whose read failed. It says that the list was read again once a cycle reads it.
+/// at each cycle whose read failed. It says that the list was read again once a cycle reads it. The
+/// page is told once at each of those changes, and what the owner's view says when it is told is
+/// what the page then holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owners_view_says_whether_its_last_cycle_read_the_list_of_hosts() {
     let data = tempfile::tempdir().expect("a directory");
@@ -214,7 +231,19 @@ async fn the_owners_view_says_whether_its_last_cycle_read_the_list_of_hosts() {
         visit_every: Duration::from_millis(50),
         ..Rates::PRODUCT
     };
-    let owner = Owner::with_rates(device, Arc::new(support::NoOwner), rates, || {});
+    // Each call of the hook keeps `hosts_known` as the owner's view then says it.
+    let told: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+    let held: Arc<OnceLock<Arc<Owner>>> = Arc::new(OnceLock::new());
+    let (calls, kept) = (Arc::clone(&told), Arc::clone(&held));
+    let owner = Owner::with_rates(device, Arc::new(support::NoOwner), rates, move || {
+        if let Some(owner) = kept.get() {
+            calls
+                .lock()
+                .expect("the calls")
+                .push(owner.view().hosts_known);
+        }
+    });
+    let _ = held.set(Arc::clone(&owner));
     assert!(
         !owner.view().hosts_known,
         "no cycle has run, so no list was read"
@@ -225,16 +254,43 @@ async fn the_owners_view_says_whether_its_last_cycle_read_the_list_of_hosts() {
         until_hosts_known(&owner, true).await,
         "a cycle that reads the list says so"
     );
+    assert!(
+        until_told(&told, 1).await,
+        "the page was not told that the list was read"
+    );
+    assert_eq!(
+        *told.lock().expect("the calls"),
+        vec![true],
+        "one call, made once the list was read"
+    );
 
     spoil_the_list(data.path());
     assert!(
         until_hosts_known(&owner, false).await,
         "a cycle that cannot read the list says so"
     );
+    assert!(
+        until_told(&told, 2).await,
+        "the page was not told that the list was not read"
+    );
+    assert_eq!(
+        *told.lock().expect("the calls"),
+        vec![true, false],
+        "one call more, made once the list was not read"
+    );
 
     mend_the_list(data.path());
     assert!(
         until_hosts_known(&owner, true).await,
         "a cycle that reads the list again says so"
+    );
+    assert!(
+        until_told(&told, 3).await,
+        "the page was not told that the list was read again"
+    );
+    assert_eq!(
+        *told.lock().expect("the calls"),
+        vec![true, false, true],
+        "one call more, made once the list was read again"
     );
 }
