@@ -8765,9 +8765,10 @@ fn a_service_start_whose_definition_is_not_right_is_reported_by_exactly_one_step
         let words = printed
             .get(&name)
             .unwrap_or_else(|| panic!("the observer ran {name}: {printed:?}"));
+        // The short ready line, which a path by hand has, is a ready line too.
         let says_ready = words
             .iter()
-            .any(|line| line == "KalaReach is ready. Type kr to start a session.");
+            .any(|line| line.starts_with("KalaReach is ready."));
         assert_eq!(says_ready, row.ready(), "{name}: {words:?}");
         match words.iter().position(|line| line == "Not done yet. Run:") {
             Some(at) => assert_eq!(&words[at + 1..], list.as_slice(), "{name}: {words:?}"),
