@@ -401,7 +401,7 @@ fn names_plain_daemon(value: &str) -> bool {
 /// why none of them starts the plain daemon: the held build is placed under the installed name, and
 /// a fixture or a message holds the name without running anything. A string in any other function,
 /// or beyond a listed count, is refused.
-const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 24] = [
+const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 25] = [
     (
         "crates/kr-cli/tests/bridged_session.rs",
         &[
@@ -714,6 +714,14 @@ const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 24] = [
             "only_the_controller_and_the_command_line_of_the_release_programs_link_the_catalogue",
             1,
             "the name of the controller's package in the set of release program packages that link the catalogue, compared with what `cargo tree` reports; the case runs `cargo tree` and starts no daemon",
+        )],
+    ),
+    (
+        "crates/kr-release/tests/release_tree.rs",
+        &[(
+            "tree_of",
+            1,
+            "the name of the controller among the stand-in programs of a tester tree, which the fixture writes as shell text with the tester catalogue root's identifiers added; nothing starts it",
         )],
     ),
     (
