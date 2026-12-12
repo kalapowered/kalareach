@@ -1,13 +1,13 @@
 {
   "binding": {
-    "binding_revision": "4",
+    "binding_revision": "1",
     "mode": "native_bridge",
     "profile_id": null,
     "rich_mutations_suspended": false,
     "suspension_reason": null,
-    "thread_id": "thread-7",
+    "thread_id": null,
     "turn_id": null
   },
-  "state": "none_declared",
-  "commands": []
+  "commands": [],
+  "state": "none_declared"
 }

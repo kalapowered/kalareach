@@ -34,13 +34,12 @@ describe('the reader of the terminal commands an agent declares', () => {
     }
     const first = read(listed)
     expect(first.state).toBe('listed')
-    expect(first.commands.map((each) => each.name)).toEqual(['compact', 'model', 'review'])
+    expect(first.commands.map((each) => each.name)).toEqual(['help', 'compact'])
     expect(first.commands.map((each) => each.summary)).toEqual([
-      'Shorten the conversation so far',
-      'Change the model for this session',
-      'Review the current change set'
+      'Shows the shortcuts the agent takes.',
+      'Shortens the conversation so far.'
     ])
-    expect(first.revision, 'the binding the answer is about').toBe('4')
+    expect(first.revision, 'the binding the answer is about').toBe('1')
 
     const unqualified = read(buildNotQualified)
     expect(unqualified.state).toBe('build_not_qualified')

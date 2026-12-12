@@ -84,16 +84,15 @@ describe("a bound agent's terminal commands in the conversation", () => {
     const list = await screen.findByTestId('palette-commands', {}, { timeout: 8000 })
     expect(await screen.findByText('Claude Code commands')).toBeInTheDocument()
     expect(within(list).getAllByRole('button').map((each) => each.textContent)).toEqual([
-      '/compactShorten the conversation so far',
-      '/modelChange the model for this session',
-      '/reviewReview the current change set'
+      '/helpShows the shortcuts the agent takes.',
+      '/compactShortens the conversation so far.'
     ])
     // The history stands, and the list is no message of it.
     expect(screen.getByText(HISTORY)).toBeInTheDocument()
     expect(screen.getByTestId('palette')).toHaveAttribute('data-state', 'commands')
 
     await afterSettle()
-    await person.click(within(list).getByRole('button', { name: /\/review/ }))
+    await person.click(within(list).getByRole('button', { name: /\/compact/ }))
 
     await waitFor(() => {
       expect(paneShown()).toBe('terminal')
@@ -162,9 +161,8 @@ describe("a bound agent's terminal commands in the conversation", () => {
     openWith('listed', SHARE)
     const list = await screen.findByTestId('palette-commands', {}, { timeout: 8000 })
     expect(within(list).getAllByRole('listitem').map((each) => each.textContent)).toEqual([
-      '/compactShorten the conversation so far',
-      '/modelChange the model for this session',
-      '/reviewReview the current change set'
+      '/helpShows the shortcuts the agent takes.',
+      '/compactShortens the conversation so far.'
     ])
     expect(within(list).queryAllByRole('button')).toEqual([])
     expect(screen.queryByTestId('palette-terminal')).toBeNull()

@@ -1,17 +1,22 @@
 {
   "binding": {
-    "binding_revision": "4",
+    "binding_revision": "1",
     "mode": "native_bridge",
     "profile_id": null,
     "rich_mutations_suspended": false,
     "suspension_reason": null,
-    "thread_id": "thread-7",
+    "thread_id": null,
     "turn_id": null
   },
-  "state": "listed",
   "commands": [
-    { "name": "compact", "summary": "Shorten the conversation so far" },
-    { "name": "model", "summary": "Change the model for this session" },
-    { "name": "review", "summary": "Review the current change set" }
-  ]
+    {
+      "name": "help",
+      "summary": "Shows the shortcuts the agent takes."
+    },
+    {
+      "name": "compact",
+      "summary": "Shortens the conversation so far."
+    }
+  ],
+  "state": "listed"
 }
