@@ -341,11 +341,14 @@ jobs:
       # The tester bundle, checked against its own lock and against the list of tester roots that the
       # plugins repository holds at the commit that lock names. The first check reads no repository:
       # it compares the committed generated files with the script's output, so that a fault of the
-      # network cannot hide a drift. This one step reads that repository: it fetches the one commit
+      # network cannot hide a drift. This one step reads that repository: it fetches its main line
       # into the runner's temporary folder, outside the workspace, so that no later step of this job
       # sees a second repository inside the first. It refuses a lock whose commit is not 40
-      # lower-case hexadecimal digits, a lock whose repository is not the one it fetches, and a
-      # checkout whose commit is not the lock's.
+      # lower-case hexadecimal digits, a lock whose repository is not the one it fetches, a lock
+      # whose tree address is not the one the bundle script writes, a commit that the main line does
+      # not hold, and a checkout whose commit is not the lock's. It does not fetch the commit by its
+      # own identifier, because a hosting service can serve through a repository's address a commit
+      # that only a fork of it holds, and the list of tester roots would then come from the fork.
       - name: The tester bundle matches its lock and the list of tester roots
         run: |
           set -euo pipefail
@@ -364,10 +367,24 @@ jobs:
             echo "bundled-plugins-tester.lock names the repository '$locked_repository', and this step fetches '$repository'" >&2
             exit 1
           fi
+          tree_url="$(lock_source tree_url)"
+          generation_path="$(lock_source generation_path)"
+          if [ "$tree_url" != "$repository/tree/$commit/$generation_path" ]; then
+            echo "bundled-plugins-tester.lock names the tree address '$tree_url', and the bundle script writes '$repository/tree/$commit/$generation_path'" >&2
+            exit 1
+          fi
           plugins="$RUNNER_TEMP/plugins-source"
           git init --quiet "$plugins"
-          git -C "$plugins" fetch --quiet --depth 1 "$repository.git" "$commit"
-          git -C "$plugins" checkout --quiet FETCH_HEAD
+          git -C "$plugins" fetch --quiet "$repository.git" main
+          if ! git -C "$plugins" cat-file -e "$commit^{commit}" 2>/dev/null; then
+            echo "the main line of $repository holds no commit '$commit', which bundled-plugins-tester.lock names" >&2
+            exit 1
+          fi
+          if ! git -C "$plugins" merge-base --is-ancestor "$commit" FETCH_HEAD 2>/dev/null; then
+            echo "the commit '$commit' that bundled-plugins-tester.lock names is not an ancestor of the head of the main line of $repository" >&2
+            exit 1
+          fi
+          git -C "$plugins" checkout --quiet "$commit"
           checked_out="$(git -C "$plugins" rev-parse HEAD)"
           if [ "$checked_out" != "$commit" ]; then
             echo "the checkout is at '$checked_out', and bundled-plugins-tester.lock names '$commit'" >&2
