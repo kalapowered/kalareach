@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kr_plugin_catalogue::{
     AdmissionPlan, Admissions, Catalogue, CatalogueResult, DisablePolicy, HostPlatform,
-    NotAdmittedReason,
+    NotAdmittedReason, UnreadIndex,
 };
 use kr_plugin_sdk::catalogue::MAX_QUALIFIED_BUILDS;
 use kr_plugin_sdk::digest::PayloadDigest;
@@ -61,6 +61,17 @@ pub struct Snapshot {
     /// Every installation left out of `packages`, with why: what `plugin.list` says, and, for
     /// every reason but being disabled, what the doctor names.
     pub left_out: Vec<LeftOut>,
+    /// Every release held back because the index of the catalogue it came through cannot be read:
+    /// no package and no state is made from it, but the end that the host's own records decide.
+    /// A snapshot that holds any back is partial.
+    pub withheld: BTreeSet<ReleaseKey>,
+    /// Each catalogue whose index could not be read, once.
+    pub unread: Vec<UnreadIndex>,
+    /// Where the computation stood among the module's snapshots when the module recorded it: a
+    /// snapshot that holds a release back moves the count on and takes the new value, and a whole
+    /// one takes the count it began at. A whole snapshot with a lower number than a partial one
+    /// was computed before that one, and says nothing of what the partial one found.
+    pub epoch: u64,
 }
 
 /// One installation the admissions leave out, and why.
@@ -79,9 +90,19 @@ pub struct LeftOut {
     pub tester_not_trusted: bool,
     /// This release is excluded solely because the owner removed the tester repository.
     pub tester_repository_removed: bool,
+    /// True when it is left out because the index of its catalogue cannot be read: the doctor
+    /// says that once for the catalogue and not again for each package.
+    pub index_unread: bool,
 }
 
 impl Snapshot {
+    /// Returns whether the snapshot holds any release back: a worker handed it has not been told
+    /// the whole set.
+    #[must_use]
+    pub fn is_partial(&self) -> bool {
+        !self.withheld.is_empty()
+    }
+
     /// Returns whether these admissions let new bindings use the installation of `plugin_id` at
     /// `package_digest`, and why not where they do not; `None` for one they do not name.
     #[must_use]
@@ -130,6 +151,9 @@ impl Snapshot {
             packages: Vec::new(),
             releases: Vec::new(),
             left_out: Vec::new(),
+            withheld: BTreeSet::new(),
+            unread: Vec::new(),
+            epoch: 0,
         }
     }
 
@@ -292,27 +316,36 @@ pub fn plan(
 }
 
 /// Returns the state of each release in `live` and of every installed one, which the records
-/// alone decide: no package is checked.
+/// alone decide: no package is checked. A release whose catalogue's index cannot be read has a
+/// state only where the host's own records end it; the second answer names each one held back.
 ///
 /// # Errors
 ///
-/// Returns what the catalogue returned when a record or an index cannot be read.
+/// Returns what the catalogue returned when a record cannot be read.
 pub fn release_states(
     catalogue: &Catalogue,
     environment_id: EnvironmentId,
     live: &[LiveRelease],
     host: &HostPlatform,
-) -> CatalogueResult<Vec<ReleaseState>> {
+) -> CatalogueResult<(Vec<ReleaseState>, BTreeSet<ReleaseKey>)> {
     let reported: Vec<kr_plugin_catalogue::LiveRelease> = live
         .iter()
         .filter_map(super::bridge::catalogue_release)
         .collect();
-    Ok(catalogue
-        .admission_plan(environment_id, &reported, host)?
-        .releases()
-        .iter()
-        .map(state)
-        .collect())
+    let plan = catalogue.admission_plan(environment_id, &reported, host)?;
+    Ok((
+        plan.releases().iter().map(state).collect(),
+        plan.withheld()
+            .iter()
+            .map(|(plugin_id, package_digest, release_origin)| {
+                (
+                    plugin_id.clone(),
+                    digest(*package_digest),
+                    origin(release_origin),
+                )
+            })
+            .collect(),
+    ))
 }
 
 /// Turns the catalogue's admissions into records on the wire, leaving out what breaks a bound.
@@ -339,7 +372,9 @@ pub fn wire(
                 | NotAdmittedReason::TesterRepositoryRemoved
                 | NotAdmittedReason::TesterPackageNotPinned(_) => PluginLeftOutReason::NotAllowed,
                 NotAdmittedReason::Unsupported { .. } => PluginLeftOutReason::Unsupported,
-                NotAdmittedReason::Incomplete(_) => PluginLeftOutReason::Incomplete,
+                NotAdmittedReason::Incomplete(_) | NotAdmittedReason::IndexUnreadable(_) => {
+                    PluginLeftOutReason::Incomplete
+                }
                 NotAdmittedReason::PastALimit(_) => PluginLeftOutReason::PastALimit,
             },
             detail: refused.detail(),
@@ -348,6 +383,7 @@ pub fn wire(
                 refused.reason,
                 NotAdmittedReason::TesterCatalogueNotTrusted
             ),
+            index_unread: matches!(refused.reason, NotAdmittedReason::IndexUnreadable(_)),
         })
         .collect();
     let mut packages = Vec::new();
@@ -361,6 +397,7 @@ pub fn wire(
                 detail: unrecordable_detail(&package.plugin_id, package.package_digest, why),
                 tester_not_trusted: false,
                 tester_repository_removed: false,
+                index_unread: false,
             }),
         }
     }
@@ -371,6 +408,19 @@ pub fn wire(
         packages,
         releases,
         left_out,
+        withheld: admissions
+            .withheld
+            .iter()
+            .map(|(plugin_id, package_digest, release_origin)| {
+                (
+                    plugin_id.clone(),
+                    digest(*package_digest),
+                    origin(release_origin),
+                )
+            })
+            .collect(),
+        unread: admissions.unread.clone(),
+        epoch: 0,
     }
 }
 

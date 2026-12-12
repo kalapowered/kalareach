@@ -27,6 +27,10 @@ pub(crate) const ADMISSIONS_CADENCE: std::time::Duration = std::time::Duration::
 const ADAPTERS_NOT_PUT: &str =
     "the host could not confirm that the adapters its organisations allow are in force: ";
 
+/// What the doctor's note starts with while the admissions leave out a catalogue whose index
+/// cannot be read.
+const INDEX_UNREAD: &str = "the admissions leave out a catalogue whose index cannot be read: ";
+
 /// How many rounds one member is sent in a row while each answer discovers a release the round
 /// before did not cover.
 const DISCOVERY_ROUNDS: usize = 4;
@@ -50,7 +54,10 @@ impl Controller {
             .snapshot_within(&live, start + WORKER_EXCHANGE)
             .await
         {
-            Ok(snapshot) => Some(snapshot),
+            Ok(snapshot) => {
+                self.settle_index_note(&snapshot);
+                Some(snapshot)
+            }
             Err(error) => {
                 self.note_admissions(format!(
                     "the admissions could not be computed: {}",
@@ -58,6 +65,51 @@ impl Controller {
                 ));
                 None
             }
+        }
+    }
+
+    /// Brings the doctor's note about an index that cannot be read into line with `snapshot`:
+    /// one note for the whole run of snapshots that leave a catalogue out, replaced in place as
+    /// the fault changes and taken away by the first snapshot that leaves none out. The daemon's
+    /// own log says it once, when the run starts.
+    fn settle_index_note(&self, snapshot: &Snapshot) {
+        let started = {
+            let mut notes = self
+                .admission_notes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let at = notes.iter().position(|note| note.starts_with(INDEX_UNREAD));
+            if snapshot.unread.is_empty() {
+                if let Some(at) = at {
+                    notes.remove(at);
+                }
+                return;
+            }
+            let note = format!(
+                "{INDEX_UNREAD}{}; the admissions of the others are sent, and its packages return \
+                 when the index can be read",
+                snapshot
+                    .unread
+                    .iter()
+                    .map(|unread| format!("{} ({})", unread.repository, unread.detail))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
+            match at {
+                Some(at) => {
+                    notes[at] = note;
+                    None
+                }
+                None => {
+                    notes.push(note.clone());
+                    let excess = notes.len().saturating_sub(16);
+                    notes.drain(..excess);
+                    Some(note)
+                }
+            }
+        };
+        if let Some(note) = started {
+            eprintln!("kr-controller: {note}");
         }
     }
 
@@ -69,7 +121,7 @@ impl Controller {
         let start = tokio::time::Instant::now();
         let deadline = start + WORKER_EXCHANGE;
         let mut warnings = Vec::new();
-        let repositories = match self.catalogue.evidence_within(deadline).await {
+        let mut repositories = match self.catalogue.evidence_within(deadline).await {
             Ok(repositories) => repositories,
             Err(error) => {
                 warnings.push(format!(
@@ -85,6 +137,17 @@ impl Controller {
             .iter()
             .any(|repository| repository.tester_not_trusted);
         if let Some(snapshot) = self.current_snapshot(start).await {
+            // The repositories whose index the computation could not read, which the advice names a
+            // repair for.
+            for unread in &snapshot.unread {
+                let name = unread.repository.to_string();
+                for repository in repositories
+                    .iter_mut()
+                    .filter(|repository| repository.name == name)
+                {
+                    repository.index_unread = true;
+                }
+            }
             warnings.extend(
                 snapshot
                     .left_out
@@ -94,6 +157,8 @@ impl Controller {
                     .filter(|left| left.reason != PluginLeftOutReason::Disabled)
                     .filter(|left| !left.tester_repository_removed)
                     .filter(|left| !(said_once && left.tester_not_trusted))
+                    // The note for the run says it once for the catalogue.
+                    .filter(|left| !left.index_unread)
                     .map(|left| format!("{}, so no new binding uses it", left.detail)),
             );
         }
@@ -154,9 +219,14 @@ impl Controller {
                     .unwrap_or(0),
             ),
         };
-        let frame =
-            self.plugin_bridge
-                .first_frame(session_id, snapshot.revision, snapshot.covered());
+        let frame = self.plugin_bridge.first_frame(
+            session_id,
+            snapshot.revision,
+            snapshot.covered(),
+            snapshot.withheld.clone(),
+        );
+        self.plugin_bridge
+            .note_epoch(session_id, frame, snapshot.epoch);
         let environment_id = self.paths.environment_id();
         match snapshot.parts(environment_id, frame) {
             Ok(parts) => parts,
@@ -170,10 +240,14 @@ impl Controller {
     }
 
     /// Sends one recorded member a round at the current revision and uses its answer, and sends it
-    /// the next round at once while its answers discover releases the round did not cover.
-    pub(crate) async fn admissions_round(&self, session_id: SessionId) {
+    /// the next round at once while its answers discover releases the round did not cover. The
+    /// first round uses `first` where a pass already computed the snapshot for every member it
+    /// sends; a round that follows a discovery computes its own, for the releases that were
+    /// reported live since.
+    pub(crate) async fn admissions_round(&self, session_id: SessionId, first: Option<Snapshot>) {
+        let mut given = first;
         for _ in 0..DISCOVERY_ROUNDS {
-            if self.one_round(session_id).await != Some(Acceptance::Discovered) {
+            if self.one_round(session_id, given.take()).await != Some(Acceptance::Discovered) {
                 return;
             }
         }
@@ -184,11 +258,23 @@ impl Controller {
     /// It runs on a task of its own and is never cut part way by a caller that stopped waiting:
     /// every step is bounded by itself, and a client whose exchange did not finish is retired, so
     /// the next round opens a connection whose position is known.
-    async fn one_round(&self, session_id: SessionId) -> Option<Acceptance> {
-        let snapshot = self.current_snapshot(tokio::time::Instant::now()).await?;
-        let frame =
-            self.plugin_bridge
-                .next_frame(session_id, snapshot.revision, snapshot.covered())?;
+    async fn one_round(
+        &self,
+        session_id: SessionId,
+        given: Option<Snapshot>,
+    ) -> Option<Acceptance> {
+        let snapshot = match given {
+            Some(snapshot) => snapshot,
+            None => self.current_snapshot(tokio::time::Instant::now()).await?,
+        };
+        let frame = self.plugin_bridge.next_frame(
+            session_id,
+            snapshot.revision,
+            snapshot.covered(),
+            snapshot.withheld.clone(),
+        )?;
+        self.plugin_bridge
+            .note_epoch(session_id, frame, snapshot.epoch);
         let parts = match snapshot.parts(self.paths.environment_id(), frame) {
             Ok(parts) => parts,
             Err(why) => {
@@ -246,12 +332,18 @@ impl Controller {
     }
 
     /// Sends each of `members` a round, each on a task of its own, and waits for them all, or
-    /// until `deadline` where there is one.
+    /// until `deadline` where there is one. Each first round is made from `snapshot` where there
+    /// is one, and from a computation of its own where there is not.
     ///
     /// A round still running at the deadline is left to finish rather than cut part way: each
     /// exchange is bounded by itself, and one cut between two frames would leave the connection
     /// at a position nothing knows.
-    async fn rounds_to(&self, members: Vec<SessionId>, deadline: Option<tokio::time::Instant>) {
+    async fn rounds_to(
+        &self,
+        members: Vec<SessionId>,
+        deadline: Option<tokio::time::Instant>,
+        snapshot: Option<Snapshot>,
+    ) {
         let Some(controller) = self.me.upgrade() else {
             return;
         };
@@ -262,7 +354,8 @@ impl Controller {
             .into_iter()
             .map(|session_id| {
                 let controller = Arc::clone(&controller);
-                tokio::spawn(async move { controller.admissions_round(session_id).await })
+                let snapshot = snapshot.clone();
+                tokio::spawn(async move { controller.admissions_round(session_id, snapshot).await })
             })
             .collect();
         drop(controller);
@@ -282,10 +375,15 @@ impl Controller {
     /// Asks every recorded member for a report now, and counts what the reports used after the
     /// read began say: every member answers within one bounded exchange, or the counts are
     /// unknown. A member with a round already out is not sent a second one; its answer counts.
-    pub(crate) async fn refreshed_view(&self) -> LiveView {
+    ///
+    /// The admissions are computed once for the whole read, as a pass computes them once: each
+    /// member's round starts from that snapshot, and a read that answers from it (`for_answer`)
+    /// is given it too.
+    pub(crate) async fn refreshed_view(&self, for_answer: bool) -> LiveView {
         // One bound from entry covers the whole read: the wait for the catalogue, the rounds and
         // the wait for rounds already out.
-        let deadline = tokio::time::Instant::now() + WORKER_EXCHANGE;
+        let entered = tokio::time::Instant::now();
+        let deadline = entered + WORKER_EXCHANGE;
         let mark = self.plugin_bridge.mark();
         let Ok(revision) = self.catalogue.admission_revision_within(deadline).await else {
             return LiveView {
@@ -295,13 +393,26 @@ impl Controller {
                 admissions: None,
             };
         };
-        let asked: Vec<SessionId> = self
+        let mut asked: Vec<SessionId> = self
             .plugin_bridge
             .recorded_members()
             .into_iter()
             .filter(|session_id| !self.plugin_bridge.in_flight(*session_id))
             .collect();
-        self.rounds_to(asked, Some(deadline)).await;
+        // The one computation is bounded by the read's own deadline. Where it fails, no round
+        // starts from it: a round that finds no snapshot given computes one of its own, with a
+        // deadline of its own, and a fault that lasts would cost every member a computation.
+        let snapshot = if for_answer || !asked.is_empty() {
+            let computed = self.current_snapshot(entered).await;
+            if computed.is_none() {
+                asked.clear();
+            }
+            computed
+        } else {
+            None
+        };
+        self.rounds_to(asked, Some(deadline), snapshot.clone())
+            .await;
         while !self.plugin_bridge.answered_since(mark) && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -309,14 +420,25 @@ impl Controller {
             revision,
             live: self.plugin_bridge.live(),
             counts: self.plugin_bridge.counts_since(mark, revision),
-            admissions: None,
+            admissions: if for_answer { snapshot } else { None },
         }
     }
 
     /// One pass of the cadence: a round to every recorded member that is pending, reports a
     /// release no installation describes or reports a binding due to end, and a question to the
     /// kernel about every member whose end is not confirmed.
+    ///
+    /// The snapshot is computed once for the whole pass and handed to each member's round: a
+    /// snapshot that holds a release back is never kept between passes, and one computation for
+    /// every member is what keeps a fault that lasts from costing each member's round a
+    /// computation of its own.
     pub(crate) async fn admissions_pass(&self) {
+        self.run_admissions_pass().await;
+        #[cfg(feature = "testing")]
+        self.plugin_bridge.pass_done();
+    }
+
+    async fn run_admissions_pass(&self) {
         // The kernel first: letting go of an ended member waits for nothing else.
         self.check_unconfirmed_members();
         let deadline = tokio::time::Instant::now() + WORKER_EXCHANGE;
@@ -345,7 +467,13 @@ impl Controller {
                     })
             })
             .collect();
-        self.rounds_to(due, None).await;
+        if due.is_empty() {
+            return;
+        }
+        let Some(snapshot) = self.current_snapshot(tokio::time::Instant::now()).await else {
+            return;
+        };
+        self.rounds_to(due, None, Some(snapshot)).await;
     }
 
     /// Asks the kernel about every member whose end is not confirmed, and lets go of each whose
@@ -500,7 +628,7 @@ impl Controller {
     /// goes away does.
     #[cfg(feature = "testing")]
     pub async fn refresh_admissions(&self) -> bool {
-        self.refreshed_view().await.counts.is_some()
+        self.refreshed_view(false).await.counts.is_some()
     }
 
     /// The warnings the doctor's catalogue check carries now, with their words, which the check
@@ -508,6 +636,17 @@ impl Controller {
     #[cfg(feature = "testing")]
     pub async fn catalogue_warnings(&self) -> Vec<String> {
         self.catalogue_evidence().await.warnings
+    }
+
+    /// The doctor's catalogue check as it is made now, from the evidence the doctor reads. For this
+    /// host's own tests.
+    #[cfg(feature = "testing")]
+    pub async fn catalogue_check(&self) -> kr_protocol::hostinfo::DoctorCheck {
+        let evidence = self.catalogue_evidence().await;
+        crate::config::catalogue::check(
+            Some(&evidence),
+            kr_protocol::hostinfo::configuration::EnrolmentBudgets::default(),
+        )
     }
 
     /// Returns true while a round to the member for `session_id` is out. For this host's own tests.
@@ -552,6 +691,31 @@ impl Controller {
         self.plugin_bridge.passes_asked()
     }
 
+    /// Returns how many passes of the cadence have run to their end. For this host's own tests,
+    /// which wait on it for a pass they asked for: [`Self::passes_asked`] counts requests, and
+    /// a request that comes while a pass runs may be covered by it.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn passes_done(&self) -> u64 {
+        self.plugin_bridge.passes_done()
+    }
+
+    /// Returns how many frames the bridge has taken for a member, the first snapshot's included.
+    /// For this host's own tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn frames_sent(&self) -> u64 {
+        self.plugin_bridge.frames_sent()
+    }
+
+    /// Returns how many of those frames held no release back: a frame that carries the whole
+    /// set. For this host's own tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn whole_frames_sent(&self) -> u64 {
+        self.plugin_bridge.whole_frames_sent()
+    }
+
     /// Asks the cadence for a pass now, as a change does. For this host's own tests.
     #[cfg(feature = "testing")]
     pub fn ask_for_admissions_pass(&self) {
@@ -566,8 +730,7 @@ impl Controller {
         request: &kr_protocol::envelope::Request,
     ) -> kr_protocol::envelope::ControlFrame {
         if request.method.method() == Some(kr_protocol::method::Method::PluginList) {
-            let mut view = self.refreshed_view().await;
-            view.admissions = self.current_snapshot(tokio::time::Instant::now()).await;
+            let view = self.refreshed_view(true).await;
             return self
                 .catalogue
                 .read_frame(ingress, request, Some(&view))
@@ -592,7 +755,7 @@ impl Controller {
         let before = self.catalogue.admission_revision().await.ok();
         let removal = if method == kr_protocol::method::Method::PluginRemove {
             let plugin = crate::catalogue::plugin_named(method, &mutation.params);
-            let view = self.refreshed_view().await;
+            let view = self.refreshed_view(false).await;
             match (plugin, view.counts) {
                 (Some(plugin), Some(counts)) => Some((
                     view.revision,

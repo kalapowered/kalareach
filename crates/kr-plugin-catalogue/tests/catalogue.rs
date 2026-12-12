@@ -6717,6 +6717,324 @@ async fn a_withdrawal_reaches_a_left_release_and_a_later_widening_never_does() {
     check(&reopened, "after a restart");
 }
 
+/// Damages every index document that `id`'s store holds, so that no index of that repository can
+/// be read; returns how many it damaged.
+fn spoil_the_index_of(catalogue: &Catalogue, id: &RepositoryId) -> usize {
+    let store = catalogue.store(id).expect("enrolled");
+    let directory = store
+        .index_path(PayloadDigest::of(b"any document"))
+        .parent()
+        .expect("the index directory")
+        .to_path_buf();
+    let mut changed = 0;
+    for document in std::fs::read_dir(&directory).expect("the index directory is there") {
+        let path = document.expect("an entry").path();
+        // A document may be kept read-only: it is replaced, not written through.
+        std::fs::remove_file(&path).expect("removable");
+        std::fs::write(&path, b"not an index").expect("writable");
+        changed += 1;
+    }
+    changed
+}
+
+/// Enrols a second repository, `vendor`, under `first`'s keys (one root's lineage may hold one
+/// publisher's packages in two repositories), from a generation built in its own folder under
+/// `home` from `spec`, and synchronises it.
+async fn second_repository(
+    catalogue: &mut Catalogue,
+    home: &std::path::Path,
+    first: &Generation,
+    spec: GenerationSpec,
+) -> (RepositoryId, Generation) {
+    let generation = Generation::build(
+        &home.join("vendor"),
+        GenerationSpec {
+            keys: Some(first.keys()),
+            ..spec
+        },
+    )
+    .await;
+    let id = RepositoryId::new("vendor").expect("a repository identifier");
+    catalogue
+        .enrol(
+            Enrolment::new(
+                id.clone(),
+                RepositoryKind::Vendor,
+                generation.metadata_url(),
+                generation.targets_url(),
+                generation.root_bytes(),
+                RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("an enrollable repository"),
+            true,
+        )
+        .expect("adopted");
+    catalogue.sync(&id).await.expect("the vendor's generation");
+    (id, generation)
+}
+
+/// A withdrawal waits for the index of the catalogue that a release the installation left came
+/// through only where it narrows the cap that release kept. The package's first release asks for
+/// upstream.action beyond its repository's ceiling and was granted it alone, then left for another
+/// repository, where a later release asks for terminal.stream as well and the owner granted both;
+/// the first repository's index cannot be read. The control: withdrawing upstream.action narrows
+/// the left release's cap, so it is refused over that index and nothing changes. Withdrawing
+/// terminal.stream, which the left release never held, reaches none of its bindings: it commits.
+#[tokio::test]
+async fn a_withdrawal_is_not_held_for_a_left_release_whose_cap_it_does_not_narrow() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    // The first release asks only for what its install grants: the capabilities its repository's
+    // ceiling permits and upstream.action, which the install grants. An install refuses a release
+    // that asks for a capability with no permission.
+    let first = Generation::build(
+        home.path(),
+        GenerationSpec {
+            generation: 1,
+            capabilities: vec![
+                PluginCapability::MetadataMatch,
+                PluginCapability::DeclarativePresentation,
+                PluginCapability::BrokerSemanticEvents,
+                PluginCapability::UpstreamAction,
+            ],
+            ..GenerationSpec::default()
+        },
+    )
+    .await;
+    let broker = Arc::new(Reporting::new());
+    let mut catalogue = enrolled_with(
+        home.path(),
+        &first,
+        RepositoryBudgets::defaults(),
+        CapabilityCeiling::default_ceiling(),
+        Arc::clone(&broker) as Arc<dyn BrokerBridge>,
+    )
+    .await;
+    catalogue.sync(&repository()).await.expect("generation 1");
+    install_granted(
+        &mut catalogue,
+        &repository(),
+        "0.1.0",
+        first.manifest_digest(),
+        grant_of(&[PluginCapability::UpstreamAction]),
+    )
+    .await;
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enablable");
+    let old = live(first.manifest_digest(), "0.1.0", origin_of(&catalogue));
+    broker.report(vec![old.clone()], Vec::new());
+
+    // The package moves to the second repository, whose release asks for every capability of
+    // `ASKED`: the owner grants both capabilities that its ceiling does not permit.
+    let (vendor, second) = second_repository(
+        &mut catalogue,
+        home.path(),
+        &first,
+        GenerationSpec {
+            package_version: "0.2.0".to_owned(),
+            capabilities: ASKED.to_vec(),
+            ..GenerationSpec::default()
+        },
+    )
+    .await;
+    install_granted(
+        &mut catalogue,
+        &vendor,
+        "0.2.0",
+        second.manifest_digest(),
+        grant_of(&[
+            PluginCapability::TerminalStream,
+            PluginCapability::UpstreamAction,
+        ]),
+    )
+    .await;
+    let admissions = catalogue
+        .admissions(environment(), std::slice::from_ref(&old), &this_host())
+        .expect("readable");
+    let left = admissions
+        .releases
+        .iter()
+        .find(|state| state.package_digest == first.manifest_digest())
+        .expect("the left release's state");
+    assert!(
+        left.grant_cap.contains(&PluginCapability::UpstreamAction)
+            && !left.grant_cap.contains(&PluginCapability::TerminalStream),
+        "the scene: the left release holds upstream.action and not terminal.stream: {:?}",
+        left.grant_cap
+    );
+
+    assert!(
+        spoil_the_index_of(&catalogue, &repository()) > 0,
+        "the first repository's store holds an index document"
+    );
+    let refused = catalogue.set_grant(
+        environment(),
+        &plugin(),
+        grant_of(&[PluginCapability::TerminalStream]),
+    );
+    let Err(CatalogueError::StorageUnavailable { detail }) = refused else {
+        panic!(
+            "the control: a withdrawal of what the left release keeps waits for its index: {refused:?}"
+        );
+    };
+    assert!(
+        detail.contains("an earlier release"),
+        "the control: the words name the left release: {detail}"
+    );
+
+    let changed = catalogue.set_grant(
+        environment(),
+        &plugin(),
+        grant_of(&[PluginCapability::UpstreamAction]),
+    );
+    assert!(
+        changed.is_ok(),
+        "a withdrawal of what the left release never held is not held for its index: {changed:?}"
+    );
+    let changed = changed.expect("the withdrawal committed");
+    assert_eq!(changed.package_digest, second.manifest_digest());
+    assert!(
+        !changed
+            .grant
+            .capabilities()
+            .contains(&PluginCapability::TerminalStream),
+        "the withdrawal was made: {changed:?}"
+    );
+}
+
+/// A withdrawal waits for the index of a release that another package left in a catalogue only
+/// as far as it reaches that package: the example connector was installed from a second
+/// repository with every capability it asks for and removed while a worker holds its release, and
+/// that repository's index cannot be read. A withdrawal of upstream.action from the example
+/// package, whose catalogue reads, changes nothing of the connector's binding: it commits.
+#[tokio::test]
+async fn a_withdrawal_is_not_held_for_the_index_of_another_packages_left_release() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let first = Generation::build(
+        home.path(),
+        GenerationSpec {
+            generation: 1,
+            capabilities: ASKED.to_vec(),
+            ..GenerationSpec::default()
+        },
+    )
+    .await;
+    let broker = Arc::new(Reporting::new());
+    let mut catalogue = enrolled_with(
+        home.path(),
+        &first,
+        RepositoryBudgets::defaults(),
+        CapabilityCeiling::default_ceiling(),
+        Arc::clone(&broker) as Arc<dyn BrokerBridge>,
+    )
+    .await;
+    catalogue.sync(&repository()).await.expect("generation 1");
+    let both = [
+        PluginCapability::TerminalStream,
+        PluginCapability::UpstreamAction,
+    ];
+    install_granted(
+        &mut catalogue,
+        &repository(),
+        "0.1.0",
+        first.manifest_digest(),
+        grant_of(&both),
+    )
+    .await;
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enablable");
+
+    // The other package: published by the second repository, installed with every capability it
+    // asks for, and removed while a worker holds its release.
+    let version = PackageVersion::parse("0.1.0").expect("a valid version");
+    let (vendor, second) = second_repository(
+        &mut catalogue,
+        home.path(),
+        &first,
+        GenerationSpec {
+            package: Some(connector_release(
+                home.path(),
+                "0.1.0",
+                ">=0.1.1, <0.2.0",
+                false,
+            )),
+            ..GenerationSpec::default()
+        },
+    )
+    .await;
+    let grant = {
+        let index = catalogue.index(&vendor).expect("an activated generation");
+        let entry = index
+            .find(&connector_id(), &version)
+            .expect("the connector");
+        InstallationGrant::with(entry.capabilities.iter().map(|request| request.capability))
+    };
+    let installed = catalogue
+        .install_with(
+            &vendor,
+            environment(),
+            &connector_id(),
+            &version,
+            second.manifest_digest(),
+            grant,
+            None,
+            &mut Change::new(&Owner::confirming()),
+        )
+        .await
+        .expect("installable from the second repository")
+        .installation;
+    let held = LiveRelease {
+        plugin_id: installed.plugin_id.clone(),
+        publisher_id: installed.publisher_id.clone(),
+        version: installed.version.clone(),
+        package_digest: installed.package_digest,
+        origin: ReleaseOrigin::of(&installed),
+    };
+    broker.report(vec![held.clone()], Vec::new());
+    catalogue
+        .uninstall(environment(), &connector_id())
+        .expect("removed");
+    let admissions = catalogue
+        .admissions(environment(), std::slice::from_ref(&held), &this_host())
+        .expect("readable");
+    let left = admissions
+        .releases
+        .iter()
+        .find(|state| state.plugin_id == connector_id())
+        .expect("the connector's left release has a state");
+    assert!(
+        left.grant_cap.contains(&PluginCapability::UpstreamAction),
+        "the scene: the connector's left release keeps the capability that is withdrawn below: {:?}",
+        left.grant_cap
+    );
+
+    assert!(
+        spoil_the_index_of(&catalogue, &vendor) > 0,
+        "the second repository's store holds an index document"
+    );
+    let changed = catalogue.set_grant(
+        environment(),
+        &plugin(),
+        grant_of(&[PluginCapability::TerminalStream]),
+    );
+    assert!(
+        changed.is_ok(),
+        "a withdrawal from one package is not held for another package's left release: {changed:?}"
+    );
+    let changed = changed.expect("the withdrawal committed");
+    assert!(
+        !changed
+            .grant
+            .capabilities()
+            .contains(&PluginCapability::UpstreamAction),
+        "the withdrawal was made: {changed:?}"
+    );
+}
+
 /// A release an installation moved away from, to another repository, keeps its origin: a
 /// revocation its own repository publishes afterwards reaches its state, before and after the
 /// catalogue is opened again, although the installation now comes from elsewhere.

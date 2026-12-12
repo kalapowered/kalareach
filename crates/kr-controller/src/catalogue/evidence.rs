@@ -108,6 +108,11 @@ pub fn repositories(catalogue: &Catalogue) -> CatalogueResult<Vec<RepositoryEvid
             detail,
             degraded: degraded || tester_not_trusted,
             tester_not_trusted,
+            // Which repositories the admissions could not read the index of is known only to a
+            // computation of them, which sets this where it has one.
+            index_unread: false,
+            tester: catalogue.is_the_tester_catalogue(&view.enrolment.id)?,
+            seed_updates: catalogue.is_updated_by_the_seed(&view.enrolment.id)?,
         });
     }
     Ok(records)

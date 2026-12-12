@@ -111,7 +111,7 @@ use kr_protocol::ids::{EnvironmentId, RepositoryGeneration};
 
 pub use crate::admission::{
     AdmissionPlan, Admissions, AdmittedComponent, AdmittedPackage, LiveRelease, NotAdmitted,
-    NotAdmittedReason, PACKAGES_ROOT, ReleaseOrigin, ReleaseState,
+    NotAdmittedReason, PACKAGES_ROOT, ReleaseOrigin, ReleaseState, UnreadIndex,
 };
 pub use crate::authority::{Authority, Committed, Effect, Failure, Owner, Recording};
 pub use crate::broker::{BrokerBridge, LivePackages, UnboundBroker};
@@ -254,10 +254,14 @@ pub struct RepositoryView {
 pub struct InstallationView {
     /// What the catalogue holds for it.
     pub installation: Installation,
-    /// Whether the release it is on is revoked in its repository's current generation.
+    /// Whether the release it is on is revoked in its repository's current generation. False where
+    /// that index cannot be read: nothing is known of it then.
     pub revoked: bool,
     /// What each capability it asks for needs, and whether it has it.
     pub decisions: Vec<CapabilityDecision>,
+    /// Why this host cannot say whether the release is revoked, in words that name the cause, where
+    /// the index of its repository's current generation cannot be read.
+    pub index_unreadable: Option<String>,
 }
 
 /// What one change did, handed to the caller's settlement inside the change's own transaction.
@@ -590,6 +594,44 @@ impl Catalogue {
         })
     }
 
+    /// Whether the enrolment named `id` is the tester catalogue's, the one whose repository sync is
+    /// refused: it has the tester mark, or its present root names a key of the tester set this
+    /// build knows. False for an enrolment that has neither (the owner's own, the shipped
+    /// catalogue) and for one that is not enrolled; an enrolment the owner made whose root names
+    /// such a key is the tester catalogue's.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+    pub fn is_the_tester_catalogue(&self, id: &RepositoryId) -> CatalogueResult<bool> {
+        self.db.read(|records| {
+            let Some(enrolled) = records.enrolment(id)? else {
+                return Ok(false);
+            };
+            tester::bound_to_the_tester_catalogue(&self.trust, records, &enrolled.key)
+        })
+    }
+
+    /// Whether a start of a newer build, which carries a newer generation of the tester catalogue,
+    /// replaces the generation of the enrolment named `id`: the seed made the enrolment under the
+    /// tester root (it has the mark) and nothing pins it to a generation. False for an enrolment
+    /// the owner made, even where its root names a key of the tester set, which the seed does not
+    /// manage; false for a pinned one, whose newer bundle the seed skips; false for one that is not
+    /// enrolled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+    pub fn is_updated_by_the_seed(&self, id: &RepositoryId) -> CatalogueResult<bool> {
+        self.db.read(|records| {
+            let Some(enrolled) = records.enrolment(id)? else {
+                return Ok(false);
+            };
+            Ok(enrolled.enrolment.pinned_generation.is_none()
+                && tester::origin(records, &enrolled.key)? == tester::Origin::Tester)
+        })
+    }
+
     /// Replaces the transport repositories are fetched through.
     pub fn set_transport(&mut self, transport: Arc<dyn tough::Transport + Send + Sync>) {
         self.transport = transport;
@@ -799,11 +841,30 @@ impl Catalogue {
         &self,
         read: impl Fn(&Records<'_>) -> CatalogueResult<T>,
     ) -> CatalogueResult<T> {
+        self.read_kept_again(read, |_| false)
+    }
+
+    /// Reads as [`Self::read_kept`] does, and reads again, on the same bound, while `again` says
+    /// that what was read is not whole and a sync has moved on since: a read that stays not whole
+    /// is returned as it is.
+    fn read_kept_again<T>(
+        &self,
+        read: impl Fn(&Records<'_>) -> CatalogueResult<T>,
+        again: impl Fn(&T) -> bool,
+    ) -> CatalogueResult<T> {
         let mut attempts = 0;
         loop {
             let before = self.db.read(|records| records.kept_everywhere())?;
             match self.db.read(&read) {
-                Ok(value) => return Ok(value),
+                Ok(value) if !again(&value) => return Ok(value),
+                Ok(value) => {
+                    attempts += 1;
+                    if attempts >= READ_ATTEMPTS
+                        || self.db.read(|records| records.kept_everywhere())? == before
+                    {
+                        return Ok(value);
+                    }
+                }
                 Err(error) => {
                     attempts += 1;
                     if attempts >= READ_ATTEMPTS
@@ -1052,18 +1113,24 @@ impl Catalogue {
     ) -> CatalogueResult<AdmissionPlan> {
         let limits = self.limits.get().package;
         let allowed = self.allowed_adapters.as_ref();
-        self.read_kept(|records| {
-            admission::plan(
-                &self.root,
-                records,
-                environment_id,
-                live,
-                host,
-                limits,
-                allowed,
-                &self.trust,
-            )
-        })
+        // An index that cannot be read is asked for again while a sync has moved on since, as a
+        // failed read is: the sync may have replaced the document that was named a moment before.
+        // One that stays unreadable leaves its releases held back in the plan.
+        self.read_kept_again(
+            |records| {
+                admission::plan(
+                    &self.root,
+                    records,
+                    environment_id,
+                    live,
+                    host,
+                    limits,
+                    allowed,
+                    &self.trust,
+                )
+            },
+            |plan| !plan.unread().is_empty(),
+        )
     }
 
     /// Returns the current generation's entry for an installation's exact release, read once: the
@@ -3257,6 +3324,7 @@ impl Catalogue {
         change.authority.check()?;
         let confirmed = change.authority.owner_confirmed();
         let root = self.root.clone();
+        let trust = &self.trust;
         committing(&mut self.db, &*self.broker, change, |changes| {
             let mut current = changes
                 .installation(environment_id, plugin_id)?
@@ -3305,11 +3373,23 @@ impl Catalogue {
             // one nobody confirmed anything for since.
             let held = ceiling::effective(&current.requested, &current.ceiling, &current.grant);
             let now = ceiling::effective(&current.requested, &current.ceiling, &grant);
-            changes.narrow_retired(
+            let withdrawn: BTreeSet<PluginCapability> = held.difference(&now).copied().collect();
+            // A grant is changed only where every index that the change reaches can be read: the
+            // installation's catalogue, and the catalogue of each release the installation left
+            // whose cap the change narrows. While one cannot be read, no state is sent for that
+            // release, so a withdrawal would commit and reach no binding, and the host would say
+            // that it was done. A disable needs no entry of an index, and is not refused.
+            if let Some(refusal) = unreadable_index_of_a_change(
+                &root,
+                trust,
+                changes,
                 environment_id,
-                plugin_id,
-                &held.difference(&now).copied().collect(),
-            )?;
+                &current,
+                &withdrawn,
+            )? {
+                return Err(refusal);
+            }
+            changes.narrow_retired(environment_id, plugin_id, &withdrawn)?;
             current.grant = grant;
             changes.install(&current)?;
             let view = installation_view(&root, changes, current)?;
@@ -3668,6 +3748,77 @@ fn replaced_is_honoured(
     })
 }
 
+/// The refusal of a change to one installation's grant while an index that the change reaches
+/// cannot be read, or `None` where every one of them reads.
+///
+/// The change reaches the index of the installation's catalogue, and the index of the catalogue of
+/// each release the installation left whose cap it narrows (`withdrawn` is what it takes away): no
+/// state is sent for a release whose index cannot be read, so the narrower cap would reach no
+/// binding. A release of an enrolment this build does not honour keeps an empty cap and its end
+/// whatever its index says, so no index is read for it.
+///
+/// # Errors
+///
+/// Returns [`CatalogueError::StorageUnavailable`] when a record cannot be read.
+fn unreadable_index_of_a_change(
+    root: &Path,
+    trust: &SeedTrust,
+    records: &Records<'_>,
+    environment_id: EnvironmentId,
+    installation: &Installation,
+    withdrawn: &BTreeSet<PluginCapability>,
+) -> CatalogueResult<Option<CatalogueError>> {
+    let refusal = |which: String, error: &CatalogueError| CatalogueError::StorageUnavailable {
+        detail: format!(
+            "the grant of {} was not changed: the index of {which} cannot be read now ({error}); \
+             disabling the package reaches the running integration at once, and the grant can be \
+             changed when the index reads again",
+            installation.plugin_id
+        ),
+    };
+    let mut checked = BTreeSet::new();
+    if tester::honours(trust, records, &installation.enrolment)? {
+        checked.insert(installation.enrolment.clone());
+        if let Err(error) = admission::current_lookup(
+            root,
+            records,
+            &installation.enrolment,
+            &installation.plugin_id,
+            installation.package_digest,
+        )? {
+            return Ok(Some(refusal(
+                format!("its catalogue {}", installation.repository),
+                &error,
+            )));
+        }
+    }
+    for row in records.retired_releases(environment_id)? {
+        let key = &row.origin.enrolment_key;
+        if row.plugin_id != installation.plugin_id
+            || row.cap.is_disjoint(withdrawn)
+            || checked.contains(key)
+        {
+            continue;
+        }
+        checked.insert(key.clone());
+        if !tester::honours(trust, records, key)? {
+            continue;
+        }
+        if let Err(error) =
+            admission::current_lookup(root, records, key, &row.plugin_id, row.package_digest)?
+        {
+            return Ok(Some(refusal(
+                format!(
+                    "the catalogue {}, which an earlier release of it came through,",
+                    row.origin.repository_id
+                ),
+                &error,
+            )));
+        }
+    }
+    Ok(None)
+}
+
 /// What the seed holds an installation to: every rule of [`check_installation`] for a package
 /// with an empty grant and nothing to replace, except that every capability past the repository's
 /// ceiling has to be granted. The seed grants nothing, so those stay permission-required and
@@ -3858,15 +4009,30 @@ fn installation_view(
 ) -> CatalogueResult<InstallationView> {
     // Whether the release is revoked is what its repository's current generation says about its
     // exact package hash. A repository that is no longer enrolled, or has no generation, publishes
-    // nothing about it; an index this host cannot read is a failure and is returned as one.
-    let revoked = admission::current_entry(
+    // nothing about it; an index this host cannot read says nothing either, and the view says why.
+    let (revoked, index_unreadable) = match admission::current_lookup(
         root,
         records,
         &installation.enrolment,
         &installation.plugin_id,
         installation.package_digest,
-    )?
-    .is_some_and(|entry| !entry.accepts_new_bindings());
+    )? {
+        Ok(entry) => (
+            entry.is_some_and(|entry| !entry.accepts_new_bindings()),
+            None,
+        ),
+        Err(error) => (
+            false,
+            Some(
+                NotAdmitted {
+                    plugin_id: installation.plugin_id.clone(),
+                    package_digest: installation.package_digest,
+                    reason: admission::index_unreadable(&installation.repository, &error),
+                }
+                .detail(),
+            ),
+        ),
+    };
     let decisions = ceiling::decide(
         &installation.requested,
         &installation.ceiling,
@@ -3876,6 +4042,7 @@ fn installation_view(
         installation,
         revoked,
         decisions,
+        index_unreadable,
     })
 }
 
@@ -4401,6 +4568,79 @@ mod tests {
                 .expect("enrolled")
                 .map(|active| active.generation),
             Some(next + 1)
+        );
+    }
+
+    /// Installs and enables the first package of a development catalogue's generation and returns
+    /// where.
+    async fn development_installed() -> (tempfile::TempDir, Catalogue, RepositoryId, EnvironmentId)
+    {
+        let (home, mut catalogue, id) = development();
+        catalogue.sync(&id).await.expect("a generation");
+        let environment = EnvironmentId::new(kr_protocol::scalars::Uuid::NIL);
+        let entry = catalogue
+            .index(&id)
+            .expect("an index")
+            .entries
+            .first()
+            .expect("a package")
+            .clone();
+        catalogue
+            .install(
+                &id,
+                environment,
+                &entry.plugin_id,
+                &entry.version,
+                entry.manifest_digest,
+                InstallationGrant::none(),
+            )
+            .await
+            .expect("installed");
+        // An installation is not admitted until it is enabled.
+        catalogue
+            .set_enabled(environment, &entry.plugin_id, true)
+            .await
+            .expect("enabled");
+        (home, catalogue, id, environment)
+    }
+
+    /// A plan whose index is replaced by a sync a moment before it is opened asks again and is
+    /// whole: an index that cannot be read is read again while a sync has moved on, and is held
+    /// back only where it stays unreadable.
+    #[tokio::test]
+    async fn a_plan_that_meets_a_sync_reads_what_is_kept_now() {
+        let (_home, catalogue, id, environment) = development_installed().await;
+        a_sync_moves_on_before_the_next_index_read(&catalogue, &id);
+        let plan = catalogue
+            .admission_plan(environment, &[], &crate::this_host())
+            .expect("a plan");
+        assert!(plan.unread().is_empty(), "{:?}", plan.unread());
+        assert!(plan.withheld().is_empty(), "{:?}", plan.withheld());
+        assert_eq!(plan.releases().len(), 1, "the installed release's state");
+        assert_eq!(plan.pending().count(), 1, "its package is admitted");
+    }
+
+    /// A record that cannot be read still fails the plan: only an index that cannot be read is held
+    /// back, and the record read that finds the enrolment is not one of those.
+    #[tokio::test]
+    async fn a_plan_whose_enrolment_record_cannot_be_read_still_fails() {
+        let (_home, catalogue, _id, environment) = development_installed().await;
+        let connection =
+            rusqlite::Connection::open(catalogue.root().join(crate::db::DATABASE_FILE))
+                .expect("the catalogue's database");
+        connection
+            .execute(
+                "ALTER TABLE accepted_generations RENAME TO accepted_generations_moved",
+                [],
+            )
+            .expect("the table is moved");
+        drop(connection);
+        let refusal = catalogue
+            .admission_plan(environment, &[], &crate::this_host())
+            .expect_err("a record that cannot be read stops the plan");
+        assert!(
+            matches!(refusal, CatalogueError::StorageUnavailable { .. }),
+            "{refusal:?}"
         );
     }
 

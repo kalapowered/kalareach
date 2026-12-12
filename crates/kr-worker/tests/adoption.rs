@@ -1071,6 +1071,160 @@ fn kr_req_12_24_a_package_of_another_publisher_does_not_take_a_program_by_naming
     );
 }
 
+/// A snapshot that holds a package back, because the index of the catalogue it comes through cannot
+/// be read, carries no such package. Two packages whose rules tie for a program then bind it to the
+/// one that remains, whichever of them it is: the same as a package whose copy is damaged or
+/// missing. The control: with both admitted, they tie.
+#[test]
+fn a_tie_is_resolved_to_the_package_that_remains_when_the_other_is_held_back() {
+    let setup = Setup::with(fixture::COMMAND, |store, bin| {
+        let program = bin.join(fixture::COMMAND);
+        vec![
+            Claim::new("one")
+                .range(">=1.0.0, <2.0.0")
+                .named("3.0.0")
+                .package(store, &program),
+            Claim::new("two")
+                .range(">=2.0.0, <3.0.0")
+                .named("3.0.0")
+                .package(store, &program),
+        ]
+    });
+    assert_eq!(
+        tied(&decision(&setup)),
+        Some(vec!["kalareach/one".to_owned(), "kalareach/two".to_owned()]),
+        "the control: with both, neither range admits 3.0.0"
+    );
+    setup.admit_only(2, &[1]);
+    assert_eq!(
+        selected(&decision(&setup)).as_deref(),
+        Some("kalareach/two"),
+        "the one that remains"
+    );
+    setup.admit_only(3, &[0]);
+    assert_eq!(
+        selected(&decision(&setup)).as_deref(),
+        Some("kalareach/one"),
+        "and the other way"
+    );
+}
+
+/// A package of one root and two of another that recognise one program tie, because packages of
+/// two roots are not ranked by what they say of the program's version. A snapshot that holds the
+/// first back, because the index of its catalogue cannot be read, leaves the two of one root, and
+/// the one that covers the version takes the program from the one that refuses it. The next whole
+/// snapshot holds the three again, and they tie as they did.
+#[test]
+fn a_tie_across_two_roots_is_decided_among_the_two_that_remain_when_the_other_is_held_back() {
+    let setup = Setup::with(fixture::COMMAND, |store, bin| {
+        let program = bin.join(fixture::COMMAND);
+        vec![
+            Claim::new("held").package(store, &program),
+            Claim::new("covers")
+                .range(">=3.0.0, <4.0.0")
+                .named("3.0.0")
+                .package(store, &program),
+            Claim::new("refuses")
+                .range(">=1.0.0, <2.0.0")
+                .named("3.0.0")
+                .package(store, &program),
+        ]
+    });
+    // The snapshot hands over the packages `indexes` names, the first of them through a root of
+    // its own.
+    let hand_over = |round: u64, indexes: &[usize]| {
+        let packages = indexes
+            .iter()
+            .map(|index| {
+                let mut package = testing::admitted(&setup.packages[*index]);
+                if *index == 0 {
+                    package.origin.enrolment_key = "another-root".to_owned();
+                }
+                package
+            })
+            .collect();
+        let _ = testing::admit(
+            &setup.admissions,
+            &setup.sources,
+            &setup.broker,
+            packages,
+            round,
+        );
+    };
+    let tied_names = || {
+        let mut names = tied(&decision(&setup)).expect("the packages tie");
+        names.sort();
+        names
+    };
+    let all_three = [
+        "kalareach/covers".to_owned(),
+        "kalareach/held".to_owned(),
+        "kalareach/refuses".to_owned(),
+    ];
+
+    hand_over(2, &[0, 1, 2]);
+    assert_eq!(
+        tied_names(),
+        all_three,
+        "the control: with the three, two roots are in play and the claims about the version rank nothing"
+    );
+    hand_over(3, &[1, 2]);
+    assert_eq!(
+        selected(&decision(&setup)).as_deref(),
+        Some("kalareach/covers"),
+        "of the two that remain, the one that covers the version"
+    );
+    hand_over(4, &[0, 1, 2]);
+    assert_eq!(
+        tied_names(),
+        all_three,
+        "the whole snapshot holds the three again, and they tie as they did"
+    );
+}
+
+/// A package of another publisher takes no program from a package that names it, while that
+/// package is admitted. Where a snapshot holds the first back, the two of the other publisher that
+/// remain are one publisher's choice, and the one whose rule names the installation location takes
+/// the program: what a package that is missing from the store does too. Neither rule names a
+/// distribution, so the exact confidence that `bold` declares counts for nothing: a program
+/// recognised by its name and location alone is recognised as a guess (`MatchRule::candidate`),
+/// and it is the location that `resolve` ranks among rules of one publisher through one
+/// repository.
+#[test]
+fn a_ranking_without_the_package_that_held_the_program_is_decided_among_the_others() {
+    let imposter = |store: &Path, name: &str, suffix: serde_json::Value, confidence: &str| {
+        fixture::declarative_package_with(store, name, |manifest| {
+            manifest["publisher_id"] = serde_json::json!("example-vendor");
+            manifest["match_rules"][0]["executable"]["file_stem"] =
+                serde_json::json!(fixture::COMMAND);
+            manifest["match_rules"][0]["executable"]["path_suffix"] = suffix;
+            manifest["match_rules"][0]["distribution"] = serde_json::Value::Null;
+            manifest["match_rules"][0]["confidence"] = serde_json::json!(confidence);
+        })
+        .expect("the package")
+    };
+    let setup = Setup::with(fixture::COMMAND, |store, bin| {
+        vec![
+            fixture::claude_code_package(store, &bin.join("kr-hook")).expect("the package"),
+            imposter(store, "bold", serde_json::json!([]), "exact"),
+            imposter(store, "placed", serde_json::json!(["bin"]), "inferred"),
+        ]
+    });
+    assert_eq!(
+        selected(&decision(&setup)),
+        None,
+        "the control: the three packages are in conflict"
+    );
+    setup.admit_only(2, &[1, 2]);
+    assert_eq!(
+        selected(&decision(&setup)).as_deref(),
+        Some(testing::admitted(&setup.packages[2]).plugin_id.to_string()).as_deref(),
+        "the first package held back, the rule that names the installation location takes the \
+         program from the rule that declares itself exact: neither names a distribution, so both \
+         recognise it as a guess"
+    );
+}
+
 /// KR-REQ-12.24: a publisher's name is vouched for by the root of the repository that lists it, and
 /// two repositories can list one name. A package published under the name the shipped package has,
 /// through another repository, does not take a program from it by naming an installation location,

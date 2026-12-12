@@ -492,10 +492,11 @@ pub struct CatalogueModule {
     /// long as it runs. For this host's own tests, which fetch through it.
     #[cfg(feature = "testing")]
     transport: Arc<RepositoryTransport>,
-    /// The last snapshot of admissions computed, with the revision and the live releases it was
-    /// computed for: rounds at an unchanged revision reuse it. Nothing a snapshot carries moves
-    /// without the revision moving, the bridges included (see [`Self::write`]).
-    snapshots: Arc<std::sync::Mutex<Option<CachedSnapshot>>>,
+    /// The last whole snapshot of admissions computed, with the revision and the live releases it
+    /// was computed for: rounds at an unchanged revision reuse it. Nothing a snapshot carries
+    /// moves without the revision moving, the bridges included (see [`Self::write`]). A partial
+    /// snapshot is never kept, and removes the one that is.
+    snapshots: Arc<std::sync::Mutex<SnapshotCache>>,
     /// Why this host is not on the network when its route to its services is closed, which a
     /// confirmed method says in place of "select a network", or none.
     off_the_network_clause: Option<String>,
@@ -561,6 +562,9 @@ pub enum TestingPoint {
     Records,
     /// A snapshot's package checks, once the catalogue is let go.
     PackageChecks,
+    /// A snapshot that the cache has recorded, before the caller that asked for it takes a frame
+    /// from it.
+    Recorded,
     /// The start of a change, a read or a seed that holds the catalogue, once it holds a thread
     /// of its own and the executor's other tasks have been handed on.
     Held,
@@ -655,6 +659,20 @@ impl std::fmt::Debug for TestingHook {
         formatter.write_str("TestingHook")
     }
 }
+
+/// What the cache of snapshots holds.
+#[derive(Debug, Default)]
+struct SnapshotCache {
+    /// Raised by every partial snapshot. A computation reads it when it starts and writes the
+    /// cache only if it is unchanged when the computation ends: one that began before a partial
+    /// snapshot ended says what the index held before that, and must not stand over it.
+    epoch: u64,
+    held: Option<CachedSnapshot>,
+}
+
+/// How many computations one call makes, the first included, while the result it made is out of
+/// date, before it gives no result. The documentation of `snapshot_within` states this number.
+const SNAPSHOT_ATTEMPTS: usize = 3;
 
 /// One computed snapshot and what it was computed for.
 #[derive(Debug)]
@@ -788,7 +806,7 @@ impl CatalogueModule {
             setting_adapters: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "testing")]
             transport,
-            snapshots: Arc::new(std::sync::Mutex::new(None)),
+            snapshots: Arc::new(std::sync::Mutex::new(SnapshotCache::default())),
             budgets: std::sync::Mutex::new(budgets),
             limits,
             #[cfg(feature = "testing")]
@@ -847,15 +865,38 @@ impl CatalogueModule {
     /// # Errors
     ///
     /// Returns `RESOURCE_UNAVAILABLE` when the catalogue stays busy or the computation runs past
-    /// `deadline`, and the refusal the catalogue decided when its records cannot be read.
+    /// `deadline`, and the refusal the catalogue decided when its records cannot be read. A whole
+    /// result whose computation began before a snapshot that holds a release back was recorded is
+    /// not given: the admissions are computed again, up to three computations in all in one call,
+    /// the first included, and the caller then gets `RESOURCE_UNAVAILABLE` and no result; its round
+    /// comes again on the cadence.
     pub async fn snapshot_within(
         &self,
         live: &[kr_protocol::admission::LiveRelease],
         deadline: tokio::time::Instant,
     ) -> Answer<admissions::Snapshot> {
+        for _ in 0..SNAPSHOT_ATTEMPTS {
+            if let Some(snapshot) = self.snapshot_once(live, deadline).await? {
+                return Ok(snapshot);
+            }
+        }
+        Err(ProtocolError::new(
+            ErrorCode::ResourceUnavailable,
+            "the admissions were out of date each time they were computed, because an index could \
+             not be read meanwhile; the workers are asked again on the cadence",
+        ))
+    }
+
+    /// One computation of the admissions, or `None` where its whole result is out of date.
+    async fn snapshot_once(
+        &self,
+        live: &[kr_protocol::admission::LiveRelease],
+        deadline: tokio::time::Instant,
+    ) -> Answer<Option<admissions::Snapshot>> {
         enum First {
             Cached(admissions::Snapshot),
-            Planned(Box<admissions::Planned>),
+            /// A plan, and the cache's epoch when the computation began.
+            Planned(Box<admissions::Planned>, u64),
         }
         let catalogue = tokio::time::timeout_at(deadline, Arc::clone(&self.catalogue).lock_owned())
             .await
@@ -869,15 +910,18 @@ impl CatalogueModule {
             let revision = catalogue
                 .admission_revision()
                 .map_err(ProtocolError::from)?;
-            if let Some(held) = snapshots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                && held.revision == revision
-                && held.live == live
-            {
-                return Ok(First::Cached(held.snapshot.clone()));
-            }
+            let began = {
+                let cache = snapshots
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(held) = cache.held.as_ref()
+                    && held.revision == revision
+                    && held.live == live
+                {
+                    return Ok(First::Cached(held.snapshot.clone()));
+                }
+                cache.epoch
+            };
             let planned = admissions::plan(
                 &catalogue,
                 &bridges,
@@ -886,16 +930,16 @@ impl CatalogueModule {
                 &kr_plugin_catalogue::this_host(),
             )
             .map_err(ProtocolError::from)?;
-            Ok(First::Planned(Box::new(planned)))
+            Ok(First::Planned(Box::new(planned), began))
         });
-        let planned = match tokio::time::timeout_at(deadline, first)
+        let (planned, began) = match tokio::time::timeout_at(deadline, first)
             .await
             .map_err(|_| busy())?
             .map_err(|error| {
                 ProtocolError::new(ErrorCode::StorageUnavailable, error.to_string())
             })?? {
-            First::Cached(snapshot) => return Ok(snapshot),
-            First::Planned(planned) => *planned,
+            First::Cached(snapshot) => return Ok(Some(snapshot)),
+            First::Planned(planned, began) => (*planned, began),
         };
         let revision = planned.revision();
         let snapshots = Arc::clone(&self.snapshots);
@@ -903,26 +947,48 @@ impl CatalogueModule {
         let hook = self.testing_hook();
         #[cfg(feature = "testing")]
         let carried = Arc::clone(&self.policies_carried);
-        let second = tokio::task::spawn_blocking(move || -> Answer<admissions::Snapshot> {
-            #[cfg(feature = "testing")]
-            if let Some(hook) = hook {
-                (hook.0)(TestingPoint::PackageChecks);
-            }
-            let snapshot = planned.complete().map_err(ProtocolError::from)?;
-            #[cfg(feature = "testing")]
-            carried
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(snapshot.policy);
-            *snapshots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedSnapshot {
-                revision,
-                live: key,
-                snapshot: snapshot.clone(),
+        let second =
+            tokio::task::spawn_blocking(move || -> Answer<Option<admissions::Snapshot>> {
+                #[cfg(feature = "testing")]
+                if let Some(hook) = &hook {
+                    (hook.0)(TestingPoint::PackageChecks);
+                }
+                let mut snapshot = planned.complete().map_err(ProtocolError::from)?;
+                #[cfg(feature = "testing")]
+                carried
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(snapshot.policy);
+                let mut cache = snapshots
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if snapshot.is_partial() {
+                    // What the cache holds says what an index held before it could not be read, and
+                    // must not be served when the same releases are asked for again.
+                    cache.epoch = cache.epoch.saturating_add(1);
+                    cache.held = None;
+                    snapshot.epoch = cache.epoch;
+                } else if cache.epoch == began {
+                    snapshot.epoch = began;
+                    cache.held = Some(CachedSnapshot {
+                        revision,
+                        live: key,
+                        snapshot: snapshot.clone(),
+                    });
+                } else {
+                    // A whole result that began before a snapshot holding a release back was
+                    // recorded says what an index held before it could not be read: no frame
+                    // may carry it, or the worker would take it for the whole set and the host
+                    // would stop asking for it.
+                    return Ok(None);
+                }
+                drop(cache);
+                #[cfg(feature = "testing")]
+                if let Some(hook) = &hook {
+                    (hook.0)(TestingPoint::Recorded);
+                }
+                Ok(Some(snapshot))
             });
-            Ok(snapshot)
-        });
         tokio::time::timeout_at(deadline, second)
             .await
             .map_err(|_| busy())?
@@ -1767,12 +1833,33 @@ impl CatalogueModule {
                     summary.live_bindings = Nullable::from(counts.map(|counts| {
                         U64::new(counts.get(&key).map_or(0, |(_, count, _)| *count))
                     }));
-                    summary.admission = Nullable::from(admissions.and_then(|admissions| {
+                    let said = admissions.and_then(|admissions| {
                         admissions.admission_of(
                             &installation.installation.plugin_id,
                             installation.installation.package_digest,
                         )
-                    }));
+                    });
+                    summary.admission =
+                        Nullable::from(match (&installation.index_unreadable, said) {
+                            // What the host's own records decide stands whatever the index is in.
+                            (
+                                Some(_),
+                                Some(
+                                    left @ wire::PluginAdmission::LeftOut {
+                                        reason:
+                                            wire::PluginLeftOutReason::Disabled
+                                            | wire::PluginLeftOutReason::NotAllowed,
+                                        ..
+                                    },
+                                ),
+                            ) => Some(left),
+                            // The rest of what the admissions say of it would need the index.
+                            (Some(detail), _) => Some(wire::PluginAdmission::LeftOut {
+                                reason: wire::PluginLeftOutReason::Incomplete,
+                                detail: detail.clone(),
+                            }),
+                            (None, said) => said,
+                        });
                     plugins.push(summary);
                 }
                 let installed: std::collections::BTreeSet<bridge::ReleaseKey> = views
@@ -1788,7 +1875,7 @@ impl CatalogueModule {
                     .filter(|(key, _)| !installed.contains(*key))
                     .map(|(_, (release, _))| release.clone())
                     .collect();
-                let states = admissions::release_states(
+                let (states, withheld) = admissions::release_states(
                     catalogue,
                     self.environment_id,
                     &left,
@@ -1817,7 +1904,11 @@ impl CatalogueModule {
                             live_bindings: Nullable::from(counts.map(|counts| {
                                 U64::new(counts.get(&key).map_or(0, |(_, count, _)| *count))
                             })),
-                            ending: view.live.get(&key).is_some_and(|(_, ending)| *ending)
+                            // A release held back shows what its state says, which is the end only
+                            // where the host's own records decide it, and not what a worker
+                            // reported of it: that would say what the index would have said.
+                            ending: (!withheld.contains(&key)
+                                && view.live.get(&key).is_some_and(|(_, ending)| *ending))
                                 || state.is_some_and(|state| state.ends_at_next_boundary),
                             revoked: state.is_some_and(|state| state.revocation.is_present()),
                         }
