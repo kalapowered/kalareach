@@ -589,11 +589,51 @@ async fn a_host_forgotten_while_another_is_paired_leaves_none_in_use() {
         Some(declared_by(&first)),
         "the host in use stays the first one"
     );
-
     let reference = reference_for(companion, &first);
+
+    // Take-up clears a choice that no longer names a listed host. Hold it
+    // before the gate until we have checked the file that forget left.
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let mut decision = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    state.takeup().wake();
+    tokio::time::timeout(TAKEN_WITHIN, decision.reached())
+        .await
+        .expect("take-up waits before the choice gate");
+    let listed = listed_by(companion);
+    assert_eq!(listed.len(), 2);
+    assert!(
+        listed
+            .iter()
+            .any(|host| host.host_device_id == declared_by(&second))
+    );
+    let chosen = listed
+        .iter()
+        .find(|host| host.host_device_id == declared_by(&first))
+        .expect("the first host is listed");
+    assert!(
+        matches!(
+            companion.device().use_read(),
+            UseRead::State(file) if file.in_use == Some(Mark::of(&PairingId::of(chosen)))
+        ),
+        "the file names the first host before the forget"
+    );
     companion
-        .call("hosts_forget", json!({ "reference": reference }))
+        .call_within(
+            "hosts_forget",
+            json!({ "reference": reference }),
+            TAKEN_WITHIN,
+        )
+        .await
         .expect("the host in use is forgotten");
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(&listed),
+        }),
+        "forget clears the saved choice and keeps both pairings seen before take-up runs"
+    );
+    decision.release();
     until_no_choice_is_under_way(companion).await;
     assert!(
         matches!(
