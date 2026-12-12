@@ -1780,6 +1780,7 @@ async fn a_confirmation_request_another_copy_was_given_is_not_given_back_while_a
     let attempt = async || {
         controller
             .pairing_write(
+                || Ok(()),
                 Caller::local(door.actor_id().clone()).landed(controller.pairing_landing(
                     connection_id,
                     revision,

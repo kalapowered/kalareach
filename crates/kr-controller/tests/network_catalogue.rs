@@ -1557,19 +1557,32 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                     }
                 });
             let list_params = HostAgentProgramsListParams {};
-            let (look, busy) = tokio::join!(
+            let request_id = new_id();
+            let (look, (request_busy, busy)) = tokio::join!(
                 legacy.read(Method::HostAgentProgramsList, &list_params),
                 async {
                     tokio::time::timeout(std::time::Duration::from_secs(20), waiting)
                         .await
                         .expect("look started")
                         .expect("permit held");
+                    let request_busy = ask(&raw, request_id, params.clone()).await;
                     let response =
                         tokio::time::timeout(std::time::Duration::from_secs(20), send()).await;
                     let _ = release.send(());
-                    response
+                    (request_busy, response)
                 }
             );
+            assert_eq!(refused(request_busy), Some(ErrorCode::ResourceUnavailable));
+            for id in [request_id, params.action_id] {
+                assert!(
+                    host.controller()
+                        .devices()
+                        .action_route(&record.principal(), id)
+                        .expect("route")
+                        .is_none()
+                );
+            }
+            assert_eq!(pending(true).await.pending.len(), 1);
             assert!(look.is_ok(), "{look:?}");
             assert!(
                 matches!(busy,Ok(Err(ref error)) if error.code==ErrorCode::ResourceUnavailable),

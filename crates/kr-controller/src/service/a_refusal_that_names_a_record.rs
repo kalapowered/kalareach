@@ -865,6 +865,7 @@ async fn a_confirmation_request_that_meets_another_requests_identifier_is_not_to
     let attempt = async |request: &MutationRequest| {
         controller
             .pairing_write(
+                || Ok(()),
                 Caller::local(door.actor_id().clone()).landed(controller.pairing_landing(
                     connection_id,
                     revision,

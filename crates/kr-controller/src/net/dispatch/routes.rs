@@ -2062,10 +2062,22 @@ impl RemoteConnection {
             // confirmations it signed; `pair.confirm` and `pair.cancel` are the issuing owner's,
             // and a device never issued an invitation, so the pairing service refuses them.
             DeviceWrite::Pairing => {
-                // A pairing mutation claims its action identity the way every other mutation does,
-                // with this host named as the owner of what it produces.
-                if let Err(refusal) = self.claim_route(mutation, None, validated, own_claim) {
-                    return Err(refusal.into_error());
+                let setup = entry.method == Method::OwnerConfirmationRequest
+                    && mutation
+                        .params
+                        .to_typed::<kr_protocol::confirmation::OwnerConfirmationRequestParams>()
+                        .is_ok_and(|params| {
+                            matches!(
+                                params.subject,
+                                kr_protocol::confirmation::ConfirmationSubject::PluginSetup(_)
+                            )
+                        });
+                let claim = || {
+                    self.claim_route(mutation, None, validated, own_claim)
+                        .map_err(RouteRefusal::into_error)
+                };
+                if !setup {
+                    claim()?;
                 }
                 if self.controller.clock.now() >= accepted.deadline {
                     return Err(ProtocolError::new(
@@ -2093,7 +2105,24 @@ impl RemoteConnection {
                     crate::service::net::AtTheNetworkDoor::here(),
                     &mut origin,
                     self.controller
-                        .pairing_write(caller, entry.method, mutation, retained, guard, life)
+                        .pairing_write(
+                            || {
+                                if self.controller.clock.now() >= accepted.deadline {
+                                    return Err(crate::ControllerError::PermissionDenied {
+                                        detail:
+                                            "the setup request expired before discovery finished"
+                                                .to_owned(),
+                                    });
+                                }
+                                claim().map_err(|error| crate::ControllerError::refused(&error))
+                            },
+                            caller,
+                            entry.method,
+                            mutation,
+                            retained,
+                            guard,
+                            life,
+                        )
                         .await
                         .map(|answer| framed(mutation.request_id, answer)),
                 )

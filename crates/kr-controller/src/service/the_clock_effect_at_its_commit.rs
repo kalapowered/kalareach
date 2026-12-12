@@ -344,6 +344,7 @@ async fn a_connection_that_goes_away_does_not_cut_the_establishment() {
             let retained = controller.pairing_standing(connection_id, revision);
             controller
                 .pairing_write(
+                    || Ok(()),
                     caller,
                     Method::HostClockEstablish,
                     &mutation,
