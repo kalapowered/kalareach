@@ -1256,16 +1256,17 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
         let device = host.owner_device.as_ref().expect("owner");
         let raw = net_support::RawDevice::connect(&host, device, record).await;
         raw.claim();
-        let marker = host.work().join("started");
+        let programs = program_directory();
+        let marker = programs.path().join("started");
         kr_ipc::testing::place_script(
-            &host.work().join("codex"),
+            &programs.path().join("codex"),
             "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n",
         );
         host.controller()
             .catalogue()
             .search_path()
             .report_at(
-                &[host.work().display().to_string()],
+                &[programs.path().display().to_string()],
                 std::time::Instant::now(),
             )
             .expect("path");
@@ -1306,6 +1307,10 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                 grant: offer.grant.clone(),
             };
             assert_eq!(params.plugin_id.as_str(), "kalareach/codex");
+            assert_eq!(
+                offer.prior,
+                kr_protocol::agent_programs::SetupPrior::UntouchedSeed
+            );
             assert_eq!(
                 params
                     .grant
@@ -1665,10 +1670,11 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
             )
             .await;
             raw.claim();
-            let bin = host.work().join("codex");
+            let programs = program_directory();
+            let bin = programs.path().join("codex");
             kr_ipc::testing::place_script(&bin, "#!/bin/sh\nexit 1\n");
             let path = host.controller().catalogue().search_path();
-            let directories = [host.work().display().to_string()];
+            let directories = [programs.path().display().to_string()];
             path.report_at(&directories, std::time::Instant::now())
                 .expect("path");
             let list: HostAgentProgramsListResult = typed(
@@ -1835,4 +1841,10 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
         .await
         .expect("bounded setup");
     }
+}
+
+#[cfg(unix)]
+fn program_directory() -> kr_ipc::testing::PrivateTempDir {
+    // The host checks every ancestor. The system temporary directory can be world-writable.
+    kr_ipc::testing::PrivateTempDir::create_in(&std::env::home_dir().expect("home directory"))
 }
