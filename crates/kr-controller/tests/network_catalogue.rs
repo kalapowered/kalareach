@@ -1761,6 +1761,7 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
         "revoked",
         "catalogue",
         "connector",
+        "marker-clock",
         "verified",
         "late-program",
         "late-package",
@@ -1977,6 +1978,15 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                 .package_dir(installed.package_digest);
             let owner = Arc::clone(host.controller().owner_authority());
             let directory = Arc::clone(host.controller().devices());
+            let witness = kr_ipc::paths::allocation_path(
+                host.environment_paths().state_root(),
+                host.environment_id,
+            );
+            let previous = std::fs::read(&witness).expect("initial checkpoint");
+            let (published, pause) = tokio::sync::oneshot::channel();
+            let published = std::sync::Mutex::new(Some(published));
+            let (resume, wait) = std::sync::mpsc::channel();
+            let wait = std::sync::Mutex::new(wait);
             let ran = Arc::new(AtomicBool::new(false));
             let signalled = Arc::clone(&ran);
             let looked = AtomicBool::new(false);
@@ -1988,7 +1998,7 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                     }
                     let when = match race {
                         "program" | "report" => TestingPoint::Held,
-                        "verified" => TestingPoint::Verified,
+                        "verified" | "marker-clock" => TestingPoint::Verified,
                         "late-program" | "late-package" => TestingPoint::DeviceRead,
                         _ => TestingPoint::Commit,
                     };
@@ -1996,7 +2006,30 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                         && looked.load(Ordering::SeqCst)
                         && !signalled.swap(true, Ordering::SeqCst)
                     {
+                        if matches!(
+                            race,
+                            "marker-clock" | "verified" | "late-program" | "late-package"
+                        ) {
+                            assert_ne!(
+                                std::fs::read(&witness).expect("published checkpoint"),
+                                previous,
+                                "checkpoint publication must precede final verification"
+                            );
+                        }
                         match race {
+                            "marker-clock" => {
+                                published
+                                    .lock()
+                                    .expect("signal")
+                                    .take()
+                                    .expect("once")
+                                    .send(())
+                                    .expect("pause");
+                                wait.lock()
+                                    .expect("wait")
+                                    .recv_timeout(Duration::from_secs(20))
+                                    .expect("resume");
+                            }
                             "program" => {
                                 std::fs::rename(&bin, bin.with_extension("moved")).expect("move")
                             }
@@ -2043,16 +2076,42 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                         }
                     }
                 });
-            let _ = raw
-                .try_answer_in(
-                    Some(grant),
-                    raw.action_window_id(),
-                    Method::PluginSetup,
-                    params.action_id,
-                    target,
-                    &params,
-                )
-                .await;
+            let submit = raw.try_answer_in(
+                Some(grant),
+                raw.action_window_id(),
+                Method::PluginSetup,
+                params.action_id,
+                target.clone(),
+                &params,
+            );
+            if race == "marker-clock" {
+                let _ = tokio::join!(submit, async {
+                    tokio::time::timeout(Duration::from_secs(20), pause)
+                        .await
+                        .expect("bounded checkpoint wait")
+                        .expect("published");
+                    let writer = rusqlite::Connection::open(
+                        host.state_dir()
+                            .join("catalogue")
+                            .join(kr_plugin_catalogue::db::DATABASE_FILE),
+                    )
+                    .expect("catalogue");
+                    writer.busy_timeout(Duration::ZERO).expect("no wait");
+                    let blocked = writer
+                        .execute_batch("BEGIN IMMEDIATE")
+                        .expect_err("writer must stay locked");
+                    assert_eq!(
+                        blocked.sqlite_error_code(),
+                        Some(rusqlite::ErrorCode::DatabaseBusy)
+                    );
+                    host.controller()
+                        .owner_authority()
+                        .pass(Duration::from_secs(600));
+                    resume.send(()).expect("resume publication");
+                });
+            } else {
+                let _ = submit.await;
+            }
             assert!(ran.load(Ordering::SeqCst), "{race}");
             let receipt = host
                 .controller()
@@ -2103,6 +2162,100 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                 before,
                 "{race}"
             );
+            if race == "late-program" {
+                // The first answer was spent. Restoring eligibility after refusal
+                // must not let a different action reuse it.
+                let offers: HostAgentProgramsListResult = typed(
+                    &raw.read(
+                        Method::HostAgentProgramsList,
+                        &HostAgentProgramsListParams {},
+                    )
+                    .await
+                    .expect("list after refusal"),
+                );
+                assert_eq!(offers.setup.len(), 1, "the refused change keeps its offer");
+                let unconfirmed = wire::PluginSetupParams {
+                    action_id: id(),
+                    ..params.clone()
+                };
+                let denied = raw
+                    .mutate_naming_in(
+                        grant,
+                        raw.action_window_id(),
+                        Method::PluginSetup,
+                        unconfirmed.action_id,
+                        target.clone(),
+                        &unconfirmed,
+                    )
+                    .await
+                    .expect_err("new action needs its own consent");
+                assert_eq!(denied.code, ErrorCode::OwnerConfirmationRequired);
+                let fresh = wire::PluginSetupParams {
+                    action_id: id(),
+                    ..params.clone()
+                };
+                let renewed: OwnerConfirmationRequestResult = typed(
+                    &raw.mutate_naming_in(
+                        grant,
+                        raw.action_window_id(),
+                        Method::OwnerConfirmationRequest,
+                        id(),
+                        target.clone(),
+                        &OwnerConfirmationRequestParams {
+                            subject: ConfirmationSubject::PluginSetup(Box::new(fresh.clone())),
+                        },
+                    )
+                    .await
+                    .expect("renewed challenge"),
+                );
+                assert_ne!(
+                    renewed.request.confirmation_id,
+                    challenge.request.confirmation_id
+                );
+                let proof = kr_pairing::confirm::sign_confirmation(
+                    &keys.authorisation,
+                    &renewed.request,
+                    ConfirmationChannel::OwnerDevicePresence,
+                )
+                .expect("signed");
+                raw.mutate(
+                    Method::OwnerConfirmationComplete,
+                    id(),
+                    target.clone(),
+                    &OwnerConfirmationCompleteParams {
+                        proof,
+                        bootstrap_signer: Nullable::null(),
+                    },
+                )
+                .await
+                .expect("new answer");
+                raw.mutate_naming_in(
+                    grant,
+                    raw.action_window_id(),
+                    Method::PluginSetup,
+                    fresh.action_id,
+                    target,
+                    &fresh,
+                )
+                .await
+                .expect("fresh consent applies");
+                for (action, state) in [
+                    (params.action_id, ReceiptState::Refused),
+                    (fresh.action_id, ReceiptState::Applied),
+                ] {
+                    assert_eq!(
+                        host.controller()
+                            .catalogue()
+                            .action_read(&record.principal(), action)
+                            .await
+                            .expect("read")
+                            .expect("receipt")
+                            .receipt
+                            .state,
+                        state
+                    );
+                }
+            }
             assert!(!marker.exists(), "{race}");
             drop(raw);
             host.stop().await;

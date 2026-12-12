@@ -135,7 +135,7 @@ fn apply(
     catalogue: &mut Catalogue,
     plan: &PluginSetupPlan,
     key: &ReceiptKey,
-    answer: &Answer,
+    answer: &dyn Authority,
     render: bool,
 ) -> CatalogueResult<()> {
     let mut settle = |transition: &Transition| {
@@ -699,5 +699,140 @@ async fn uncertain_checkpoint_rolls_back_setup_and_its_receipt() {
         assert!(suggestions(&catalogue).is_empty());
         assert!(!kr_ipc::paths::allocation_path(home.path(), environment()).exists());
         assert!(!has_checkpoint(home.path()));
+    }
+}
+
+struct LateAnswer<'a> {
+    digest: Digest256,
+    witness: &'a std::path::Path,
+    before: &'a [u8],
+    outcome: &'static str,
+    reached: AtomicBool,
+}
+
+impl Authority for LateAnswer<'_> {
+    fn check(&self) -> CatalogueResult<()> {
+        Ok(())
+    }
+
+    fn owner_confirmed(&self) -> bool {
+        true
+    }
+
+    fn confirm_setup(&self, digest: Digest256) -> CatalogueResult<()> {
+        assert_eq!(digest, self.digest);
+        Ok(())
+    }
+
+    fn commit(
+        &self,
+        effect: &Effect,
+        commit: &mut dyn FnMut() -> CatalogueResult<()>,
+    ) -> CatalogueResult<()> {
+        if !matches!(effect, Effect::Records) {
+            return commit();
+        }
+        assert!(!self.reached.swap(true, Ordering::SeqCst));
+        assert_ne!(
+            std::fs::read(self.witness).expect("new checkpoint"),
+            self.before,
+            "the final authority must see the completed rotation"
+        );
+        match self.outcome {
+            "refused" => {}
+            "lost" => std::fs::remove_file(self.witness).expect("lose the new marker"),
+            "unknown" => {
+                return Err(CatalogueError::PublicationUncertain {
+                    detail: "authority outcome unknown".to_owned(),
+                });
+            }
+            "after" => commit()?,
+            _ => unreachable!(),
+        }
+        Err(CatalogueError::InvalidArgument {
+            detail: "withdrawn".to_owned(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn only_a_definite_refusal_keeps_the_rotated_setup_offer() {
+    for prior in [SetupPrior::NeverInstalled, SetupPrior::UntouchedSeed] {
+        for outcome in ["refused", "lost", "unknown", "after"] {
+            let (home, mut catalogue, plan, key) = fixture(prior).await;
+            let witness = kr_ipc::paths::allocation_path(home.path(), environment());
+            let before = std::fs::read(&witness).expect("initial checkpoint");
+            let installation = installed(&catalogue);
+            let receipt = catalogue.receipt(&key).expect("before");
+            let answer = LateAnswer {
+                digest: plan.action_digest().expect("digest"),
+                witness: &witness,
+                before: &before,
+                outcome,
+                reached: AtomicBool::new(false),
+            };
+            let error =
+                apply(&mut catalogue, &plan, &key, &answer, true).expect_err("late refusal");
+            assert!(
+                answer.reached.load(Ordering::SeqCst),
+                "{prior:?} {outcome}: {error}"
+            );
+            assert_eq!(
+                matches!(error, CatalogueError::PublicationUncertain { .. }),
+                matches!(outcome, "unknown" | "after")
+            );
+            let now = catalogue.receipt(&key).expect("after");
+            if outcome == "after" {
+                assert_eq!(now.expect("committed receipt").state, ReceiptState::Applied);
+                assert!(
+                    installed(&catalogue)
+                        .expect("committed installation")
+                        .grant
+                        .holds(PluginCapability::TerminalInput)
+                );
+                assert_eq!(
+                    catalogue.admission_revision().expect("revision"),
+                    plan.admission_revision.get() + 1
+                );
+            } else {
+                assert_eq!(now, receipt, "the setup savepoint includes the receipt");
+                assert_eq!(
+                    installed(&catalogue),
+                    installation,
+                    "the setup savepoint includes the grant"
+                );
+                assert_eq!(
+                    catalogue.admission_revision().expect("revision"),
+                    plan.admission_revision.get()
+                );
+            }
+            assert_eq!(
+                suggestions(&catalogue).len(),
+                usize::from(outcome == "refused"),
+                "{prior:?} {outcome}"
+            );
+            if outcome == "lost" {
+                assert!(!has_checkpoint(home.path()));
+                assert!(!witness.exists());
+            }
+            drop(catalogue);
+            let opened = offline(home.path());
+            assert_eq!(
+                has_checkpoint(home.path()),
+                matches!(outcome, "refused" | "after")
+            );
+            assert_eq!(
+                opened
+                    .receipt(&key)
+                    .expect("reopen")
+                    .expect("receipt")
+                    .state,
+                if outcome == "after" {
+                    ReceiptState::Applied
+                } else {
+                    ReceiptState::Dispatching
+                }
+            );
+        }
     }
 }

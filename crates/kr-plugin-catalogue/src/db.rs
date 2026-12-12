@@ -2337,6 +2337,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_setup_rollback_never_commits_the_staged_revision() {
+        struct Refuse;
+        impl crate::Authority for Refuse {
+            fn check(&self) -> CatalogueResult<()> {
+                Ok(())
+            }
+            fn owner_confirmed(&self) -> bool {
+                true
+            }
+            fn commit(
+                &self,
+                _: &crate::Effect,
+                _: &mut dyn FnMut() -> CatalogueResult<()>,
+            ) -> CatalogueResult<()> {
+                Err(CatalogueError::InvalidArgument {
+                    detail: "late refusal".to_owned(),
+                })
+            }
+        }
+
+        for fault in ["savepoint", "checkpoint"] {
+            let root = tempfile::tempdir().expect("directory");
+            let host =
+                kr_ipc::paths::HostPaths::new(root.path().join("run"), root.path().join("state"))
+                    .expect("paths");
+            let id = host.open_environment_id().expect("identity");
+            let open = || {
+                Db::open_reading_through(root.path(), SCHEMA_VERSION, Some((id, host.state_root())))
+                    .expect("catalogue")
+            };
+            let mut db = open();
+            let witness = kr_ipc::paths::allocation_path(host.state_root(), id);
+            let original = std::fs::read(&witness).expect("original");
+            let revision = db.read(|r| r.admission_revision()).expect("revision");
+            if fault == "checkpoint" {
+                db.connection
+                    .execute_batch(
+                        "CREATE TEMP TRIGGER refuse_resync BEFORE UPDATE ON main.settings
+                    WHEN NEW.name='setup:checkpoint' AND (SELECT required FROM changed)=0
+                    BEGIN SELECT RAISE(ABORT,'refuse checkpoint after rollback'); END;",
+                    )
+                    .expect("write fault");
+            }
+            let pending = db.begin().expect("locked");
+            pending
+                .prepare(|changes| {
+                    changes.execute("SAVEPOINT setup_action", [])?;
+                    changes.execute("UPDATE temp.changed SET required=1", [])?;
+                    changes.raise_admission_revision()?;
+                    if fault == "savepoint" {
+                        changes.execute("RELEASE setup_action", [])?;
+                    }
+                    Ok(())
+                })
+                .expect("staged");
+            let result = pending.publish_setup(&Refuse, ());
+            assert!(
+                matches!(result, Err(CatalogueError::StorageUnavailable { .. })),
+                "{fault}: {result:?}"
+            );
+            assert_ne!(std::fs::read(&witness).expect("published"), original);
+            assert_eq!(
+                db.read(|r| r.admission_revision()).expect("revision"),
+                revision
+            );
+            drop(db);
+            let restarted = open();
+            assert_eq!(
+                restarted.read(|r| r.admission_revision()).expect("restart"),
+                revision
+            );
+            assert!(!witness.exists(), "retire after interrupted publication");
+        }
+    }
+
+    #[test]
     fn a_checkpoint_sql_error_aborts_the_decision_and_leaves_no_fresh_claim() {
         let root = tempfile::tempdir().expect("directory");
         let host =
