@@ -40,12 +40,8 @@ function armsOf(source: string, block: string, signature: string, what: string):
   return body.split('\n').filter((line) => line.includes('=>'))
 }
 
-/**
- * The kinds the worker records an observed history under, read from where it names them, so a kind
- * the worker gains is a kind this test requires a label for. `ObservedEvent::kind` names each kind
- * by a `HistoryKind`, and `HistoryKind::as_str` holds the words that kind carries on the wire.
- */
-function recordedKinds(): string[] {
+// The broker also records turns directly, without an ObservedEvent.
+function recordedKinds(): { all: string[]; observed: string[] } {
   const wireArms = armsOf(semantic, 'impl HistoryKind {', 'pub const fn as_str(self)', 'a kind’s words')
   const wire = [...wireArms.join('\n').matchAll(/Self::(\w+)\s*=>\s*"([^"]+)"/g)].map(
     (match) => [match[1] ?? '', match[2] ?? ''] as const
@@ -60,13 +56,14 @@ function recordedKinds(): string[] {
   )
   expect(named, 'a kind read for every arm').toHaveLength(arms.length)
   expect(named.length, 'the worker records at least one observed kind').toBeGreaterThan(0)
-  return named.map((name) => {
+  const observed = named.map((name) => {
     const word = words.get(name)
     if (word === undefined) {
       throw new Error(`\`HistoryKind::${name}\` has no words in \`HistoryKind::as_str\``)
     }
     return word
   })
+  return { all: wire.map(([, word]) => word), observed }
 }
 
 /** What a person can read as words: a capital to begin, and none of an identifier's marks in it. */
@@ -80,7 +77,9 @@ const ENTRY_LABELS = {
   'thread.started': 'Conversation started',
   'thread.continued': 'Conversation continued',
   'thread.ended': 'Conversation ended',
+  'turn.started': 'Turn started',
   'turn.ended': 'Turn ended',
+  'turn.dropped': 'Turn dropped',
   'tool.finished': 'Tool finished',
   'tool.failed': 'Tool failed',
   notification: 'Notice'
@@ -108,7 +107,7 @@ describe('the labels of the history entries (KR-REQ-13.19)', () => {
     for (const [kind, label] of Object.entries(NODE_LABELS)) expect(nodeKindLabel(kind), kind).toBe(label)
     // Nothing this application draws, or the worker records, is missing from what is written out.
     expect(Object.keys(NODE_LABELS).sort()).toEqual([...RENDERED_NODE_KINDS].sort())
-    for (const kind of recordedKinds()) expect(Object.keys(ENTRY_LABELS), kind).toContain(kind)
+    expect(Object.keys(ENTRY_LABELS).sort()).toEqual(['message', ...recordedKinds().all].sort())
   })
 
   it('names a conversation starting in words', () => {
@@ -125,19 +124,19 @@ describe('the labels of the history entries (KR-REQ-13.19)', () => {
   })
 
   it('has a label in words for every kind the worker records', () => {
-    const kinds = recordedKinds()
-    // Seven observed events and the message an agent writes.
-    expect(kinds).toEqual(
+    const { all, observed } = recordedKinds()
+    expect(observed).toEqual(
       expect.arrayContaining([
         'thread.started',
         'thread.continued',
         'thread.ended',
         'tool.finished',
         'tool.failed',
-        'notification'
+        'notification',
+        'turn.ended'
       ])
     )
-    for (const kind of ['message', ...kinds]) {
+    for (const kind of ['message', ...all]) {
       const label = entryLabel(kind)
       expect(label, `the label of ${kind}`).not.toBe(UNKNOWN_ENTRY_LABEL)
       expect(isWords(label), `the label of ${kind}: ${label}`).toBe(true)
