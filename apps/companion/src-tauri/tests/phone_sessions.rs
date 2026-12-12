@@ -2856,6 +2856,17 @@ fn opening_call(
     )
 }
 
+/// What a call that was started answers, waited for at most [`WATCHDOG`]: a call that does not
+/// answer fails the case at its own bound.
+async fn answered_within(
+    call: tokio::task::JoinHandle<Result<Value, Value>>,
+) -> Result<Value, Value> {
+    tokio::time::timeout(WATCHDOG, call)
+        .await
+        .expect("the call answers within its bound")
+        .expect("the call ran")
+}
+
 /// KR-REQ-19.08: a place among the eight is held from the call to open, not from the link made. Nine
 /// sessions opened together are refused at the ninth whichever connection answers first, and the
 /// host is asked for eight connections and no more.
@@ -5847,6 +5858,91 @@ async fn a_refused_choice_lets_go_of_the_ambient_link_of_a_host_that_the_file_do
     adopted.stop().await;
 }
 
+/// KR-REQ-19.08: where the settle step cannot read the list of paired hosts, nothing says which host
+/// is in use, so the step lets go of every link of the host that was: the link of an open session and
+/// the ambient link of an answered call stand no longer, and a command of the opening that was let go
+/// is refused. Both links stand before the step, and the decision that the step's end wakes waits at
+/// the gate, so nothing but the step changes a link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_list_that_cannot_be_read_at_the_step_lets_go_of_the_opened_and_the_ambient_link() {
+    use companion_tauri::state::testing::ChoicePoint;
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let worker = &adopted.workers[0];
+    worker.ask("one");
+    let session = worker.session_id;
+    let (phone, _control) = phone_governed(
+        &adopted,
+        pairing(&[ActionRight::SessionView, ActionRight::QuestionRespond]),
+    )
+    .await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let opened = opening_call(companion, session, None, "before-the-list-is-spoiled")
+        .await
+        .expect("the call ran")
+        .expect("the host opens the session");
+    assert_eq!(opened["state"], "open", "{opened}");
+    companion
+        .start_call(
+            "question_read",
+            json!({
+                "params": { "session_id": session.to_string(), "question_id": null, "include_resolved": false },
+            }),
+        )
+        .await
+        .expect("the call ran")
+        .expect("the call is answered");
+    assert_eq!(
+        (
+            state.paired_links().opened(),
+            state.paired_links().ambient()
+        ),
+        (1, 1),
+        "an open session and an answered call each stand on a link of their own"
+    );
+    let links = state.paired_links().generation();
+
+    let decision = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    let list = phone
+        .data
+        .path()
+        .join(companion_tauri::device::HOSTS_DIRECTORY)
+        .join("hosts.json");
+    let aside = list.with_file_name("hosts.aside");
+    std::fs::copy(&list, &aside).expect("the list is kept aside");
+    std::fs::write(&list, b"this is not a list").expect("the list is spoiled");
+    state.settle();
+
+    assert_eq!(
+        (
+            state.paired_links().opened(),
+            state.paired_links().ambient()
+        ),
+        (0, 0),
+        "no link of the host stands where the list cannot be read"
+    );
+    assert!(
+        state.paired_links().generation() > links,
+        "the links' generation moved with the step"
+    );
+    assert!(
+        state.paired_context().is_err(),
+        "no command is routed while the choice is not known"
+    );
+    companion
+        .call(
+            "session_agents",
+            json!({ "sessionId": session.to_string(), "opening": "before-the-list-is-spoiled" }),
+        )
+        .expect_err("the opening that was let go is no longer served");
+
+    std::fs::rename(&aside, &list).expect("the list is back");
+    decision.release();
+    adopted.stop().await;
+}
+
 /// KR-REQ-19.08: a choice that is refused, because the pairing it names is not the one this computer
 /// holds, leaves the ambient link of the host in use as it was, and a later call for the same session
 /// goes over that link: the host is asked for no other connection.
@@ -5958,6 +6054,14 @@ async fn a_memory_that_leaves_a_pairing_lets_go_of_its_links_though_no_choice_en
         1,
         "ending the keeper alone lets no link go"
     );
+    // A command of the same opening goes over the link that stayed: a link that is counted and
+    // serves nothing would pass the count alone.
+    companion
+        .call(
+            "session_agents",
+            json!({ "sessionId": session.to_string(), "opening": "before-the-memory-moves" }),
+        )
+        .expect("the link that stayed serves a command of its opening");
     let links = state.paired_links().generation();
 
     let UseRead::State(held) = companion.device().use_read() else {
@@ -5984,6 +6088,12 @@ async fn a_memory_that_leaves_a_pairing_lets_go_of_its_links_though_no_choice_en
         state.paired_links().generation() > links,
         "the links' generation moved with the memory"
     );
+    companion
+        .call(
+            "session_agents",
+            json!({ "sessionId": session.to_string(), "opening": "before-the-memory-moves" }),
+        )
+        .expect_err("the opening that was let go is no longer served");
     decision.release();
     adopted.stop().await;
 }
@@ -6014,7 +6124,9 @@ async fn a_session_opened_while_a_choice_is_cleaning_up_survives_the_cleanup() {
     // lets go of the sessions of the host before.
     let mut hold = state.hold_the_choice_at(ChoicePoint::BeforeCleanup);
     let choosing = companion.start_call("hosts_use", json!({ "reference": reference }));
-    hold.reached().await;
+    tokio::time::timeout(WATCHDOG, hold.reached())
+        .await
+        .expect("the choice reaches its cleanup");
     assert!(
         state.contact_owner().revision() > before,
         "the owner has accepted the choice, and the page is told it"
@@ -6028,13 +6140,9 @@ async fn a_session_opened_while_a_choice_is_cleaning_up_survives_the_cleanup() {
         "the opening waits for the choice to finish"
     );
     hold.release();
-    choosing
+    answered_within(choosing).await.expect("the choice is made");
+    let opened = answered_within(asking)
         .await
-        .expect("the call ran")
-        .expect("the choice is made");
-    let opened = asking
-        .await
-        .expect("the call ran")
         .expect("the host opens the session");
     assert_eq!(opened["state"], "open", "{opened}");
     assert_eq!(
@@ -6086,10 +6194,7 @@ async fn an_opening_that_replaces_another_closes_the_earlier_link_as_it_is_admit
         "the link of the earlier opening stands after the admission that replaced it"
     );
     at_the_gate.release();
-    choosing
-        .await
-        .expect("the call ran")
-        .expect("the choice is made");
+    answered_within(choosing).await.expect("the choice is made");
     drop(admitted);
     adopted.stop().await;
 }
