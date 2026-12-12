@@ -847,16 +847,47 @@ enum First {
     Neither,
 }
 
-/// The text of the output that `frame` carries, or none for a frame that carries none.
-fn output_in(frame: &ControlFrame) -> Option<String> {
-    let ControlFrame::Notification(notification) = frame else {
-        return None;
+/// Projected rows replace earlier rows. Only direct output can split the label across frames.
+fn carries_new_output(frame: &ControlFrame, direct: &mut Vec<u8>) -> bool {
+    use kr_protocol::projection::{
+        PROJECTION_DELTA_EVENT, PROJECTION_ROWS_EVENT, ProjectionDelta, ProjectionRowPage,
     };
-    if notification.event_type.as_str() != "session.output" {
-        return None;
-    }
-    let event: OutputEvent = notification.payload.to_typed().ok()?;
-    Some(String::from_utf8_lossy(event.bytes.as_slice()).into_owned())
+
+    let ControlFrame::Notification(notification) = frame else {
+        return false;
+    };
+    let rows = match notification.event_type.as_str() {
+        PROJECTION_ROWS_EVENT => {
+            notification
+                .payload
+                .to_typed::<ProjectionRowPage>()
+                .expect("a page of projected rows")
+                .rows
+        }
+        PROJECTION_DELTA_EVENT => {
+            notification
+                .payload
+                .to_typed::<ProjectionDelta>()
+                .expect("a projection update")
+                .rows
+        }
+        "session.output" => {
+            let event: OutputEvent = notification.payload.to_typed().expect("direct output");
+            direct.extend_from_slice(event.bytes.as_slice());
+            let label = AFTER_THE_CHANGE.as_bytes();
+            let found = direct.windows(label.len()).any(|window| window == label);
+            direct.drain(..direct.len().saturating_sub(label.len() - 1));
+            return found;
+        }
+        _ => return false,
+    };
+    rows.into_iter().any(|row| {
+        row.runs
+            .into_iter()
+            .map(|run| run.text)
+            .collect::<String>()
+            .contains(AFTER_THE_CHANGE)
+    })
 }
 
 /// Waits, within [`PATIENCE`], for the first of two things to come to `device`: a frame that
@@ -867,7 +898,7 @@ fn output_in(frame: &ControlFrame) -> Option<String> {
 /// is still a row that came to it. The caller asserts which came.
 async fn closed_or_a_frame(device: &RawDevice) -> First {
     let deadline = tokio::time::Instant::now() + PATIENCE;
-    let mut heard = String::new();
+    let mut direct = Vec::new();
     loop {
         // Asked before the read, so that a window that holds nothing after the end of the link was
         // seen is the end of what the device held.
@@ -881,10 +912,7 @@ async fn closed_or_a_frame(device: &RawDevice) -> First {
             .await
         {
             Some(frame) => {
-                if let Some(text) = output_in(&frame) {
-                    heard.push_str(&text);
-                }
-                if heard.contains(AFTER_THE_CHANGE) {
+                if carries_new_output(&frame, &mut direct) {
                     return First::Frame;
                 }
             }
