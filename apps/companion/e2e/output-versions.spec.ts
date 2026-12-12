@@ -39,8 +39,9 @@ async function atLiveEnd(page: Page) {
   await expect(page.getByRole('button', { name: 'Latest', exact: true })).toHaveCount(0)
 }
 
-async function targets(page: Page, target: number) {
-  const controls = page.getByTestId('retained-output').getByRole('button')
+async function targets(page: Page, target: number, toolsOnly = false) {
+  const area = toolsOnly ? page.locator('.ms-output-tools') : page.getByTestId('retained-output')
+  const controls = area.getByRole('button')
   const values = await controls.evaluateAll((buttons) => buttons.map((button) => {
     const { width, height, left, top } = button.getBoundingClientRect()
     const hit = (x: number, y: number) => button.contains(document.elementFromPoint(x, y))
@@ -189,6 +190,17 @@ test('an aligned full window stays compact and pages only by request', async ({ 
   await expect(page.getByRole('button', { name: 'Show 3887 earlier versions' })).toBeVisible()
   expect(await scroll.evaluate((node) => node.scrollHeight - node.clientHeight)).toBe(0)
   await expect(scroll).toHaveAttribute('data-following', 'false')
+  await page.setViewportSize({ width: 320, height: 720 })
+  await page.evaluate(() => { document.documentElement.style.fontSize = '312%' })
+  for (const name of ['Older', 'Newer', 'Latest']) {
+    const control = page.getByRole('button', { name, exact: true })
+    await expect(control.locator('svg')).toBeVisible()
+    await expect(control.locator('span')).toBeHidden()
+  }
+  await targets(page, 44, true)
+  await expect(scroll).toHaveAttribute('data-following', 'false')
+  await expect(pages.first()).toHaveAttribute('data-from', String(initial - 304n * 128n))
+  await page.screenshot({ path: screenshotPath(`output-pages-${test.info().project.name}`) })
   await page.getByRole('button', { name: 'Latest', exact: true }).click()
   await expect(scroll).toContainText(versions[4399])
   await expect(scroll).toHaveAttribute('data-following', 'true')

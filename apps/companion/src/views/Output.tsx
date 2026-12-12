@@ -146,6 +146,27 @@ interface Span {
 
 type HistoryGapResult = HistoryPageResult['gap']
 
+/** On narrow screens each paging control has room for an arrow and a full touch target. */
+function PageButton({ label, disabled, onClick }: {
+  readonly label: 'Older' | 'Newer' | 'Latest'
+  readonly disabled: boolean
+  readonly onClick: () => void
+}): ReactNode {
+  const path = {
+    Older: 'M12 20V4m-7 7 7-7 7 7',
+    Newer: 'M12 4v16m-7-7 7 7 7-7',
+    Latest: 'M12 3v13m-7-7 7 7 7-7M4 21h16'
+  }[label]
+  return (
+    <Button aria-label={label} title={label} disabled={disabled} onClick={onClick}>
+      <span>{label}</span>
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false">
+        <path d={path} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </Button>
+  )
+}
+
 /** One session's retained output. */
 export function RetainedOutput({
   sessionId,
@@ -871,9 +892,9 @@ export function RetainedOutput({
           {runs === null ? <p role="status">Too many updates for Compact. All versions appear below.</p> : null}
           {loaded && (canReadOlder || !output.following) ? (
             <div className="output-pages">
-              <Button disabled={waiting || !canReadOlder} onClick={() => { browse('older') }}>Older</Button>
-              <Button disabled={waiting || atEnd(output)} onClick={() => { browse('newer') }}>Newer</Button>
-              <Button disabled={waiting || output.following} onClick={() => { browse('latest') }}>Latest</Button>
+              <PageButton label="Older" disabled={waiting || !canReadOlder} onClick={() => { browse('older') }} />
+              <PageButton label="Newer" disabled={waiting || atEnd(output)} onClick={() => { browse('newer') }} />
+              <PageButton label="Latest" disabled={waiting || output.following} onClick={() => { browse('latest') }} />
             </div>
           ) : null}
         </div>

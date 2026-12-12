@@ -1152,8 +1152,21 @@
   padding-inline: 2px;
 }
 
-.output-short {
+.output-short,
+.output-pages svg {
   display: none;
+}
+
+@container (max-width: 12rem) {
+  .output-pages span {
+    display: none;
+  }
+
+  .output-pages svg {
+    display: block;
+    inline-size: max(24px, 0.625rem);
+    block-size: max(24px, 0.625rem);
+  }
 }
 
 @container (max-width: 8rem) {
