@@ -1698,23 +1698,30 @@ const TWO_LINKS = [...TEXT_AFTER_LINK, '[other](https://example.org/other) and m
 type DownOn = { readonly href: string } | 'outside'
 
 /**
+ * The pointer id of the finger that the cases hold down: a touch has an id of its own, never the mouse's, which is 1. Desktop WebKit
+ * makes a mouse move at the mouse's last place about 100 ms after a scroll, with the mouse's id, and a press that carried that id
+ * would take it for its own pointer moving far from its first point and end.
+ */
+const HELD_TOUCH_ID = 7
+
+/**
  * A pointer down that the page's own script makes on a link's element or on the body: the handler reads no
  * trust from a pointer down, and neither engine can drive a second finger or a pen's barrel the same way
  * (WebKit has no tool for a touch that is held or for a second one).
  */
 async function pointerDownOn(page: Page, aim: DownOn, over: Record<string, unknown> = {}): Promise<void> {
   await page.evaluate(
-    ({ where, init }) => {
+    ({ where, init, finger }) => {
       const link = where === 'outside' ? null : document.querySelector<HTMLElement>(`.m-node .md-link[title="${where.href}"]`)
       if (where !== 'outside' && link === null) throw new Error(`the page shows no link ${where.href}`)
       const target = link ?? document.body
       const box = target.getBoundingClientRect()
       const at = link === null ? { x: 5, y: 5 } : { x: box.left + box.width / 2, y: box.top + box.height / 2 }
       target.dispatchEvent(
-        new PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, clientX: at.x, clientY: at.y, pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1, ...init })
+        new PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, clientX: at.x, clientY: at.y, pointerId: finger, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1, ...init })
       )
     },
-    { where: aim, init: over }
+    { where: aim, init: over, finger: HELD_TOUCH_ID }
   )
 }
 
@@ -1879,8 +1886,9 @@ async function selectAt(page: Page, href: string, as: 'range' | 'caret' | 'none'
 
 /**
  * Starts a log in the page, kept for the message of a failed case, of what can end or move a press that is held: each scroll
- * of any box or of the visual viewport, pointer cancel, lost capture, blur, visibility change and selection change with its
- * target and its time since the log began, each change of the pressed mark, and each removal of a link's node. It is read
+ * of any box or of the visual viewport, pointer down, move, up and cancel (with the pointer's type, id and point), lost capture, blur,
+ * visibility change and selection change with its target and its time since the log began, each change of the pressed mark, and
+ * each removal of a link's node. It is read
  * only when an assertion fails (`heldState`), so a step that passes has no round trip to the page for it.
  */
 const watchHeld = (page: Page): Promise<void> =>
@@ -1894,13 +1902,15 @@ const watchHeld = (page: Page): Promise<void> =>
     const note = (what: string): void => {
       if (log.length < 40) log.push(`${String(Math.round(performance.now() - began))} ms ${what}`)
     }
-    for (const type of ['pointerdown', 'scroll', 'pointercancel', 'lostpointercapture', 'visibilitychange', 'selectionchange']) {
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'scroll', 'pointercancel', 'lostpointercapture', 'visibilitychange', 'selectionchange']) {
       document.addEventListener(
         type,
         (event) => {
           const at = type === 'scroll' && event.target instanceof Element ? ` at ${String(event.target.scrollTop)}` : ''
           const collapsed = type === 'selectionchange' ? ` collapsed ${String(document.getSelection()?.isCollapsed)}` : ''
-          note(`${type} ${named(event.target)}${at}${collapsed}`)
+          const pointer =
+            event instanceof PointerEvent ? ` of ${event.pointerType} ${String(event.pointerId)} trusted ${String(event.isTrusted)} at ${String(Math.round(event.clientX))},${String(Math.round(event.clientY))}` : ''
+          note(`${type} ${named(event.target)}${at}${collapsed}${pointer}`)
         },
         true
       )
