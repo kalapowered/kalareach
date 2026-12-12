@@ -1339,12 +1339,22 @@ for (const phone of PHONES) {
 }
 
 /**
- * The height of a window on the narrowest phone that is low by the style file's measure. The session's own bar takes
- * about 103 points of any window (the form changes at 497, where the session is the 394.4 points of the 17 lines of
- * 23.2 points that the style file counts as low), so the session is 465 points high in one 568 high, 70.6 over that
- * measure; in a window of 480 it is 377, 17 under.
+ * The height of a window on the narrowest phone that is low by the style file's measure, with room to spare.
+ *
+ * The page counts a window low where the session shows fewer lines of the field's text than `--composer-low-room`
+ * (17, `session.css`), each the field's line (`--field-size` 1rem by `--field-leading` 1.45, `mobile.css`: 23.2 points):
+ * 394.4 points. A session has no tab bar, and two things take the window's height from it, on iOS at the ordinary text
+ * size (`--target` 44, `--chrome-unit` 16, so `--gap-2` is 8, `--gap-4` 16 and `--gap-5` 24):
+ * - the session's bar, 63.15: `.m-topbar` pads `--gap-2` above and below and has a border of 1; its row is the title's
+ *   column, 46.15, which is taller than the 44-point target: the title's one line (`h1` of 21 by 1.15, 24.15) and the
+ *   state's line under it (`.m-sessionbar-state` keeps 12 by 1.3 and 0.4 of `--chrome-unit`, 22);
+ * - the place, 40: `.m-main` pads `--gap-4` above and, around a session, `--gap-5` below.
+ * They take 103.15 points of any window, so the session is 464.85 points high in the window of 568 that the other cases
+ * open in, 70.45 over the measure, and the form changes at 497.55; in a window of 475 it is 371.85, 22.55 under. The
+ * window keeps a margin of at least 20 points under the measure, so that a change of a few points to the bar does not
+ * turn it tall again.
  */
-const LOW_WINDOW = 480
+const LOW_WINDOW = 475
 
 // KR-REQ-13.12, rule B: on the narrowest phone a window that is low by the style file's measure gives the
 // composer its short form with no keyboard too: the caret's line stays in the field with the keyboard up and
