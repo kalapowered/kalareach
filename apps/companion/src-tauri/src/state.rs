@@ -208,7 +208,8 @@ impl AppState {
     ///
     /// # Errors
     ///
-    /// Returns what `start` returns, and then nothing has changed.
+    /// Returns what `start` returns. The settle step runs after a failed `start` as after a good
+    /// one, and ends the choice and the links that the file it reads does not name.
     pub fn choose_host(&self, reason: &str, start: impl FnOnce() -> Result<Started>) -> Result<()> {
         self.choose_host_with(|| start().map(|started| (started, reason.to_owned())))
     }
@@ -219,7 +220,8 @@ impl AppState {
     ///
     /// # Errors
     ///
-    /// Returns what `start` returns, and then nothing has changed.
+    /// Returns what `start` returns. The settle step runs after a failed `start` as after a good
+    /// one, and ends the choice and the links that the file it reads does not name.
     pub fn choose_host_with(
         &self,
         start: impl FnOnce() -> Result<(Started, String)>,

@@ -1139,10 +1139,10 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns a local failure when the choice is unknown (its file or the list could not be read
-    /// since the application opened, and no decision has read them since), and when a host is in
-    /// use and the records could not be read. That says nothing about which host is in use, so no
-    /// caller reads it as none.
+    /// Returns a local failure when the choice is unknown: the settle step's last read of the file
+    /// or of the list failed, and no later step has read them. It also returns one when a host is in
+    /// use and the records could not be read now. That says nothing about which host is in use, so
+    /// no caller reads it as none.
     pub fn host_in_use(&self) -> Result<Option<PairedHost>> {
         let id = match &*lock(&self.in_use) {
             InUse::Unknown(words) => return Err(CommandError::local_failure(words.clone())),

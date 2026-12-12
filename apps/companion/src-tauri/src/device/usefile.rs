@@ -25,6 +25,11 @@
 //!   choice by hand writes a new file and mends it.
 //! - OLD: a bare host identity, which an earlier build wrote. Only the migration reads it.
 //!
+//! The settle step reads this file and the list of paired hosts together, under the choice gate,
+//! once after every decision, choice by hand, forget and stop. A file that is unreadable, invalid
+//! or old, or a list that cannot be read, makes the choice not known there, and never none. The step
+//! writes no file.
+//!
 //! Two desktop instances on one data folder are not covered: the lock and the gate that order the
 //! writes are the ones of one process.
 
