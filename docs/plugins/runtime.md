@@ -1182,13 +1182,31 @@ stop tracking all packages for the enrolment. However if the seed syncs with the
 changing any of those settings then it will retain the proof. Subsequent bundles can add further
 packages to the same enrolment while the history remains intact.
 
-Before offering to perform a setup, the host will check that the checkpoint recorded in the
-catalogue is consistent with the record kept in the state root. If these records do not match, the
-host will not offer to perform a setup. Restoring both records to an earlier value can restore the
-offer to perform an earlier setup. The host cannot detect every direct edit to the database. Being
-offered a setup does not grant any permissions.
+If every prior receipt is complete and shows a definite refusal with no effect, the first enrolment is still
+eligible. An uncertain outcome rules it out.
+
+The checkpoint only controls automatic setup offers but the offer does not grant anything. If
+the host cannot verify the checkpoint against the file at the state root, it can lose setup
+offers permanently. The host can still start and seed packages with empty grants and the owner
+can still manage these packages and withdraw their permissions.
+
+`kr backup restore` exports files to a folder of your choice, without touching the grants. If
+you replace `catalogue.sqlite3` yourself with an older copy, withdrawn grants and native bridges
+can be restored even without any offer. Please review the permissions and revoke them again if
+necessary.
+
+If the host cannot update or remove the external file, a previous version of the catalogue may
+still match this file before the next open of the current catalogue retries cleanup. Restoring
+both files together could also restore a previous offer. The host is not able to detect all
+manipulations of these files.
+
 A recorded removal blocks setup and automatic reinstallation in that environment, even if the
 seed marker disappears.
+
+When the build permits the package and its tester pin matches, and the host can prove the owner
+removed the seeded tester repository under the same key, the doctor omits the installation
+warning for that removal. However, the package will still be refused and the reason will be
+listed in `plugin.list`. The mere absence of the metadata does not prove a deliberate decision.
 
 **What a build leaves out.** A build does not honour the mark where it knows no tester set, where
 its set does not permit the enrolment's root, and, in a build that has a tester set, for an

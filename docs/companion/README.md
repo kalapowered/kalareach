@@ -735,6 +735,15 @@ Only the phone that requests setup can confirm it. Setup starts no program.
 After a lost reply, the phone checks the receipt. It never repeats setup.
 Without proof, the result stays unknown. Availability can change after setup.
 
+It is not possible to perform setup on your phone if the phone cannot detect when the
+application goes to background. Going to background ends your visit and prevents your phone from
+sending the confirmation that it has already queued, but it does not help to recall a request
+that has already arrived at the host.
+
+Before committing a catalogue the host does its final checks, but does not repeat them while the
+commit waits. The lack of receipt does not imply that the host did not accept it. If you wish to
+try again, you need a new review and to prove your presence once again.
+
 ```text
 setup_list -> setup_ask -> owner_confirmation_review -> setup_finish
 setup_cancel

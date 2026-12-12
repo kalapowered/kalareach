@@ -220,6 +220,16 @@ With the paired owner's confirmation, `plugin.setup` grants an untouched seed it
 permissions or installs and enables a new bundled release. It leaves integration settings
 unchanged and starts no program.
 
+Once the host has read the paired device record it will check the package files metadata and
+proceed to look for the command again along the same search path. It will check the executable
+and the directories that hold it. The host then checks the authority of the owner, the
+registration and proof of confirmation. Once all checks have been done the catalogue will
+proceed to commit to the change. Files could change again after each check. The host does not
+re-check while the commit waits.
+
+In the event that the last check comes back with a definite no, the grant will remain unchanged
+and the host will accept the new checkpoint if the external file still matches it.
+
 The index is written whole and flushed, and only then does the pointer move to name it. A reader
 sees one generation or the previous one, never a mixture.
 
