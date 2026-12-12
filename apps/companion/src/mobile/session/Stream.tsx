@@ -105,6 +105,7 @@ export function Stream({
   caption,
   notes,
   panel,
+  launcher = null,
   foot,
   emptyWords,
   openLink,
@@ -131,6 +132,7 @@ export function Stream({
   readonly panel: ReactNode
   /** What stands under the history, whatever it holds: the palette of agent starts where no agent runs, or nothing. */
   readonly foot: ReactNode
+  readonly launcher?: 'ready' | 'blocked' | null
   /** What an empty conversation says, or null where something else already says why it is empty. */
   readonly emptyWords: string | null
   readonly openLink: (url: string) => void
@@ -174,6 +176,7 @@ export function Stream({
   const sheetGone = useCallback(() => {
     if (!sheetWanted.current) setSnapshot(null)
   }, [])
+  const startsFirst = launcher !== null && stream.rows.length === 0
   const first = stream.rows[0]?.id ?? ''
   const last = stream.rows.at(-1)?.id ?? ''
   const { fresh, toEnd, hold } = useReaderPlace({
@@ -182,6 +185,7 @@ export function Stream({
     ids: stream.ids,
     messages: stream.messages,
     sendCount: sends.length,
+    keepTop: startsFirst && launcher === 'ready',
     rowsKey: `${String(stream.rows.length)}|${first}|${last}`,
     scope: opening === '' ? session : opening
   })
@@ -265,7 +269,8 @@ export function Stream({
   }, [])
   return (
     <>
-      <div className="m-stream" data-testid="mobile-conversation" ref={root}>
+      <div className="m-stream" data-launcher={startsFirst || undefined} data-testid="mobile-conversation" ref={root}>
+        {startsFirst ? foot : null}
         {caption === null ? null : <p className="m-caption">{caption}</p>}
         {earlierRun ? (
           <p className="m-caption" data-testid="restart-line">
@@ -315,7 +320,7 @@ export function Stream({
                 faded={faded}
               />
             ))}
-        {foot}
+        {startsFirst ? null : foot}
       </div>
       {fresh > 0 ? (
         <div className="m-new-wrap">

@@ -30,7 +30,6 @@ import {
 } from './palette-rules'
 import { useEntryPress } from './useEntryPress'
 import { useStartPress, type RowStands } from './useStartPress'
-import './launch-chips.css'
 import './palette.css'
 
 /** The room a control has, in points, at the least. */
@@ -174,7 +173,7 @@ export function Palette({
     case 'starts':
       return (
         <div className="m-palette" data-testid="palette" data-state={lit ? 'lit' : 'unlit'}>
-          <div className="launch-chips-row" role="group" aria-label={CHIPS_NAME}>
+          <div className="m-starts" role="group" aria-label={CHIPS_NAME}>
             {state.offers.map((offer) => (
               <CommitButton
                 key={offer.plugin_id}
@@ -188,6 +187,9 @@ export function Palette({
                 }}
               >
                 <span>{chipName(offer)}</span>
+                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20">
+                  <path fill="currentColor" d="M5 4.6a1 1 0 0 1 1.5-.86l9.3 5.4a1 1 0 0 1 0 1.72l-9.3 5.4A1 1 0 0 1 5 15.4Z" />
+                </svg>
               </CommitButton>
             ))}
           </div>

@@ -453,3 +453,37 @@ for (const surface of ['ios', 'android'] as const) {
     })
   }
 }
+
+for (const phone of PHONES) {
+  for (const text of TEXTS) {
+    for (const colorScheme of ['light', 'dark'] as const) {
+      test(`launcher order and keyboard, ${phone.label}, ${text.label}, ${colorScheme}`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme, reducedMotion: colorScheme === 'dark' ? 'reduce' : 'no-preference' })
+        await openSession(page, phone, text, 'lit', test.info().project.name === 'webkit' ? 'ios' : 'android')
+        const starts = page.getByRole('group', { name: 'Start an agent' }).getByRole('button')
+        await expect(starts).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+        await expect(starts.first()).toBeEnabled()
+        const pictures = page.getByRole('button', { name: 'Pictures in this session' })
+        expect(await standsStill(starts.first())).toBe(true)
+        await picture(page, `launcher-${colorScheme}`, phone, text)
+        for (const button of [starts.first(), starts.last()]) {
+          const hit = await touchAtCentre(button)
+          expect(hit.cutBy).toBe('')
+          expect(hit.met).toBe(NOTHING_ELSE)
+          expect(await button.evaluate((node) => node.clientWidth)).toBeGreaterThan(phone.width * 0.8)
+        }
+        const bottom = await starts.last().evaluate((node) => node.getBoundingClientRect().bottom)
+        expect(await pictures.evaluate((node) => node.getBoundingClientRect().top)).toBeGreaterThan(bottom)
+        await page.addStyleTag({ content: '.m-shell { --safe-top: 20px; --safe-bottom: 34px; }' })
+        await starts.first().focus()
+        await page.keyboard.press('Tab')
+        await expect(starts.last()).toBeFocused()
+        await page.keyboard.press('Tab')
+        await expect(pictures).toBeFocused()
+        await page.keyboard.press('Enter')
+        await expect(pictures).toHaveAttribute('aria-expanded', 'true')
+        expect(await page.evaluate(() => window.krTestHost?.launches.length)).toBe(0)
+      })
+    }
+  }
+}

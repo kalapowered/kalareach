@@ -2180,7 +2180,7 @@ export function MobileSession({
             earlierRun={lifecycle.earlierRun}
             notes={historyNotes}
             panel={standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
-            // The palette stands under the history where no agent runs, and says its own words.
+            launcher={palette.kind === 'starts' ? (palette.lit ? 'ready' : 'blocked') : palette.kind === 'no-offer' ? 'ready' : null}
             foot={
               <Palette
                 state={palette}

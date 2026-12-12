@@ -1,7 +1,3 @@
-/*
- * The conversation's palette of agent starts. It stands under the history and has no motion of its own:
- * its starts are the row's own controls (`launch-chips.css`), and it is drawn or it is not.
- */
 
 .m-palette {
   display: grid;
@@ -51,4 +47,48 @@
 
 .m-palette-summary {
   color: var(--faint);
+}
+
+.m-starts {
+  display: grid;
+  gap: var(--gap-2);
+  min-inline-size: 0;
+}
+
+.m-starts > .btn {
+  justify-content: space-between;
+  padding: var(--gap-3);
+  text-align: start;
+  font-size: calc(0.625rem + 6px);
+  line-height: 1.2;
+}
+
+.m-starts > .btn:enabled {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.m-starts > .btn:enabled:active {
+  background: var(--subtle);
+  border-color: var(--accent);
+  transform: none;
+}
+
+.m-starts svg {
+  flex: none;
+}
+
+.m-starts > .btn:enabled svg {
+  color: var(--accent);
+}
+
+.m-stream[data-launcher] > .m-images > .btn {
+  background: transparent;
+  text-align: start;
+  color: var(--faint);
+  padding-inline: var(--gap-3);
+}
+
+.m-stream[data-launcher] > .m-images > .btn:active {
+  background: var(--subtle);
 }

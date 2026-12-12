@@ -39,8 +39,8 @@ function atTheEnd(pane: HTMLElement, ids: readonly string[], view: View): boolea
 }
 
 /** Whether a change of the rows or of the size takes the reader to the end: not while they have left an empty log. */
-function takesToEnd(now: { readonly ids: readonly string[]; readonly following: boolean }, away: boolean): boolean {
-  return now.following && !(now.ids.length === 0 && away)
+function takesToEnd(now: { readonly ids: readonly string[]; readonly following: boolean; readonly keepTop: boolean }, away: boolean): boolean {
+  return now.following && !now.keepTop && !(now.ids.length === 0 && away)
 }
 
 export function useReaderPlace({
@@ -49,6 +49,7 @@ export function useReaderPlace({
   ids,
   messages,
   sendCount,
+  keepTop = false,
   rowsKey,
   scope
 }: {
@@ -61,6 +62,7 @@ export function useReaderPlace({
   /** How many sends this device has made: a send brings its maker to the end. */
   readonly sendCount: number
   /** Changes when the rows that are drawn change. */
+  readonly keepTop?: boolean
   readonly rowsKey: string
   /** The log that is read: the opening's token, or the session's identifier where there is no opening. */
   readonly scope: string
@@ -74,13 +76,13 @@ export function useReaderPlace({
 } {
   const { view, setView, setKnown, setAnchor, known } = keeper
   const following = view.pinned === null
-  const latest = useRef({ ids, view, following })
+  const latest = useRef({ ids, view, following, keepTop })
   // Whether the reader has left the end of a log that holds no row. A window with no row to pin stays following, since
   // `pin` has no first row to keep, and with no row there is none for the place to be held by either: the reader is kept
   // where they scrolled to until a row arrives, and no change of size takes them back to the end.
   const awayFromEmpty = useRef(false)
   useLayoutEffect(() => {
-    latest.current = { ids, view, following }
+    latest.current = { ids, view, following, keepTop }
     if (ids.length > 0) awayFromEmpty.current = false
   })
   // The mark belongs to one log: it goes with a change of scope (the first row and a scroll clear it too).
