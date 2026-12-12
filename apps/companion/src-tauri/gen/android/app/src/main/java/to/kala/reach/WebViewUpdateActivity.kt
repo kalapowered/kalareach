@@ -5,11 +5,16 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import to.kala.reach.companion.mobile.NotificationRoute
 import to.kala.reach.companion.mobile.WebViewProvider
 
@@ -80,15 +85,45 @@ class WebViewUpdateActivity : Activity() {
     startActivity(freshLaunch(this, attention).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
   }
 
-  private fun showUpdate(provider: WebViewProvider, tried: Boolean = false) {
+  @Suppress("DEPRECATION")
+  private fun showPage() {
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    if (Build.VERSION.SDK_INT < 35) {
+      window.isStatusBarContrastEnforced = false
+      window.statusBarColor = Color.TRANSPARENT
+      window.navigationBarColor = Color.TRANSPARENT
+    }
+    window.isNavigationBarContrastEnforced = false
+    val nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    val light = nightMode != Configuration.UI_MODE_NIGHT_YES
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+      isAppearanceLightStatusBars = light
+      isAppearanceLightNavigationBars = light
+    }
     setContentView(R.layout.webview_update)
+    val root = findViewById<View>(R.id.update_page)
+    ViewCompat.setOnApplyWindowInsetsListener(root) { page, insets ->
+      val edges = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+      page.setPadding(edges.left, edges.top, edges.right, edges.bottom)
+      insets
+    }
+    ViewCompat.requestApplyInsets(root)
+  }
+
+  private fun showUpdate(provider: WebViewProvider, tried: Boolean = false) {
+    // Keep the scroll position and keyboard focus when a retry fails.
+    if (!tried) showPage()
+    val hint = findViewById<TextView>(R.id.update_hint)
+    val again = findViewById<Button>(R.id.retry_update)
     val help = findViewById<TextView>(R.id.update_help)
     val store = findViewById<Button>(R.id.open_store)
     help.text = getString(R.string.webview_help, WebViewProvider.MINIMUM)
     fun noStore() {
       storeUnavailable = true
       store.visibility = View.GONE
-      help.setText(R.string.webview_system_update)
+      hint.visibility = View.VISIBLE
+      again.setBackgroundResource(R.drawable.update_primary)
+      again.setTextColor(getColor(R.color.update_on_primary))
     }
     if (storeUnavailable || provider.packageId == null) noStore()
     store.setOnClickListener {
@@ -110,7 +145,7 @@ class WebViewUpdateActivity : Activity() {
         noStore()
       }
     }
-    if (tried) help.text = getString(R.string.webview_retry, help.text)
-    findViewById<Button>(R.id.retry_update).setOnClickListener { retry() }
+    if (tried) hint.visibility = View.VISIBLE
+    again.setOnClickListener { retry() }
   }
 }
