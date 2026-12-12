@@ -8,7 +8,13 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import app.tauri.plugin.PluginManager
+import to.kala.reach.companion.mobile.ScreenRequest
 import to.kala.reach.companion.mobile.OwnerAsk
 import to.kala.reach.companion.mobile.OwnerAuthenticators
 
@@ -23,19 +29,29 @@ import to.kala.reach.companion.mobile.OwnerAuthenticators
  *
  * The prompt is shown, answered and cancelled on the main thread. It answers once: with what the
  * system said, with "not confirmed" when the time given runs out (the prompt is withdrawn), and with
- * "unavailable" when the phone has nothing to ask. One prompt is up at a time, since the library
- * keeps one callback for every prompt of an activity: the plugin builds no second prompt while this
- * one is, so what the person answers is never delivered to another request.
+ * "unavailable" when the phone has nothing to ask. Only one prompt can be open.
  */
 class OwnerPrompt(
     private val activity: FragmentActivity,
     private val ask: OwnerAsk,
     private val reason: String,
     private val withinMillis: Long,
-    private val reply: (String) -> Unit,
+    reply: (String) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var prompt: BiometricPrompt? = null
+    // AndroidX keeps its callback in a ViewModel. Give every request its own store so a
+    // response retained across recreation cannot confirm the next request.
+    private val scope = Fragment()
+    private val request = ScreenRequest(activity, "not_confirmed", reply)
+    private var successPending = false
+    private val observer = object : DefaultLifecycleObserver {
+        override fun onResume(owner: LifecycleOwner) {
+            if (successPending) finish("confirmed", withdraw = false)
+        }
+
+        override fun onDestroy(owner: LifecycleOwner) = destroyed(activity)
+    }
     private var answered = false
     private val expire = Runnable { finish("not_confirmed", withdraw = true) }
 
@@ -46,13 +62,21 @@ class OwnerPrompt(
             finish("not_confirmed", withdraw = false)
             return
         }
+        activity.supportFragmentManager.beginTransaction().add(scope, SCOPE).commitNow()
+        activity.lifecycle.addObserver(observer)
         main.postDelayed(expire, wait)
         val shown = BiometricPrompt(
-            activity,
+            scope,
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    finish("confirmed", withdraw = false)
+                    // Returning from the screen lock can precede onResume. The original
+                    // screen must return before the deadline for this answer to count.
+                    if (activity.lifecycle.currentState == Lifecycle.State.RESUMED) {
+                        finish("confirmed", withdraw = false)
+                    } else {
+                        successPending = true
+                    }
                 }
 
                 override fun onAuthenticationError(code: Int, message: CharSequence) {
@@ -69,13 +93,27 @@ class OwnerPrompt(
         shown.authenticate(information(ask))
     }
 
+    fun destroyed(screen: FragmentActivity) {
+        if (activity === screen) finish("not_confirmed", withdraw = true)
+    }
+
     private fun finish(outcome: String, withdraw: Boolean) {
         if (answered) return
         answered = true
         main.removeCallbacks(expire)
-        if (withdraw) prompt?.cancelAuthentication()
-        prompt = null
-        reply(outcome)
+        activity.lifecycle.removeObserver(observer)
+        val current = PluginManager.activity?.takeUnless {
+            it.isDestroyed || it.isFinishing || it.isChangingConfigurations
+        }
+        try {
+            if (withdraw) prompt?.cancelAuthentication()
+            if (scope.isAdded) {
+                activity.supportFragmentManager.beginTransaction().remove(scope).commitAllowingStateLoss()
+            }
+        } finally {
+            prompt = null
+            request.finish(current, outcome)
+        }
     }
 
     /** The words begin a sentence here: the request's own line is written to follow a verb. */
@@ -98,6 +136,16 @@ class OwnerPrompt(
     }
 
     companion object {
+        private const val SCOPE = "to.kala.reach.platform.owner"
+
+        // A saved fragment tree may predate cancellation. Discard its empty prompt scope.
+        fun discardRestored(activity: FragmentActivity) {
+            val manager = activity.supportFragmentManager
+            manager.fragments.filter { it.tag == SCOPE }.forEach {
+                manager.beginTransaction().remove(it).commit()
+            }
+        }
+
         /** What this phone can ask of its owner now, or null when it can ask nothing strong enough. */
         fun ask(activity: FragmentActivity): OwnerAsk? {
             val manager = BiometricManager.from(activity)
