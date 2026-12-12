@@ -488,7 +488,7 @@ impl Pending<'_> {
             path: self.path,
         }))?;
         let path = self.path;
-        history::advance(&self.transaction, self.allocation)
+        let applied = history::advance(&self.transaction, self.allocation)
             .map_err(|source| failed(path, &source))?;
         self.transaction
             .commit()
@@ -498,6 +498,11 @@ impl Pending<'_> {
                     path.display()
                 ),
             })?;
+        if !applied {
+            return Err(CatalogueError::Unreconciled {
+                detail: "automatic setup is unavailable because the environment checkpoint could not be confirmed".to_owned(),
+            });
+        }
         Ok(value)
     }
 }
@@ -2263,6 +2268,53 @@ fn capabilities_from(text: &str) -> CatalogueResult<Vec<PluginCapability>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_checkpoint_sql_error_aborts_the_decision_and_leaves_no_fresh_claim() {
+        let root = tempfile::tempdir().expect("directory");
+        let host =
+            kr_ipc::paths::HostPaths::new(root.path().join("run"), root.path().join("state"))
+                .expect("paths");
+        let id = host.open_environment_id().expect("identity");
+        let open = || {
+            Db::open_reading_through(root.path(), SCHEMA_VERSION, Some((id, host.state_root())))
+                .expect("catalogue")
+        };
+        let mut db = open();
+        let witness = kr_ipc::paths::allocation_path(host.state_root(), id);
+        let before = std::fs::read(&witness).expect("original witness");
+        db.connection.execute_batch("CREATE TEMP TRIGGER refuse_checkpoint BEFORE UPDATE ON main.settings
+          WHEN NEW.name='setup:checkpoint' BEGIN SELECT RAISE(ABORT,'checkpoint write failed'); END;").expect("write fault");
+        let pending = db.begin().expect("writer");
+        let result = crate::authority::committed(
+            &crate::seed::SeedAuthority,
+            &crate::authority::Effect::Records,
+            |permit| {
+                pending.run(permit, |changes| {
+                    changes.put_setting("setup:origin", "retired")
+                })
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(CatalogueError::StorageUnavailable { .. })
+        ));
+        assert_eq!(
+            db.read(|rows| rows.setting("setup:origin"))
+                .expect("rolled back"),
+            None
+        );
+        assert_ne!(std::fs::read(&witness).expect("published witness"), before);
+        drop(db);
+        let restarted = open();
+        assert!(!witness.exists());
+        assert_eq!(
+            restarted
+                .read(|rows| rows.setting("setup:checkpoint"))
+                .expect("retirement"),
+            None
+        );
+    }
 
     #[test]
     fn each_local_write_consumes_the_creation_witness() {

@@ -215,13 +215,16 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
     // The owner removes the seeded repository while the daemon is stopped, as `catalogue.remove`
     // does: what was installed from it stays installed.
     {
-        let mut catalogue = kr_plugin_catalogue::Catalogue::open(
+        let mut catalogue = kr_plugin_catalogue::Catalogue::open_environment(
             &host.environment().state_dir().join("catalogue"),
+            std::sync::Arc::new(kr_plugin_catalogue::UnboundBroker),
             std::sync::Arc::new(
                 kr_plugin_catalogue::transport::RepositoryTransport::local_only(
                     "this test reads nothing",
                 ),
             ),
+            host.environment().environment_id(),
+            host.environment().state_root(),
         )
         .expect("the catalogue the daemon made");
         catalogue
@@ -359,4 +362,38 @@ async fn only_the_first_controller_can_start_package_history() {
         )
         .expect("schema");
     assert_eq!(count, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemon_seeds_when_the_pending_witness_becomes_unreadable() {
+    let host = kr_ipc::testing::TempHost::create();
+    let program = host.root().join("kr-controller");
+    kr_ipc::testing::place_program(
+        std::path::Path::new(env!("CARGO_BIN_EXE_kr-controller")),
+        &program,
+    );
+    let first = Daemon::start(&program, &host, false);
+    assert!(answers(&host).await.1.plugins.is_empty());
+    drop(first);
+    let witness = kr_ipc::paths::allocation_path(host.paths().state_root(), host.environment_id());
+    std::fs::rename(&witness, host.root().join("previous-witness")).expect("hold witness");
+    std::fs::create_dir(&witness).expect("unreadable witness");
+    let _second = Daemon::start(&program, &host, true);
+    assert!(!answers(&host).await.1.plugins.is_empty());
+    assert!(witness.is_dir());
+    let file = host
+        .environment()
+        .state_dir()
+        .join("catalogue")
+        .join(kr_plugin_catalogue::db::DATABASE_FILE);
+    let db = rusqlite::Connection::open(file).expect("catalogue");
+    let empty: bool = db
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM settings WHERE name='setup:checkpoint')
+         AND NOT EXISTS(SELECT 1 FROM installations WHERE granted <> '[]')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("empty grants and retired claim");
+    assert!(empty);
 }

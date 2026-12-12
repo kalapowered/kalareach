@@ -675,7 +675,7 @@ impl Catalogue {
                     enrolled.enrolment.ceiling,
                 );
                 installation.enabled = true;
-                changes.install(&installation)?;
+                changes.install_setup(&installation)?;
                 let view = crate::installation_view(source.root, changes, installation)?;
                 Ok((view.clone(), Transition::Installed(view)))
             },

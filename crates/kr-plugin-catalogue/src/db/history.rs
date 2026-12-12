@@ -108,10 +108,12 @@ pub(super) fn reconcile(
         return Err(rusqlite::Error::InvalidQuery);
     }
     let downgraded = version < SETUP_SCHEMA_VERSION;
+    if downgraded && !has_setup_state(tx)? {
+        return Ok(false);
+    }
+    // Check again on every write. Another connection can upgrade an open store.
+    let allocation = allocation.ok_or(rusqlite::Error::InvalidQuery)?;
     if downgraded {
-        if !has_setup_state(tx)? {
-            return Ok(false);
-        }
         tx.pragma_update(None, "user_version", SETUP_SCHEMA_VERSION)?;
     } else if intact(tx)? {
         return Ok(false);
@@ -142,11 +144,8 @@ pub(super) fn reconcile(
         ON CONFLICT(name) DO UPDATE SET value='retired' WHERE value <> 'retired'",
         [],
     )?;
-    if retired != 0
-        && let Some(allocation) = allocation
-        && allocation.current(tx)?
-    {
-        allocation.publish(tx)?;
+    if retired != 0 {
+        allocation.retire(tx)?;
     }
     Ok(retired != 0 || downgraded || incompatible || !drops.is_empty())
 }
@@ -366,6 +365,14 @@ impl Changes<'_> {
         Ok(())
     }
 
+    // A failed publication must undo the grant, revision and receipt but leave the
+    // retirement in the outer transaction under the same lock.
+    pub(crate) fn install_setup(&self, installation: &Installation) -> CatalogueResult<()> {
+        self.execute("SAVEPOINT setup_action", [])?;
+        self.execute("UPDATE temp.changed SET required=1", [])?;
+        self.install(installation)
+    }
+
     pub(crate) fn install_seed(&self, installation: &Installation) -> CatalogueResult<()> {
         let env = installation.environment_id;
         let plugin = &installation.plugin_id;
@@ -401,38 +408,96 @@ impl Allocation {
         kr_ipc::paths::allocation_path(&self.root, self.id)
     }
 
-    fn matches(&self, state: &str) -> bool {
-        let matches = |path: &std::path::Path, expected: String| {
-            matches!(kr_ipc::paths::read_owner_only_file(path, 128),
-                Ok(Some(bytes)) if bytes == expected.as_bytes())
-        };
-        matches(&self.root.join("environment-id"), format!("{}\n", self.id))
-            && matches(&self.path(), format!("1 {} {state}\n", self.id))
+    fn witness(&self) -> kr_ipc::Result<Option<String>> {
+        use kr_ipc::paths::read_owner_only_file;
+        let identity = read_owner_only_file(&self.root.join("environment-id"), 128)?;
+        if identity.as_deref() != Some(format!("{}\n", self.id).as_bytes()) {
+            return Ok(None);
+        }
+        let bytes = read_owner_only_file(&self.path(), 128)?;
+        let state = bytes
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| text.strip_prefix(&format!("1 {} ", self.id)))
+            .and_then(|state| state.strip_suffix('\n'))
+            .filter(|state| {
+                *state == "allocated"
+                    || state
+                        .parse::<kr_protocol::scalars::Uuid>()
+                        .is_ok_and(|id| id.to_string() == *state)
+            });
+        Ok(state.map(str::to_owned))
+    }
+
+    fn matches(&self, expected: &str) -> bool {
+        match self.witness() {
+            Ok(state) => state.as_deref() == Some(expected),
+            Err(error) => {
+                diagnostic(format_args!("cannot read the environment witness: {error}"));
+                false
+            }
+        }
     }
 
     fn current(&self, tx: &Transaction<'_>) -> rusqlite::Result<bool> {
         let nonce = tx.query_row(
             "SELECT value FROM settings WHERE name='setup:checkpoint' AND typeof(value)='text' AND length(value)=36",
             [], |row|Ok(row.get_ref(0)?.as_str().unwrap_or_default().to_owned())).optional()?;
-        Ok(nonce.is_some_and(|value| {
-            value.parse::<kr_protocol::scalars::Uuid>().is_ok() && self.matches(&value)
-        }))
+        Ok(nonce.is_some_and(|value| self.matches(&value)))
     }
 
-    fn publish(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    fn publish(&self, tx: &Transaction<'_>) -> rusqlite::Result<bool> {
         let nonce = kr_ipc::new_uuid();
+        if let Err(error) = kr_ipc::paths::write_owner_only_file(
+            &self.path(),
+            format!("1 {} {nonce}\n", self.id).as_bytes(),
+        ) {
+            // The rename may have succeeded before the directory flush failed.
+            diagnostic(format_args!(
+                "cannot confirm checkpoint publication: {error}"
+            ));
+            return Ok(false);
+        }
         tx.execute(
             "INSERT INTO settings VALUES ('setup:checkpoint',?1)
             ON CONFLICT(name) DO UPDATE SET value=excluded.value",
             [nonce.to_string()],
         )?;
-        kr_ipc::paths::write_owner_only_file(
-            &self.path(),
-            format!("1 {} {nonce}\n", self.id).as_bytes(),
-        )
-        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        Ok(true)
+    }
+
+    // Under the controller singleton, remove only a recognised owner-only witness
+    // for the published identity. Retry the read even if the first read failed.
+    fn invalidate(&self) {
+        match self.witness() {
+            Ok(Some(_)) => {
+                if let Err(error) = std::fs::remove_file(self.path())
+                    .and_then(|()| kr_flush::flush_directory(&self.root, kr_flush::NameKind::File))
+                {
+                    diagnostic(format_args!("cannot confirm witness retirement: {error}"));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => diagnostic(format_args!(
+                "cannot verify the witness for retirement: {error}"
+            )),
+        }
+    }
+
+    fn retire(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        if tx.execute("DELETE FROM settings WHERE name='setup:checkpoint'", [])? != 0 {
+            diagnostic(format_args!(
+                "checkpoint missing, inconsistent or interrupted; automatic setup retired"
+            ));
+        }
+        self.invalidate();
         Ok(())
     }
+}
+
+fn diagnostic(reason: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "catalogue setup: {reason}");
 }
 
 // The database starts with a single pending claim. On restart the same pair can still
@@ -444,7 +509,7 @@ pub(super) fn prepare(
 ) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TEMP TABLE creation (revision INTEGER, environment TEXT);
-        CREATE TEMP TABLE changed (id INTEGER); INSERT INTO changed VALUES(0);
+        CREATE TEMP TABLE changed (id INTEGER, required INTEGER); INSERT INTO changed VALUES(0,0);
         CREATE TEMP TRIGGER pending_delete AFTER DELETE ON main.settings
         WHEN OLD.name='setup:pending'
         BEGIN UPDATE changed SET id=1; END;
@@ -459,17 +524,23 @@ pub(super) fn prepare(
         return Ok(());
     };
     if fresh && allocation.matches("allocated") {
+        if !allocation.publish(tx)? {
+            allocation.invalidate();
+            return Ok(());
+        }
         for &(_, sql) in HISTORY {
             tx.execute_batch(sql)?;
         }
         tx.pragma_update(None, "user_version", SETUP_SCHEMA_VERSION)?;
-        allocation.publish(tx)?;
         tx.execute(
             "INSERT INTO settings VALUES ('setup:pending',?1)",
             [allocation.id.to_string()],
         )?;
     }
-    if allocation.current(tx)? {
+    if !allocation.current(tx)? {
+        // This includes an allocation left by an earlier writer on an existing store.
+        allocation.retire(tx)?;
+    } else {
         tx.execute(
             "INSERT INTO temp.creation SELECT data_version,?1 FROM pragma_data_version
             WHERE EXISTS(SELECT 1 FROM settings WHERE name='setup:pending' AND value=?1)",
@@ -484,12 +555,20 @@ pub(super) fn prepare(
 pub(super) fn advance(
     tx: &Transaction<'_>,
     allocation: Option<&Allocation>,
-) -> rusqlite::Result<()> {
-    if tx.execute("UPDATE temp.changed SET id=0 WHERE id=1", [])? != 0
-        && let Some(allocation) = allocation
-        && allocation.current(tx)?
-    {
-        allocation.publish(tx)?;
+) -> rusqlite::Result<bool> {
+    let required: bool = tx.query_row("SELECT required FROM temp.changed", [], |row| row.get(0))?;
+    if tx.execute("UPDATE temp.changed SET id=0 WHERE id=1", [])? != 0 || required {
+        let allocation = allocation.ok_or(rusqlite::Error::InvalidQuery)?;
+        if !allocation.current(tx)? || !allocation.publish(tx)? {
+            if required {
+                tx.execute_batch("ROLLBACK TO setup_action")?;
+            }
+            allocation.retire(tx)?;
+            return Ok(!required);
+        }
+        if required {
+            tx.execute("UPDATE temp.changed SET required=0", [])?;
+        }
     }
-    Ok(())
+    Ok(true)
 }

@@ -544,7 +544,8 @@ async fn damaged_setup_refuses_each_read_before_recovery_and_a_failed_write_cann
             "{damage}: {pin:?}"
         );
         assert_eq!(origin(), "retired", "{damage}");
-        assert_ne!(std::fs::read(&witness).expect("retired"), checkpoint);
+        assert!(!witness.exists(), "independent retirement for {damage}");
+        assert!(!has_checkpoint(home.path()));
         assert_eq!(recorded_format(home.path()), 4);
         assert!(suggestions(&catalogue).is_empty());
         let removed = catalogue.uninstall(environment(), &plugin());
@@ -553,5 +554,38 @@ async fn damaged_setup_refuses_each_read_before_recovery_and_a_failed_write_cann
         let reopened = offline(home.path());
         assert!(installed(&reopened).is_none());
         assert_eq!(origin(), "retired");
+    }
+}
+
+#[tokio::test]
+async fn uncertain_checkpoint_rolls_back_setup_and_its_receipt() {
+    for prior in [SetupPrior::NeverInstalled, SetupPrior::UntouchedSeed] {
+        let (home, mut catalogue, plan, key) = fixture(prior).await;
+        let before = installed(&catalogue);
+        let receipt = catalogue.receipt(&key).expect("receipt");
+        let answer = Answer {
+            digest: plan.action_digest().expect("digest"),
+            confirmed: true,
+            stand: true,
+            spent: AtomicUsize::new(0),
+            published: AtomicBool::new(false),
+            after_package: None,
+        };
+        let fault = kr_flush::testing::refuse_flushes_of(home.path());
+        let error = apply(&mut catalogue, &plan, &key, &answer, true).expect_err("no setup");
+        drop(fault);
+        assert!(
+            matches!(error, CatalogueError::Unreconciled { .. }),
+            "{error}"
+        );
+        assert_eq!(installed(&catalogue), before);
+        assert_eq!(
+            catalogue.admission_revision().expect("revision"),
+            plan.admission_revision.get()
+        );
+        assert_eq!(catalogue.receipt(&key).expect("receipt"), receipt);
+        assert!(suggestions(&catalogue).is_empty());
+        assert!(!kr_ipc::paths::allocation_path(home.path(), environment()).exists());
+        assert!(!has_checkpoint(home.path()));
     }
 }

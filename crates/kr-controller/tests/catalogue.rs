@@ -3251,14 +3251,18 @@ async fn kr_req_10_05_and_11_11_a_ceiling_widened_after_the_confirmation_refuses
     let digest = synchronised(&host).await;
     let ceiling = listed_ceiling(&host, "development").await;
     let root = host.module.catalogue().lock().await.root().to_path_buf();
+    let environment = host._temp.environment();
     *host.ceremony.after_accept.lock().expect("the step") = Some(Box::new(move || {
-        let mut other = kr_plugin_catalogue::Catalogue::open(
+        let mut other = kr_plugin_catalogue::Catalogue::open_environment(
             &root,
+            std::sync::Arc::new(kr_plugin_catalogue::UnboundBroker),
             std::sync::Arc::new(
                 kr_plugin_catalogue::transport::RepositoryTransport::local_only(
                     "a test reads its repositories from disk",
                 ),
             ),
+            environment.environment_id(),
+            environment.state_root(),
         )
         .expect("a second catalogue");
         let id = RepositoryId::new("development").expect("a valid identifier");
@@ -4360,6 +4364,20 @@ mod native_bridges {
             assert_ne!(site.tree(), before);
         }
 
+        let db = host
+            ._temp
+            .environment()
+            .state_dir()
+            .join("catalogue")
+            .join(kr_plugin_catalogue::db::DATABASE_FILE);
+        let saved = host._temp.root().join("granted.sqlite");
+        let witness =
+            kr_ipc::paths::allocation_path(host._temp.paths().state_root(), host.environment_id);
+        let checkpoint = std::fs::read(&witness).expect("checkpoint before withdrawal");
+        drop(host.module);
+        std::fs::copy(&db, &saved).expect("closed catalogue snapshot");
+        let host = host_with(&site, host._temp);
+
         let narrower: Vec<String> = GRANT
             .iter()
             .filter(|name| **name != "native_bridge.install")
@@ -4401,6 +4419,43 @@ mod native_bridges {
                 .is_some(),
             "the installation stays"
         );
+
+        drop(catalogue);
+        drop(host.module);
+        assert_ne!(
+            std::fs::read(&witness).expect("withdrawal checkpoint"),
+            checkpoint
+        );
+        // Direct file replacement can restore grants and bridges. The independent
+        // checkpoint protects only automatic setup.
+        std::fs::copy(saved, db).expect("replace just the closed catalogue");
+        let restored = host_with(&site, host._temp);
+        assert!(!witness.exists(), "retire the mismatched checkpoint");
+        let grants = restored
+            .module
+            .catalogue()
+            .lock()
+            .await
+            .effective_capabilities(restored.environment_id, &plan.plugin_id)
+            .expect("restored grant");
+        assert!(grants.contains(&kr_plugin_sdk::capability::PluginCapability::NativeBridgeInstall));
+        if cfg!(windows) {
+            refused_on_windows(&restored, &digest);
+        } else {
+            assert_ne!(site.tree(), before);
+            assert!(bridge_facts(&restored, &digest).is_some());
+        }
+        #[cfg(unix)]
+        assert!(bridged(
+            &restored
+                .module
+                .snapshot_within(
+                    &[],
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(30)
+                )
+                .await
+                .expect("admission after file replacement")
+        ));
     }
 
     /// KR-REQ-11.42: a restarted daemon reads the record back, and changes nothing that is already
