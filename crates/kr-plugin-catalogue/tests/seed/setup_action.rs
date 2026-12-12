@@ -403,3 +403,61 @@ async fn setup_requires_the_published_bytes_and_a_readable_seed() {
         );
     }
 }
+
+#[tokio::test]
+async fn setup_rejects_a_reversed_owner_write_even_at_the_original_revision() {
+    let (home, mut catalogue, plan, key) = fixture(SetupPrior::UntouchedSeed).await;
+    let revision = plan.admission_revision.get();
+    let read = catalogue
+        .discovery(environment(), Some(revision))
+        .expect("offer");
+    assert_eq!(read.candidates.len(), 1);
+    let before = installed(&catalogue).expect("seed");
+    let writer = old_connection(home.path());
+    for enabled in [false, true] {
+        assert_eq!(
+            writer
+                .execute("UPDATE installations SET enabled=?1", [enabled])
+                .expect("owner write"),
+            1
+        );
+        assert_eq!(installed(&catalogue).expect("installed").enabled, enabled);
+    }
+    assert_eq!(catalogue.admission_revision().expect("revision"), revision);
+    assert_eq!(installed(&catalogue).as_ref(), Some(&before));
+    assert!(
+        !catalogue
+            .discovery_current(environment(), &read.evidence)
+            .expect("recheck")
+    );
+    assert!(suggestions(&catalogue).is_empty());
+    let replanned = catalogue.setup_plan(
+        &plan.params,
+        plan.host_device_id,
+        &plan.actor_id,
+        plan.pairing_digest,
+        plan.selection_digest,
+    );
+    assert!(
+        matches!(replanned, Err(CatalogueError::InvalidArgument { detail })
+        if detail == "the verified setup offer no longer matches this action")
+    );
+    let answer = Answer {
+        digest: plan.action_digest().expect("digest"),
+        confirmed: true,
+        stand: true,
+        spent: AtomicUsize::new(0),
+        published: AtomicBool::new(false),
+        after_package: None,
+    };
+    assert!(matches!(apply(&mut catalogue, &plan, &key, &answer, true),
+        Err(CatalogueError::InvalidArgument { detail })
+        if detail == "the verified setup offer no longer matches this action"));
+    assert_eq!(answer.spent.load(Ordering::SeqCst), 0);
+    assert_eq!(catalogue.admission_revision().expect("revision"), revision);
+    assert_eq!(installed(&catalogue), Some(before));
+    assert_eq!(
+        catalogue.receipt(&key).expect("read").expect("claim").state,
+        ReceiptState::Dispatching
+    );
+}
