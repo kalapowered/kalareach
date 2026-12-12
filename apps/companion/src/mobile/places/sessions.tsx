@@ -158,6 +158,14 @@ export function MobileSessions({
   const latest = others.latest
   const inUseHost = latest?.host?.kind === 'paired' ? latest.host : null
   const noComputer = latest !== null && latest.host === null
+  // The title says that none is in use, which needs a read of the choice that told it, a list that was
+  // read, and no row in that list in use: the connection's host alone does not show it.
+  const saysNoneInUse =
+    noComputer &&
+    choice === 'known' &&
+    computers !== null &&
+    computers !== 'unavailable' &&
+    !computers.some((each) => each.in_use)
   const key = connectionKey(connected, environmentId, inUseHost?.reference ?? null)
   const readList = useCallback(
     (): Promise<SessionListResult> => port.sessionList({ environment_id: null, include_closed: false }),
@@ -321,11 +329,12 @@ export function MobileSessions({
         )
       ) : null}
 
-      {/* The title says that none is in use, which only a read of the choice can show. Until one has,
-          no title stands and no sentence takes its place: the way to Computers stays. */}
+      {/* The title says that none is in use, which only a read of the choice can show, over a list that
+          was read and holds no computer in use. Until then no title stands and no sentence takes its
+          place: the way to Computers stays. */}
       {noComputer ? (
-        <div className="pl-offline" data-testid={choice === 'known' ? 'no-computer-in-use' : undefined}>
-          {choice === 'known' ? <p className="pl-offline-title">No computer in use</p> : null}
+        <div className="pl-offline" data-testid={saysNoneInUse ? 'no-computer-in-use' : undefined}>
+          {saysNoneInUse ? <p className="pl-offline-title">No computer in use</p> : null}
           <button
             type="button"
             className="pl-link"
