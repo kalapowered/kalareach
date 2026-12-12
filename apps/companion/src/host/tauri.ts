@@ -10,7 +10,6 @@
  * than sending a request whose shape nobody agrees on.
  */
 
-import { onBackButtonPress } from '@tauri-apps/api/app'
 import { Channel, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
@@ -271,63 +270,64 @@ interface PublishedEvent {
   readonly revision: number
 }
 
-// The native activity holds early presses. Only Tauri delivers a Back to the stack.
-type BackState = 'opening' | 'ready' | 'failed' | 'gone'
-type BackWindow = Window & { krBackState?: { postMessage: (state: BackState) => void } }
-let backAsked = false
-let registered = false
-let announced = false
-let retired = false
-let pendingBack = 0
+interface BackChannel {
+  onmessage: ((event: MessageEvent<unknown>) => void) | null
+  postMessage(word: 'opening' | 'ready' | 'present'): void
+}
+
+let backStarted = false
 let stack: { receive: () => void } | null = null
+let answerProbe: (() => void) | null = null
 
-function reportBack(state: BackState): void {
-  if (window.top === window) (window as BackWindow).krBackState?.postMessage(state)
-}
-
-function readyForBack(): void {
-  if (retired || !registered || announced || !stack) return
-  announced = true
-  reportBack('ready')
-}
-
-/** Ask once per Android document. A late answer belongs only to that document. */
 function startBackEvent(): void {
-  if (backAsked) return
-  backAsked = true
-  if (typeof navigator === 'undefined') return
+  if (backStarted || typeof navigator === 'undefined') return
   if (detectSurface(navigator.userAgent, navigator.maxTouchPoints) !== 'android') return
-  reportBack('opening')
+  if (window.top !== window) return
+  const channel = (window as Window & { krBackState?: BackChannel }).krBackState
+  if (!channel) return
+  backStarted = true
+  let retired = false
+  let ready = false
+  let retry: number | undefined
+  const send = (word: 'opening' | 'ready' | 'present', attempts = 3): void => {
+    if (retired) return
+    try {
+      channel.postMessage(word)
+      if (word === 'ready') ready = true
+    } catch {
+      if (attempts > 1) retry = window.setTimeout(() => { send(word, attempts - 1) }, 100)
+    }
+  }
+  channel.onmessage = ({ data }) => {
+    if (retired) return
+    if (data === 'probe') {
+      if (stack) send('ready')
+      else answerProbe = () => { send('ready') }
+    } else if (ready && data === 'check') {
+      if (stack) send('present')
+      else answerProbe = () => { send('present') }
+    } else if (ready && stack && data === 'back') {
+      stack.receive()
+    }
+  }
   window.addEventListener('pagehide', () => {
     retired = true
-    pendingBack = 0
+    window.clearTimeout(retry)
+    channel.onmessage = null
+    answerProbe = null
     stack = null
-    reportBack('gone')
   }, { once: true })
-  onBackButtonPress(() => {
-    if (retired) return
-    if (stack && pendingBack === 0) stack.receive()
-    else pendingBack = Math.min(8, pendingBack + 1)
-  }).then(() => {
-    registered = true
-    readyForBack()
-  }, (error: unknown) => {
-    if (retired) return
-    reportBack('failed')
-    console.error('The Back event could not be asked for; the page gets no Back until it is loaded again.', error)
-  })
+  send('opening')
 }
 
-/** Drain after the layout commit, when a Back can synchronously close the top surface. */
+/** Answer a probe only after the current stack has committed its layout. */
 function subscribeBack(listener: () => void): () => void {
   const subscriber = { receive: listener }
   stack = subscriber
   queueMicrotask(() => {
-    if (retired || stack !== subscriber) return
-    const count = pendingBack
-    pendingBack = 0
-    for (let i = 0; i < count && stack === subscriber; i++) subscriber.receive()
-    readyForBack()
+    if (stack !== subscriber) return
+    answerProbe?.()
+    answerProbe = null
   })
   return () => {
     if (stack === subscriber) stack = null

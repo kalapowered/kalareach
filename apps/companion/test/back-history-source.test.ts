@@ -1,7 +1,7 @@
 /**
  * The phone's Back has one owner: its stack of open surfaces, closed from the top by the host port's
  * Back event. Nothing in the interface's sources holds a history entry or listens for the browser's own
- * moves, one module asks the framework for the Back event with one call, and one caller subscribes to
+ * moves, one module owns the native Back channel, and one caller subscribes to
  * the host port's Back.
  *
  * This is a FENCE against the ordinary forms. The forms that this check does not inspect are listed
@@ -23,7 +23,7 @@ import { cwd } from 'node:process'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
-/** The one module that asks the framework for the Back event, by its path under `src`. */
+/** The one module that owns the Android Back channel, by its path under `src`. */
 const BACK_EVENT_FILE = 'host/tauri.ts'
 /** The one module that subscribes to the host port's Back (the stack of open surfaces), by its path under `src`. */
 const SUBSCRIBER_FILE = 'components/back-stack.tsx'
@@ -62,7 +62,7 @@ type Kind =
   | 'listener'
   /** The Back event's name, written anywhere. */
   | 'back-event'
-  /** A call that asks the framework for the Back event. */
+  /** A request for the Tauri Back event. */
   | 'back-request'
   /** A call of the host port's member for the Back. */
   | 'subscription'
@@ -146,8 +146,8 @@ function readWrite(write: ts.BinaryExpression): Found[] {
 
 /** Whether a node writes the Back event's name: an identifier, a string or a piece of a template. */
 function writesBackEvent(node: ts.Node): boolean {
-  if (ts.isIdentifier(node)) return node.text === BACK_EVENT_NAME
-  if (ts.isStringLiteral(node) || ts.isTemplateLiteralToken(node)) return node.text === BACK_EVENT_NAME
+  if (ts.isIdentifier(node)) return node.text === BACK_EVENT_NAME || node.text === 'krBackState'
+  if (ts.isStringLiteral(node) || ts.isTemplateLiteralToken(node)) return node.text === BACK_EVENT_NAME || node.text === 'krBackState'
   return false
 }
 
@@ -215,12 +215,12 @@ describe('the interface’s sources', () => {
     expect(offending).toEqual([])
   })
 
-  it('name the framework’s Back event in one module alone', () => {
+  it('name the native Back channel in one module alone', () => {
     expect([...new Set(filesWith('back-event', 'back-request'))]).toEqual([BACK_EVENT_FILE])
   })
 
-  it('ask the framework for the Back event with exactly one call, in that module', () => {
-    expect(filesWith('back-request')).toEqual([BACK_EVENT_FILE])
+  it('never subscribe to the Tauri Back event', () => {
+    expect(filesWith('back-request')).toEqual([])
   })
 
   it('subscribe to the host port’s Back from exactly one caller, the stack’s own file', () => {
@@ -258,6 +258,7 @@ describe('the read of the sources', () => {
     ['window.onpopstate ||= handler', ['listener']],
     ['window["onhashchange"] = handler', ['listener']],
     ['onpopstate = handler', ['listener']],
+    ['window.krBackState', ['back-event']],
     ['void onBackButtonPress(() => undefined)', ['back-event', 'back-request']],
     ['app.onBackButtonPress(() => undefined)', ['back-event', 'back-request']],
     ['app["onBackButtonPress"](() => undefined)', ['back-event', 'back-request']],
