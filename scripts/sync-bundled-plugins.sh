@@ -715,6 +715,14 @@ if highest and "metadata/root.json" in contents and roots.get(highest) in conten
         root_document = json.loads(contents[roots[highest]])["signed"]
     except (ValueError, KeyError) as error:
         problems.append(f"{roots[highest]} is not a root document: {error}")
+    else:
+        # A `signed` member that is no object, null included, is no root document either: every
+        # check below reads the members of an object, and the host reads a root as one.
+        if not isinstance(root_document, dict):
+            problems.append(
+                f"{roots[highest]} is not a root document: its signed member is no object"
+            )
+            root_document = None
 if root_document is not None:
     # A `roles` member or a root role that is no object, and key identifiers that are absent or
     # null, list none here: the check of each root below gives the finding of that member, and a
