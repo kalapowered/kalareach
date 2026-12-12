@@ -130,10 +130,10 @@
         "recording": {
           "kind": "sqlite_user_version"
         },
-        "version": 3,
+        "version": 4,
         "migrates_from": 0
       },
-      "digest": "acba681ed87076a3b0a5b2e10ab9477182f6d4a58e87ceade2af419744b7d208",
+      "digest": "954a07b01ff142e3a36ae7ec688005ae6c8ad9e7ca4eae791cfbe9ae4e85dfa4",
       "kept": [
         "EnrolmentBudgets",
         "CatalogueAddResult",
