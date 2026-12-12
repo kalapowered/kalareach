@@ -25,11 +25,12 @@ describe('retained output versions (KR-REQ-13.15)', () => {
     const prefix = '𐐀 é\r\n'
     const source = bytes(prefix + versions.join(erase + '\u001b[1m') + '\u001b[0m\r\nerror')
     const key = String(from + BigInt(bytes(prefix + versions[0]).length))
+    const lastKey = String(from + BigInt(bytes(prefix + versions.slice(0, 3).join(erase + '\u001b[1m')).length))
     const raw = '𐐀 é\n' + versions.join('\n') + '\nerror'
     function check(pages: OutputPage[]) {
       expect(textOfPages(pages, true).join('')).toBe(raw)
       expect(compactRuns(pages, true)).toEqual([
-        { key, start: 5, last: raw.lastIndexOf('user'), end: raw.indexOf('\nerror'), count: 4 }
+        { key, lastKey, start: 5, last: raw.lastIndexOf('user'), end: raw.indexOf('\nerror'), count: 4 }
       ])
       expect(textOfPages(pages, true).join('')).toBe(raw)
     }
@@ -80,17 +81,17 @@ describe('retained output versions (KR-REQ-13.15)', () => {
   it('leaves out the cut prefix and indexes only complete loaded versions', () => {
     const pages = windowOf('cut' + erase + three)
     expect(textOfPages(pages, false).join('')).toBe('a\nb\nc')
-    expect(compactRuns(pages, false)).toEqual([{ start: 0, last: 4, end: 5, count: 3, key: '8' }])
+    expect(compactRuns(pages, false)).toEqual([{ start: 0, last: 4, end: 5, count: 3, key: '8', lastKey: '13' }])
     expect(compactRuns(windowOf(three), false)).toEqual([])
     expect(compactRuns(windowOf('cut\r\n' + three), false)).toEqual([
-      { start: 0, last: 4, end: 5, count: 3, key: '6' }
+      { start: 0, last: 4, end: 5, count: 3, key: '6', lastKey: '11' }
     ])
   })
 
   it('shows a fragment at the oldest accessible byte and groups only after the next erase', () => {
     expect(compactRuns([page(bytes(three), 100n)], true)).toEqual([])
     const pages = [page(bytes('cut' + erase + three), 100n)]
-    expect(compactRuns(pages, true)).toEqual([{ start: 4, last: 8, end: 9, count: 3, key: '108' }])
+    expect(compactRuns(pages, true)).toEqual([{ start: 4, last: 8, end: 9, count: 3, key: '108', lastKey: '113' }])
     expect(textOfPages(pages, true).join('')).toBe('cut\na\nb\nc')
   })
 
@@ -106,7 +107,10 @@ describe('retained output versions (KR-REQ-13.15)', () => {
     const text = 'a' + (erase + 'b').repeat(repeats)
     const pages = windowOf(text.padEnd(OUTPUT_WINDOW_BYTES))
     expect(compactRuns(pages, true)).toEqual([
-      { key: '1', start: 0, last: 2 * repeats, end: 2 * repeats + 1 + OUTPUT_WINDOW_BYTES - text.length, count: repeats + 1 }
+      {
+        key: '1', lastKey: String(1 + (repeats - 1) * 5),
+        start: 0, last: 2 * repeats, end: 2 * repeats + 1 + OUTPUT_WINDOW_BYTES - text.length, count: repeats + 1
+      }
     ])
   })
 

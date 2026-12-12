@@ -26,7 +26,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { HistoryGapCause, HistoryPageResult } from '@kalareach/protocol'
 import { base64UrlToBytes } from '@kalareach/protocol'
 
-import { type outputVersions, type Versions, VersionText } from './OutputVersions'
+import { matchVersions, type outputVersions, type Versions, VersionText } from './OutputVersions'
 import { Banner, Button } from '../components/ui'
 import { readOnCadence } from '../app/cadence'
 import { AGENT_READ_CADENCE_MS, type OpeningGate } from '../app/agent'
@@ -195,7 +195,11 @@ export function RetainedOutput({
   const texts = useMemo(() => textOfPages(output.pages, begins), [output.pages, begins])
   const mobile = phone !== undefined
   const runs = useMemo(() => mobile ? compactRuns(output.pages, begins) : [], [mobile, output.pages, begins])
-  const [choice, setChoice] = useState<Versions>(() => phone?.read() ?? { all: true, expanded: new Set() })
+  const [savedChoice, setChoice] = useState<Versions>(() => phone?.read() ?? { all: true, expanded: [] })
+  const choice = useMemo(() => matchVersions(savedChoice, runs), [savedChoice, runs])
+  if (choice !== savedChoice) setChoice(choice)
+  useLayoutEffect(() => { phone?.save(choice) }, [phone, choice])
+  const expanded = useMemo(() => new Set(choice.expanded.map(({ key }) => key)), [choice.expanded])
   const all = choice.all || runs === null
   const redraw = useRef<{ mark: Mark | null; button?: HTMLButtonElement; top?: number } | null>(null)
   const scroller = useRef<HTMLDivElement | null>(null)
@@ -768,15 +772,33 @@ export function RetainedOutput({
       button,
       top: button?.getBoundingClientRect().top
     }
-    phone.save(next)
     setChoice(next)
   }
 
+  const compact = (keys: ReadonlySet<string>, button?: HTMLButtonElement) => {
+    if (runs === null) return
+    const next = runs.filter((run) => keys.has(run.key)).map(({ key, lastKey }) => ({ key, lastKey }))
+    choose({ all: false, expanded: next }, button)
+  }
+
+  const showCompact = () => {
+    // Keep the original text nodes and any selected earlier versions when changing modes.
+    const keys = new Set(expanded)
+    const selection = window.getSelection()
+    const element = scroller.current
+    if (all && selection && !selection.isCollapsed && element) {
+      for (const part of element.querySelectorAll<HTMLElement>('[data-version]')) {
+        if (part.dataset.version && selection.containsNode(part, true)) keys.add(part.dataset.version)
+      }
+    }
+    compact(keys)
+  }
+
   const toggle = (key: string, button: HTMLButtonElement) => {
-    const expanded = new Set(runs?.filter((run) => choice.expanded.has(run.key)).map((run) => run.key))
-    if (expanded.has(key)) expanded.delete(key)
-    else expanded.add(key)
-    choose({ all: false, expanded }, button)
+    const keys = new Set(expanded)
+    if (keys.has(key)) keys.delete(key)
+    else keys.add(key)
+    compact(keys, button)
   }
 
   const canReadOlder = mobile && olderBytes(output, pageBytes) > 0 && !reachedStart(output)
@@ -809,7 +831,7 @@ export function RetainedOutput({
         <div className="ms-output-tools">
           <div className="segmented" role="group" aria-label="Output versions">
             <button type="button" aria-pressed={!all} disabled={runs === null}
-              onClick={() => { choose({ ...choice, all: false }) }}>Compact</button>
+              onClick={showCompact}>Compact</button>
             <button type="button" aria-pressed={all}
               onClick={() => { choose({ ...choice, all: true }) }}>All versions</button>
           </div>
@@ -857,8 +879,8 @@ export function RetainedOutput({
             {gapLine}
             {/* One run of text, so the edge of a page breaks no line where the bytes hold no line feed. */}
             <pre className="output-text">
-              {!all && runs !== null && runs.length > 0 ? (
-                <VersionText pages={output.pages} texts={texts} runs={runs} expanded={choice.expanded} toggle={toggle} />
+              {mobile && runs !== null && runs.length > 0 ? (
+                <VersionText pages={output.pages} texts={texts} runs={runs} expanded={expanded} all={all} toggle={toggle} />
               ) : (
                 output.pages.map((each, index) => (
                   <span key={each.from} data-from={each.from}>

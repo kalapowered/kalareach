@@ -410,6 +410,8 @@ export function textOfPages(pages: readonly OutputPage[], begins: boolean): read
 export interface OutputRepaint {
   /** Absolute byte cursor of the first return between versions. */
   readonly key: string
+  /** Absolute byte cursor of the return before the last printed version. */
+  readonly lastKey: string
   readonly start: number
   readonly last: number
   readonly end: number
@@ -431,6 +433,10 @@ export function compactRuns(pages: readonly OutputPage[], begins: boolean): read
   let last = 0
   let keyPage = ''
   let keyByte = 0
+  let lastPage = ''
+  let lastByte = 0
+  let pendingPage = ''
+  let pendingByte = 0
   let count = 1
   let printable = false
   let erased = false
@@ -447,7 +453,8 @@ export function compactRuns(pages: readonly OutputPage[], begins: boolean): read
       return
     }
     const key = String(BigInt(keyPage) + BigInt(keyByte))
-    runs.push({ key, start: start - cut, last: last - cut, end: end - cut, count })
+    const lastKey = String(BigInt(lastPage) + BigInt(lastByte))
+    runs.push({ key, lastKey, start: start - cut, last: last - cut, end: end - cut, count })
   }
 
   function reset(offset: number) {
@@ -488,10 +495,8 @@ export function compactRuns(pages: readonly OutputPage[], begins: boolean): read
       if (code === 0x1b) return
       if (character === '\r') {
         if (returned) invalid = true
-        if (count === 1 && !returned) {
-          keyPage = page.from
-          keyByte = cr
-        }
+        pendingPage = page.from
+        pendingByte = cr
         return
       }
       const at = length + offset
@@ -511,6 +516,13 @@ export function compactRuns(pages: readonly OutputPage[], begins: boolean): read
           reset(at + 1)
         } else {
           if (!erased || !printable) invalid = true
+          // A trailing CRLF ends a line. Only a printed version commits a transition.
+          if (count === 1) {
+            keyPage = pendingPage
+            keyByte = pendingByte
+          }
+          lastPage = pendingPage
+          lastByte = pendingByte
           count += 1
           last = at + 1
           printable = erased = false

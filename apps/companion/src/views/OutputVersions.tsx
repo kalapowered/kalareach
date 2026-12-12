@@ -3,12 +3,33 @@ import type { OutputPage, OutputRepaint } from '../model/output'
 
 export interface Versions {
   readonly all: boolean
-  readonly expanded: ReadonlySet<string>
+  readonly expanded: readonly Pick<OutputRepaint, 'key' | 'lastKey'>[]
+}
+
+/** Both lists are in byte order. One shared return identifies the same line even when
+ * the oldest and newest pages both change. Store no text or references to past pages. */
+export function matchVersions(choice: Versions, runs: readonly OutputRepaint[] | null): Versions {
+  const prior = choice.expanded
+  if (prior.length === 0 || runs === null) return choice
+  let index = 0
+  const expanded = []
+  for (const { key, lastKey } of runs) {
+    while (index < prior.length && BigInt(prior[index].lastKey) < BigInt(key)) index += 1
+    if (index === prior.length) break
+    if (BigInt(prior[index].key) <= BigInt(lastKey)) {
+      expanded.push({ key, lastKey })
+      index += 1
+    }
+  }
+  if (expanded.length === prior.length && expanded.every(({ key, lastKey }, i) =>
+    key === prior[i].key && lastKey === prior[i].lastKey
+  )) return choice
+  return { ...choice, expanded }
 }
 
 /** Owned by one opening. A switch to Chat or Terminal unmounts the output pane. */
 export function outputVersions(key: string) {
-  let saved: Versions = { all: false, expanded: new Set() }
+  let saved: Versions = { all: false, expanded: [] }
   return {
     key,
     read: () => saved,
@@ -21,11 +42,12 @@ export function outputVersions(key: string) {
  * Split pages only at disclosure boundaries. Each fragment keeps its distance from the
  * page end so a mark survives a change of mode or a change to the first partial line.
  */
-export function VersionText({ pages, texts, runs, expanded, toggle }: {
+export function VersionText({ pages, texts, runs, expanded, all, toggle }: {
   readonly pages: readonly OutputPage[]
   readonly texts: readonly string[]
   readonly runs: readonly OutputRepaint[]
   readonly expanded: ReadonlySet<string>
+  readonly all: boolean
   readonly toggle: (key: string, button: HTMLButtonElement) => void
 }): ReactNode {
   let offset = 0
@@ -39,7 +61,7 @@ export function VersionText({ pages, texts, runs, expanded, toggle }: {
       const run = runs[index]
       const inside = run !== undefined && at >= run.start
       const open = inside && expanded.has(run.key)
-      if (inside && at === run.start) {
+      if (!all && inside && at === run.start) {
         parts.push(
           <button
             type="button"
@@ -53,9 +75,14 @@ export function VersionText({ pages, texts, runs, expanded, toggle }: {
         )
       }
       const next = Math.min(end, run === undefined ? end : inside ? run.last : run.start)
-      const hidden = inside && !open
+      const hidden = !all && inside && !open
       parts.push(
-        <span key={`text-${end - next}`} data-after={end - next} data-hidden={hidden ? next - at : undefined}>
+        <span
+          key={`text-${end - next}`}
+          data-after={end - next}
+          data-version={inside ? run.key : undefined}
+          data-hidden={hidden ? next - at : undefined}
+        >
           {hidden ? null : text.slice(at - offset, next - offset)}
         </span>
       )

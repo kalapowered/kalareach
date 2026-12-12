@@ -161,3 +161,31 @@ test('a mode change keeps a visible source character between two groups', async 
   await expect(scroll).toHaveAttribute('data-following', 'false')
   expect(Math.abs((await marker()) - before)).toBeLessThanOrEqual(2)
 })
+
+test('a keyboard mode change preserves a selected earlier version and its place', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const versions = clocks(100)
+  await open(page, 'ios', 'begin\n' + versions.join(erase) + '\nend')
+  await page.getByRole('button', { name: 'All versions' }).click()
+  const compact = page.getByRole('button', { name: 'Compact' })
+  await compact.focus()
+  const scroll = page.getByTestId('output-scroll')
+  await scroll.evaluate((node, value) => {
+    const text = node.querySelector('[data-version]')?.firstChild
+    if (!(text instanceof Text)) throw new Error('Missing earlier versions')
+    const start = text.data.indexOf(value)
+    const selection = window.getSelection()
+    selection?.setBaseAndExtent(text, start, text, start + value.length)
+    node.scrollTop += (selection?.getRangeAt(0).getBoundingClientRect().top ?? 0) - node.getBoundingClientRect().top - 4
+  }, versions[50])
+  await expect(scroll).toHaveAttribute('data-following', 'false')
+  const selected = () => page.evaluate(() => window.getSelection()?.toString())
+  const top = () => page.evaluate(() => window.getSelection()?.getRangeAt(0).getBoundingClientRect().top ?? 0)
+  expect(await selected()).toBe(versions[50])
+  const before = await top()
+  await compact.press('Enter')
+  await expect(compact).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Hide 99 earlier versions' })).toBeVisible()
+  expect(await selected()).toBe(versions[50])
+  expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2)
+})
