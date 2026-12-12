@@ -124,6 +124,17 @@ fn mend_the_list(list: &Path, aside: &Path) {
     std::fs::rename(aside, list).expect("the list is back");
 }
 
+/// Asks the application to take up what its list holds now, and waits for the answer for at most
+/// [`TAKEN_WITHIN`]: a take-up that does not end fails the case at its own bound.
+async fn taken_up(companion: &Companion) {
+    tokio::time::timeout(
+        TAKEN_WITHIN,
+        companion_tauri::hosts::take_up_now(companion.app.handle()),
+    )
+    .await
+    .expect("the take-up ends within its bound");
+}
+
 /// Waits until one second has passed with no decision. It does not prove that no later decision
 /// comes. Where a decision is reached in every one of the rounds the wait fails, and never ends as
 /// if the choices were over.
@@ -437,7 +448,7 @@ async fn a_pairing_is_taken_up_once_the_list_of_hosts_can_be_read() {
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     // The helper expects a choice that is known, so the case asks the file and the memory
     // of the device themselves: nothing was written and nothing is remembered as in use.
     assert_eq!(
@@ -472,7 +483,7 @@ async fn a_pairing_that_a_process_end_left_without_a_choice_is_taken_up_at_the_n
     list_without_an_application(data.path(), &host, "Studio");
 
     let phone = phone_on(data, &host).await;
-    companion_tauri::hosts::take_up_now(phone.companion.app.handle()).await;
+    taken_up(&phone.companion).await;
     assert_eq!(
         until_in_use(&phone.companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -538,7 +549,7 @@ async fn of_two_pairings_that_were_never_taken_up_only_the_newer_is_and_the_olde
     companion
         .call("hosts_forget", json!({ "reference": reference }))
         .expect("the newer host is forgotten");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         in_use(companion),
@@ -584,7 +595,7 @@ async fn a_host_forgotten_while_another_is_paired_leaves_none_in_use() {
         ),
         "the file no longer names the host that was left"
     );
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         in_use(companion),
@@ -825,7 +836,7 @@ async fn an_absent_file_where_hosts_are_listed_sees_every_pairing_and_takes_none
 
     let phone = phone_on(data, &older).await;
     let companion = &phone.companion;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(in_use(companion), None, "no pairing is taken up");
     assert_eq!(
@@ -998,7 +1009,7 @@ async fn a_file_that_could_not_be_read_at_the_start_and_is_of_the_earlier_form_l
     std::fs::remove_dir(&file).expect("the place is free");
     std::fs::write(&file, declared_by(&host).to_string())
         .expect("the file of the earlier build can be read now");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -1137,8 +1148,9 @@ async fn a_forget_whose_first_write_fails_removes_nothing() {
 
 /// A forget whose first write renamed the file into place and then failed to flush its folder
 /// removes no record and does not write the file again: the file stands as the write left it, with
-/// no host in use and the host still listed, and the failure says that the file was written. Once
-/// the flush can be made the forget goes through.
+/// no host in use and the host still listed, and the failure says that the forget did not finish and
+/// that the person can try again, with nothing of the file. Once the flush can be made the forget
+/// goes through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forget_whose_first_write_fails_at_the_flush_leaves_the_file_as_it_stands() {
     let owner = DeviceKeys::generate().expect("keys");
@@ -1304,8 +1316,8 @@ async fn a_forget_that_failed_at_the_flush_is_undone_by_the_earlier_file_and_the
 
 /// A choice by hand whose write renamed the file into place and then failed to flush its folder is
 /// refused, and the file is not written again: it stands as the write left it, with the new choice,
-/// and the failure says that the file was written and not proved. Once the flush can be made the
-/// choice is kept.
+/// and the failure says that the choice did not finish and that the person can try again, with
+/// nothing of the file. Once the flush can be made the choice is kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_choice_by_hand_whose_write_fails_at_the_flush_leaves_the_file_as_it_stands() {
     let owner = DeviceKeys::generate().expect("keys");
@@ -1376,7 +1388,7 @@ async fn a_choice_by_hand_whose_write_fails_at_the_flush_leaves_the_file_as_it_s
         "the session links were let go with the first host"
     );
     decision.release();
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
@@ -1388,6 +1400,76 @@ async fn a_choice_by_hand_whose_write_fails_at_the_flush_leaves_the_file_as_it_s
         .call("hosts_use", json!({ "reference": reference }))
         .expect("the choice is kept once the folder can be flushed");
     assert_eq!(in_use(companion), Some(declared_by(&second)));
+    first.stop().await;
+    second.stop().await;
+}
+
+/// A choice by hand whose write renamed the file into place and then failed to flush its folder says
+/// that it did not finish, and a power loss can bring the earlier file back: the next start finds the
+/// first host chosen and listed, and takes it up, as the file and the list say. The case copies the
+/// earlier file, makes the choice fail, puts the earlier file back and starts the application again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_by_hand_that_failed_at_the_flush_is_undone_by_the_earlier_file_and_the_next_start_takes_the_first_host_up()
+ {
+    let owner = DeviceKeys::generate().expect("keys");
+    let first = Host::start(&owner).await;
+    let second = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&first, &LinkControl::new());
+    let companion = &phone.companion;
+    pair(&phone, &first, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&first)),
+        "the first host is taken up"
+    );
+    pair(&phone, &second, &owner, &[ActionRight::SessionView]).await;
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        until_connected(companion, TAKEN_WITHIN).await,
+        "the connection to the first host is up"
+    );
+    let file = phone.data.path().join("command-host");
+    let earlier = std::fs::read(&file).expect("the earlier file is kept");
+    let reference = reference_for(companion, &second);
+    let before = views_of(companion);
+
+    let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
+    let (answered, after, decision) = chosen_by_hand(companion, &before, &reference).await;
+    drop(refused_flush);
+    answered.expect_err("the choice is refused");
+    let chosen = companion
+        .device()
+        .host_by_reference(&reference)
+        .expect("the list is read")
+        .expect("the second host is listed");
+    assert!(
+        matches!(
+            &after.file,
+            UseRead::State(held) if held.in_use == Some(Mark::of(&PairingId::of(&chosen)))
+        ),
+        "the file stands as the write left it: it names the second host"
+    );
+    decision.release();
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        in_use(companion),
+        Some(declared_by(&second)),
+        "the application follows the file that the write left"
+    );
+
+    // A power loss brings the earlier file back; the application starts again over the folder.
+    std::fs::write(&file, &earlier).expect("the earlier file is back");
+    let restarted = started_again(&phone).await;
+    assert_eq!(
+        until_in_use(&restarted, TAKEN_WITHIN).await,
+        Some(declared_by(&first)),
+        "the next start finds the first host chosen and listed, and takes it up"
+    );
+    until_no_choice_is_under_way(&restarted).await;
+    assert!(
+        until_connected(&restarted, TAKEN_WITHIN).await,
+        "the connection to the first host is up again"
+    );
     first.stop().await;
     second.stop().await;
 }
@@ -1585,7 +1667,7 @@ async fn a_choice_by_hand_whose_flush_fails_over_an_invalid_file_is_remembered_a
         "the session links were let go with the first host"
     );
     decision.release();
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
@@ -1891,7 +1973,7 @@ async fn a_list_that_cannot_be_read_at_the_step_ends_the_connection_and_leaves_t
 
     mend_the_list(&list, &aside);
     decision.release();
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
@@ -1986,7 +2068,7 @@ async fn a_list_that_fails_only_at_the_step_after_a_choice_ended_leaves_the_choi
 
     mend_the_list(&list, &aside);
     decision.release();
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
@@ -2008,7 +2090,7 @@ async fn a_host_forgotten_and_paired_with_again_is_taken_up_once() {
     let first = list_without_an_application(data.path(), &host, "Studio");
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host))
@@ -2027,7 +2109,7 @@ async fn a_host_forgotten_and_paired_with_again_is_taken_up_once() {
         .hosts
         .record(again)
         .expect("the host is paired with again");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -2036,7 +2118,7 @@ async fn a_host_forgotten_and_paired_with_again_is_taken_up_once() {
     until_no_choice_is_under_way(companion).await;
     let state = companion.app.state::<companion_tauri::AppState>();
     let chosen = state.contact_owner().stand().choice;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         state.contact_owner().stand().choice,
@@ -2151,7 +2233,7 @@ async fn a_seen_pairing_that_the_store_removed_stays_seen_and_is_not_taken_when_
         .hosts
         .forget(declared_by(&host))
         .expect("the store removes the pairing");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         companion.device().use_read(),
@@ -2165,7 +2247,7 @@ async fn a_seen_pairing_that_the_store_removed_stays_seen_and_is_not_taken_when_
         .hosts
         .record(record)
         .expect("the pairing is recorded again with the same identities");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         companion.device().use_read(),
@@ -2334,7 +2416,7 @@ async fn a_forget_ends_the_attempt_that_waits_for_the_host() {
     assert_eq!(in_use(companion), None);
 
     let restarted = started_again(&phone).await;
-    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
+    taken_up(&restarted).await;
     until_no_choice_is_under_way(&restarted).await;
     assert!(
         listed_by(&restarted).is_empty(),
@@ -2353,9 +2435,10 @@ async fn a_forget_ends_the_attempt_that_waits_for_the_host() {
 }
 
 /// A forget whose removal of the waiting attempt cannot be flushed ends the attempt, removes the
-/// record, and says that the host is forgotten and may come back after a restart. The one record
-/// that stays listed is the host in use, which is left as it is. The answer follows what the settle
-/// step read of the list, with the flush of the records' folder refused.
+/// record, and says that the host is forgotten and may come back after a restart. The file that
+/// stands holds the host's mark, and the one record that stays listed is the host in use, which is
+/// left as it is. The answer follows what the settle step read of the list, with the flush of the
+/// records' folder refused. The case reads no clean-up of the desk, the transfers or the drafts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forget_whose_removal_of_the_waiting_attempt_cannot_be_flushed_says_the_host_may_come_back()
  {
@@ -2402,6 +2485,19 @@ async fn a_forget_whose_removal_of_the_waiting_attempt_cannot_be_flushed_says_th
     assert!(
         matches!(device.pairing().hosts.waiting_attempt(), Ok(None)),
         "the attempt that waited for the host is ended"
+    );
+    // The answer says that the host may come back, and is given only where the file holds the host's
+    // mark, which no pairing made from the attempt can get past. The file is read as it stands.
+    let records: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json"))
+            .expect("the records are read"),
+    )
+    .expect("the records are a file of JSON");
+    assert!(
+        records["forgotten"]
+            .as_array()
+            .is_some_and(|marks| marks.contains(&json!(declared_by(&waited_for)))),
+        "the file holds the mark of the host that was forgotten: {records}"
     );
     assert_eq!(
         listed_by(companion)
@@ -2924,7 +3020,7 @@ async fn a_pairing_whose_attempt_still_stands_is_taken_once_its_file_is_cleared(
     records.record(record).expect("the pairing is recorded");
 
     for _ in 0..2 {
-        companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+        taken_up(companion).await;
     }
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
@@ -2944,7 +3040,7 @@ async fn a_pairing_whose_attempt_still_stands_is_taken_once_its_file_is_cleared(
     records
         .clear_attempt_of(&attempt.key())
         .expect("the attempt clears its file");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -2953,7 +3049,7 @@ async fn a_pairing_whose_attempt_still_stands_is_taken_once_its_file_is_cleared(
     until_no_choice_is_under_way(companion).await;
     let state = companion.app.state::<companion_tauri::AppState>();
     let chosen = state.contact_owner().stand().choice;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         state.contact_owner().stand().choice,
@@ -2991,12 +3087,12 @@ async fn a_stop_after_the_first_write_takes_nothing_in_any_decision_or_start() {
         "the stop cleared the file"
     );
     assert!(is_seen(companion, &record), "its pairing is seen");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(in_use(companion), None, "no decision takes the pairing");
 
     let restarted = started_again(&phone).await;
-    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
+    taken_up(&restarted).await;
     until_no_choice_is_under_way(&restarted).await;
     assert_eq!(in_use(&restarted), None, "no start takes the pairing");
     host.stop().await;
@@ -3037,7 +3133,7 @@ async fn a_stop_whose_write_fails_keeps_the_stopped_file_and_is_refused() {
         matches!(records.resumable_attempt(), Resumable::Stopped),
         "the stopped file stands"
     );
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         in_use(companion),
@@ -3051,7 +3147,7 @@ async fn a_stop_whose_write_fails_keeps_the_stopped_file_and_is_refused() {
         until_no_attempt_stands(&restarted, TAKEN_WITHIN).await,
         "the start ends the stopped attempt"
     );
-    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
+    taken_up(&restarted).await;
     until_no_choice_is_under_way(&restarted).await;
     assert!(is_seen(&restarted, &record), "its pairing is seen");
     assert_eq!(in_use(&restarted), None, "the start takes nothing");
@@ -3088,7 +3184,7 @@ async fn a_stop_whose_mark_is_refused_sees_the_pairing_before_it_clears_the_file
         "the stop cleared the file"
     );
     assert!(is_seen(companion, &record), "its pairing is seen");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(in_use(companion), None, "no decision takes the pairing");
     host.stop().await;
@@ -3133,7 +3229,7 @@ async fn a_stop_whose_mark_and_seen_write_fail_is_refused_and_goes_through_once_
         "nothing was cleared"
     );
     assert!(!is_seen(companion, &record), "the pairing is not seen");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         in_use(companion),
@@ -3150,7 +3246,7 @@ async fn a_stop_whose_mark_and_seen_write_fail_is_refused_and_goes_through_once_
         "the stop cleared the file"
     );
     assert!(is_seen(companion, &record), "its pairing is seen");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(in_use(companion), None, "no decision takes the pairing");
     host.stop().await;
@@ -3190,7 +3286,7 @@ async fn a_stop_over_an_attempt_that_cannot_be_read_sees_every_listed_pairing() 
         "the stop cleared the file"
     );
     assert!(is_seen(companion, &record), "its pairing is seen");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(in_use(companion), None, "no decision takes the pairing");
     host.stop().await;
@@ -3288,7 +3384,7 @@ async fn a_stop_that_first_finds_the_attempt_unreadable_sees_the_pairing_written
         "the stop cleared the file"
     );
     assert!(is_seen(companion, &record), "its pairing is seen");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(in_use(companion), None, "no decision takes the pairing");
     host.stop().await;
@@ -3379,7 +3475,7 @@ async fn a_decision_after_the_stop_mark_and_the_attempts_clear_takes_nothing() {
         "the mark stands after the attempt's clear"
     );
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(in_use(companion), None, "the decision takes nothing");
     host.stop().await;
@@ -3465,7 +3561,7 @@ async fn a_stop_over_a_use_file_of_the_earlier_form_keeps_the_choice_and_owes_no
         }),
         "the file is migrated and the stop applied: the choice stands and every pairing is seen"
     );
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         companion.device().use_read(),
@@ -3507,7 +3603,7 @@ async fn a_stop_over_a_damaged_use_file_sees_every_pairing_and_no_decision_takes
         }),
         "the damaged file is replaced: nothing in use and every pairing seen"
     );
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         companion.device().use_read(),
@@ -3642,7 +3738,7 @@ async fn a_list_that_cannot_be_read_is_told_and_the_words_go_once_the_pairing_is
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     let told = until_told(companion, "could not choose a computer", QUIET).await;
     assert!(
         told.is_some(),
@@ -3655,7 +3751,7 @@ async fn a_list_that_cannot_be_read_is_told_and_the_words_go_once_the_pairing_is
     );
 
     mend_the_list(&file, &aside);
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -3680,7 +3776,7 @@ async fn a_damaged_choice_file_is_told_with_the_next_step_and_a_choice_by_hand_t
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     let words = until_told(companion, "saved choice of computer is damaged", QUIET)
         .await
         .expect("the connection's state says that the file is damaged");
@@ -3712,7 +3808,7 @@ async fn a_choice_by_hand_that_fails_at_the_flush_takes_the_damaged_sentence_awa
     std::fs::write(data.path().join("command-host"), "not a host").expect("the file is written");
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_told(companion, "saved choice of computer is damaged", QUIET)
         .await
         .expect("the connection's state says that the file is damaged");
@@ -3747,7 +3843,7 @@ async fn a_forget_that_fails_over_a_damaged_file_takes_the_damaged_sentence_away
     std::fs::write(data.path().join("command-host"), "not a host").expect("the file is written");
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_told(companion, "saved choice of computer is damaged", QUIET)
         .await
         .expect("the connection's state says that the file is damaged");
@@ -3785,7 +3881,7 @@ async fn an_unreadable_choice_file_is_told_and_the_words_go_when_nothing_is_owed
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     let words = until_told(companion, "could not choose a computer", QUIET)
         .await
         .expect("the connection's state says that the file cannot be read");
@@ -3795,7 +3891,7 @@ async fn an_unreadable_choice_file_is_told_and_the_words_go_when_nothing_is_owed
     );
 
     std::fs::remove_dir(&file).expect("the place is free");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         reason_of(companion),
         NOT_REACHED_YET,
@@ -3819,7 +3915,7 @@ async fn a_pairing_whose_choice_could_not_be_saved_is_told_with_no_host_named() 
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     let words = until_told(
         companion,
         " could not choose a computer and will try again by itself.",
@@ -3834,7 +3930,7 @@ async fn a_pairing_whose_choice_could_not_be_saved_is_told_with_no_host_named() 
     assert_eq!(in_use(companion), None);
 
     std::fs::remove_dir(&blocked).expect("the place is free");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -3848,7 +3944,7 @@ async fn a_pairing_whose_choice_could_not_be_saved_is_told_with_no_host_named() 
 }
 
 /// An automatic choice whose write renamed the file into place and then failed to flush its folder:
-/// the decision starts no keeper and says that it could not save its choice, and the step reads the
+/// the decision starts no keeper and says that it could not choose a computer, and the step reads the
 /// file as it stands. The file names the pairing, so what the device remembers names it too, and no
 /// view names another host. The decision that the change of the memory wakes takes the pairing up,
 /// since the file holds it, and writes nothing again.
@@ -3945,7 +4041,7 @@ async fn settings_that_could_not_be_saved_are_told_and_the_words_go_once_they_ar
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     let words = until_told(companion, "could not choose a computer", QUIET)
         .await
         .expect("the connection's state says that no computer was chosen");
@@ -3955,7 +4051,7 @@ async fn settings_that_could_not_be_saved_are_told_and_the_words_go_once_they_ar
     );
 
     std::fs::remove_dir(&blocked).expect("the place is free");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(reason_of(companion), NOT_REACHED_YET);
     host.stop().await;
 }
@@ -3979,7 +4075,7 @@ async fn a_migration_that_cannot_read_the_list_says_so_and_the_words_go_once_it_
         "the file was not written: the list could not be read"
     );
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     let words = until_told(companion, "could not choose a computer", QUIET)
         .await
         .expect("the connection's state says that no computer was chosen");
@@ -3989,7 +4085,7 @@ async fn a_migration_that_cannot_read_the_list_says_so_and_the_words_go_once_it_
     );
 
     mend_the_list(&list, &aside);
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         companion.device().use_read(),
         UseRead::State(UseState {
@@ -4015,7 +4111,7 @@ async fn a_last_pairing_that_cannot_be_read_is_told_and_the_words_go_once_it_can
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     let words = until_told(companion, "could not choose a computer", QUIET)
         .await
         .expect("the connection's state says that no computer was chosen");
@@ -4026,7 +4122,7 @@ async fn a_last_pairing_that_cannot_be_read_is_told_and_the_words_go_once_it_can
     assert_eq!(in_use(companion), None);
 
     std::fs::remove_file(&attempt).expect("the file is gone");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -4179,7 +4275,7 @@ async fn a_choice_that_could_not_be_read_at_the_start_is_unknown_and_no_route_is
     );
 
     mend_the_list(&list, &aside);
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -4249,7 +4345,7 @@ async fn the_words_of_a_failed_decision_never_stand_over_a_keeper_that_tries() {
     let phone = phone_on(data, &live).await;
     let companion = &phone.companion;
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     let state = companion.app.state::<companion_tauri::AppState>();
     assert!(
@@ -4259,7 +4355,7 @@ async fn the_words_of_a_failed_decision_never_stand_over_a_keeper_that_tries() {
     let chosen = state.contact_owner().stand().choice;
     let attempt = phone.data.path().join(HOSTS_DIRECTORY).join("attempt.json");
     std::fs::write(&attempt, "not an attempt").expect("the attempt file is damaged");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
 
     assert!(
@@ -4282,7 +4378,7 @@ async fn the_words_of_a_failed_decision_never_stand_over_a_keeper_that_tries() {
     std::fs::remove_file(&attempt).expect("the attempt file is gone");
     std::fs::write(phone.data.path().join("command-host"), "not a host")
         .expect("the file is damaged");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
 
     assert!(
@@ -4359,7 +4455,7 @@ async fn a_host_paired_with_again_while_its_keeper_runs_gets_a_keeper_of_the_new
     let first = list_without_an_application(data.path(), &host, "Studio");
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host))
@@ -4383,7 +4479,7 @@ async fn a_host_paired_with_again_while_its_keeper_runs_gets_a_keeper_of_the_new
         .hosts
         .record(again)
         .expect("the host is paired with again");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert!(
         owner_of_the_choice.keeps_pairing(&new),
@@ -4414,7 +4510,7 @@ async fn a_host_paired_with_again_stays_in_use_while_another_hosts_pairing_is_ow
     let first = list_without_an_application(data.path(), &host, "Studio");
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -4439,7 +4535,7 @@ async fn a_host_paired_with_again_stays_in_use_while_another_hosts_pairing_is_ow
         .hosts
         .record(owed)
         .expect("the other host is paired with");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
 
     assert_eq!(
@@ -4477,7 +4573,7 @@ async fn a_decision_that_runs_after_a_keeper_recorded_its_end_starts_the_keeper_
     let record = list_without_an_application(data.path(), &host, "Studio");
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host))
@@ -4497,7 +4593,7 @@ async fn a_decision_that_runs_after_a_keeper_recorded_its_end_starts_the_keeper_
         !owner_of_the_choice.keeps_pairing(&id),
         "the recorded end says that no keeper runs, whatever its task reads as"
     );
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         owner_of_the_choice.stand().choice,
@@ -4522,7 +4618,7 @@ async fn a_keeper_that_is_ended_records_its_end_before_the_wake_and_a_new_keeper
     let record = list_without_an_application(data.path(), &host, "Studio");
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host))
@@ -4633,7 +4729,7 @@ async fn a_host_paired_with_again_after_its_first_pairing_was_ended_stays_in_use
         "the host gave this device another identity"
     );
     let new = PairingId::of(&again);
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
 
     let held = companion
@@ -4662,7 +4758,7 @@ async fn a_host_paired_with_again_after_its_first_pairing_was_ended_stays_in_use
     }
 
     let restarted = started_again(&phone).await;
-    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
+    taken_up(&restarted).await;
     assert_eq!(
         until_in_use(&restarted, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -4701,7 +4797,7 @@ async fn a_computer_that_reaches_its_own_host_sees_a_pairing_that_arrives_and_ta
         .hosts
         .record(record.clone())
         .expect("a pairing arrives");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert!(is_seen(companion, &record), "the pairing is seen");
     assert_eq!(in_use(companion), None, "none is taken");
@@ -4741,7 +4837,7 @@ async fn a_computer_that_reaches_its_own_host_starts_no_keeper_for_a_stored_host
         "the connection to the host on this machine is up before the decision: {before:?}"
     );
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert!(
         !state.contact_owner().keeps_pairing(&PairingId::of(&record)),
@@ -4798,7 +4894,7 @@ async fn records_that_come_back_after_a_forget_owe_nothing_because_the_pairing_s
         "the host is listed again, as after a power loss"
     );
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     let after = views_of(companion);
     assert_eq!(
@@ -4834,7 +4930,7 @@ async fn a_choice_that_names_no_listed_pairing_is_cleared_and_the_pairing_that_r
     let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert!(
         matches!(
@@ -4850,7 +4946,7 @@ async fn a_choice_that_names_no_listed_pairing_is_cleared_and_the_pairing_that_r
         .hosts
         .record(record)
         .expect("the pairing comes back");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     let after = views_of(companion);
     assert_eq!(
@@ -4960,7 +5056,7 @@ async fn the_step_that_ends_a_choice_takes_the_hidden_sentence_of_a_failed_decis
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
 
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert!(
         state.contact_owner().keeps_pairing(&id),
@@ -4968,7 +5064,7 @@ async fn the_step_that_ends_a_choice_takes_the_hidden_sentence_of_a_failed_decis
     );
     let attempt = phone.data.path().join(HOSTS_DIRECTORY).join("attempt.json");
     std::fs::write(&attempt, "not an attempt").expect("the attempt file is damaged");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert!(
         state
@@ -5205,7 +5301,7 @@ async fn the_voice_reader_tells_a_choice_that_is_not_known_from_none_and_from_an
 
     std::fs::write(phone.data.path().join("command-host"), "not a host")
         .expect("the file is damaged");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     assert!(
         companion.device().host_in_use().is_err(),
         "the choice is not known while the file is damaged"
@@ -5268,7 +5364,7 @@ async fn the_pairing_view_says_apart_a_list_not_read_a_choice_not_known_and_none
 
     std::fs::write(phone.data.path().join("command-host"), "not a host")
         .expect("the file is damaged");
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    taken_up(companion).await;
     let unknown = view();
     assert_eq!(unknown["in_use_known"], false, "{unknown}");
     assert_eq!(

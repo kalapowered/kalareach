@@ -3805,7 +3805,12 @@ async fn a_call_is_not_ended_while_the_choice_of_host_is_not_known() {
 
     std::fs::write(scene.phone.data.path().join("command-host"), "not a host")
         .expect("the file is damaged");
-    companion_tauri::hosts::take_up_now(scene.phone.companion.app.handle()).await;
+    tokio::time::timeout(
+        WATCHDOG,
+        companion_tauri::hosts::take_up_now(scene.phone.companion.app.handle()),
+    )
+    .await
+    .expect("the take-up ends within its bound");
     assert!(
         scene.phone.companion.device().host_in_use().is_err(),
         "the choice is not known while the file is damaged"
