@@ -261,6 +261,36 @@ fn an_identifier_inside_a_longer_run_of_digits_is_refused_in_a_production_tree()
     assert!(!refused.contains(identifier.as_str()), "a value is shown");
 }
 
+/// The text that `sign` is about to save as `release.json` is held to the tester catalogue root's
+/// identifiers for a production cut and not for a tester cut: text that holds one is refused for a
+/// production cut, naming `release.json` and a count and no value, and passes for a tester cut. Text
+/// that holds none passes for both cuts, which is the control.
+#[test]
+fn the_text_that_sign_saves_is_held_for_a_production_cut_and_not_for_a_tester_cut() {
+    let identifier = made_up('a');
+    let checkout = checkout_with_tester_root(std::slice::from_ref(&identifier));
+    let plain = json!({ "signatures": [] }).to_string().into_bytes();
+    let signed = json!({ "signatures": [{ "keyid": identifier.as_str() }] })
+        .to_string()
+        .into_bytes();
+
+    for cut in [Cut::Tester, Cut::Production] {
+        assert!(
+            guard::saved(checkout.path(), cut, &plain).is_ok(),
+            "the control: text that holds no identifier passes for either cut"
+        );
+    }
+    assert!(
+        guard::saved(checkout.path(), Cut::Tester, &signed).is_ok(),
+        "a tester cut is not held to the text that sign saves"
+    );
+    let refused = guard::saved(checkout.path(), Cut::Production, &signed)
+        .expect_err("a refusal")
+        .to_string();
+    assert!(refused.contains("release.json holds 1"), "{refused}");
+    assert!(!refused.contains(identifier.as_str()), "a value is shown");
+}
+
 /// A tester tree's controller holds every identifier of the tester catalogue root. The same bytes in
 /// the controller pass, and in another program they are refused, and so is a controller that holds
 /// some of them or is not there: the check can find the identifiers and miss them. The same tree that
