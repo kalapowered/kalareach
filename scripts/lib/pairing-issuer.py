@@ -13,9 +13,10 @@ holds the same lines, each with its UTC time to the millisecond (one clock for e
 Commands, each with the options `--kr`, `--runtime-dir`, `--state-dir`, `--home` and `--out`:
 
   invite --name <name>
-      `kr pair invite --direct --owner`. The host has no owner yet, so the command asks to be told
-      the word `pair`, which is typed. Keeps the invitation's identifier in `invitation-id.txt` and
-      the QR code the command drew, as a picture of that drawing, in `<name>-qr.png`.
+      `kr pair invite --direct --owner`. The host has no owner yet, so the command issues the
+      invitation at once and asks for nothing; nothing is typed. Keeps the invitation's identifier
+      in `invitation-id.txt` and the QR code the command drew, as a picture of that drawing, in
+      `<name>-qr.png`.
 
   status --name <name> --invitation <id> [--json]
       `kr pair status <id>`, in its JSON form (which also names the permissions proposed) with `--json`.
@@ -176,14 +177,20 @@ def png(matrix: list[list[bool]], scale: int) -> bytes:
 
 def drawn_code(text: str) -> list[list[bool]]:
     """The modules of the QR code a command drew in cells: a cell's width is a module and its two
-    halves are two modules (`▀` the upper, `▄` the lower, `█` both), quiet zone included."""
-    lines = text.split("\n")
-    first = next((i for i, line in enumerate(lines) if "Scan this QR code" in line), None)
-    last = next((i for i, line in enumerate(lines) if "shows its verification value" in line), None)
-    if first is None or last is None or last <= first:
-        raise SystemExit("the command's output holds no drawn QR code")
-    cells = [line for line in lines[first + 1 : last] if line and set(line) <= set(" ▀▄█")]
-    if not cells:
+    halves are two modules (`▀` the upper, `▄` the lower, `█` both), quiet zone included.
+
+    The drawing is found by its own cells, the longest run of lines made of nothing else, and not
+    by the lines the command prints above or below it."""
+    runs: list[list[str]] = []
+    run: list[str] = []
+    for line in text.split("\n") + [""]:
+        if line and set(line) <= set(" ▀▄█"):
+            run.append(line)
+        else:
+            runs.append(run)
+            run = []
+    cells = max(runs, key=lambda each: sum(1 for line in each if line.strip()))
+    if not any(line.strip() for line in cells):
         raise SystemExit("the command drew no QR code")
     width = max(len(line) for line in cells)
     matrix: list[list[bool]] = []
@@ -215,11 +222,7 @@ def command(options: argparse.Namespace, arguments: list[str], steps: list) -> t
 
 
 def invite(options: argparse.Namespace) -> int:
-    text, code, timed_out = command(
-        options,
-        ["pair", "invite", "--direct", "--owner"],
-        [("to issue the invitation:", "pair")],
-    )
+    text, code, timed_out = command(options, ["pair", "invite", "--direct", "--owner"], [])
     out = Path(options.out)
     found = re.search(r"Invitation (\S+?),", text)
     if code != 0 or timed_out or not found:
@@ -227,7 +230,7 @@ def invite(options: argparse.Namespace) -> int:
         return 2
     (out / "invitation-id.txt").write_text(found.group(1) + "\n")
     (out / f"{options.name}-qr.png").write_bytes(png(drawn_code(text), 8))
-    print(f"ISSUER invite ok: invitation {found.group(1)}")
+    print("ISSUER invite ok")
     return 0
 
 

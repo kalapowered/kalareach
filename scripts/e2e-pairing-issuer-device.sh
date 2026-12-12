@@ -10,10 +10,10 @@
 # interface for an iOS run, every interface for an Android run, see below) and runs the real `kr` below a
 # pseudo-terminal, as a person at the host runs it:
 #
-#   kr pair invite --direct --owner   the host has no owner, so the command asks for the word `pair`, issues
-#                                     the invitation and draws its QR code; the drawing is put where the
-#                                     phone finds it (the simulator's photo library, or the wall of the
-#                                     emulator's virtual camera scene)
+#   kr pair invite --direct --owner   the host has no owner, so the command issues the invitation at once,
+#                                     asking for nothing, and draws its QR code; the drawing is put where
+#                                     the phone finds it (the simulator's photo library, or the wall of
+#                                     the emulator's virtual camera scene)
 #   kr pair status <id>               read before the phone scans (no device, no value), and again once the
 #                                     phone shows its value (the device and the value), in its text form and
 #                                     in its JSON form, which also names the permissions proposed
@@ -273,7 +273,7 @@ screen_has() { # <name> <phrase>...
 plain_value() { tr -d ' -' | tr 'A-F' 'a-f'; }
 
 # The JSON form of the status, read for its values: the candidate's value is the phone's, the host awaits approval of it,
-# and the grant proposed is an owner's. Prints what it read.
+# and the grant proposed is an owner's.
 json_check() { # <status file> <the phone's value>
     python3 - "$1" "$2" <<'PY'
 import json
@@ -297,9 +297,7 @@ try:
         and "host.manage" in actions
         and "session.view" in actions
     )
-    print(f"value {value}, awaiting approval of {waiting}, grant {owner['grant_kind']} with {len(actions)} actions")
-except (OSError, ValueError, KeyError, TypeError) as error:
-    print(f"unreadable: {error!r}")
+except (OSError, ValueError, KeyError, TypeError):
     ok = False
 sys.exit(0 if ok else 1)
 PY
@@ -311,15 +309,17 @@ printed_at() { # <transcript name> <phrase>
 }
 
 judge() { # <driver output>
-    local bad=0 phone_value="" shown="" json_detail json_ok
+    local bad=0 phone_value="" shown=""
     [ -s "$harness/phone-value.txt" ] && phone_value="$(plain_value <"$harness/phone-value.txt" | tr -d '\n')"
 
-    if screen_has invite "This host has no owner yet" "Type pair to issue the invitation:" \
+    if screen_has invite "This computer has no owner yet" \
         "Scan this QR code with the new device" "kr pair confirm $invitation" \
+        && ! screen_has invite "Type pair" \
+        && [ -s "$transcripts/invite-qr.png" ] \
         && [ "$(cat "$transcripts/invite.exit" 2>/dev/null)" = 0 ]; then
-        say "check=the command asked for the word that issues the host's first invitation, drew the invitation's QR code and named the command that approves it ok=1 detail=invitation $invitation"
+        say "check=the command issued the host's first invitation at once, asked for no word, drew the invitation's QR code and named the command that approves it ok=1"
     else
-        say "check=the command asked for the word that issues the host's first invitation, drew the invitation's QR code and named the command that approves it ok=0 detail=see $transcripts/invite.txt"
+        say "check=the command issued the host's first invitation at once, asked for no word, drew the invitation's QR code and named the command that approves it ok=0 detail=see $transcripts/invite.txt"
         bad=1
     fi
 
@@ -335,17 +335,16 @@ judge() { # <driver output>
     shown="$(sed -n 's/.*its verification value is \([^.;]*\).*/\1/p' "$transcripts/status-after.txt" 2>/dev/null | head -1 | plain_value | tr -d '\n')"
     if [ -n "$phone_value" ] && [ "$shown" = "$phone_value" ] \
         && screen_has status-after "a device is waiting for approval" "The device is "; then
-        say "check=once the phone showed its value, the status named the device and showed the value the phone shows ok=1 detail=value $phone_value on the phone and on the command line"
+        say "check=once the phone showed its value, the status named the device and showed the value the phone shows ok=1"
     else
-        say "check=once the phone showed its value, the status named the device and showed the value the phone shows ok=0 detail=phone '$phone_value', command line '$shown'"
+        say "check=once the phone showed its value, the status named the device and showed the value the phone shows ok=0"
         bad=1
     fi
 
-    json_detail="$(json_check "$transcripts/status-after-json.txt" "$phone_value")" && json_ok=1 || json_ok=0
-    if [ "$json_ok" = 1 ]; then
-        say "check=the status in JSON names the candidate with the value the phone shows, and the permissions proposed for approval ok=1 detail=$json_detail"
+    if json_check "$transcripts/status-after-json.txt" "$phone_value"; then
+        say "check=the status in JSON names the candidate with the value the phone shows, and the permissions proposed for approval ok=1"
     else
-        say "check=the status in JSON names the candidate with the value the phone shows, and the permissions proposed for approval ok=0 detail=$json_detail"
+        say "check=the status in JSON names the candidate with the value the phone shows, and the permissions proposed for approval ok=0"
         bad=1
     fi
 
@@ -369,7 +368,7 @@ judge() { # <driver output>
     fi
 
     if [ -n "$phone_value" ] && grep -q -i -F "PAIRING the phone shows the value $phone_value" "$1" 2>/dev/null; then
-        say "check=the phone showed its value ok=1 detail=value $phone_value"
+        say "check=the phone showed its value ok=1"
     else
         say "check=the phone showed its value ok=0 detail=the driver did not report it"
         bad=1
