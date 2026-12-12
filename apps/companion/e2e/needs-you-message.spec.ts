@@ -622,6 +622,31 @@ async function raiseOnSession(page: Page): Promise<Locator> {
   return over
 }
 
+/**
+ * Where the page stands, as the words of a failed case's message: how far the place, the conversation's pane and the page
+ * have scrolled, the visual viewport's offset and height, and the element that holds the focus.
+ */
+function standingOf(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const main = document.querySelector('.m-main')
+    const pane = document.querySelector('.m-pane')
+    const viewport = window.visualViewport
+    const held = document.activeElement
+    const named =
+      held === null
+        ? null
+        : `${held.tagName.toLowerCase()}${held.id === '' ? '' : `#${held.id}`} ${held.getAttribute('data-testid') ?? held.getAttribute('class') ?? ''}`.trim()
+    return JSON.stringify({
+      placeScroll: main?.scrollTop,
+      placeRoom: main === null ? null : [main.clientHeight, main.scrollHeight],
+      paneScroll: pane?.scrollTop,
+      pageScroll: [window.scrollX, window.scrollY],
+      viewport: viewport === null ? null : { offsetTop: viewport.offsetTop, pageTop: viewport.pageTop, height: viewport.height },
+      focus: named
+    })
+  })
+}
+
 /** The sizes that the terminal has told the host, in order. */
 function gridsTold(page: Page): Promise<string[]> {
   return page.evaluate(() =>
@@ -689,6 +714,7 @@ for (const place of SESSION_SCREENS) {
     for (const selector of watched) {
       await expect(page.locator(selector), `the watched element ${selector} is drawn once`).toHaveCount(1)
     }
+    const standingBefore = await standingOf(page)
     await watchWay(page, '.m-session > .m-composer', watched)
     const over = await raiseOnSession(page)
 
@@ -718,8 +744,12 @@ for (const place of SESSION_SCREENS) {
     await over.getByRole('button', { name: 'Dismiss' }).click()
     await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
     const way = await watchedWay(page)
+    const standingAfter = await standingOf(page)
     expect(way.frames, 'frames read over the way in, the rest and the way out').toBeGreaterThan(60)
-    expect(way.moved, 'the composer, Send and the conversation keep their rectangles').toEqual([])
+    expect(
+      way.moved,
+      `the composer, Send and the conversation keep their rectangles (standing before the window: ${standingBefore}; after it: ${standingAfter})`
+    ).toEqual([])
     expect(way.worst, "the message's foot against the top of the composer, at its worst, in pixels").toBeLessThanOrEqual(0.5)
   })
 }
