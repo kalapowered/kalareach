@@ -5751,6 +5751,81 @@ async fn a_refused_choice_lets_go_of_the_open_sessions_of_a_host_that_the_file_d
     adopted.stop().await;
 }
 
+/// KR-REQ-19.08: a refused choice still ends the act in the settle step, and the step lets go of the
+/// ambient link of a call that was answered as it does of the link of an open session. Where the file
+/// that keeps the choice names no host, the ambient link that an answered call left stands no longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refused_choice_lets_go_of_the_ambient_link_of_a_host_that_the_file_does_not_name() {
+    use companion_tauri::device::UseRead;
+    use companion_tauri::device::usefile::UseState;
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let worker = &adopted.workers[0];
+    worker.ask("one");
+    let session = worker.session_id;
+    let (phone, _control) = phone_governed(
+        &adopted,
+        pairing(&[ActionRight::SessionView, ActionRight::QuestionRespond]),
+    )
+    .await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let reference = companion
+        .call("pairing_view", json!({}))
+        .expect("the pairing screen")["hosts"][0]["reference"]
+        .as_str()
+        .expect("a host")
+        .to_owned();
+    companion
+        .start_call(
+            "question_read",
+            json!({
+                "params": { "session_id": session.to_string(), "question_id": null, "include_resolved": false },
+            }),
+        )
+        .await
+        .expect("the call ran")
+        .expect("the call is answered");
+    assert_eq!(
+        state.paired_links().ambient(),
+        1,
+        "the answered call left its link"
+    );
+    let links = state.paired_links().generation();
+
+    let UseRead::State(held) = companion.device().use_read() else {
+        panic!("the file reads");
+    };
+    let none = UseState {
+        in_use: None,
+        seen: held.seen,
+    };
+    std::fs::write(phone.data.path().join("command-host"), none.to_bytes())
+        .expect("the earlier file is back");
+
+    // The listing the choice was made from names another pairing with the same host.
+    let mut stale = companion
+        .device()
+        .host_by_reference(&reference)
+        .expect("the list is read")
+        .expect("the pairing is listed");
+    stale.device_id =
+        kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([44; 16]));
+    let refused = companion_tauri::hosts::use_host(companion.app.handle(), stale).await;
+    assert!(refused.is_err(), "the stale choice is refused");
+    assert_eq!(
+        state.paired_links().ambient(),
+        0,
+        "the step let go of the ambient link"
+    );
+    assert!(
+        state.paired_links().generation() > links,
+        "the links' generation moved with the end of the choice"
+    );
+    adopted.stop().await;
+}
+
 /// KR-REQ-19.08: the session links follow the pairing that the memory names. Where the keeper's choice
 /// has ended and the memory still names the pairing, no choice ends in the step that reads a file
 /// that names none, and the links of the open sessions go with the pairing all the same.

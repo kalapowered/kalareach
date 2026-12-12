@@ -1235,6 +1235,72 @@ async fn a_forget_whose_first_write_fails_at_the_flush_leaves_the_file_as_it_sta
     host.stop().await;
 }
 
+/// A forget whose first write renamed the file into place and then failed to flush its folder says
+/// that it did not finish, and a power loss can bring the earlier file back: the next start finds the
+/// host chosen and listed, and takes it up again, as the file and the list say. The case copies the
+/// earlier file, makes the forget fail, puts the earlier file back and starts the application again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_that_failed_at_the_flush_is_undone_by_the_earlier_file_and_the_next_start_takes_the_host_up()
+ {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
+    let companion = &phone.companion;
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the pairing is taken up"
+    );
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        until_connected(companion, TAKEN_WITHIN).await,
+        "the connection is up"
+    );
+    let file = phone.data.path().join("command-host");
+    let earlier = std::fs::read(&file).expect("the earlier file is kept");
+    let reference = reference_for(companion, &host);
+    let before = views_of(companion);
+
+    let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
+    let (answered, after, decision) = forgotten_by_hand(companion, &before, &reference);
+    drop(refused_flush);
+    let refused = answered.expect_err("the forget is refused");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("did not finish forgetting the host: try again")),
+        "the forget says that it did not finish: {refused}"
+    );
+    assert!(
+        matches!(&after.file, UseRead::State(held) if held.in_use.is_none()),
+        "the file stands as the write left it: {after:?}"
+    );
+    decision.release();
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(in_use(companion), None, "no host is in use");
+
+    // A power loss brings the earlier file back; the application starts again over the folder.
+    std::fs::write(&file, &earlier).expect("the earlier file is back");
+    let second = started_again(&phone).await;
+    assert_eq!(
+        listed_by(&second).len(),
+        1,
+        "the host is listed at the next start"
+    );
+    assert_eq!(
+        until_in_use(&second, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the next start finds the host chosen and listed, and takes it up"
+    );
+    until_no_choice_is_under_way(&second).await;
+    assert!(
+        until_connected(&second, TAKEN_WITHIN).await,
+        "the connection to the host is up again"
+    );
+    host.stop().await;
+}
+
 /// A choice by hand whose write renamed the file into place and then failed to flush its folder is
 /// refused, and the file is not written again: it stands as the write left it, with the new choice,
 /// and the failure says that the file was written and not proved. Once the flush can be made the
