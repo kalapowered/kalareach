@@ -31,9 +31,13 @@ const STUDIO: HostRow = {
   in_contact: true
 }
 
-function start(change: Partial<PairingView>): { controls: FakeHostControls } {
+function start(
+  change: Partial<PairingView>,
+  before?: (controls: FakeHostControls) => void
+): { controls: FakeHostControls } {
   const { port, controls } = fakeHost()
   controls.setPairing({ sources: { camera: true, photo: true }, ...change })
+  before?.(controls)
   render(
     <AppProvider port={port}>
       <FirstRun surface="ios">
@@ -93,6 +97,46 @@ describe('the first run of a phone while no list of computers was read', () => {
       controls.setPairing({ hosts: [], hosts_known: false })
     })
     expect(screen.getByTestId('the-application')).toBeInTheDocument()
+    expect(screen.queryByTestId('hosts-unread')).toBeNull()
+  })
+
+  it('starts no pairing walk where the first answer says that the records could not be opened', async () => {
+    let release = (): void => undefined
+    const { controls } = start({}, (made) => {
+      release = made.holdPairingView()
+    })
+    // The read is held, so the first answer is the one that native code gives of its own accord.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    act(() => {
+      controls.failPairingRecords()
+    })
+    expect((await screen.findByTestId('hosts-unread')).textContent).toBe(LIST_UNREAD)
+    expect(screen.queryByRole('heading', { name: 'Pair your computer' }), 'no walk starts').toBeNull()
+    expect(screen.queryByTestId('the-application')).toBeNull()
+
+    // The held read ends in a refusal, and it starts no walk either.
+    await act(async () => {
+      release()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(screen.getByTestId('hosts-unread').textContent).toBe(LIST_UNREAD)
+    expect(screen.queryByRole('heading', { name: 'Pair your computer' }), 'no walk starts').toBeNull()
+  })
+
+  it('starts no pairing walk where the first read is refused, and goes on once a read shows no computer', async () => {
+    const { controls } = start({}, (made) => {
+      made.failPairingRecords()
+    })
+    expect((await screen.findByTestId('hosts-unread')).textContent).toBe(LIST_UNREAD)
+    expect(screen.queryByRole('heading', { name: 'Pair your computer' }), 'no walk starts').toBeNull()
+    expect(screen.queryByTestId('the-application')).toBeNull()
+
+    act(() => {
+      controls.openPairingRecords()
+    })
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
     expect(screen.queryByTestId('hosts-unread')).toBeNull()
   })
 })
