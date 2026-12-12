@@ -38,12 +38,13 @@ use kr_ipc::endpoint::{Connection, Listener};
 use kr_ipc::framed::split;
 use kr_ipc::paths::{Endpoint, HostPaths};
 use kr_ipc::verify::WorkerIdentity;
+use kr_protocol::admission::{AdmissionsHeader, PluginAdmissions};
 use kr_protocol::envelope::ControlFrame;
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::frame::StreamKind;
 use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::hostinfo::configuration::platform_variable_name;
-use kr_protocol::ids::{EnvironmentId, SessionEpoch, SessionId};
+use kr_protocol::ids::{ControllerGeneration, EnvironmentId, SessionEpoch, SessionId};
 use kr_protocol::local::{LocalClientKind, LocalHello};
 use kr_protocol::scalars::Uuid;
 use kr_protocol::session::{
@@ -279,7 +280,13 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     // announced, before anything else does. It is applied before the shell starts: each admitted
     // package is read and checked here, and the connectors among them are what the shell's first
     // command resolves against.
-    let first = read_first_admissions(&mut reader, &specification).await?;
+    let first = read_first_admissions(
+        &mut reader,
+        specification.plugins,
+        specification.controller_generation,
+        specification.environment_id,
+    )
+    .await?;
     let admissions = Arc::new(kr_worker::broker::catalogue::Admissions::new());
     let sources = Arc::new(kr_worker::broker::connectors::ConnectorSources::new());
     admissions.apply(&first, &sources);
@@ -686,18 +693,19 @@ async fn finish(
 }
 
 /// Reads the parts of the first snapshot of plugin admissions a specification announced, each of
-/// its frame and in its order.
+/// its frame and in its order, with one policy for the whole snapshot.
 ///
 /// # Errors
 ///
-/// Returns an error when a frame is not the next part the specification announced.
+/// Returns an error if a part differs from the header or the first part's policy.
 async fn read_first_admissions(
     reader: &mut kr_ipc::framed::FrameReader,
-    specification: &WorkerLaunchSpec,
-) -> Result<Vec<kr_protocol::admission::PluginAdmissions>, Box<dyn std::error::Error>> {
-    let header = specification.plugins;
-    kr_worker::broker::catalogue::check_header(&header, specification.controller_generation)?;
-    let mut parts = Vec::new();
+    header: AdmissionsHeader,
+    generation: ControllerGeneration,
+    environment_id: EnvironmentId,
+) -> Result<Vec<PluginAdmissions>, Box<dyn std::error::Error>> {
+    kr_worker::broker::catalogue::check_header(&header, generation)?;
+    let mut parts = Vec::<PluginAdmissions>::new();
     for expected in 1..=header.parts {
         let frame: ControlFrame = reader.read_message().await?;
         let ControlFrame::PluginAdmissions(part) = frame else {
@@ -708,9 +716,15 @@ async fn read_first_admissions(
         if part.frame != header.frame
             || part.part != expected
             || part.parts != header.parts
-            || part.environment_id != specification.environment_id
+            || part.environment_id != environment_id
         {
             return Err("the controller sent admissions other than the ones it announced".into());
+        }
+        if parts
+            .first()
+            .is_some_and(|first| first.policy != part.policy)
+        {
+            return Err("the controller changed the revocation policy within one snapshot".into());
         }
         parts.push(*part);
     }
@@ -1086,6 +1100,75 @@ mod tests {
     use kr_protocol::session::{LaunchProfile, ShellStartup};
 
     use super::{StartupMode, startup_mode};
+
+    /// The worker reads the same parts in both exchanges. Only the last policy changes.
+    #[tokio::test]
+    async fn a_launch_snapshot_must_have_one_revocation_policy() {
+        use kr_ipc::endpoint::{Connection, Listener};
+        use kr_ipc::framed::split;
+        use kr_protocol::admission::{
+            AdmissionsHeader, FrameId, PluginAdmissions, RevocationPolicy,
+        };
+        use kr_protocol::envelope::ControlFrame;
+        use kr_protocol::frame::StreamKind;
+        use kr_protocol::ids::ControllerGeneration;
+        use kr_protocol::scalars::U64;
+
+        let host = kr_ipc::testing::TempHost::create();
+        let endpoint = host.environment().rendezvous_endpoint().expect("endpoint");
+        let listener = Listener::bind(&endpoint).expect("bind");
+        let frame = FrameId {
+            generation: ControllerGeneration::new(1),
+            revision: U64::new(1),
+            round: U64::new(1),
+        };
+        let header = AdmissionsHeader { frame, parts: 3 };
+        let policy = RevocationPolicy::DisableAtOnce;
+        for last in [policy, RevocationPolicy::WarnOnly] {
+            let exchange = async {
+                let ((controller, _), worker) =
+                    tokio::try_join!(listener.accept(), Connection::connect(&endpoint))
+                        .expect("connect");
+                let (_, mut writer) = split(controller, StreamKind::Control);
+                let (mut reader, _) = split(worker, StreamKind::Control);
+                let send = async {
+                    for part in 1..=header.parts {
+                        let part = PluginAdmissions {
+                            environment_id: host.environment_id(),
+                            frame,
+                            part,
+                            parts: header.parts,
+                            policy: if part == header.parts { last } else { policy },
+                            packages: Vec::new(),
+                            releases: Vec::new(),
+                        };
+                        writer
+                            .write_message(&ControlFrame::PluginAdmissions(Box::new(part)))
+                            .await
+                            .expect("send admissions");
+                    }
+                };
+                let receive = super::read_first_admissions(
+                    &mut reader,
+                    header,
+                    frame.generation,
+                    host.environment_id(),
+                );
+                tokio::join!(send, receive).1
+            };
+            let result = tokio::time::timeout(std::time::Duration::from_secs(10), exchange)
+                .await
+                .expect("the launch exchange finishes");
+            if last == policy {
+                let parts = result.expect("one policy throughout");
+                assert_eq!(parts.len(), 3);
+                assert!(parts.iter().all(|part| part.policy == policy));
+            } else {
+                let error = result.expect_err("a later part changed the launch policy");
+                assert!(error.to_string().contains("policy"), "{error}");
+            }
+        }
+    }
 
     /// KR-REQ-23.38: the profile decides which startup files the root shell reads.
     #[test]

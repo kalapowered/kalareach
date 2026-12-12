@@ -3040,6 +3040,38 @@ fn an_end_without_the_index_does_not_clear_and_repeat_a_revocation_notice() {
     assert_eq!(notices[0].transition, AdapterTransition::Cleared);
 }
 
+/// A change to warn-only cannot lift the restriction as a binding ends or while it waits to close.
+#[test]
+fn warn_only_cannot_lift_a_revocation_on_an_ending_binding() {
+    let acting = Acting::open(Kind::Prepared);
+    let open = acting.admit();
+    let state = revoked(testing::release_of(&acting.package));
+    let apply = |round, policy, ends_at_next_boundary| {
+        acting.worker.hand_over(Snapshot {
+            policy,
+            releases: vec![ReleaseState {
+                ends_at_next_boundary,
+                ..state.clone()
+            }],
+            ..Snapshot::admitting(round, Vec::new())
+        });
+    };
+    apply(2, RevocationPolicy::DisableAtNextAdmission, false);
+    let before = acting.broker().binding_record(binding(1)).expect("live");
+    assert!(before.revoked && !before.ending);
+    for (round, end) in [(3, true), (4, false)] {
+        apply(round, RevocationPolicy::WarnOnly, end);
+        let held = acting
+            .broker()
+            .binding_record(binding(1))
+            .expect("open action");
+        assert!(held.ending && held.revoked && held.rich_disabled.is_some());
+    }
+    acting.broker().abandon(&open);
+    apply(5, RevocationPolicy::WarnOnly, false);
+    assert!(acting.broker().binding_record(binding(1)).is_none());
+}
+
 /// A cap without an admitted package only removes authority. A healthy neighbour keeps serving.
 #[test]
 fn a_cap_alone_neither_lifts_a_revocation_nor_widens_a_binding() {
