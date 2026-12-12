@@ -68,9 +68,10 @@ export function VersionText({ pages, texts, runs, expanded, all, toggle }: {
             key={run.key}
             className="output-reveal"
             aria-expanded={open}
+            aria-label={`${open ? 'Hide' : 'Show'} ${run.count - 1} earlier versions`}
             onClick={(event) => { toggle(run.key, event.currentTarget) }}
           >
-            {open ? 'Hide' : 'Show'} {run.count - 1} earlier versions
+            {open ? 'Hide' : 'Show'} {run.count - 1}<span className="output-full"> earlier versions</span>
           </button>
         )
       }

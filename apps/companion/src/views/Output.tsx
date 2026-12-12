@@ -27,7 +27,7 @@ import type { HistoryGapCause, HistoryPageResult } from '@kalareach/protocol'
 import { base64UrlToBytes } from '@kalareach/protocol'
 
 import { matchVersions, type outputVersions, type Versions, VersionText } from './OutputVersions'
-import { Banner, Button } from '../components/ui'
+import { Banner, Button, CloseGlyph, IconButton } from '../components/ui'
 import { readOnCadence } from '../app/cadence'
 import { AGENT_READ_CADENCE_MS, type OpeningGate } from '../app/agent'
 import { useHeldConnection } from '../app/rights'
@@ -830,12 +830,28 @@ export function RetainedOutput({
       {mobile ? (
         <div className="ms-output-tools">
           <div className="segmented" role="group" aria-label="Output versions">
-            <button type="button" aria-pressed={!all} disabled={runs === null}
-              onClick={showCompact}>Compact</button>
-            <button type="button" aria-pressed={all}
-              onClick={() => { choose({ ...choice, all: true }) }}>All versions</button>
+            <button
+              type="button"
+              aria-pressed={!all}
+              aria-label="Compact"
+              disabled={runs === null}
+              onClick={showCompact}
+            >
+              <span className="output-full">Compact</span>
+              <span className="output-short">Last</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={all}
+              aria-label="All versions"
+              onClick={() => { choose({ ...choice, all: true }) }}
+            >
+              <span>All<span className="output-qualifier"> versions</span></span>
+            </button>
           </div>
-          <Button data-testid="close-output" aria-label="Close the output" onClick={onClose}>Close</Button>
+          <IconButton data-testid="close-output" label="Close the output" onClick={onClose}>
+            <CloseGlyph />
+          </IconButton>
           {runs === null ? <p role="status">Too many updates for Compact. All versions appear below.</p> : null}
           {loaded && (canReadOlder || !output.following) ? (
             <div className="output-pages">

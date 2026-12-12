@@ -1078,11 +1078,15 @@
 .m-session[data-pane='output'] .retained-output {
   flex: 1 1 auto;
   min-block-size: 0;
+  container-type: inline-size;
+  gap: var(--gap-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .m-session[data-pane='output'] .output-scroll {
   flex: 1 1 auto;
-  min-block-size: 0;
+  min-block-size: calc(var(--target) + 26px);
   max-block-size: none;
 }
 
@@ -1097,21 +1101,21 @@
   margin-block-start: var(--gap-3);
 }
 
-/* Leave room to read even when larger labels need more than one row. */
-.ms-output-tools,
-.output-pages {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--gap-1);
-}
-
+/* Close has its own column. The controls and the text move together if the
+ * keyboard leaves less room than a row of controls and a row of output. */
 .ms-output-tools {
   flex: none;
-  justify-content: space-between;
-  max-block-size: 45%;
-  overflow: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--target);
+  gap: var(--gap-1);
+  align-items: center;
   padding: 4px;
+}
+
+.ms-output-tools .segmented {
+  justify-self: start;
+  max-inline-size: 100%;
+  flex-wrap: nowrap;
 }
 
 .ms-output-tools .segmented button {
@@ -1121,6 +1125,11 @@
   overflow-wrap: anywhere;
 }
 
+.ms-output-tools > .icon-btn {
+  color: var(--text);
+  background: var(--subtle);
+}
+
 .ms-output-tools .segmented button[aria-pressed='true'] {
   background: var(--raised);
   color: var(--text);
@@ -1128,12 +1137,47 @@
   font-weight: 600;
 }
 
+.ms-output-tools > p,
 .output-pages {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
+}
+
+.output-pages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gap-1);
 }
 
 .output-pages > .btn {
-  flex: 1 1 auto;
+  padding-inline: 2px;
+}
+
+.output-short {
+  display: none;
+}
+
+@container (max-width: 8rem) {
+  .output-full {
+    display: none;
+  }
+
+  .output-short {
+    display: inline;
+  }
+}
+
+@container (max-width: 16rem) {
+  .output-qualifier {
+    display: none;
+  }
+
+  .ms-output-tools .segmented {
+    justify-self: stretch;
+  }
+
+  :root[data-surface] .ms-output-tools .segmented button {
+    padding-inline: 2px;
+  }
 }
 
 .output-reveal {
@@ -1141,7 +1185,7 @@
   max-inline-size: 100%;
   min-block-size: var(--target);
   min-inline-size: var(--target);
-  padding: 0.4em 0.8em;
+  padding: 0.3em min(6px, 0.5em);
   border: 1px solid var(--accent-line);
   border-radius: var(--radius-control);
   background: var(--accent-soft);

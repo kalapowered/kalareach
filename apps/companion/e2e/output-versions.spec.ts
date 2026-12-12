@@ -1,3 +1,5 @@
+import { platform } from 'node:os'
+
 import { expect, test, type Page } from './page-errors'
 import { screenshotPath } from './evidence'
 
@@ -26,8 +28,28 @@ async function open(page: Page, surface: string, output: string) {
   await expect(page.locator('.output-text')).toBeVisible()
 }
 
+async function targets(page: Page, target: number) {
+  const controls = page.getByTestId('retained-output').getByRole('button')
+  const values = await controls.evaluateAll((buttons) => buttons.map((button) => {
+    const { width, height, left, top } = button.getBoundingClientRect()
+    const hit = (x: number, y: number) => button.contains(document.elementFromPoint(x, y))
+    return {
+      name: button.getAttribute('aria-label') ?? button.textContent,
+      width, height,
+      whole: [1, height / 2, height - 1].every((y) => hit(left + width / 2, top + y)) &&
+        [1, width - 1].every((x) => hit(left + x, top + height / 2))
+    }
+  }))
+  expect(values.length).toBeGreaterThanOrEqual(4)
+  for (const value of values) {
+    expect(value.width, String(value.name)).toBeGreaterThanOrEqual(target)
+    expect(value.height, String(value.name)).toBeGreaterThanOrEqual(target)
+    expect(value.whole, String(value.name)).toBe(true)
+  }
+}
+
 for (const [surface, width, height, target] of [['ios', 390, 844, 44], ['android', 360, 740, 48]] as const) {
-  test(`${surface} keeps a printed clock across three pages and reveals each version`, async ({ page }) => {
+  test(`${surface} keeps a printed clock across three pages and reveals each version`, async ({ page, browserName }) => {
     await page.setViewportSize({ width, height })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     const versions = clocks(960)
@@ -47,6 +69,7 @@ for (const [surface, width, height, target] of [['ios', 390, 844, 44], ['android
     const cursors = () => pages.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-from')))
     const before = await cursors()
     expect((await reveal.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(target)
+    await targets(page, target)
     await page.screenshot({ path: screenshotPath(`output-compact-${surface}-${test.info().project.name}`) })
     await reveal.focus()
     await reveal.press('Enter')
@@ -69,7 +92,28 @@ for (const [surface, width, height, target] of [['ios', 390, 844, 44], ['android
     await expect(reveal).toBeVisible()
     expect(await scroll.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
     expect(await scroll.evaluate((node) => node.clientHeight)).toBeGreaterThan(target)
+    await targets(page, target)
     await page.screenshot({ path: screenshotPath(`output-large-${surface}-${test.info().project.name}`) })
+    await page.setViewportSize({ width: 320, height: 720 })
+    await page.evaluate(() => { document.documentElement.style.fontSize = '312%' })
+    await expect.poll(() => scroll.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop))
+      .toBeLessThanOrEqual(1)
+    await targets(page, target)
+    await page.screenshot({ path: screenshotPath(`output-largest-${surface}-${test.info().project.name}`) })
+    const compact = page.getByRole('button', { name: 'Compact' })
+    const close = page.getByTestId('close-output')
+    const option = browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''
+    await compact.focus()
+    for (const control of [all, close, scroll, reveal]) {
+      await page.keyboard.press(option + 'Tab')
+      await expect(control).toBeFocused()
+    }
+    for (const control of [scroll, close, all, compact]) {
+      await page.keyboard.press(option + 'Shift+Tab')
+      await expect(control).toBeFocused()
+    }
+    await close.click()
+    await expect(scroll).toHaveCount(0)
   })
 }
 
@@ -115,6 +159,7 @@ test('an aligned full window stays compact and pages only by request', async ({ 
   const initial = BigInt((await pages.first().getAttribute('data-from')) ?? '0')
   const show = page.getByRole('button', { name: 'Show 4095 earlier versions' })
   await expect(show).toBeVisible()
+  await targets(page, 44)
   await expect(scroll).toContainText(versions[4399])
   await page.getByRole('button', { name: 'Older', exact: true }).click()
   // Older reaches the grant boundary and drops one full page at the live end.
