@@ -1951,7 +1951,7 @@ impl CatalogueModule {
                 &recording,
                 actor_id,
                 admission.setup_selection(),
-                key.clone(),
+                &claim,
                 removal,
             )
             .await;
@@ -1966,7 +1966,7 @@ impl CatalogueModule {
                 // later reader is told that is unknown: the action is never performed again, and
                 // nobody is told it had no effect on the strength of a record that was never
                 // written.
-                let _ = catalogue.settle_failure(&key, &failure, kr_ipc::now_ms().get());
+                let _ = catalogue.settle_failure(&claim, &failure, kr_ipc::now_ms().get());
                 Err(failure.into_answer())
             }
         };
@@ -2066,10 +2066,11 @@ impl CatalogueModule {
         admission: &dyn Authority,
         actor: &ActorId,
         setup_selection: Option<(u64, &agent_programs::Selection)>,
-        key: ReceiptKey,
+        claim: &ReceiptClaim,
         removal: Option<(u64, u64)>,
     ) -> Answer<ParamsValue> {
         let now = kr_ipc::now_ms().get();
+        let key = claim.key.clone();
         let mut answer: Option<ParamsValue> = None;
         match method {
             Method::CatalogueAdd => {
@@ -2222,6 +2223,7 @@ impl CatalogueModule {
                 catalogue
                     .setup_with(
                         &plan,
+                        claim,
                         &mut Change::settling(&authority, key, now, &mut render),
                     )
                     .map_err(ProtocolError::from)?;

@@ -10244,7 +10244,7 @@ async fn an_action_is_claimed_once_settled_with_its_effect_and_recovered_as_unkn
     assert_eq!(failure.state(), kr_protocol::receipt::ReceiptState::Refused);
     assert_eq!(failure.answer().code, refusal.code());
     catalogue
-        .settle_failure(&ReceiptKey::new("kr:local", "two"), &failure, 5)
+        .settle_failure(&claim("two"), &failure, 5)
         .expect("recorded");
     let two = catalogue
         .receipt(&ReceiptKey::new("kr:local", "two"))
@@ -10264,7 +10264,7 @@ async fn an_action_is_claimed_once_settled_with_its_effect_and_recovered_as_unkn
         "not confirmed",
     ));
     catalogue
-        .settle_failure(&ReceiptKey::new("kr:local", "three"), &uncertain, 7)
+        .settle_failure(&claim("three"), &uncertain, 7)
         .expect("recorded");
     assert_eq!(
         catalogue
@@ -10357,7 +10357,7 @@ async fn a_sync_that_kept_a_new_root_and_then_failed_is_unknown_and_says_what_it
     assert_eq!(failure.state(), kr_protocol::receipt::ReceiptState::Refused);
     assert_eq!(failure.answer().code, stopped.code());
     catalogue
-        .settle_failure(&ReceiptKey::new("kr:local", "before"), &failure, 3)
+        .settle_failure(&claim("before"), &failure, 3)
         .expect("recorded");
 
     // A rotation, then the same missing index: the root commits before the index is fetched.
@@ -10400,7 +10400,7 @@ async fn a_sync_that_kept_a_new_root_and_then_failed_is_unknown_and_says_what_it
         "the answer names what stopped it: {answer:?}"
     );
     catalogue
-        .settle_failure(&ReceiptKey::new("kr:local", "after"), &failure, 6)
+        .settle_failure(&claim("after"), &failure, 6)
         .expect("recorded");
     let kept: serde_json::Value = serde_json::from_slice(
         &catalogue

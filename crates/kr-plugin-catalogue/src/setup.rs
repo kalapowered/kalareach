@@ -540,15 +540,18 @@ impl Catalogue {
     pub fn setup_with(
         &mut self,
         plan: &PluginSetupPlan,
+        expected: &crate::ReceiptClaim,
         change: &mut Change<'_>,
     ) -> CatalogueResult<InstallationView> {
         let authority = change.authority;
         let params = &plan.params;
         let key = crate::ReceiptKey::new(plan.actor_id.as_str(), params.action_id.to_string());
-        if change
-            .settlement
-            .as_ref()
-            .is_none_or(|item| item.key != key)
+        if expected.key != key
+            || expected.method != "plugin.setup"
+            || change
+                .settlement
+                .as_ref()
+                .is_none_or(|item| item.key != key)
         {
             return Err(changed());
         }
@@ -569,7 +572,7 @@ impl Catalogue {
         };
         let validate = |records: &Records<'_>| -> CatalogueResult<()> {
             if !records.receipt(&key)?.is_some_and(|record| {
-                record.claim.method == "plugin.setup"
+                record.claim == *expected
                     && record.state == kr_protocol::receipt::ReceiptState::Dispatching
             }) || source.plan(
                 records,

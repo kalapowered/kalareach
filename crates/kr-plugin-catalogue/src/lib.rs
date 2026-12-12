@@ -1122,12 +1122,12 @@ impl Catalogue {
     /// Returns [`CatalogueError::StorageUnavailable`] when it cannot be recorded.
     pub fn settle_failure(
         &mut self,
-        key: &ReceiptKey,
+        claim: &ReceiptClaim,
         failure: &Failure,
         now_ms: u64,
     ) -> CatalogueResult<()> {
         self.db
-            .receipts(|receipts| receipts.settle_failure(key, failure, now_ms))
+            .receipts(|receipts| receipts.settle_failure(claim, failure, now_ms))
     }
 
     /// Returns one action's receipt.
@@ -4736,7 +4736,7 @@ mod tests {
         let failure = recording.failure(&stopped.into());
         assert_eq!(failure.state(), ReceiptState::Unknown);
         catalogue
-            .settle_failure(&key, &failure, 3)
+            .settle_failure(&claim("install"), &failure, 3)
             .expect("recorded");
         drop(catalogue);
         let reopened = Catalogue::open(&home.path().join("catalogue"), local()).expect("reopens");
@@ -5128,7 +5128,7 @@ mod tests {
         assert_eq!(sync_failure.state(), ReceiptState::Unknown);
         assert_eq!(sync_failure.answer().code, ErrorCode::OutcomeUnknown);
         catalogue
-            .settle_failure(&ReceiptKey::new("kr:local", "sync"), &sync_failure, 3)
+            .settle_failure(&claim("sync"), &sync_failure, 3)
             .expect("recorded");
         assert_eq!(catalogue.active(&id).expect("enrolled"), None);
         assert_eq!(
@@ -5203,7 +5203,7 @@ mod tests {
             install_failure.answer()
         );
         catalogue
-            .settle_failure(&ReceiptKey::new("kr:local", "install"), &install_failure, 6)
+            .settle_failure(&claim("install"), &install_failure, 6)
             .expect("recorded");
         assert!(
             matches!(

@@ -1671,10 +1671,19 @@ impl ReceiptChanges<'_> {
     /// Returns [`CatalogueError::StorageUnavailable`] when it cannot be written.
     pub fn settle_failure(
         &self,
-        key: &ReceiptKey,
+        claim: &ReceiptClaim,
         failure: &Failure,
         now_ms: u64,
     ) -> CatalogueResult<()> {
+        let key = &claim.key;
+        if !self
+            .receipt(key)?
+            .is_some_and(|record| record.claim == *claim)
+        {
+            return Err(CatalogueError::StorageUnavailable {
+                detail: "the receipt no longer matches the submitted action".to_owned(),
+            });
+        }
         let state = failure.state();
         let error = failure.answer();
         self.0

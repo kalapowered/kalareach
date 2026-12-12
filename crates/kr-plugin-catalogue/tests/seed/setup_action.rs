@@ -100,18 +100,22 @@ async fn fixture(prior: SetupPrior) -> (tempfile::TempDir, Catalogue, PluginSetu
         )
         .expect("plan");
     let key = ReceiptKey::new(actor.as_str(), params.action_id.to_string());
-    let claim = ReceiptClaim {
-        key: key.clone(),
-        digest: vec![6; 32],
-        method: "plugin.setup".to_owned(),
-        method_version: 1,
-        deadline_ms: Some(500),
-    };
+    let claim = expected(&key);
     assert!(matches!(
         catalogue.claim(&claim, 1).expect("claimed"),
         Claimed::Fresh
     ));
     (home, catalogue, plan, key)
+}
+
+fn expected(key: &ReceiptKey) -> ReceiptClaim {
+    ReceiptClaim {
+        key: key.clone(),
+        digest: vec![6; 32],
+        method: "plugin.setup".to_owned(),
+        method_version: 1,
+        deadline_ms: Some(500),
+    }
 }
 
 fn apply(
@@ -131,7 +135,9 @@ fn apply(
         Ok(vec![1, 2, 3])
     };
     let mut change = Change::settling(answer, key.clone(), 2, &mut settle);
-    catalogue.setup_with(plan, &mut change).map(|_| ())
+    catalogue
+        .setup_with(plan, &expected(key), &mut change)
+        .map(|_| ())
 }
 
 #[tokio::test]
@@ -150,7 +156,7 @@ async fn setup_settles_one_enabled_installation_and_the_exact_receipt() {
         let revision = plan.admission_revision.get();
         assert!(
             catalogue
-                .setup_with(&plan, &mut Change::new(&answer))
+                .setup_with(&plan, &expected(&key), &mut Change::new(&answer))
                 .is_err()
         );
         answer.confirmed = false;
@@ -300,12 +306,81 @@ async fn setup_rechecks_the_snapshot_after_staging_before_any_row_changes() {
 }
 
 #[tokio::test]
+async fn setup_never_settles_a_replaced_claim() {
+    for sql in [
+        "UPDATE receipts SET digest=zeroblob(32)",
+        "UPDATE receipts SET method_version=2",
+    ] {
+        let (home, mut catalogue, plan, key) = fixture(SetupPrior::NeverInstalled).await;
+        let path = home.path().to_owned();
+        let answer = Answer {
+            digest: plan.action_digest().expect("digest"),
+            confirmed: true,
+            stand: true,
+            spent: AtomicUsize::new(0),
+            published: AtomicBool::new(false),
+            after_package: Some(Box::new(move || {
+                assert_eq!(old_connection(&path).execute(sql, []).expect("replace"), 1);
+            })),
+        };
+        assert!(matches!(
+            apply(&mut catalogue, &plan, &key, &answer, true),
+            Err(CatalogueError::InvalidArgument { .. })
+        ));
+        assert!(installed(&catalogue).is_none());
+        assert_eq!(
+            catalogue.admission_revision().expect("revision"),
+            plan.admission_revision.get()
+        );
+        let replaced = catalogue.receipt(&key).expect("read").expect("claim");
+        assert_ne!(replaced.claim, expected(&key));
+        assert_eq!(replaced.state, ReceiptState::Dispatching);
+        let recording = kr_plugin_catalogue::Recording::new(&answer);
+        let failure = recording.failure(&kr_protocol::error::ProtocolError::new(
+            kr_protocol::error::ErrorCode::PermissionDenied,
+            "refused",
+        ));
+        assert!(
+            catalogue
+                .settle_failure(&expected(&key), &failure, 3)
+                .is_err()
+        );
+        assert_eq!(catalogue.receipt(&key).expect("read"), Some(replaced));
+    }
+}
+
+#[tokio::test]
 async fn setup_checks_the_claim_and_repository_before_spending_or_staging() {
-    for wrong in ["key", "method", "state", "enrolment", "revision", "missing"] {
+    for wrong in [
+        "key",
+        "digest",
+        "version",
+        "deadline",
+        "method",
+        "state",
+        "enrolment",
+        "revision",
+        "missing",
+    ] {
         let (home, mut catalogue, mut plan, mut key) = fixture(SetupPrior::NeverInstalled).await;
         let old = old_connection(home.path());
         match wrong {
             "key" => key = ReceiptKey::new("device:another", plan.params.action_id.to_string()),
+            "digest" => assert_eq!(
+                old.execute("UPDATE receipts SET digest=zeroblob(32)", [])
+                    .expect("digest"),
+                1
+            ),
+            "version" => assert_eq!(
+                old.execute("UPDATE receipts SET method_version=2", [])
+                    .expect("version"),
+                1
+            ),
+            "deadline" => assert_eq!(
+                old.execute("UPDATE receipts SET deadline_ms=501", [])
+                    .expect("deadline"),
+                1
+            ),
             "method" => assert_eq!(
                 old.execute("UPDATE receipts SET method='plugin.install'", [])
                     .expect("method"),
