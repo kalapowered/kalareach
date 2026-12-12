@@ -137,6 +137,7 @@ class WebViewStartupTest {
                 .putExtra("ignored", true)
             val plain = Bundle().apply { putInt("window", 1) }
             assertSame(plain, plain.mainState())
+            assertNull(plain.updateState())
             assertFalse(plain.pendingAttention(freshLaunch(host, true)))
             host.intent = stale
             host.restoreMainLaunch(null)
@@ -145,6 +146,7 @@ class WebViewStartupTest {
             for (pending in listOf(true, false)) {
                 val update = Bundle().apply { putBoolean(UPDATE_STATE, pending) }
                 assertNull(update.mainState())
+                assertSame(update, update.updateState())
                 host.intent = stale
                 host.restoreMainLaunch(update)
                 assertNull(host.intent.data)

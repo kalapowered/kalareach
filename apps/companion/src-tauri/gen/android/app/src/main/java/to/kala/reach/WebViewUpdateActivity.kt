@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Parcelable
+import android.util.SparseArray
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
@@ -17,12 +19,18 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import to.kala.reach.companion.mobile.NotificationRoute
 import to.kala.reach.companion.mobile.WebViewProvider
+import to.kala.reach.companion.mobile.WebViewRecovery
+import to.kala.reach.companion.mobile.WebViewRecovery.Action
+import to.kala.reach.companion.mobile.WebViewRecovery.Event
 import to.kala.reach.platform.requestsAttention
 
 // The factory can choose a different class after a provider update or a process restart.
 internal const val UPDATE_STATE = "to.kala.reach.webview.update"
 internal const val MAIN_ATTENTION = "to.kala.reach.webview.returned"
+private const val UPDATE_HINT = "to.kala.reach.webview.hint"
+private const val FAILED_LISTING = "to.kala.reach.webview.listing"
 
+internal fun Bundle?.updateState(): Bundle? = this?.takeIf { it.containsKey(UPDATE_STATE) }
 internal fun Bundle?.mainState(): Bundle? = this?.takeUnless { it.containsKey(UPDATE_STATE) }
 
 internal fun Bundle?.pendingAttention(launch: Intent): Boolean =
@@ -43,47 +51,81 @@ internal fun storeListing(provider: WebViewProvider): Intent? {
 
 class WebViewUpdateActivity : Activity() {
   private var attention = false
-  private var starting = false
-  private var storeUnavailable = false
+  private lateinit var recovery: WebViewRecovery
+  private var paused = false
+  private var nightMode = Configuration.UI_MODE_NIGHT_UNDEFINED
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    // Never restore a Tauri window into this native screen.
-    super.onCreate(null)
+    val own = savedInstanceState.updateState()
+    super.onCreate(own)
     attention = savedInstanceState.pendingAttention(intent)
     setIntent(freshLaunch(this, attention))
-    showUpdate(currentProvider())
+    recovery = WebViewRecovery(own?.getBoolean(UPDATE_HINT) == true, own?.getString(FAILED_LISTING))
+    showPage()
+    refresh(Event.DISPLAY)
   }
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     attention = attention || intent.requestsAttention()
-    retry()
+    refresh(Event.INTENT)
+  }
+
+  override fun onPause() {
+    paused = true
+    super.onPause()
+  }
+
+  override fun onResume() {
+    super.onResume()
+    if (paused) {
+      paused = false
+      refresh(Event.RETURN)
+    }
   }
 
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
     outState.putBoolean(UPDATE_STATE, attention)
+    outState.putBoolean(UPDATE_HINT, recovery.showHint)
+    outState.putString(FAILED_LISTING, recovery.failedPackage)
   }
 
   override fun onRestoreInstanceState(savedInstanceState: Bundle) {
-    super.onRestoreInstanceState(Bundle())
+    super.onRestoreInstanceState(savedInstanceState.updateState() ?: Bundle())
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    showUpdate(currentProvider())
+    if (nightMode != (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK)) {
+      val scroll = SparseArray<Parcelable>()
+      findViewById<View>(R.id.update_page).saveHierarchyState(scroll)
+      showPage()
+      refresh(Event.DISPLAY)
+      findViewById<View>(R.id.update_page).restoreHierarchyState(scroll)
+    }
   }
 
-  private fun retry() {
-    val provider = currentProvider()
-    if (!provider.supported) {
-      showUpdate(provider, tried = true)
-      return
+  private fun refresh(event: Event, provider: WebViewProvider = currentProvider()) {
+    when (val action = recovery.check(provider, event)) {
+      Action.START -> {
+        // singleTask would otherwise send this window its own launch as onNewIntent.
+        val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        startActivity(freshLaunch(this, attention).addFlags(flags))
+      }
+      Action.OPEN_STORE -> {
+        val listing = storeListing(provider) ?: return
+        try {
+          startActivity(listing)
+        } catch (_: ActivityNotFoundException) {
+          refresh(Event.STORE_FAILED, provider)
+        } catch (_: SecurityException) {
+          refresh(Event.STORE_FAILED, provider)
+        }
+      }
+      Action.OFFER_STORE, Action.SETTINGS -> showActions(action == Action.OFFER_STORE)
+      Action.IGNORE -> Unit
     }
-    if (starting) return
-    starting = true
-    // singleTask would otherwise send the old screen its own launch as onNewIntent.
-    startActivity(freshLaunch(this, attention).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
   }
 
   @Suppress("DEPRECATION")
@@ -95,7 +137,7 @@ class WebViewUpdateActivity : Activity() {
       window.navigationBarColor = Color.TRANSPARENT
     }
     window.isNavigationBarContrastEnforced = false
-    val nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
     val light = nightMode != Configuration.UI_MODE_NIGHT_YES
     WindowCompat.getInsetsController(window, window.decorView).apply {
       isAppearanceLightStatusBars = light
@@ -109,44 +151,18 @@ class WebViewUpdateActivity : Activity() {
       insets
     }
     ViewCompat.requestApplyInsets(root)
+    findViewById<TextView>(R.id.update_help).text = getString(R.string.webview_help, WebViewProvider.MINIMUM)
+    findViewById<Button>(R.id.open_store).setOnClickListener { refresh(Event.STORE_PRESS) }
+    findViewById<Button>(R.id.retry_update).setOnClickListener { refresh(Event.RETRY) }
   }
 
-  private fun showUpdate(provider: WebViewProvider, tried: Boolean = false) {
-    // Keep the scroll position and keyboard focus when a retry fails.
-    if (!tried) showPage()
+  private fun showActions(offerStore: Boolean) {
     val hint = findViewById<TextView>(R.id.update_hint)
     val again = findViewById<Button>(R.id.retry_update)
-    val help = findViewById<TextView>(R.id.update_help)
     val store = findViewById<Button>(R.id.open_store)
-    help.text = getString(R.string.webview_help, WebViewProvider.MINIMUM)
-    fun noStore() {
-      storeUnavailable = true
-      store.visibility = View.GONE
-      hint.visibility = View.VISIBLE
-      again.setBackgroundResource(R.drawable.update_primary)
-      again.setTextColor(getColor(R.color.update_on_primary))
-    }
-    if (storeUnavailable || provider.packageId == null) noStore()
-    store.setOnClickListener {
-      val selected = currentProvider()
-      if (selected.supported) {
-        retry()
-        return@setOnClickListener
-      }
-      val listing = storeListing(selected)
-      if (listing == null) {
-        noStore()
-        return@setOnClickListener
-      }
-      try {
-        startActivity(listing)
-      } catch (_: ActivityNotFoundException) {
-        noStore()
-      } catch (_: SecurityException) {
-        noStore()
-      }
-    }
-    if (tried) hint.visibility = View.VISIBLE
-    again.setOnClickListener { retry() }
+    hint.visibility = if (recovery.showHint) View.VISIBLE else View.GONE
+    store.visibility = if (offerStore) View.VISIBLE else View.GONE
+    again.setBackgroundResource(if (offerStore) R.drawable.update_secondary else R.drawable.update_primary)
+    again.setTextColor(getColor(if (offerStore) R.color.update_text else R.color.update_on_primary))
   }
 }
