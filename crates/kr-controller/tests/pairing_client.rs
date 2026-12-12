@@ -43,7 +43,7 @@ use kr_pairing::budget::DurableClientBudgetStore;
 use kr_pairing::code::EnteredCode;
 use kr_pairing::platform::{BootIdentity, ClientBudgetStore, PairingClock};
 use kr_protocol::confirmation::{
-    ConfirmationDisplay, ConfirmationSubject, DescribedAction, OwnerConfirmationCompleteParams,
+    ConfirmationDisplay, ConfirmationSubject, DescribedAction, OwnerConfirmationCompleteParams, OwnerConfirmationCompleteResult,
     OwnerConfirmationPendingResult,
 };
 use kr_protocol::error::ErrorCode;
@@ -2436,7 +2436,7 @@ impl OwnerChannel for WatchedChannel {
     fn complete<'a>(
         &'a self,
         params: &'a OwnerConfirmationCompleteParams,
-    ) -> BoxFuture<'a, Result<(), ClientError>> {
+    ) -> BoxFuture<'a, Result<Option<OwnerConfirmationCompleteResult>, ClientError>> {
         self.completions.fetch_add(1, Ordering::SeqCst);
         self.inner.complete(params)
     }

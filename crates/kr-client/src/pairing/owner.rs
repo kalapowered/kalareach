@@ -30,8 +30,8 @@ use kr_pairing::platform::PairingClock;
 use kr_protocol::confirmation::{
     CLOCK_PURPOSE, CatalogueTrustPlan, ConfirmationDisplay, DescribedAction,
     ExclusiveManagementPlan, OrganisationEnrolPlan, OwnerConfirmationCompleteParams,
-    OwnerConfirmationPendingParams, OwnerConfirmationPendingResult, PendingConfirmation,
-    PluginInstallPlan, TransferControlPlan,
+    OwnerConfirmationCompleteResult, OwnerConfirmationPendingParams,
+    OwnerConfirmationPendingResult, PendingConfirmation, PluginInstallPlan, TransferControlPlan,
 };
 use kr_protocol::envelope::ActionTarget;
 use kr_protocol::error::ErrorCode;
@@ -77,11 +77,11 @@ pub trait OwnerChannel: Send + Sync {
     /// Reads the challenges the host holds open.
     fn pending(&self) -> BoxFuture<'_, Result<OwnerConfirmationPendingResult, ClientError>>;
 
-    /// Sends one answer.
+    /// Returns the typed completion. A receipt alone proves no answer.
     fn complete<'a>(
         &'a self,
         params: &'a OwnerConfirmationCompleteParams,
-    ) -> BoxFuture<'a, Result<(), ClientError>>;
+    ) -> BoxFuture<'a, Result<Option<OwnerConfirmationCompleteResult>, ClientError>>;
 
     /// Whether the host's hello says it writes the placement reading under its own label. A
     /// channel with no hello of a host says no, and a statement is then the publisher's whole.
@@ -141,7 +141,7 @@ impl OwnerChannel for SessionChannel {
     fn complete<'a>(
         &'a self,
         params: &'a OwnerConfirmationCompleteParams,
-    ) -> BoxFuture<'a, Result<(), ClientError>> {
+    ) -> BoxFuture<'a, Result<Option<OwnerConfirmationCompleteResult>, ClientError>> {
         Box::pin(async move {
             self.session
                 .mutate(
@@ -153,7 +153,7 @@ impl OwnerChannel for SessionChannel {
                     COMPLETION_TTL,
                 )
                 .await
-                .map(|_| ())
+                .map(|settled| settled.result().and_then(|value| value.to_typed().ok()))
         })
     }
 }
@@ -1354,7 +1354,14 @@ impl OwnerConfirmations {
         };
         let sent = tokio::time::timeout(ANSWER_WITHIN, self.channel.complete(&params)).await;
         match sent {
-            Ok(Ok(())) => ReviewOutcome::Confirmed,
+            Ok(Ok(Some(answer)))
+                if answer.confirmation_id == listed.request.confirmation_id
+                    && answer.channel == ConfirmationChannel::OwnerDevicePresence
+                    && answer.answered_at_ms.get() < expires_at_ms =>
+            {
+                ReviewOutcome::Confirmed
+            }
+            Ok(Ok(_)) => ReviewOutcome::Unknown,
             // The host's definite refusal: it did not take the answer. A host that says it does
             // not know what came of the answer has refused nothing, and one that says it cannot
             // take it now has not decided: the answer may yet be taken.
@@ -1371,17 +1378,21 @@ impl OwnerConfirmations {
             }
             // No reply, one that does not know, a transient refusal, or none from the host: it may
             // have taken the answer all the same.
-            Ok(Err(_)) | Err(_) => self.settled(&listed.request).await,
+            Ok(Err(_)) | Err(_) => self.settled(listed).await,
         }
     }
 
     /// Whether the host took an answer it gave no reply to, from what it lists now: a challenge it
     /// lists as answered was taken, and anything else leaves the outcome unknown.
-    async fn settled(&self, request: &OwnerConfirmationRequest) -> ReviewOutcome {
-        match tokio::time::timeout(ANSWER_WITHIN, self.channel.pending()).await {
+    async fn settled(&self, shown: &Listed) -> ReviewOutcome {
+        match tokio::time::timeout(ANSWER_WITHIN, self.pending()).await {
             Ok(Ok(listed))
-                if listed.pending.iter().any(|pending| {
-                    pending.answered && pending.request.confirmation_id == request.confirmation_id
+                if listed.iter().any(|pending| {
+                    pending.answered
+                        && pending.request == shown.request
+                        && pending.subject == shown.subject
+                        && pending.host_states_placement_reading
+                            == shown.host_states_placement_reading
                 }) =>
             {
                 ReviewOutcome::Confirmed
@@ -2868,6 +2879,7 @@ mod tests {
                 .collect(),
             params,
             pairing_digest: Digest256::from_bytes([1; 32]),
+            selection_digest: Digest256::from_bytes([9; 32]),
             host_device_id: host.host_device_id,
             actor_id: kr_transport::listener::device_principal(&host.device_id),
             enrolment: "2".repeat(32),
@@ -2930,6 +2942,10 @@ mod tests {
                 "pairing",
                 Box::new(|p| p.pairing_digest = Digest256::from_bytes([0; 32])),
             ),
+            (
+                "selection",
+                Box::new(|p| p.selection_digest = Digest256::from_bytes([0; 32])),
+            ),
             ("enrolment", Box::new(|p| p.enrolment.push('x'))),
             ("root", Box::new(|p| p.root_digest.push('x'))),
             ("generation", Box::new(|p| p.generation = U64::new(12))),
@@ -2956,7 +2972,52 @@ mod tests {
                 altered.action_digest().expect("changed digest"),
                 "{name}"
             );
-            assert!(check(&pending(altered), &host).is_err(), "{name}");
+            let mut edited = pending(altered.clone());
+            assert!(check(&edited, &host).is_err(), "{name}");
+            if matches!(
+                name,
+                "device" | "grant id" | "grant" | "host" | "actor" | "notice" | "enabled"
+            ) {
+                edited.request.action_digest = altered.action_digest().expect("matching digest");
+                assert_eq!(
+                    check(&edited, &host),
+                    Err(CannotCheck::Unreadable),
+                    "{name}"
+                );
+            }
+        }
+        let invalid: Edits<PluginSetupPlan> = vec![
+            (
+                "unordered requests",
+                Box::new(|p| p.requested.push("approval.respond".to_owned())),
+            ),
+            (
+                "unordered ceiling",
+                Box::new(|p| p.ceiling = vec!["z".to_owned(), "a".to_owned()]),
+            ),
+            ("unrequested", Box::new(|p| p.requested.clear())),
+            (
+                "duplicate",
+                Box::new(|p| p.params.grant.push("terminal.input".to_owned())),
+            ),
+            (
+                "bridge",
+                Box::new(|p| {
+                    p.params.grant = vec!["native_bridge.install".to_owned()];
+                    p.requested = p.params.grant.clone();
+                    p.notices = kr_protocol::confirmation::install_notices(&p.params.grant)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                }),
+            ),
+        ];
+        for (name, edit) in invalid {
+            let mut altered = plan.clone();
+            edit(&mut altered);
+            let mut shown = pending(altered.clone());
+            shown.request.action_digest = altered.action_digest().expect("matching digest");
+            assert_eq!(check(&shown, &host), Err(CannotCheck::Unreadable), "{name}");
         }
         let good = pending(plan.clone());
         let mut answered = good.clone();
@@ -3034,6 +3095,10 @@ mod tests {
     enum Reply {
         /// That it took it.
         Took,
+        Receipt,
+        WrongChannel,
+        WrongChallenge,
+        TooLate,
         /// Nothing, ever.
         Nothing,
         /// That it does not know what came of it.
@@ -3056,8 +3121,8 @@ mod tests {
 
         fn complete<'a>(
             &'a self,
-            _params: &'a OwnerConfirmationCompleteParams,
-        ) -> BoxFuture<'a, Result<(), ClientError>> {
+            params: &'a OwnerConfirmationCompleteParams,
+        ) -> BoxFuture<'a, Result<Option<OwnerConfirmationCompleteResult>, ClientError>> {
             self.completions.fetch_add(1, Ordering::SeqCst);
             if self.takes.load(Ordering::SeqCst) {
                 for pending in self.pending.lock().expect("the listing").iter_mut() {
@@ -3067,7 +3132,31 @@ mod tests {
             let reply = *self.reply.lock().expect("the reply");
             Box::pin(async move {
                 match reply {
-                    Reply::Took => Ok(()),
+                    Reply::Took => Ok(Some(OwnerConfirmationCompleteResult {
+                        confirmation_id: params.proof.request.confirmation_id,
+                        channel: params.proof.channel,
+                        answered_at_ms: TimestampMs::new(NOW),
+                    })),
+                    Reply::Receipt => Ok(None),
+                    Reply::WrongChannel | Reply::WrongChallenge | Reply::TooLate => {
+                        Ok(Some(OwnerConfirmationCompleteResult {
+                            confirmation_id: if matches!(reply, Reply::WrongChallenge) {
+                                ConfirmationId::new(Uuid::NIL)
+                            } else {
+                                params.proof.request.confirmation_id
+                            },
+                            channel: if matches!(reply, Reply::WrongChannel) {
+                                ConfirmationChannel::PairedOwnerDevice
+                            } else {
+                                params.proof.channel
+                            },
+                            answered_at_ms: if matches!(reply, Reply::TooLate) {
+                                params.proof.request.expires_at_ms
+                            } else {
+                                TimestampMs::new(NOW)
+                            },
+                        }))
+                    }
                     Reply::Nothing => std::future::pending().await,
                     Reply::OutcomeUnknown => Err(ClientError::Host(ProtocolError::new(
                         ErrorCode::OutcomeUnknown,
@@ -3251,6 +3340,59 @@ mod tests {
             );
             assert!(asked.0.lock().expect("the record").is_empty(), "{value:?}");
             assert_eq!(listing.completions.load(Ordering::SeqCst), 0, "{value:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_completion_requires_a_timely_matching_presence_result_or_exact_recovery() {
+        for reply in [
+            Reply::WrongChannel,
+            Reply::WrongChallenge,
+            Reply::TooLate,
+            Reply::Receipt,
+            Reply::Took,
+        ] {
+            let (owner, channel) = listed_device(
+                candidate("Pixel 8"),
+                grant(&[ActionRight::SessionView], an_hour()),
+            );
+            *channel.reply.lock().expect("reply") = reply;
+            let shown = owner.pending().await.expect("pending").remove(0);
+            let result = owner.review(&shown, &Asked(Mutex::new(Vec::new()))).await;
+            assert_eq!(
+                result,
+                if matches!(reply, Reply::Took) {
+                    ReviewOutcome::Confirmed
+                } else {
+                    ReviewOutcome::Unknown
+                }
+            );
+        }
+        for change in 0..=3 {
+            let (owner, channel) = listed_device(
+                candidate("Pixel 8"),
+                grant(&[ActionRight::SessionView], an_hour()),
+            );
+            *channel.reply.lock().expect("reply") = Reply::OutcomeUnknown;
+            let shown = owner.pending().await.expect("pending").remove(0);
+            {
+                let mut list = channel.pending.lock().expect("pending");
+                match change {
+                    0 => list[0].request.nonce = Nonce256::from_bytes([22; 32]),
+                    1 => list[0].display = ConfirmationDisplay::EstablishClock,
+                    2 => channel.takes.store(false, Ordering::SeqCst),
+                    _ => {}
+                }
+            }
+            let result = owner.review(&shown, &Asked(Mutex::new(Vec::new()))).await;
+            assert_eq!(
+                result,
+                if change == 3 {
+                    ReviewOutcome::Confirmed
+                } else {
+                    ReviewOutcome::Unknown
+                }
+            );
         }
     }
 
