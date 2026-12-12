@@ -1495,6 +1495,7 @@ pub fn table() -> Vec<Store> {
             ),
             owned: Vec::new(),
             kept: vec![
+                protocol::<skill::AgentTarget>("AgentTarget"),
                 protocol::<skill::AgentToolsInstallResult>("AgentToolsInstallResult"),
                 protocol::<skill::AgentToolsInstallUserResult>("AgentToolsInstallUserResult"),
                 protocol::<skill::AgentToolsRemoveResult>("AgentToolsRemoveResult"),
