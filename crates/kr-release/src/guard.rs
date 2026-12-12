@@ -5,10 +5,9 @@
 //! each tree to that, as a second check beside the build step that sets the feature in the tester
 //! cut alone: it reads the root-role key identifiers from the tester bundle's own root file and
 //! looks for their bytes in the tree. A production tree holds none of them in any file, its
-//! manifest included. A tester tree's controller holds every one of them, and one built without the
-//! feature does not.
+//! manifest included. In a tester tree, only the controller may hold them and it must hold them all.
 //!
-//! A production tree is read at two points. `check` and `sign` read the files of the tree and its
+//! Each tree is read at two points. `check` and `sign` read the files of the tree and its
 //! `release.json` as they stand, the manifest as a file of its own because the lister leaves it out.
 //! `sign` then reads the text that it is about to save as `release.json`, before it writes, because
 //! it writes the manifest again from its members and adds the signatures, which carry the signers'
@@ -20,9 +19,9 @@
 //!
 //! The check matches the exact bytes of each identifier as 64 lower-case hexadecimal digits of text,
 //! and refuses a root file that holds one in another form. A program that held a key in another
-//! form, as raw bytes or in another case, would escape the production side of this check. The tester
-//! side holds the product to the same form: the controller of a tester tree must hold every
-//! identifier as this text, so that check fails as soon as the product's form changes.
+//! form, as raw bytes or in another case, would escape the scan for forbidden identifiers. The
+//! tester controller must hold every identifier as this text, so that check fails as soon as the
+//! product's form changes.
 //!
 //! The matcher reports paths and counts and never what it matched. A path that itself holds an
 //! identifier is printed as a path.
@@ -47,36 +46,15 @@ const CONTROLLER: &str = "bin/kr-controller";
 ///
 /// # Errors
 ///
-/// Returns a refusal naming the files of a production tree that hold an identifier and how many
-/// each holds (its manifest is one of its files), or the count of identifiers a tester tree's
-/// controller lacks, and when the tester bundle's root file cannot be read as a root that names key
-/// identifiers.
+/// Refuses an unreadable tester root, a missing or incomplete tester controller, or any other
+/// file that holds an identifier. The refusal names each offending file and its count.
 ///
 /// A tester tree that is held returns how many identifiers its controller holds, which is all of
 /// them; a production tree returns nothing.
 pub fn held(tree: &Path, checkout: &Path, cut: Cut, target: &str) -> Result<Option<usize>> {
     let needles = identifiers(checkout)?;
     let controller = match cut {
-        Cut::Production => {
-            // The lister leaves the manifest out, and the manifest is read as a file of its own: a
-            // member that the manifest's own check does not look at could hold an identifier.
-            let mut paths: Vec<String> = tree::files(tree, target)?
-                .into_iter()
-                .map(|file| file.path)
-                .collect();
-            paths.push(MANIFEST_FILE.to_owned());
-            let mut holding = Vec::new();
-            for path in paths {
-                let found = count_in(&read(&tree.join(&path))?, &needles);
-                if found > 0 {
-                    holding.push(format!("{path} holds {found}"));
-                }
-            }
-            if !holding.is_empty() {
-                return Err(holds_some(needles.len(), &holding));
-            }
-            None
-        }
+        Cut::Production => None,
         Cut::Tester => {
             let program = read(&tree.join(CONTROLLER))
                 .map_err(|_| Refusal(format!("a tester tree carries no {CONTROLLER}")))?;
@@ -91,42 +69,53 @@ pub fn held(tree: &Path, checkout: &Path, cut: Cut, target: &str) -> Result<Opti
             Some(found)
         }
     };
+    // The lister omits the manifest. Read it too, including fields the manifest parser ignores.
+    let paths = tree::files(tree, target)?
+        .into_iter()
+        .map(|file| file.path)
+        .chain(std::iter::once(MANIFEST_FILE.to_owned()));
+    let mut holding = Vec::new();
+    for path in paths {
+        if cut == Cut::Tester && path == CONTROLLER {
+            continue;
+        }
+        let found = count_in(&read(&tree.join(&path))?, &needles);
+        if found > 0 {
+            holding.push(format!("{path} holds {found}"));
+        }
+    }
+    if !holding.is_empty() {
+        return Err(holds_some(cut, needles.len(), &holding));
+    }
     Ok(controller)
 }
 
-/// Holds the text that `sign` is about to save as `release.json` to what a production cut may carry.
-///
-/// `sign` writes the manifest again from its members and adds the signatures, which carry the
-/// identifier of each signer's key, so the text it saves is not the file that [`held`] read. A
-/// production cut whose text holds an identifier is refused in the form of [`held`]'s refusal, naming
-/// `release.json` and a count, and the caller writes nothing. A tester cut is not held to this.
+/// Checks the serialised manifest before `sign` saves it. Signatures and the spelling of paths
+/// can introduce identifiers that were absent from the original bytes.
 ///
 /// # Errors
 ///
-/// Returns a refusal when the tester bundle's root file cannot be read as identifiers, or when the
-/// text of a production cut holds one.
+/// Refuses an unreadable tester root or any tester identifier in the new manifest.
 pub fn saved(checkout: &Path, cut: Cut, text: &[u8]) -> Result<()> {
-    match cut {
-        Cut::Tester => Ok(()),
-        Cut::Production => {
-            let needles = identifiers(checkout)?;
-            let found = count_in(text, &needles);
-            if found > 0 {
-                return Err(holds_some(
-                    needles.len(),
-                    &[format!("{MANIFEST_FILE} holds {found}")],
-                ));
-            }
-            Ok(())
-        }
+    let needles = identifiers(checkout)?;
+    let found = count_in(text, &needles);
+    if found > 0 {
+        return Err(holds_some(
+            cut,
+            needles.len(),
+            &[format!("{MANIFEST_FILE} holds {found}")],
+        ));
     }
+    Ok(())
 }
 
-/// The refusal of a production tree whose files hold identifiers, which names each file and its
-/// count and no value. Both scans of a production tree refuse in this one form.
-fn holds_some(needles: usize, holding: &[String]) -> Refusal {
+fn holds_some(cut: Cut, needles: usize, holding: &[String]) -> Refusal {
+    let rule = match cut {
+        Cut::Production => "a production tree holds none of",
+        Cut::Tester => "a tester tree outside its controller holds none of",
+    };
     Refusal(format!(
-        "a production tree holds none of the tester catalogue root's {needles} key identifiers, \
+        "{rule} the tester catalogue root's {needles} key identifiers, \
          and {} of its files hold some: {}",
         holding.len(),
         holding.join(", ")
