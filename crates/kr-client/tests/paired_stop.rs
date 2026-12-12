@@ -571,7 +571,8 @@ fn kr_req_13_12_every_removal_of_the_attempt_file_ends_with_a_flush_of_its_folde
 }
 
 /// KR-REQ-13.12: a clear whose removal does not run says so, and leaves the file as it stood: the
-/// failure is not the one of a removal that ran and whose flush failed.
+/// failure is not the one of a removal that ran and whose flush failed. The removal fails for real:
+/// a directory stands where the attempt file was, and the store cannot remove a file from it.
 #[test]
 fn kr_req_13_12_a_clear_whose_removal_does_not_run_says_the_file_was_not_removed() {
     type Clear = fn(&PairedHosts, &AttemptKey) -> Result<(), ClearFailure>;
@@ -588,17 +589,19 @@ fn kr_req_13_12_a_clear_whose_removal_does_not_run_says_the_file_was_not_removed
         let (_directory, records) = store();
         let attempt = waiting(&host(1), 1, AttemptMode::Code);
         stand(&records, &attempt, "unmarked");
-        let before = bytes(&records);
+        let place = attempt_file(&records);
+        std::fs::remove_file(&place).expect("the attempt file is taken away");
+        std::fs::create_dir(&place).expect("a directory stands where the attempt file was");
 
-        let removal = records.fail_attempt_removal();
         let refused = clear(&records, &attempt.key());
-        drop(removal);
         assert!(
             refused.as_ref().is_err_and(|failure| !failure.removed),
             "{name}: a removal that did not run is not said as one that ran"
         );
-        assert_eq!(bytes(&records), before, "{name}: the file stands as it did");
+        assert!(place.is_dir(), "{name}: what stands there stands as it did");
 
+        std::fs::remove_dir(&place).expect("the place is free");
+        stand(&records, &attempt, "unmarked");
         clear(&records, &attempt.key()).unwrap_or_else(|failure| {
             panic!("{name}: the clear goes through once the removal can run: {failure:?}")
         });
