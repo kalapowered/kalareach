@@ -905,7 +905,7 @@ describe('the view reading older pages by itself while its text does not fill it
   it('stops when the person scrolls in the middle of a page that comes in parts', async () => {
     laidOut()
     // The read that is out will be answered with 100 bytes of the page: short of it.
-    const { port, asked, controls, release } = holding(3, 100)
+    const { port, asked, controls, release, answered } = holding(3, 100)
     controls.records.appendOutput(SESSION_BUILD, REPAINTED)
     openFilling(port)
     await waitFor(() => {
@@ -916,6 +916,10 @@ describe('the view reading older pages by itself while its text does not fill it
     })
     act(() => {
       release()
+    })
+    // The answer has been handed to the view: only then does 'no further request' say anything.
+    await act(async () => {
+      await answered()
     })
     await turn()
     // The read goes no further: what it had is not shown, and the rest of the page is not asked for.
@@ -1290,6 +1294,37 @@ describe('an older page and the live end, at a window that is full (KR-REQ-13.15
       release()
     })
     // The event was no reader's: the fill reads on to the start of the output.
+    await waitFor(
+      () => {
+        expect(held()[0]).toBe('0')
+      },
+      { timeout: 4000 }
+    )
+    await turn()
+    expect(asked).toHaveLength(7)
+  })
+
+  it('goes on filling after a scroll event at the foot of a window that follows, over the view by a few pixels', async () => {
+    laidOut()
+    const { port, asked, controls, release } = holding(3)
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port)
+    await waitFor(() => {
+      expect(asked).toHaveLength(3)
+    })
+    act(() => {
+      const element = screen.getByTestId('output-scroll')
+      // Ten pixels over the view and scrolled the ten pixels: the foot of a window that follows. The
+      // event is nobody's act, and the text is as it was after it.
+      Object.defineProperty(element, 'scrollHeight', { configurable: true, value: 210 })
+      element.scrollTop = 10
+      fireEvent.scroll(element)
+      Reflect.deleteProperty(element, 'scrollHeight')
+    })
+    act(() => {
+      release()
+    })
+    // The fill was not ended by it: it reads on to the start of the output.
     await waitFor(
       () => {
         expect(held()[0]).toBe('0')
