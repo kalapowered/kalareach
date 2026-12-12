@@ -155,8 +155,24 @@ impl Desk {
     }
 }
 
+fn authorised(
+    host: &PairedHost,
+    device: DeviceId,
+    rights: &[ActionRight],
+    supported: bool,
+    connected: bool,
+    current: &[PairedHost],
+) -> bool {
+    device == host.device_id
+        && rights.contains(&ActionRight::HostManage)
+        && supported
+        && connected
+        && !matches!(host.proposed_grant.expiry, GrantExpiry::At { expires_at_ms } if expires_at_ms.get() <= now())
+        && current.contains(host)
+}
+
 fn owner(state: &AppState) -> Result<(PairedHost, EnvironmentId, Arc<Session>, u64)> {
-    let (host_id, environment, session, link) = state.paired_snapshot()?;
+    let (actor_device, environment, session, link) = state.paired_snapshot()?;
     let connection = state.connection()?;
     let Standing::Paired {
         host,
@@ -168,13 +184,15 @@ fn owner(state: &AppState) -> Result<(PairedHost, EnvironmentId, Arc<Session>, u
     };
     require(
         Arc::ptr_eq(&connection.session(), &session)
-            && *device_id == host_id
-            && *device_id == host.device_id
-            && rights.contains(&ActionRight::HostManage)
-            && session.transport().supports_plugin_setup()
-            && session.can_write()
-            && !matches!(host.proposed_grant.expiry,GrantExpiry::At{expires_at_ms} if expires_at_ms.get()<=now())
-            && state.device()?.owner_hosts().contains(host),
+            && *device_id == actor_device
+            && authorised(
+                host,
+                *device_id,
+                rights,
+                session.transport().supports_plugin_setup(),
+                session.can_write(),
+                &state.device()?.owner_hosts(),
+            ),
     )?;
     Ok(((**host).clone(), environment, session, link))
 }
@@ -379,6 +397,9 @@ impl Attempt {
     }
     async fn reconcile(&mut self, session: &Session) {
         let asking = self.status == Status::Pending;
+        if asking && self.until <= now() {
+            return;
+        }
         if !asking && self.status != Status::Unknown {
             return;
         }
@@ -545,6 +566,8 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
     for record in &mut book.journal.records {
         if record.here(&scope) && record.device == scope.host.device_id {
             let was = record.status;
+            desk.current(&id)?;
+            scope.live(state)?;
             record.reconcile(&session).await;
             changed |= was != record.status;
         }
@@ -582,7 +605,18 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
         }
         let mut status = record.status;
         if status == Status::Completed {
-            if !package.installed || !package.enabled {
+            if !package.installed
+                || !package.enabled
+                || package
+                    .build_catalogue_id
+                    .as_ref()
+                    .zip(package.build_version.as_ref())
+                    .zip(package.build_package_digest.as_ref())
+                    .and_then(|((catalogue, version), digest)| {
+                        release(catalogue, version, digest).ok()
+                    })
+                    != Some(record.release)
+            {
                 continue;
             }
             if matches!(
@@ -626,6 +660,24 @@ async fn pending(
         )
         .await
         .map_err(|_| refused())?;
+    exact_pending(
+        &all,
+        host,
+        offer,
+        request,
+        answered,
+        session.transport().host_states_placement_reading(),
+    )
+}
+
+fn exact_pending(
+    all: &OwnerConfirmationPendingResult,
+    host: &PairedHost,
+    offer: &Offer,
+    request: &OwnerConfirmationRequest,
+    answered: bool,
+    placement: bool,
+) -> Result<Listed> {
     let mut matching = all
         .pending
         .iter()
@@ -638,12 +690,12 @@ async fn pending(
             && request.expires_at_ms.get() > now(),
     )?;
     let subject = check(current, host).map_err(|_| refused())?;
-    require(matches!(&subject,Subject::PluginSetup(plan) if plan.params==offer.params))?;
+    require(matches!(&subject, Subject::PluginSetup(plan) if plan.params == offer.params))?;
     Ok(Listed {
         request: request.clone(),
         subject: Ok(subject),
         answered,
-        host_states_placement_reading: session.transport().host_states_placement_reading(),
+        host_states_placement_reading: placement,
     })
 }
 
@@ -691,6 +743,16 @@ pub(crate) async fn ask(state: &AppState, reference: &str) -> Result<OwnerView> 
     desk.current(&id)?;
     let answer = session.send(&composed).await;
     session.settle(record.ask).await;
+    if matches!(&answer,Err(ClientError::Host(error) | ClientError::Refused { error, .. }) if kr_client::error::is_definite(error.code))
+    {
+        book.change(
+            record.spend,
+            Status::Pending,
+            Status::Refused,
+            record.digest,
+        )?;
+        return Err(refused());
+    }
     let challenge: OwnerConfirmationRequestResult = answer
         .map_err(|_| refused())?
         .to_typed()

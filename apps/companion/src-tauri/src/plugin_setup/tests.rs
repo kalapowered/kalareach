@@ -298,3 +298,140 @@ fn only_the_exact_applied_receipt_resolves_a_lost_setup() {
     record.apply(&answer, record.spend, method);
     assert_eq!(record.status, Status::Refused);
 }
+
+#[test]
+fn management_is_current_only_for_one_live_negotiated_pairing() {
+    let mut host = paired();
+    let rights = [ActionRight::HostManage];
+    let device = host.device_id;
+    let current = std::slice::from_ref(&host);
+    assert!(authorised(&host, device, &rights, true, true, current));
+    assert!(!authorised(
+        &host,
+        host.host_device_id,
+        &rights,
+        true,
+        true,
+        current
+    ));
+    assert!(!authorised(
+        &host,
+        device,
+        &[ActionRight::SessionView],
+        true,
+        true,
+        current
+    ));
+    assert!(!authorised(&host, device, &rights, false, true, current));
+    assert!(!authorised(&host, device, &rights, true, false, current));
+    assert!(!authorised(&host, device, &rights, true, true, &[]));
+    let mut new = host.clone();
+    new.grant_id = GrantId::new(kr_ipc::new_uuid());
+    assert!(!authorised(&host, device, &rights, true, true, &[new]));
+    host.proposed_grant.expiry = GrantExpiry::At {
+        expires_at_ms: TimestampMs::new(now() + 60_000),
+    };
+    assert!(authorised(
+        &host,
+        device,
+        &rights,
+        true,
+        true,
+        std::slice::from_ref(&host)
+    ));
+    host.proposed_grant.expiry = GrantExpiry::At {
+        expires_at_ms: TimestampMs::new(0),
+    };
+    assert!(!authorised(
+        &host,
+        device,
+        &rights,
+        true,
+        true,
+        std::slice::from_ref(&host)
+    ));
+}
+
+#[test]
+fn a_current_answer_matches_the_original_request_and_offer() {
+    use kr_protocol::confirmation::{
+        ConfirmationDisplay, PendingConfirmation, PluginSetupPlan, install_notices,
+    };
+    use kr_protocol::ids::ConfirmationId;
+    use kr_protocol::pairing::SensitiveAction;
+    use kr_protocol::scalars::Nonce256;
+    let host = paired();
+    let found = offers(&facts(), &host, EnvironmentId::new(kr_ipc::new_uuid()));
+    let offer = &found[0];
+    let mut requested = offer.params.grant.clone();
+    requested.sort();
+    let plan = PluginSetupPlan {
+        params: offer.params.clone(),
+        host_device_id: host.host_device_id,
+        actor_id: kr_transport::listener::device_principal(&host.device_id),
+        pairing_digest: Digest256::from_bytes([1; 32]),
+        enrolment: "2".repeat(32),
+        root_digest: "3".repeat(64),
+        generation: U64::new(4),
+        index_digest: "5".repeat(64),
+        admission_revision: U64::new(6),
+        publisher_id: "example".into(),
+        ceiling: vec![],
+        requested,
+        grant_statement: Nullable::null(),
+        notices: install_notices(&offer.params.grant)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        enabled: true,
+    };
+    let request = OwnerConfirmationRequest {
+        confirmation_id: ConfirmationId::new(kr_ipc::new_uuid()),
+        action: SensitiveAction::GrantExecutableCapability,
+        action_digest: plan.action_digest().expect("digest"),
+        destination_keys: Nullable::null(),
+        destination_rights: CanonicalSet::new(),
+        host_device_id: host.host_device_id,
+        host_endpoint_id: host.host_endpoint_id,
+        nonce: Nonce256::from_bytes([6; 32]),
+        expires_at_ms: TimestampMs::new(now() + 60_000),
+    };
+    let mut response = OwnerConfirmationPendingResult {
+        pending: vec![PendingConfirmation {
+            request: request.clone(),
+            answered: false,
+            display: ConfirmationDisplay::PluginSetup(Box::new(plan)),
+        }],
+    };
+    let check =
+        |response: &OwnerConfirmationPendingResult,
+         offer: &Offer,
+         request: &OwnerConfirmationRequest,
+         answered| exact_pending(response, &host, offer, request, answered, true);
+    assert!(
+        !check(&response, offer, &request, false)
+            .expect("fresh")
+            .answered
+    );
+    assert!(check(&response, offer, &request, true).is_err());
+    response.pending[0].answered = true;
+    assert!(
+        check(&response, offer, &request, true)
+            .expect("answered")
+            .answered
+    );
+    assert!(check(&response, offer, &request, false).is_err());
+    let mut other = offer.clone();
+    other.params.action_id = action();
+    assert!(check(&response, &other, &request, true).is_err());
+    let mut changed = request.clone();
+    changed.nonce = Nonce256::from_bytes([7; 32]);
+    assert!(check(&response, offer, &changed, true).is_err());
+    let mut duplicate = response.clone();
+    duplicate.pending.push(response.pending[0].clone());
+    assert!(check(&duplicate, offer, &request, true).is_err());
+    response.pending[0].request.expires_at_ms = TimestampMs::new(0);
+    assert!(check(&response, offer, &response.pending[0].request, true).is_err());
+    response.pending.clear();
+    assert!(check(&response, offer, &request, true).is_err());
+}
