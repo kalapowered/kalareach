@@ -51,8 +51,9 @@ pub const UNSERVED_TARGETS_URL: &str = "https://tester-catalogue.invalid/targets
 /// source: the entries of the tester bundle's signed index, by [`TesterPin::from_index`], which is
 /// the index the bundle serves, so the pin cannot name a package or a build record that the index
 /// does not hold. The bundle's lock has to name exactly those entries, each at the index's version
-/// and manifest digest. Where it does not, where the index has no entry or where the file names no
-/// key, the build trusts nothing.
+/// and manifest digest, and neither the lock nor the index names a package identifier twice. Where
+/// it does not, where the index has no entry or where the file names no key, the build trusts
+/// nothing.
 #[cfg(feature = "tester-trust")]
 pub(crate) fn compiled() -> Option<TesterSet> {
     let index = crate::bundled_files_tester::FILES
@@ -68,7 +69,8 @@ pub(crate) fn compiled() -> Option<TesterSet> {
 }
 
 /// The set that `keys` and `threshold` name, with the pin of the entries of `index`, where the
-/// bundle's `lock` names exactly the index's entries and no other package; otherwise nothing.
+/// bundle's `lock` names exactly the index's entries and no other package, and neither the lock nor
+/// the index names a package identifier twice; otherwise nothing.
 #[cfg(feature = "tester-trust")]
 fn pinned_set(keys: &[&str], threshold: u64, lock: &[u8], index: &[u8]) -> Option<TesterSet> {
     if keys.is_empty() {
@@ -77,6 +79,19 @@ fn pinned_set(keys: &[&str], threshold: u64, lock: &[u8], index: &[u8]) -> Optio
     let lock =
         kr_plugin_sdk::bundle::BundleLock::from_slice(lock, "the tester bundle's lock").ok()?;
     let index: CatalogueIndex = serde_json::from_slice(index).ok()?;
+    let mut locked_ids = BTreeSet::new();
+    let mut indexed_ids = BTreeSet::new();
+    if !lock
+        .packages
+        .iter()
+        .all(|package| locked_ids.insert(&package.plugin_id))
+        || !index
+            .entries
+            .iter()
+            .all(|entry| indexed_ids.insert(&entry.plugin_id))
+    {
+        return None;
+    }
     let entries_are_locked = index.entries.iter().all(|entry| {
         lock.package(&entry.plugin_id).is_some_and(|package| {
             package.version == entry.version && package.manifest.digest == entry.manifest_digest
