@@ -744,9 +744,15 @@ test.describe("a session's retained output of returns and erases with nothing pr
   test('stands a short text at the foot of the pane on a phone', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=ios&session=${MAIN}`)
-    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+    const session = page.locator('.m-session')
+    await expect(session).toHaveAttribute('data-pane', 'semantic')
+    await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    await expect(session).toHaveAttribute('data-pane', 'terminal')
     await write(page, 'one\r\ntwo\r\nthree\r\n')
-    await page.getByRole('tab', { name: 'Output', exact: true }).click()
+    await page.getByRole('button', { name: 'More keys and options' }).click()
+    await page.getByTestId('tray-output').click()
+    await expect(session).toHaveAttribute('data-pane', 'output')
     const scroll = page.getByTestId('output-scroll')
     await expect(scroll).toContainText('three')
     // The pane has a height of its own and the text is a few rows: the text stands at its foot, as
