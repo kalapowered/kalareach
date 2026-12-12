@@ -872,11 +872,38 @@ test('on the session a press on the message opens and sends nothing, and a press
     .toBe(1)
 })
 
-/** What a software keyboard covers on a screen 320 by 568: the session is then taller than the room above it. */
-const TALL_KEYBOARD = 368
+/**
+ * A keyboard that the session is first read under. It only has to be up: how much more it must cover for the page's
+ * rest to scroll the place is worked out from what the page measures under it, so no height of a bar or of the foot is
+ * counted here.
+ */
+const PROBE_KEYBOARD = 200
 
-/** The least that the place must scroll for the case to say anything about a scroll. */
+/** The least that the page's rest must scroll the place for the case to say anything about a scroll. */
 const LEAST_SCROLL = 24
+
+/** What the place is made to scroll beyond the least, so that a fraction of a pixel of layout leaves the case its scroll. */
+const SCROLL_MARGIN = 16
+
+interface Box {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+/** A box for a failure message, to a tenth of a pixel. */
+function boxWords(box: Box): string {
+  return `left ${box.left.toFixed(1)}, right ${box.right.toFixed(1)}, top ${box.top.toFixed(1)}, bottom ${box.bottom.toFixed(1)}`
+}
+
+/** How far two boxes lie over one another, in each direction: none where they lie apart or only touch. */
+function overlapOf(first: Box, second: Box): { readonly width: number; readonly height: number } {
+  return {
+    width: Math.max(0, Math.min(first.right, second.right) - Math.max(first.left, second.left)),
+    height: Math.max(0, Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top))
+  }
+}
 
 /** Puts the pointer on the message's words, which holds the message while the case reads. */
 async function holdMessage(page: Page): Promise<void> {
@@ -885,13 +912,26 @@ async function holdMessage(page: Page): Promise<void> {
   await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2)
 }
 
-/** How far the place can scroll: the one reading that no message has to be standing for. */
-function readRoom(page: Page): Promise<number> {
+/**
+ * How far the session passes the place (the room the place has to scroll) and how much height the body keeps over its
+ * least while it does not. The foot grows by what a keyboard covers, one for one, so the two together say how much more
+ * a keyboard must cover for the place to scroll by a given distance: the spare of the body, then that distance, less
+ * the room the place already has. Neither reading depends on how far the place has scrolled or on the message.
+ */
+function readFit(page: Page): Promise<{ readonly room: number; readonly spare: number }> {
   return page.evaluate(() => {
     const place = document.querySelector<HTMLElement>('.m-main')
-    if (place === null) throw new Error('the place is not drawn')
-    return place.scrollHeight - place.clientHeight
+    const body = document.querySelector<HTMLElement>('.m-session > .ms-body')
+    if (place === null || body === null) throw new Error('the place or the body is not drawn')
+    const least = parseFloat(getComputedStyle(body).minHeight)
+    if (Number.isNaN(least)) throw new Error('the body has no least height')
+    return { room: place.scrollHeight - place.clientHeight, spare: Math.max(0, body.getBoundingClientRect().height - least) }
   })
+}
+
+/** The keyboard's measure on the document, as the page keeps it. */
+function measuredKeyboard(page: Page): Promise<string> {
+  return page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--keyboard').trim())
 }
 
 /** Where the message, the composer, Send and the top bar lie, and how far the place has scrolled and can scroll. */
@@ -924,100 +964,149 @@ function readScrolled(page: Page) {
 }
 
 /**
- * With a keyboard up the session is taller than the room above it, and the place scrolls with the
- * composer in it: the composer's top moves and nothing changes its size. A message that stands while the
- * place scrolls is carried with it, so it never lies over the composer or Send, and Send still sends.
+ * Where the message, the top bar, Send and the field's line that holds the caret lie, whether the page holds the message
+ * under the bar, and how far the place has scrolled. The caret stands at the end of the text and the field is scrolled to
+ * its end, so its line is the last that the field shows: from one line's height above the foot of the field's text. `sendHit`
+ * and `caretHit` say whether what lies at the centre of Send and of that line is Send and the field.
  */
-test('the message stays clear of the composer and of Send when the place scrolls under a keyboard, and Send sends', async ({
+function readHeld(page: Page) {
+  return page.evaluate(() => {
+    const find = <T extends HTMLElement>(selector: string): T => {
+      const found = document.querySelector<T>(selector)
+      if (found === null) throw new Error(`nothing matches ${selector}`)
+      return found
+    }
+    const boxOf = (box: DOMRect) => ({ left: box.left, top: box.top, right: box.right, bottom: box.bottom })
+    const toast = find('.m-shell > .toast')
+    const send = find('[data-watch="send"]')
+    const field = find<HTMLTextAreaElement>('.m-session > .m-composer textarea:not([data-program-keyboard])')
+    const place = find('.m-main')
+    const style = getComputedStyle(field)
+    const lineHeight = parseFloat(style.lineHeight)
+    if (Number.isNaN(lineHeight)) throw new Error('the field has no line height')
+    const fieldBox = field.getBoundingClientRect()
+    const foot = fieldBox.top + field.clientTop + field.clientHeight - (parseFloat(style.paddingBottom) || 0)
+    const caret = { left: fieldBox.left, top: foot - lineHeight, right: fieldBox.right, bottom: foot }
+    const hits = (box: { left: number; top: number; right: number; bottom: number }, owner: HTMLElement): boolean => {
+      const found = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)
+      return found !== null && owner.contains(found)
+    }
+    const sendBox = boxOf(send.getBoundingClientRect())
+    return {
+      held: toast.hasAttribute('data-held'),
+      toast: boxOf(toast.getBoundingClientRect()),
+      send: sendBox,
+      caret,
+      bar: find('.m-topbar').getBoundingClientRect().bottom,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      covered: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--keyboard')) || 0,
+      scrolled: place.scrollTop,
+      room: place.scrollHeight - place.clientHeight,
+      atEnd: field.selectionStart === field.selectionEnd && field.selectionEnd === field.value.length,
+      toEnd: Math.max(0, field.scrollHeight - field.clientHeight - field.scrollTop),
+      sendHit: hits(sendBox, send),
+      caretHit: hits(caret, field)
+    }
+  })
+}
+
+/**
+ * With a keyboard that the session passes the place under, the page's own rest scrolls the place to put the field's
+ * line on the keyboard's edge. Under the top bar there lies then little of the session above the composer, so the message,
+ * which is taller than its own Dismiss, has no room above the composer: the page holds it under the top bar, over the upper
+ * part of what lies under it. Held, it stands whole inside the screen and clear of the top bar, and it covers no part
+ * of Send and no part of the field's line that holds the caret, so that Send is pressed and the caret is read as they are
+ * where there is no message. The keyboard is worked out at run time from the page's measures.
+ */
+test("a message held under the top bar covers no part of Send or of the caret's line when the page rests the field on a keyboard by scrolling the place, and Send sends", async ({
   page
 }) => {
   await openSessionConversation(page, 'ios', SCREENS[1], 1)
   await fillTooLong(page)
   await raiseOnSession(page)
-  // The keyboard's measure is written on the document with no text field in focus. The stand-in keyboard of the
-  // phone cases stands only while a field has the focus, and a field in focus under a keyboard is put on its
-  // edge by the page, which scrolls the place to its end: no scroll would be left for the case to make.
-  await page.evaluate((covered) => {
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-    document.documentElement.style.setProperty('--keyboard', `${String(covered)}px`)
-  }, TALL_KEYBOARD)
-  await expect(page.locator('.m-session'), 'the session knows the keyboard is up').toHaveAttribute('data-keyboard', '')
+  const field = page.getByLabel('Message this session')
+  // The caret stands at the end of the text, as it does after the text is typed, and the field is scrolled to its end.
+  await field.evaluate((node) => {
+    const area = node as HTMLTextAreaElement
+    area.setSelectionRange(area.value.length, area.value.length)
+    area.scrollTop = area.scrollHeight
+  })
+  await field.focus()
   // The keyboard moves the message, and the pointer that held it lies where it was: the message goes its time after the
-  // pointer has left it. The pointer is put back on its words before the reading that waits for the room, which reads the
-  // place alone and never needs the message.
+  // pointer has left it. The pointer is put back on its words after each change that moves them.
+  await keyboard(page, PROBE_KEYBOARD)
+  await expect
+    .poll(() => measuredKeyboard(page), { message: 'the page measures the first keyboard', timeout: PRESENTATION_DEADLINE })
+    .toBe(`${String(PROBE_KEYBOARD)}px`)
+  await holdMessage(page)
+  await settle(page)
+  const probed = await readFit(page)
+  // What the session passes the place by, or what its body keeps over its least, is made up to the scroll that the case
+  // asks for by more keyboard: the foot grows by what the keyboard covers, one for one.
+  const covered = Math.ceil(PROBE_KEYBOARD + LEAST_SCROLL + SCROLL_MARGIN + probed.spare - probed.room)
+  await keyboard(page, covered)
+  await expect
+    .poll(() => measuredKeyboard(page), { message: 'the page measures the keyboard', timeout: PRESENTATION_DEADLINE })
+    .toBe(`${String(covered)}px`)
   await holdMessage(page)
   await expect
-    .poll(() => readRoom(page), {
-      message: 'with the keyboard up the session is taller than the place, which scrolls',
+    .poll(() => page.evaluate(() => document.querySelector<HTMLElement>('.m-main')?.scrollTop ?? -1), {
+      message: `the page rests the field on the keyboard's edge by scrolling the place (a keyboard of ${String(covered)} points, worked out from the room ${String(probed.room)} and the spare ${String(probed.spare)} under ${String(PROBE_KEYBOARD)})`,
       timeout: PRESENTATION_DEADLINE
     })
     .toBeGreaterThanOrEqual(LEAST_SCROLL)
-  await page.evaluate(() => {
-    const place = document.querySelector<HTMLElement>('.m-main')
-    if (place === null) throw new Error('the place is not drawn')
-    place.scrollTop = 0
-  })
   await settle(page)
   await holdMessage(page)
-  // The reach that the message rests above is the composer's: the difference of the two is read until it is none.
-  await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          const toast = document.querySelector<HTMLElement>('.m-shell > .toast')
-          const composer = document.querySelector('.m-session > .m-composer')
-          if (toast === null || composer === null) throw new Error('the message or the composer is not drawn')
-          const frame = toast.offsetParent
-          if (frame === null) throw new Error('the message has no frame')
-          const reach = Math.max(0, Math.ceil(frame.getBoundingClientRect().bottom - composer.getBoundingClientRect().top))
-          return Number.parseFloat(document.documentElement.style.getPropertyValue('--toast-composer-room')) - reach
-        }),
-      { message: "the composer's reach is published for the message", timeout: PRESENTATION_DEADLINE }
-    )
-    .toBe(0)
-  await holdMessage(page)
-  const before = await readScrolled(page)
-  expect(before.held, 'the message is not held under the top bar before the scroll').toBe(false)
-  // The place is scrolled as far as keeps the message, with the gaps it keeps, under the top bar.
-  const want = before.composer.top - (before.bar.bottom + before.toast.height + 3 * before.gap + 4)
-  const by = Math.floor(Math.min(want, before.room - before.scrolled))
-  expect(
-    by,
-    `the place scrolls by enough to move the composer with the message clear of the top bar: the composer's top ${before.composer.top}, the bar's foot ${before.bar.bottom}, the message ${before.toast.height} high, a gap ${before.gap}, the room ${before.room}, scrolled ${before.scrolled}`
-  ).toBeGreaterThanOrEqual(LEAST_SCROLL)
-  await page.evaluate((distance) => {
-    const place = document.querySelector<HTMLElement>('.m-main')
-    if (place === null) throw new Error('the place is not drawn')
-    place.scrollTop += distance
-  }, by)
-  await settle(page)
-  await holdMessage(page)
-  const after = await readScrolled(page)
+  const reading = await readHeld(page)
+  const keyboardTop = reading.height - reading.covered
+  const boxes = [
+    `the message ${boxWords(reading.toast)}`,
+    `Send ${boxWords(reading.send)}`,
+    `the caret's line ${boxWords(reading.caret)}`,
+    `the top bar's foot ${reading.bar.toFixed(1)}`,
+    `the keyboard's top ${keyboardTop.toFixed(1)}`,
+    `the window ${String(reading.width)} by ${String(reading.height)}`,
+    `the place scrolled ${String(reading.scrolled)} of ${String(reading.room)}`
+  ].join('; ')
 
-  expect(after.scrolled - before.scrolled, 'the place scrolled, in pixels').toBeGreaterThanOrEqual(LEAST_SCROLL - 1)
-  expect(before.composer.top - after.composer.top, 'the composer moved up with the place, in pixels').toBeGreaterThanOrEqual(
-    LEAST_SCROLL - 1
-  )
+  expect(reading.held, `the page holds the message under the top bar: ${boxes}`).toBe(true)
   expect(
-    before.toast.bottom,
-    "the scroll took the composer's top above where the message's foot was, so a message that stayed would lie over it"
-  ).toBeGreaterThan(after.composer.top + 0.5)
-  expect(after.held, 'the message is not held under the top bar after the scroll').toBe(false)
-  expect(after.toast.bottom, "the message's foot against the top of the composer, in pixels").toBeLessThanOrEqual(
-    after.composer.top + 0.5
+    reading.atEnd && reading.toEnd <= 1,
+    `the caret stands at the end of the text, on the last line that the field shows: ${boxes}`
+  ).toBe(true)
+  // Whole inside the screen, and clear of the top bar.
+  expect(reading.toast.top, `the message's top against the top bar's foot, in pixels: ${boxes}`).toBeGreaterThanOrEqual(
+    reading.bar - 0.5
   )
-  expect(after.toast.bottom, "the message's foot against the top of Send, in pixels").toBeLessThanOrEqual(after.send.top + 0.5)
+  expect(reading.toast.left, `the message's left edge against the screen's, in pixels: ${boxes}`).toBeGreaterThanOrEqual(-0.5)
+  expect(reading.toast.right, `the message's right edge against the screen's, in pixels: ${boxes}`).toBeLessThanOrEqual(
+    reading.width + 0.5
+  )
+  expect(reading.toast.bottom, `the message's foot against the keyboard's top, in pixels: ${boxes}`).toBeLessThanOrEqual(
+    keyboardTop + 0.5
+  )
+  // No part of Send, and no part of the field's line that holds the caret, lies under the message.
+  const overSend = overlapOf(reading.toast, reading.send)
+  expect(
+    Math.min(overSend.width, overSend.height),
+    `the message covers no part of Send (it lies over Send by ${overSend.width.toFixed(1)} wide and ${overSend.height.toFixed(1)} high): ${boxes}`
+  ).toBeLessThanOrEqual(0.5)
+  const overCaret = overlapOf(reading.toast, reading.caret)
+  expect(
+    Math.min(overCaret.width, overCaret.height),
+    `the message covers no part of the caret's line (it lies over it by ${overCaret.width.toFixed(1)} wide and ${overCaret.height.toFixed(1)} high): ${boxes}`
+  ).toBeLessThanOrEqual(0.5)
+  expect(reading.sendHit, `the centre of Send is Send's: ${boxes}`).toBe(true)
+  expect(reading.caretHit, `the centre of the caret's line is the field's: ${boxes}`).toBe(true)
 
-  // A prompt that can be sent, typed and pressed as a person does, with the keyboard still up: the field takes the
-  // focus and the stand-in keyboard stands while it has it, at the height that is written on the document.
+  // A prompt that can be sent, typed and pressed as a person does, with the keyboard still up and the message held.
   expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the host has received no send yet').toBe(0)
-  await page.getByLabel('Message this session').focus()
-  await keyboard(page, TALL_KEYBOARD)
-  await page.getByLabel('Message this session').fill('Run the tests again.')
+  await field.fill('Run the tests again.')
   await page.getByRole('button', { name: 'Send', exact: true }).click()
   await expect
     .poll(() => page.evaluate(() => window.krTestHost?.submissions ?? -1), {
-      message: 'a press on Send after the place has scrolled sends the prompt',
+      message: 'a press on Send under the held message sends the prompt',
       timeout: PRESENTATION_DEADLINE
     })
     .toBe(1)
