@@ -13135,8 +13135,8 @@ impl WorkerService {
                 let mut result = session.attach(&params, granted, attachment_id)?;
                 if let Some(scope) = scope {
                     session.narrow_content(attachment_id, scope);
-                    // The attach answered before the scope was known, and the scope decides how
-                    // the attachment is served, so what it says about that is read again.
+                    // The attach answered before the scope was applied, and the scope decides how
+                    // the attachment is served, so what the answer says about that is read again.
                     if let Some(narrowed) = session
                         .attachments()
                         .into_iter()

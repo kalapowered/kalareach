@@ -225,8 +225,9 @@ fn batch() -> ControlFrame {
     ControlFrame::Event(ControlEvent::Keepalive)
 }
 
-/// The owner chooses a bounded offline policy with no synchronisation to measure from, so a
-/// paired device's remote access is outside its bound at once.
+/// The owner chooses a bounded offline policy with no synchronisation to measure from. The choice
+/// is a change of the host's policy, which moves the authority epoch a batch's decision was taken
+/// at, and it puts a paired device's remote access outside its bound at once.
 fn lapse_the_offline_bound(controller: &Controller) {
     controller
         .update_policy(|policy| {
@@ -251,9 +252,10 @@ fn grant_left_alone(output: &RemoteOutput) {
     );
 }
 
-/// A batch decided while the bound held, and then held at the writer while it lapsed, does not
-/// reach the peer when the writer comes free. Nothing of it went, so the stream is whole and
-/// the batch is decided again rather than the connection ended.
+/// A batch decided while the bound held, and then held at the writer while the policy moved and the
+/// bound lapsed, does not reach the peer when the writer comes free: the policy's move is what
+/// ends its decision. Nothing of it went, so the stream is whole and the batch is decided again
+/// rather than the connection ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_held_at_the_writer_is_not_written_once_the_policy_moves() {
     let temp = kr_ipc::testing::TempHost::create();
@@ -522,11 +524,13 @@ async fn a_batch_for_a_link_without_rows_above_is_written_after_privacy_mode_cha
     }
 }
 
-/// An offline bound that lapses while a batch of rows above the live screen waits for the writer
-/// stops the batch as it stops any other: what ends a device's access ends its rows above, whatever
-/// the privacy generation says.
+/// A change of the host's policy while a batch of rows above the live screen waits for the writer
+/// stops the batch as it stops any other: the policy's change moves the authority epoch the batch's
+/// decision was taken at, whatever the privacy generation says. The change here is the owner's
+/// choice of a bounded offline policy, which leaves the batch's decision no bound of its own to
+/// pass (`until` is none and `under` is empty), so it is the epoch alone that ends it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_offline_bound_lapses() {
+async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_policy_moves() {
     let temp = kr_ipc::testing::TempHost::create();
     let controller = super::super::tests::daemon(&temp).await;
     let stream = HeldStream::new(false);
@@ -547,16 +551,18 @@ async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_offlin
     drop(controller);
 }
 
-/// A grant that runs out while a batch of rows above the live screen waits for the writer stops the
-/// batch as it stops any other: the decision the batch rides on ends at the grant's own moment,
-/// whatever the privacy generation says. Nothing of the batch went, so the stream is whole.
+/// The moment a batch's decision ends passes while a batch of rows above the live screen waits for
+/// the writer, and it stops the batch as it stops any other, whatever the privacy generation says.
+/// Nothing of the batch went, so the stream is whole.
 ///
-/// The grant has time left when the batch is decided, so the batch reaches the writer and waits
-/// there; a grant that had run out by then is refused before the writer is reached, and is no
-/// case of a batch held at it. The wall clock is the test's own, so the grant runs out only when
-/// the test moves it past the grant's moment.
+/// The decision has time left when the batch is decided, so the batch reaches the writer and waits
+/// there; a decision whose moment had passed by then is refused before the writer is reached, and
+/// is no case of a batch held at it. The wall clock is the test's own, so the moment passes only
+/// when the test moves it. The connection's own grant is not what ends the batch here: it has no
+/// expiry of its own in this case.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_grant_runs_out() {
+async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_decisions_moment_passes()
+{
     let temp = kr_ipc::testing::TempHost::create();
     let (_continuous, wall, clocks) = super::super::tests::manual_clocks();
     let controller = super::super::tests::daemon_on(&temp, clocks).await;

@@ -632,8 +632,8 @@ impl RemoteConnection {
         // While privacy mode is on and this session's worker has not taken it, the worker may still
         // hold the rows that the mode removes, so an attach that is drawn the rows above the live
         // screen is not made yet. It is refused before the route is claimed, so a repeat of it is
-        // asked as a new request once the worker has taken the mode. The generation that this read
-        // is the one the connection records for the attach, and no other is read for it.
+        // asked as a new request once the worker has taken the mode. The generation read here is
+        // the one the attach is recorded under below, and no other is read for it.
         let checked_under = if draws_the_rows_above(mutation, acting) {
             let privacy = Arc::clone(&self.controller.privacy);
             let (waits, generation) = tokio::task::spawn_blocking(move || {
@@ -764,9 +764,10 @@ impl RemoteConnection {
         // A pairing whose grant gives the scope with the rows above the live screen is drawn them
         // by the worker, which asks the same rule of the same history scope. The connection records
         // the privacy generation that the check before the route was claimed read, and reads none
-        // again: whatever the worker sends this connection from here on was read under that
-        // generation or a later one, and a change of it ends the link ([`RelayGrant`]), however
-        // late in the attach the change comes.
+        // again; where it holds one already, from an attach that came before, the first stays.
+        // Whatever the worker sends this connection from here on was read under the recorded
+        // generation or a later one, and a change of privacy mode that publishes moves the
+        // generation and ends the link ([`RelayGrant`]), however late in the attach it comes.
         if let Some(generation) = checked_under {
             self.note_rows_above(generation);
         }
