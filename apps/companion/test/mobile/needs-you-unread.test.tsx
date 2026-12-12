@@ -18,10 +18,38 @@ afterEach(() => {
   cleanup()
 })
 
+/** The port, and a promise that settles once the inbox has been read through it. */
+function watchingTheInbox(port: HostPort): { readonly port: HostPort; readonly read: Promise<void> } {
+  let told = (): void => undefined
+  const read = new Promise<void>((resolve) => {
+    told = resolve
+  })
+  return {
+    read,
+    port: {
+      ...port,
+      attentionRead: async (params) => {
+        const answered = await port.attentionRead(params)
+        told()
+        return answered
+      }
+    }
+  }
+}
+
+/** Lets the inbox be read and drawn. */
+async function untilTheInboxIsRead(read: Promise<void>): Promise<void> {
+  await act(async () => {
+    await read
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
 describe('the needs you place of a phone while the owner visit could not read the list of hosts', () => {
   it('does not say that nothing needs the person, and says it again once the list is read', async () => {
     const { port, controls } = fakeHost()
     controls.reachAsPhone({})
+    controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
     render(
       <AppProvider port={port}>
         <MobileApp surface="ios" storage={null} />
@@ -47,29 +75,18 @@ describe('the needs you place of a phone while the owner visit could not read th
   it('does not say that nothing needs the person while the page holds no view of the owner', async () => {
     const { port, controls } = fakeHost()
     controls.reachAsPhone({})
-    let inboxRead = (): void => undefined
-    const inboxAnswered = new Promise<void>((resolve) => {
-      inboxRead = resolve
-    })
-    // The owner's view never answers, and the inbox is told when it has been read.
+    const watched = watchingTheInbox(port)
+    // The owner's view never answers.
     const withoutOwner: HostPort = {
-      ...port,
-      ownerConfirmations: () => new Promise<OwnerView>(() => undefined),
-      attentionRead: async (params) => {
-        const answered = await port.attentionRead(params)
-        inboxRead()
-        return answered
-      }
+      ...watched.port,
+      ownerConfirmations: () => new Promise<OwnerView>(() => undefined)
     }
     render(
       <AppProvider port={withoutOwner}>
         <MobileApp surface="ios" storage={null} />
       </AppProvider>
     )
-    await act(async () => {
-      await inboxAnswered
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await untilTheInboxIsRead(watched.read)
     expect(screen.queryByText('Nothing needs you.'), 'no view of the owner shows that nothing waits').toBeNull()
     expect(document.querySelector('.m-tab-badge'), 'no count of none is drawn').toBeNull()
 

@@ -49,6 +49,8 @@ function start(options?: {
     ...(options?.rights === undefined ? {} : { rights: options.rights as never }),
     ...(options?.host === undefined ? {} : { host: options.host })
   })
+  // The owner's visit has read the list of hosts, and nothing waits to be confirmed.
+  controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
   options?.before?.(controls)
   render(
     <AppProvider port={port}>

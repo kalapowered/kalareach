@@ -562,6 +562,8 @@ describe('the inbox of a phone paired with two hosts', () => {
 
   it('says_nothing_needs_you_only_once_the_inbox_of_every_paired_computer_is_held', async () => {
     const { port, controls } = fakeHost()
+    // The owner's visit has read the list of hosts, and nothing waits to be confirmed.
+    controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
     controls.setPairing({ hosts: [STUDIO, LAPTOP] })
     controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
     // The laptop's inbox holds nothing that waits, and its first read comes late.

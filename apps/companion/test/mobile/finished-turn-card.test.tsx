@@ -282,7 +282,9 @@ describe('an agent that finished a turn is one card with the way to its terminal
   })
 
   it('is_no_card_where_the_item_names_no_session', async () => {
-    const { port } = fakeHost()
+    const { port, controls } = fakeHost()
+    // The owner's visit has read the list of hosts, and nothing waits to be confirmed.
+    controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
     const shown = holding(port, (items) => [raised(items, 'attention.review_ready', 'none', null, CODEX_DONE)])
     placeOf(shown)
     // Under the chip 'Needs you' nothing waits, and the item stays where it was: under 'All'.
@@ -314,6 +316,8 @@ describe('an agent that finished a turn is one card with the way to its terminal
 
   it('goes_when_the_hosts_item_goes', async () => {
     const { port, controls } = fakeHost()
+    // The owner's visit has read the list of hosts, and nothing waits to be confirmed.
+    controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
     const [session] = twoSessions(controls)
     let held = true
     const shown = holding(port, (items) =>
