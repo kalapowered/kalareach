@@ -456,7 +456,8 @@ const EVERYTHING = {
     candidates: [{ reference: 'c', name: 'the-tablet-in-the-kitchen' }],
     held_out: [],
     offers: [],
-    outcomes: [{ what: 'addition', ended: 'refused', name: 'the-tablet-in-the-kitchen' }]
+    outcomes: [{ what: 'addition', ended: 'refused', name: 'the-tablet-in-the-kitchen' }],
+    hosts_not_asked: false
   }
 } as const
 

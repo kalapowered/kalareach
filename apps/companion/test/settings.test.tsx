@@ -402,23 +402,50 @@ describe('the choice between two versions of the settings', () => {
     expect(screen.getByTestId('theme-waiting')).toBeInTheDocument()
   })
 
+  it('uses a settings read after an event during registration', async () => {
+    const { port } = fakeHost()
+    const found = await port.settingsView()
+    render(
+      <ThemeChooser
+        port={{
+          ...port,
+          onSettings: (listener) => {
+            listener({ ...found, colour_mode: 'dark', sync: { ...found.sync, conflicts: 1 } })
+            return port.onSettings(listener)
+          },
+          settingsView: () => Promise.resolve({ ...found, colour_mode: 'light' })
+        }}
+      />
+    )
+    expect(screen.getByRole('radio', { name: /Dark/ })).toBeChecked()
+    expect(screen.getByTestId('theme-waiting')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Light/ })).toBeChecked())
+    expect(screen.queryByTestId('theme-waiting')).toBeNull()
+  })
+
   it('keeps the note a newer event raised when an older read answers after it', async () => {
     const { port, controls } = fakeHost()
+    let started = false
     let answer: (view: SettingsView) => void = () => undefined
     const late = new Promise<SettingsView>((resolve) => {
       answer = resolve
     })
     const found = await port.settingsView()
-    render(<ThemeChooser port={{ ...port, settingsView: () => late }} />)
+    render(<ThemeChooser port={{ ...port, settingsView: () => { started = true; return late } }} />)
     await act(async () => {
       await Promise.resolve()
-      controls.settings.change({ sync: { state: 'on', kept_at: 'reach.kala.to', conflicts: 1 } })
     })
+    expect(started).toBe(true)
+    act(() => {
+      controls.settings.change({ colour_mode: 'dark', sync: { state: 'on', kept_at: 'reach.kala.to', conflicts: 1 } })
+    })
+    expect(screen.getByRole('radio', { name: /Dark/ })).toBeChecked()
     expect(screen.getByTestId('theme-waiting')).toBeInTheDocument()
     await act(async () => {
-      answer(found)
+      answer({ ...found, colour_mode: 'light' })
       await Promise.resolve()
     })
+    expect(screen.getByRole('radio', { name: /Dark/ })).toBeChecked()
     expect(screen.getByTestId('theme-waiting')).toBeInTheDocument()
   })
 
@@ -561,7 +588,8 @@ describe('the devices that share the settings', () => {
       candidates: [{ reference: 'phone', name: 'the-phone' }],
       held_out: [],
       offers: [],
-      outcomes: []
+      outcomes: [],
+      hosts_not_asked: false
     }
   }
 
@@ -792,6 +820,20 @@ describe('the devices that share the settings', () => {
     expect(within(card).queryByRole('button', { name: /^Join the settings/ })).toBeNull()
     expect(within(card).queryByTestId('settings-devices-offer')).toBeNull()
     expect(within(card).queryByText(/you confirm here, on this computer/)).toBeNull()
+  })
+
+  it('says in one sentence that the other computers were not asked when their list could not be read', async () => {
+    const { controls, sheet } = await openOnAccount()
+    const card = await within(sheet).findByTestId('settings-devices')
+    expect(within(card).queryByTestId('settings-devices-not-asked')).toBeNull()
+    act(() => {
+      controls.settings.change({
+        sync: { ...sharing, devices: { ...sharing.devices, hosts_not_asked: true } }
+      })
+    })
+    expect(await within(card).findByTestId('settings-devices-not-asked')).toHaveTextContent(
+      'Your other computers were not asked: this computer could not read its list of them.'
+    )
   })
 
   it('does not tell a computer that cannot confirm to join in a card that offers no join', async () => {

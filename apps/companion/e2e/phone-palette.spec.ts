@@ -528,6 +528,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
             visit: 'visit', host_device_id: 'studio', environment_id: 'local',
             rows: [{ plugin_id: 'agent', attempt: 'offered', previous_attempt: null, earlier_unknown: true, previous: null, label: 'OpenCode', status: 'available', reference: 'offer' }]
           }, {
+            hosts_known: false,
             ceremony: 'passcode',
             requests: [{
               reference: 'review', host_name: 'Studio', title: 'Set up OpenCode', detail: null, value: null,

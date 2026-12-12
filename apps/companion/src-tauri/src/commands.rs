@@ -1209,7 +1209,7 @@ macro_rules! session_mutate_command {
             opening: Option<String>,
         ) -> Result<Settled> {
             let typed: $params = decode(params)?;
-            if state.paired_context().is_none() {
+            if state.paired_context()?.is_none() {
                 let target = subject.target(state.environment_id()?)?;
                 let session = state.session()?;
                 return submitted(
@@ -1337,12 +1337,12 @@ async fn send_prompt(
         // no connection: a main connection that ends before the prompt is answered still lets the
         // draft end. A mark that is not the account's is refused here, at the command's entry; a
         // host that cannot be reached is not (the prompt goes on the session's own link).
-        let who = if state.paired_context().is_some() {
+        let who = if state.paired_context()?.is_some() {
             Some(state.paired_who_for(mark).await?)
         } else {
             None
         };
-        let settled = if state.paired_context().is_some() {
+        let settled = if state.paired_context()?.is_some() {
             // A host this device is paired with serves a route to a worker only on a connection
             // scoped to the session, and refuses it on the connection the application keeps for the
             // host. The prompt goes on the session's own link, as a prompt that carries its text does.
@@ -1432,7 +1432,7 @@ pub async fn agent_prompt_queue(
 /// Refuses what a device paired with a host cannot do: a command that reaches the host's desktop or
 /// its files is not made from here.
 fn not_on_a_paired_host(state: &AppState, what: &str) -> Result<()> {
-    if state.paired_context().is_some() {
+    if state.paired_context()?.is_some() {
         return Err(CommandError::unsupported(format!(
             "{what} is not offered over a host this device is paired with"
         )));
@@ -2016,7 +2016,7 @@ pub async fn action_read(
     // screen that opened since does not take the read, and a screen holds no opening only to read
     // it. A read that names no session is refused here, because the host would otherwise resolve
     // the session itself from the route it recorded, under whichever grant that connection holds.
-    if state.paired_context().is_some() {
+    if state.paired_context()?.is_some() {
         let Some(session_id) = typed.session_id else {
             return Err(CommandError::invalid(
                 "a receipt read on a host this device is paired with names the session the \
@@ -2095,7 +2095,7 @@ pub async fn history_page(
 ) -> Result<Value> {
     let typed: kr_protocol::recovery::HistoryPageParams = decode(params)?;
     let page: kr_protocol::recovery::HistoryPageResult =
-        if state.paired_context().is_some() || links.serves(typed.session_id)? {
+        if state.paired_context()?.is_some() || links.serves(typed.session_id)? {
             links
                 .read(
                     &state,
@@ -2124,7 +2124,7 @@ pub async fn session_images(
     opening: Option<String>,
 ) -> Result<Value> {
     let typed: kr_protocol::transfer::SessionImagesParams = decode(params)?;
-    if state.paired_context().is_none() {
+    if state.paired_context()?.is_none() {
         return Err(CommandError::invalid(
             "the pictures of a session are listed by a host this device is paired with",
         ));
@@ -2145,7 +2145,7 @@ pub async fn attachment_upload_status(
     mark: Option<String>,
 ) -> Result<Value> {
     let typed: kr_protocol::transfer::UploadStatusParams = decode(params)?;
-    if state.paired_context().is_some() {
+    if state.paired_context()?.is_some() {
         let who = state.paired_who_for(mark.as_deref()).await?;
         if !state.holds_transfer(&who, typed.transfer_id) {
             return Err(CommandError::invalid(crate::open_transfers::NO_OPEN_UPLOAD));
@@ -2321,7 +2321,7 @@ pub async fn draft_create(
     mark: Option<String>,
 ) -> Result<Settled> {
     let typed: kr_protocol::transfer::DraftCreateParams = decode(params)?;
-    if state.paired_context().is_some() {
+    if state.paired_context()?.is_some() {
         // A device makes its draft at the first bind and never before: this answers the draft it
         // keeps for the session, or that none is made yet.
         let paired = state.paired_for(mark.as_deref()).await?;
@@ -2366,7 +2366,7 @@ pub async fn draft_add_attachment(
     params: Value,
     mark: Option<String>,
 ) -> Result<Settled> {
-    if state.paired_context().is_some() {
+    if state.paired_context()?.is_some() {
         // The draft is this device's to keep: it is made at the first bind and used again after.
         let bind: crate::paired_drafts::Bind = decode(params)?;
         let transfer_id = bind.transfer_id;
@@ -3521,7 +3521,7 @@ pub async fn attachment_upload(
     transfer_key: Option<String>,
     mark: Option<String>,
 ) -> Result<Value> {
-    let (key, entered) = if state.paired_context().is_some() {
+    let (key, entered) = if state.paired_context()?.is_some() {
         // The stamp is checked at the entry, before the file's path is taken or anything is read;
         // the connection read here is the one the upload goes on.
         let entered = state.paired_for(mark.as_deref()).await?;
@@ -3731,7 +3731,7 @@ pub async fn attachment_upload_bytes(
                 .map_err(|_| CommandError::invalid("the account's mark is not header text"))
         })
         .transpose()?;
-    let (key, entered) = if state.paired_context().is_some() {
+    let (key, entered) = if state.paired_context()?.is_some() {
         // The stamp is checked at the entry, before the file is made of the bytes; the connection
         // read here is the one the upload goes on.
         let entered = state.paired_for(mark.as_deref()).await?;
@@ -3821,7 +3821,7 @@ pub fn pairing_set_origin(
 /// got to, a pasted invitation's summary and the paired hosts. None of it is a secret.
 #[tauri::command]
 pub fn pairing_view(state: State<'_, AppState>) -> Result<crate::device::PairingView> {
-    Ok(state.device()?.view())
+    Ok(state.device()?.read_view())
 }
 
 /// Starts pairing with a code the person typed. The code is the one secret the page ever holds, in
@@ -3926,7 +3926,7 @@ pub async fn hosts_use<R: tauri::Runtime>(
 ) -> Result<crate::contact::Publication> {
     let host = state
         .device()?
-        .host_by_reference(&reference)
+        .host_by_reference(&reference)?
         .ok_or_else(crate::hosts::unknown_host)?;
     crate::hosts::use_host(&app, host).await
 }
@@ -4019,7 +4019,7 @@ fn unavailable_push_view() -> crate::push::PushView {
 #[tauri::command]
 pub async fn inbox_hosts(state: State<'_, AppState>) -> Result<crate::inbox::InboxHosts> {
     let device = state.device()?;
-    Ok(state.inbox().visit(&device).await)
+    state.inbox().visit(&device).await
 }
 
 /// Forgets a host this computer is paired with, named by the reference the pairing screen listed it
@@ -4036,7 +4036,7 @@ pub async fn hosts_forget<R: tauri::Runtime>(
 ) -> Result<crate::contact::Publication> {
     let host = state
         .device()?
-        .host_by_reference(&reference)
+        .host_by_reference(&reference)?
         .ok_or_else(crate::hosts::unknown_host)?;
     let forgotten = crate::hosts::forget_host(&app, &host).await?;
     // The starts this device sent to the host are no longer kept, and no later answer names them.
@@ -4384,7 +4384,7 @@ pub async fn terminal_view_open<R: tauri::Runtime>(
         .parse()
         .map_err(|_| CommandError::invalid("that is not a session identifier"))?;
     let dimensions = view_size(columns, rows)?;
-    let Some(context) = state.paired_context() else {
+    let Some(context) = state.paired_context()? else {
         let publish: crate::terminal::Publish = std::sync::Arc::new(move |state| {
             // A page that has gone takes nothing; its load ends the view.
             let _ = on_state.send(state);

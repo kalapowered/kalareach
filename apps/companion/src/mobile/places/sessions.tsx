@@ -184,7 +184,7 @@ export function MobileSessions({
   const { rights } = useHeldConnection()
   const others = useOtherHosts()
   const { again } = others
-  const computers = usePairedComputers()
+  const { hosts: computers, choice } = usePairedComputers()
   const paired = computers === null || computers === 'unavailable' ? NO_COMPUTERS : computers
   const now = useNow(CLOCK_MS)
   // A pairing that holds no view of a session is refused the list of sessions outright, which for
@@ -199,6 +199,14 @@ export function MobileSessions({
   const latest = others.latest
   const inUseHost = latest?.host?.kind === 'paired' ? latest.host : null
   const noComputer = latest !== null && latest.host === null
+  // The title says that none is in use, which needs a read of the choice that told it, a list that was
+  // read, and no row in that list in use: the connection's host alone does not show it.
+  const saysNoneInUse =
+    noComputer &&
+    choice === 'known' &&
+    computers !== null &&
+    computers !== 'unavailable' &&
+    !computers.some((each) => each.in_use)
   const key = connectionKey(connected, environmentId, inUseHost?.reference ?? null)
   const readList = useCallback(
     (): Promise<SessionListResult> => port.sessionList({ environment_id: null, include_closed: false }),
@@ -377,9 +385,12 @@ export function MobileSessions({
         )
       ) : null}
 
+      {/* The title says that none is in use, which only a read of the choice can show, over a list that
+          was read and holds no computer in use. Until then no title stands and no sentence takes its
+          place: the way to Computers stays. */}
       {noComputer ? (
-        <div className="pl-offline" data-testid="no-computer-in-use">
-          <p className="pl-offline-title">No computer in use</p>
+        <div className="pl-offline" data-testid={saysNoneInUse ? 'no-computer-in-use' : undefined}>
+          {saysNoneInUse ? <p className="pl-offline-title">No computer in use</p> : null}
           <button
             type="button"
             className="pl-link"

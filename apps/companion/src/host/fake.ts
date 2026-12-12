@@ -1215,8 +1215,11 @@ export interface FakeHostControls {
   readonly startedReads: { count: number }
   /** Service addresses submitted for validation, including refusals. */
   readonly requestedOrigins: string[]
-  /** Sets the confirmations the hosts ask for, as native code would publish them. */
-  setConfirmations(view: OwnerView): void
+  /**
+   * Sets the confirmations the hosts ask for, as native code would publish them. The list of hosts
+   * is read unless `hosts_known` says it is not.
+   */
+  setConfirmations(view: Omit<OwnerView, 'hosts_known'> & { readonly hosts_known?: boolean }): void
   /** What the next review answers. */
   setReviewOutcome(outcome: ReviewOutcome): void
   setSetup(list: SetupList, review: OwnerView, result: SetupFinish): void
@@ -1486,7 +1489,10 @@ export function fakeHost(
           in_contact: true
         }
       ]
-    })()
+    })(),
+    hosts_known: true,
+    in_use_known: true,
+    in_use_settled: true
   }
   /**
    * What the address asks this host to say about the pairing records: that they could not be opened
@@ -1592,12 +1598,15 @@ export function fakeHost(
   const startedCodes: string[] = []
   const startedReads = { count: 0 }
   const requestedOrigins: string[] = []
-  let owner: OwnerView = { ceremony: 'touch_id', requests: [] }
+  // As native code starts it: no visit has read the list of hosts yet, so the view says nothing of
+  // what the hosts wait for until a test publishes one that does.
+  let owner: OwnerView = { ceremony: 'touch_id', requests: [], hosts_known: false }
   let revocation: RevocationView = {
     ceremony: 'touch_id',
     feed_origin: 'reach.kala.to',
     mailbox: { last_read_ms: null, announcements: 0, stopped: null, alternatives: [] },
-    hosts: []
+    hosts: [],
+    hosts_known: true
   }
   const revocationAsked: string[] = []
   let revocationFailure: { readonly code: string; readonly message: string } | null = null
@@ -1612,7 +1621,7 @@ export function fakeHost(
   let reviewOutcome: ReviewOutcome = 'confirmed'
   const setupCalls: string[] = []
   let setup: SetupList = { visit: 'empty', host_device_id: 'studio', environment_id: 'local', rows: [] }
-  let setupReview: OwnerView = { ceremony: 'none', requests: [] }
+  let setupReview: OwnerView = { ceremony: 'none', requests: [], hosts_known: false }
   let setupResult: SetupFinish = 'refused'
   const reviewed: string[] = []
   let registering: Promise<void> = Promise.resolve()
@@ -1943,7 +1952,8 @@ export function fakeHost(
         candidates: [],
         held_out: [],
         offers: [],
-        outcomes: []
+        outcomes: [],
+        hosts_not_asked: false
       }
     }
   }
@@ -3530,8 +3540,11 @@ export function fakeHost(
         refuse('INVALID_ARGUMENT', 'This computer is not paired with that host.')
       }
       usedHosts.push(reference)
+      // The choice is written and read again, so it is known from here on.
       publishPairing({
-        hosts: pairing.hosts.map((host) => ({ ...host, in_use: host.reference === reference }))
+        hosts: pairing.hosts.map((host) => ({ ...host, in_use: host.reference === reference })),
+        in_use_known: true,
+        in_use_settled: true
       })
       connected = true
       // A host the test named follows the choice, and a choice moves the epoch.
@@ -5205,7 +5218,7 @@ export function fakeHost(
     startedReads,
     requestedOrigins,
     setConfirmations(view) {
-      publishOwner(view)
+      publishOwner({ hosts_known: true, ...view })
     },
     setReviewOutcome(outcome) {
       reviewOutcome = outcome

@@ -55,7 +55,7 @@ use kr_protocol::voice_host::HOST_CLIENT_ABSENT_SECONDS;
 use tokio::sync::{mpsc, oneshot};
 
 pub use cause::Cause;
-pub use host::{AppReach, CallHost, HostReach, Pairing, Reaching};
+pub use host::{AppReach, CallHost, Choice, HostReach, Pairing, Reaching};
 pub use host_control::HostEnding;
 pub use kept::{Kept, KeptVoice};
 pub use view::{
@@ -1769,6 +1769,20 @@ impl Calls {
                 clock_ahead_ms: std::sync::atomic::AtomicU64::new(0),
             })),
         }
+    }
+
+    /// Whether the owner has a command waiting in its channel.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn command_waiting(&self) -> bool {
+        self.shared.as_ref().is_some_and(|shared| {
+            shared
+                .slot
+                .lock()
+                .expect("the slot")
+                .as_ref()
+                .is_some_and(|(_, sender)| sender.capacity() < sender.max_capacity())
+        })
     }
 
     /// Lets the calls this makes from now on hand spoken delegations to the host, or stops it. For

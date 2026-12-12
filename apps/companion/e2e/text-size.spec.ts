@@ -505,6 +505,57 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
     }
   }
 
+  // The sentence that says a read could not tell which computer is in use stands above the one paired
+  // computer's card: at the largest size on the narrowest screen it wraps over several lines, and
+  // nothing of it, nor of the card, runs past the screen or its box.
+  for (const surface of ['ios', 'android'] as const) {
+    test(`keeps the sentence about an unread choice whole above one paired computer on ${surface}`, async ({ page }) => {
+      await withSystemTextScale(page, LARGEST)
+      await page.setViewportSize({ width: 320, height: 720 })
+      await page.goto(`/harness.html?surface=${surface}&tab=hosts&paired=studio`)
+      await expect(page.locator('.m-shell')).toBeVisible()
+      await page.evaluate(() => {
+        window.krTestHost?.setPairing({
+          hosts: [
+            {
+              reference: 'studio-reference',
+              in_use: false,
+              name: 'studio-with-a-long-name-that-has-to-wrap',
+              mark: '3fa9-1c07-b2e4-77ab',
+              owner: false,
+              authority: 'view sessions',
+              grant_expires_at_ms: null,
+              in_contact: null
+            }
+          ],
+          in_use_known: false
+        })
+      })
+      const said = page.getByTestId('choice-unread')
+      await expect(said).toBeVisible()
+      await expect(page.getByTestId('host-in-use')).toHaveCount(0)
+      await expect(page.getByTestId('use-host')).toBeVisible()
+      const lines = await said.evaluate((node) => {
+        const style = getComputedStyle(node)
+        return node.getBoundingClientRect().height / parseFloat(style.lineHeight)
+      })
+      expect(lines, 'the sentence wraps over more than one line').toBeGreaterThan(1.5)
+      expect(
+        await overrunning(page, '[data-testid="choice-unread"]'),
+        'lines of the sentence that run past the screen or their box'
+      ).toEqual([])
+      expect(
+        await overrunning(page, '[data-testid="computer-cards"]'),
+        'lines of the card that run past the screen or their box'
+      ).toEqual([])
+      const across = await page.evaluate(() => ({
+        page: document.documentElement.scrollWidth,
+        screen: window.innerWidth
+      }))
+      expect(across.page, 'the page is no wider than the screen').toBeLessThanOrEqual(across.screen)
+    })
+  }
+
   // The reason an action has no confirmed outcome, and the way past it, are long for their screen:
   // at the largest size on the narrowest one they wrap, and the button stays inside the composer.
   for (const surface of ['ios', 'android'] as const) {

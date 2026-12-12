@@ -28,7 +28,7 @@ function setup() {
   const watch = () => store.subscribe(() => undefined)
   const stop = watch()
   const publish = (...requests: ConfirmationRequest[]) => {
-    callbacks.at(-1)!({ ceremony: 'touch_id', requests })
+    callbacks.at(-1)!({ ceremony: 'touch_id', hosts_known: true, requests })
   }
   const first = request('first')
   publish(first)
@@ -71,7 +71,7 @@ describe('Review of an owner confirmation', () => {
     stop()
     watch()
     publish(first)
-    callbacks[0]({ ceremony: 'touch_id', requests: [request('stale')] })
+    callbacks[0]({ ceremony: 'touch_id', hosts_known: true, requests: [request('stale')] })
     expect(store.current().shown).toEqual([first])
     expect(actions[0]()).toBe(false)
     expect(actions).toHaveLength(1)

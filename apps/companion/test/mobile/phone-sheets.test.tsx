@@ -136,6 +136,7 @@ const SHEETS: readonly PhoneSheet[] = [
         rows: [{ plugin_id: 'agent', attempt: 'offered', previous_attempt: null, earlier_unknown: false,
           previous: null, label: 'OpenCode', reference: 'offer', status: 'available' }]
       }, {
+        hosts_known: false,
         ceremony: 'passcode',
         requests: [{
           reference: 'review', host_name: 'Studio', title: 'Set up OpenCode', detail: null, value: null,

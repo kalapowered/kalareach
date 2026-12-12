@@ -46,7 +46,7 @@ export function backTarget(place: Place): Place {
 }
 
 /** The name of the control that leads to `target`, with how many things wait for the person. */
-export function backName(target: Place, waiting: number): string {
+export function backName(target: Place, waiting: number | null): string {
   const where =
     target.tab === 'attention'
       ? 'Needs you'
@@ -55,5 +55,7 @@ export function backName(target: Place, waiting: number): string {
         : target.tab === 'account'
           ? 'account'
           : 'sessions'
-  return waiting > 0 ? `Back to ${where}, ${String(waiting)} waiting for you` : `Back to ${where}`
+  return waiting !== null && waiting > 0
+    ? `Back to ${where}, ${String(waiting)} waiting for you`
+    : `Back to ${where}`
 }

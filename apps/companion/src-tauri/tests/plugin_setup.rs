@@ -49,6 +49,7 @@ enum Scenario {
     InterruptedSpend,
     ReplacePrompt,
     ForgetPrompt,
+    ForgetCommand,
     ChangedAsk,
     ChangedSpend,
     LostWrite,
@@ -406,7 +407,13 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
             adopted.stop().await;
             return;
         }
-        let grant = page.device().owner_hosts().pop().expect("owner").grant_id;
+        let grant = page
+            .device()
+            .read_owner_hosts()
+            .expect("owner records")
+            .pop()
+            .expect("owner")
+            .grant_id;
         assert_eq!(
             control.last_grant(Method::OwnerConfirmationRequest),
             Some(grant)
@@ -518,7 +525,10 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
         }
         if matches!(
             scenario,
-            Scenario::Cancel | Scenario::ReplacePrompt | Scenario::ForgetPrompt
+            Scenario::Cancel
+                | Scenario::ReplacePrompt
+                | Scenario::ForgetPrompt
+                | Scenario::ForgetCommand
         ) {
             ceremony.hold();
             let prompt = page.start_call("owner_confirmation_review", review.clone());
@@ -528,10 +538,40 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
                 Scenario::ReplacePrompt => {
                     list().expect("replace");
                 }
-                Scenario::ForgetPrompt => {
+                Scenario::ForgetPrompt | Scenario::ForgetCommand => {
                     let device = page.device();
-                    let owner = device.owner_hosts().pop().expect("owner");
-                    assert!(device.forget_host(owner.host_device_id).expect("forget"));
+                    let owner = device
+                        .read_owner_hosts()
+                        .expect("owner records")
+                        .pop()
+                        .expect("owner");
+                    assert_eq!(
+                        device
+                            .host_in_use()
+                            .expect("choice")
+                            .expect("host")
+                            .host_device_id,
+                        owner.host_device_id
+                    );
+                    if scenario == Scenario::ForgetCommand {
+                        let reference = companion_tauri::device::hosts::reference_of(&owner);
+                        page.call_within(
+                            "hosts_forget",
+                            json!({ "reference": reference }),
+                            support::WATCHDOG,
+                        )
+                        .await
+                        .expect("forget");
+                        assert!(device.host_in_use().expect("choice").is_none());
+                    } else {
+                        // Change the records alone so ending the visit cannot mask a stale proof.
+                        device
+                            .pairing()
+                            .hosts
+                            .forget(owner.host_device_id)
+                            .expect("remove record");
+                    }
+                    assert!(device.read_owner_hosts().expect("owner records").is_empty());
                 }
                 _ => {
                     page.call("setup_cancel", json!({"request":{"visit":new["visit"]}}))
@@ -629,7 +669,11 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                 } else if scenario == Scenario::GrantSpendWriter {
                     let device = page.device();
-                    let mut paired = device.owner_hosts().pop().expect("pairing");
+                    let mut paired = device
+                        .read_owner_hosts()
+                        .expect("owner records")
+                        .pop()
+                        .expect("pairing");
                     paired.grant_id = kr_protocol::ids::GrantId::new(kr_ipc::new_uuid());
                     device
                         .pairing()
@@ -673,7 +717,11 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
                     page.app.state::<companion_tauri::AppState>().background();
                 } else if scenario == Scenario::ChangeGrantSpend {
                     let device = page.device();
-                    let mut paired = device.owner_hosts().pop().expect("pairing");
+                    let mut paired = device
+                        .read_owner_hosts()
+                        .expect("owner records")
+                        .pop()
+                        .expect("pairing");
                     paired.grant_id = kr_protocol::ids::GrantId::new(kr_ipc::new_uuid());
                     device
                         .pairing()
@@ -697,7 +745,11 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
             }
             if scenario == Scenario::PreviewRevision {
                 let device = page.device();
-                let owner = device.owner_hosts().pop().expect("pairing");
+                let owner = device
+                    .read_owner_hosts()
+                    .expect("owner records")
+                    .pop()
+                    .expect("pairing");
                 device
                     .pairing()
                     .hosts
@@ -1058,6 +1110,13 @@ async fn replacing_a_visit_during_presence_prevents_a_signature() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn forgetting_the_pairing_during_presence_prevents_a_signature() {
     tokio::time::timeout(Duration::from_secs(180), paired(Scenario::ForgetPrompt))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn forgetting_through_the_page_during_presence_prevents_a_signature() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::ForgetCommand))
         .await
         .expect("bounded setup");
 }

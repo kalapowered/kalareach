@@ -13,7 +13,7 @@ use kr_protocol::ids::EnvironmentId;
 
 use crate::connection::{Connection, Standing};
 use crate::contact::{ContactOwner, Publication, Target};
-use crate::device::Device;
+use crate::device::{Device, ForgetFailure, Settle};
 use crate::error::{CommandError, Result};
 use crate::owner::Owner;
 use crate::pairing::IntakePlatform;
@@ -39,6 +39,10 @@ pub struct AppState {
     /// other and what the device records is never at odds with the choice the owner holds. It holds
     /// no fact.
     choice_gate: Mutex<()>,
+    #[cfg(test)]
+    gate_waits: std::sync::atomic::AtomicUsize,
+    /// What asks for the decision that takes a paired phone's connection up.
+    takeup: Arc<crate::takeup::Slot>,
     device: OnceLock<Arc<Device>>,
     /// Why the pairing records are not open, when they are not.
     records_failure: RwLock<Option<RecordsNotOpen>>,
@@ -83,6 +87,18 @@ pub struct Started {
     pub target: Target,
     /// Starts the task for the choice number it is given.
     pub spawn: Box<dyn FnOnce(u64) -> tauri::async_runtime::JoinHandle<()> + Send>,
+}
+
+/// What an act that can change which computer the commands reach came to, and what the settle step
+/// that ended it read. The two stay apart: the act's own answer, and what the step read after it,
+/// the choice and the list of pairings in one view. A sentence for the person says the act's
+/// result and, of what stands, only what the step read.
+pub struct Settled<T, E = CommandError> {
+    /// What the act answered, whether it failed or not.
+    pub act: std::result::Result<T, E>,
+    /// What the step read after the act, as the file that keeps the choice and the records say
+    /// together; none where no device is open.
+    pub read: Option<Settle>,
 }
 
 /// The file chosen for the next run of the disclosed checks, and whether the dialog that may
@@ -149,7 +165,10 @@ impl AppState {
         Self {
             inbox: Arc::new(crate::inbox::InboxDesk::with_owner(Arc::clone(&contact))),
             contact,
+            #[cfg(test)]
+            gate_waits: std::sync::atomic::AtomicUsize::new(0),
             choice_gate: Mutex::new(()),
+            takeup: Arc::new(crate::takeup::Slot::new()),
             device: OnceLock::new(),
             records_failure: RwLock::new(None),
             opening_records: Mutex::new(()),
@@ -185,37 +204,146 @@ impl AppState {
         &self.contact
     }
 
+    /// What asks for the decision that takes a paired phone's connection up.
+    #[must_use]
+    pub const fn takeup(&self) -> &Arc<crate::takeup::Slot> {
+        &self.takeup
+    }
+
     /// Makes a new choice of host: `start` makes the choice ready (it may write the device's
     /// records), the host chosen before is let go, and the task `start` made ready is begun for the
     /// new choice's number and kept.
     ///
     /// The choice gate is held for all of it, so two choices made at once are made one after the
-    /// other and the later one stands. The task begins after the owner has accepted the choice, so
-    /// its first write finds its choice current.
+    /// other, and the one that takes the gate last stands. The task begins after the owner has
+    /// accepted the choice, so its first write finds its choice current.
     ///
     /// # Errors
     ///
-    /// Returns what `start` returns, and then nothing has changed.
+    /// Returns what `start` returns. The settle step runs after a failed `start` as after a good
+    /// one, and ends the choice and the links that the file it reads does not name.
     pub fn choose_host(&self, reason: &str, start: impl FnOnce() -> Result<Started>) -> Result<()> {
+        self.choose_host_with(|| start().map(|started| (started, reason.to_owned())))
+    }
+
+    /// Makes a new choice of host as [`Self::choose_host`] does, for a step that finds the words of
+    /// its choice inside the gate, from what it reads there: `start` returns them with what it
+    /// makes ready.
+    ///
+    /// # Errors
+    ///
+    /// Returns what `start` returns. The settle step runs after a failed `start` as after a good
+    /// one, and ends the choice and the links that the file it reads does not name.
+    pub fn choose_host_with(
+        &self,
+        start: impl FnOnce() -> Result<(Started, String)>,
+    ) -> Result<()> {
+        self.choosing(|| start().map(Some), |_| ()).act.map(|_| ())
+    }
+
+    /// Takes the decision of which computer to use, as [`Self::choose_host_with`] makes a choice:
+    /// `start` answers what it makes ready, or none when the decision starts no keeper. The answer
+    /// is whether a choice was made.
+    ///
+    /// `tell` runs in the same hold of the choice gate, after the settle step, and is the only place
+    /// that writes the words of a decision: no act that takes them away can come between the step
+    /// and the words, and the words say only what the step read.
+    pub fn decide_host(
+        &self,
+        start: impl FnOnce() -> Option<(Started, String)>,
+        tell: impl FnOnce(&Settled<bool>),
+    ) -> Settled<bool> {
+        self.choosing(|| Ok(start()), tell)
+    }
+
+    /// The choice gate held, `start` makes a choice ready, or none, and the choice is made; the
+    /// settle step then ends the act, on the error arm as on the good one, and `after` runs in the
+    /// same hold.
+    fn choosing(
+        &self,
+        start: impl FnOnce() -> Result<Option<(Started, String)>>,
+        after: impl FnOnce(&Settled<bool>),
+    ) -> Settled<bool> {
         #[cfg(feature = "testing")]
         self.pauses.before_gate.wait();
         let _gate = self.lock_choice_gate();
         #[cfg(feature = "testing")]
         self.pauses.before_start.wait();
-        let started = start()?;
-        let chosen = self.contact.choose(&started.target, reason);
-        let choice = chosen.value;
-        let task = (started.spawn)(choice);
-        let stale = self.contact.set_task(choice, task);
-        #[cfg(feature = "testing")]
-        self.pauses.before_cleanup.wait();
-        // The sessions opened on the host before are let go with it, and the tokens that opened
-        // them are forgotten, after the owner tells the host changed: a call that read the host
-        // before the change then finds the generation moved when it hands its link over.
-        self.plugin_setup.clear();
-        self.paired_links.close_all();
-        drop((chosen.disposal, stale));
-        Ok(())
+        let act = start().map(|ready| {
+            let Some((started, reason)) = ready else {
+                return false;
+            };
+            let chosen = self.contact.choose(&started.target, &reason);
+            let choice = chosen.value;
+            let task = (started.spawn)(choice);
+            let stale = self.contact.set_task(choice, task);
+            #[cfg(feature = "testing")]
+            self.pauses.before_cleanup.wait();
+            // The sessions opened on the host before are let go with it, and the tokens that
+            // opened them are forgotten, after the owner tells the host changed: a call that read
+            // the host before the change then finds the generation moved when it hands its link
+            // over.
+            self.plugin_setup.clear();
+            self.paired_links.close_all();
+            #[cfg(feature = "testing")]
+            self.pauses.after_cleanup.wait();
+            drop((chosen.disposal, stale));
+            true
+        });
+        let settled = self.settled(act);
+        after(&settled);
+        settled
+    }
+
+    /// The settle step, the one thing that ends every act that can change which computer the
+    /// commands reach. The caller holds the choice gate. It reads the file that keeps the choice
+    /// and the records in one view, sets the device's memory of the host in use from them, and ends
+    /// the choice and the session links that the file does not name: the choice through the owner,
+    /// so its number advances and a keeper that connects late is refused as stale, then the
+    /// links. It writes no file. A computer's own host is left as it is.
+    ///
+    /// The session links follow the pairing: they are let go when a choice ends here, and also
+    /// when the memory no longer names the pairing that it named before the step, whether or not
+    /// a choice stood for it.
+    ///
+    /// Where what the step read differs from what the device remembered before it, the words that
+    /// the take-up stored are taken away: they said what an earlier read made of the choice. A
+    /// decision writes its own words after its step.
+    ///
+    /// The answer is what the step read, or none where no device is open.
+    pub fn settle_under_the_gate(&self) -> Option<Settle> {
+        let device = self.device.get()?;
+        let settled = device.settle(self.contact.holding());
+        if settled.seen != settled.before {
+            self.contact.say_takeup(None);
+        }
+        // The selection changes before the links' generation advances, and nothing awaits.
+        let ended = settled.ends.then(|| {
+            self.contact
+                .end_choice_unless(settled.seen.pairing().as_ref())
+        });
+        let choice_ended = ended.as_ref().is_some_and(|ended| ended.value);
+        if choice_ended || settled.left_a_pairing() {
+            self.plugin_setup.clear();
+            self.paired_links.close_all();
+        }
+        drop(ended);
+        Some(settled)
+    }
+
+    /// Ends an act: the settle step runs whatever the act answered, and what it read stays apart
+    /// from what the act answered.
+    fn settled<T, E>(&self, act: std::result::Result<T, E>) -> Settled<T, E> {
+        Settled {
+            act,
+            read: self.settle_under_the_gate(),
+        }
+    }
+
+    /// The settle step under the choice gate, for the first settle after the gate is set and for
+    /// any act that holds the gate through the device.
+    pub fn settle(&self) {
+        drop(self.under_the_choice_gate(|| self.settle_under_the_gate()));
     }
 
     /// Takes the lock a choice of host is made under. A free lock is taken at once. One that is held
@@ -227,6 +355,9 @@ impl AppState {
             Ok(gate) => gate,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => blocking(|| {
+                #[cfg(test)]
+                self.gate_waits
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 self.choice_gate
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -250,23 +381,31 @@ impl AppState {
     /// have been in the middle of reaching the host, and its result is dropped because its choice
     /// is no longer the current one.
     ///
-    /// # Errors
+    /// Answers what `forget` answered. An answer that says the removal is not proved (the file may
+    /// or may not hold it) still ends the connection and runs the clean-up, and sets no `reason`:
+    /// the settle step's read says what stands, and the answer tells the person. The `reason` is
+    /// set only where the removal is proved.
     ///
-    /// Returns what `forget` returns, and then nothing has changed.
+    /// The settle step ends the act whatever `forget` answered: where `forget` failed, what the
+    /// file and the records then say decides which choice stands, and the answer says that the act
+    /// failed.
     pub fn forget_host(
         &self,
         host: kr_protocol::ids::DeviceId,
         reason: &str,
-        forget: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
+        forget: impl FnOnce() -> std::result::Result<Option<CommandError>, ForgetFailure>,
+    ) -> Settled<Option<CommandError>, ForgetFailure> {
         let _gate = self.lock_choice_gate();
-        forget()?;
-        let forgotten = self.contact.forget(host, reason);
-        if forgotten.value {
-            self.plugin_setup.clear();
-            self.paired_links.close_all();
-        }
-        Ok(())
+        let act = forget().inspect(|unproved| {
+            let forgotten = self
+                .contact
+                .forget(host, unproved.is_none().then_some(reason));
+            if forgotten.value {
+                self.plugin_setup.clear();
+                self.paired_links.close_all();
+            }
+        });
+        self.settled(act)
     }
 
     /// Installs a live connection with no host in use, for a suite that holds a connection of its
@@ -430,7 +569,7 @@ impl AppState {
                 account: self.account_of(organisation).await?,
             }),
             Err(error) => {
-                let context = self.paired_context().ok_or(error)?;
+                let context = self.paired_context()?.ok_or(error)?;
                 let organisation = context.host.proposed_grant.organisation.as_ref().is_some();
                 Ok(crate::open_transfers::Who {
                     device_id: context.host.device_id,
@@ -447,9 +586,13 @@ impl AppState {
     fn organisation_host(&self) -> bool {
         match self.paired_parts() {
             Ok((_, _, _, organisation, _)) => organisation,
-            Err(_) => self
-                .paired_context()
-                .is_some_and(|context| context.host.proposed_grant.organisation.as_ref().is_some()),
+            // A choice that is not known has no record to read: this answers for no host, and the
+            // command that asks is refused where it reads the host in use.
+            Err(_) => self.paired_context().is_ok_and(|context| {
+                context.is_some_and(|context| {
+                    context.host.proposed_grant.organisation.as_ref().is_some()
+                })
+            }),
         }
     }
 
@@ -548,31 +691,40 @@ impl AppState {
     /// no connection and no host in use the application is on its own machine, where a session's
     /// worker is reached by its descriptor. The device is asked after the owner has answered, so
     /// the owner is never held while the device's records are read.
-    #[must_use]
-    pub fn paired_context(&self) -> Option<PairedContext> {
-        let device = self.device.get()?;
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when no connection is held and the host in use is not known: its
+    /// saved choice or the list of pairings could not be read. That says nothing about which host
+    /// is in use, so a command is refused and no route is opened as if none were.
+    pub fn paired_context(&self) -> Result<Option<PairedContext>> {
+        let Some(device) = self.device.get() else {
+            return Ok(None);
+        };
         loop {
             // The choice and the connection are read together, and read again once the device has
             // answered: a choice that completed meanwhile, or a connection that arrived, makes the
             // device's answer one about a host that is no longer the one in use.
             let stand = self.contact.stand();
             match stand.held.as_ref().map(Connection::standing) {
-                Some(Standing::Owner) => return None,
+                Some(Standing::Owner) => return Ok(None),
                 Some(Standing::Paired { host, .. }) => {
-                    return Some(PairedContext {
+                    return Ok(Some(PairedContext {
                         device: Arc::clone(device),
                         host: (**host).clone(),
-                    });
+                    }));
                 }
                 None => {
-                    let host = device.host_in_use();
+                    // Records that cannot be read say nothing about the host in use: the error
+                    // goes to the command, which is refused with it.
+                    let host = device.host_in_use()?;
                     #[cfg(feature = "testing")]
                     self.pauses.device_read.wait();
                     if self.contact.stands_as(&stand) {
-                        return host.map(|host| PairedContext {
+                        return Ok(host.map(|host| PairedContext {
                             device: Arc::clone(device),
                             host,
-                        });
+                        }));
                     }
                 }
             }
@@ -1152,6 +1304,7 @@ pub mod testing {
         pub(super) before_gate: Place,
         pub(super) before_start: Place,
         pub(super) before_cleanup: Place,
+        pub(super) after_cleanup: Place,
         pub(super) before_replacement: Place,
         pub(super) after_replacement: Place,
     }
@@ -1166,6 +1319,8 @@ pub mod testing {
         /// Inside the choice gate, after the owner has accepted the choice and before the sessions
         /// the host before held are let go.
         BeforeCleanup,
+        /// After the first close and before the settle step.
+        AfterCleanup,
     }
 
     impl super::AppState {
@@ -1217,6 +1372,7 @@ pub mod testing {
                 ChoicePoint::BeforeGate => self.pauses.before_gate.set(),
                 ChoicePoint::BeforeStart => self.pauses.before_start.set(),
                 ChoicePoint::BeforeCleanup => self.pauses.before_cleanup.set(),
+                ChoicePoint::AfterCleanup => self.pauses.after_cleanup.set(),
             }
         }
     }
@@ -1225,6 +1381,24 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How long a thread or a task of a case is given to reach its place or to end once what held
+    /// it is let go.
+    const ENDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Joins `thread` once it has ended, within [`ENDS_WITHIN`]. A thread that stays held fails the
+    /// case at the bound and never hangs it.
+    fn joined_within<T>(thread: std::thread::JoinHandle<T>, name: &str) -> T {
+        let until = std::time::Instant::now() + ENDS_WITHIN;
+        while !thread.is_finished() {
+            assert!(
+                std::time::Instant::now() < until,
+                "{name} ended within its bound"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        thread.join().unwrap_or_else(|_| panic!("{name} ended"))
+    }
 
     #[test]
     fn a_new_application_is_unconnected_and_says_why() {
@@ -1376,7 +1550,11 @@ mod tests {
                     })
                 }
             });
-            hold.reached().await;
+            tokio::time::timeout(ENDS_WITHIN, hold.reached())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("leg {leg}: the choice reached its hold within its bound")
+                });
             let waiting = tokio::spawn({
                 let state = Arc::clone(&state);
                 async move {
@@ -1387,7 +1565,7 @@ mod tests {
                                 kr_protocol::scalars::Uuid::from_bytes([7; 16]),
                             ),
                             "forgetting",
-                            || Ok(()),
+                            || Ok(None),
                         )),
                         _ => drop(state.choose_host("reaching", || {
                             Err(CommandError::local_failure("the choice is not made"))
@@ -1397,7 +1575,17 @@ mod tests {
             });
             // This thread is not a worker: it lets the task reach the gate and wait there, and
             // then looks for a task that only a free worker can run.
-            std::thread::sleep(Duration::from_millis(300));
+            let until = std::time::Instant::now() + ENDS_WITHIN;
+            while state.gate_waits.load(std::sync::atomic::Ordering::SeqCst) < leg + 1
+                && std::time::Instant::now() < until
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                state.gate_waits.load(std::sync::atomic::Ordering::SeqCst),
+                leg + 1,
+                "every contender found the gate held"
+            );
             assert!(
                 !waiting.is_finished(),
                 "leg {leg}: the task waits for the gate while the choice holds it"
@@ -1412,9 +1600,79 @@ mod tests {
                 "leg {leg}: a task that waits for the choice gate keeps the runtime's only worker from its other tasks"
             );
             hold.release();
-            assert!(choosing.join().expect("the choice ended").is_err());
-            waiting.await.expect("the task took the gate");
+            assert!(joined_within(choosing, "the choice").is_err());
+            tokio::time::timeout(ENDS_WITHIN, waiting)
+                .await
+                .unwrap_or_else(|_| panic!("leg {leg}: the task took the gate within its bound"))
+                .expect("the task took the gate");
         }
+    }
+
+    /// A decision tells its words inside the hold of the choice gate that holds its step, and no
+    /// other writer of the words comes between the step and the words: a forget, a choice and the
+    /// settle step that are asked meanwhile wait for the gate, so the words stand while they wait,
+    /// and the forget, which comes after, takes them away.
+    #[test]
+    fn the_words_of_a_decision_are_told_in_its_hold_and_the_writers_that_wait_come_after_them() {
+        use std::time::Duration;
+
+        const SAID: &str = "this phone could not choose a computer and will try again by itself.";
+        let state = Arc::new(AppState::new());
+        let standing = state.contact_owner().snapshot().reason.clone();
+        let host = kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16]));
+        let mut waiting = Vec::new();
+        let decided = state.decide_host(
+            || None,
+            |_| {
+                assert!(
+                    state.choice_gate.try_lock().is_err(),
+                    "the words are told while the gate is held"
+                );
+                state.contact_owner().say_takeup(Some(SAID));
+                waiting.push(std::thread::spawn({
+                    let state = Arc::clone(&state);
+                    move || drop(state.forget_host(host, "forgotten", || Ok(None)))
+                }));
+                waiting.push(std::thread::spawn({
+                    let state = Arc::clone(&state);
+                    move || state.settle()
+                }));
+                waiting.push(std::thread::spawn({
+                    let state = Arc::clone(&state);
+                    move || {
+                        drop(state.choose_host("reaching", || {
+                            Err(CommandError::local_failure("the choice is not made"))
+                        }));
+                    }
+                }));
+                let until = std::time::Instant::now() + ENDS_WITHIN;
+ while state.gate_waits.load(std::sync::atomic::Ordering::SeqCst) < 3 && std::time::Instant::now() < until {
+ std::thread::sleep(Duration::from_millis(5));
+ }
+ assert_eq!(state.gate_waits.load(std::sync::atomic::Ordering::SeqCst),3,"every contender found the gate held");
+                assert_eq!(
+                    state.contact_owner().snapshot().reason.as_deref(),
+                    Some(SAID),
+                    "no writer that waits for the gate took the words before the decision's hold ended"
+                );
+                assert!(
+                    waiting.iter().all(|writer| !writer.is_finished()),
+                    "a forget, a settle and a choice asked in the hold wait for it"
+                );
+            },
+        );
+        assert!(
+            decided.act.is_ok_and(|made| !made),
+            "the decision chose nothing"
+        );
+        for writer in waiting {
+            joined_within(writer, "the writer that waited");
+        }
+        assert_eq!(
+            state.contact_owner().snapshot().reason,
+            standing,
+            "the forget came after the words and took them away"
+        );
     }
 }
 

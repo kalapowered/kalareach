@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use kr_client::Session;
+use kr_client::pairing::checkpoint::PairingId;
 use kr_protocol::attention::AttentionReadResult;
 use kr_protocol::attention_rule::HOST_CONTACT_ESCALATION_MS;
 use kr_protocol::envelope::Notification;
@@ -26,6 +27,7 @@ use tauri::{AppHandle, Emitter as _, Manager as _, Runtime};
 use tokio::sync::{Notify, broadcast, watch};
 
 use crate::connection::{Asked, CONNECTION_EVENT, Connection, ConnectionState, Reaching, Unopened};
+use crate::device::Holding;
 use crate::error::CommandError;
 use crate::inbox::NumberedSession;
 use crate::state::AppState;
@@ -264,10 +266,9 @@ pub enum Target {
     Local,
     /// A host this device is paired with.
     Paired {
-        /// The identity the host has.
-        host: DeviceId,
-        /// The identity the host gave this device in the pairing this record belongs to.
-        pairing: DeviceId,
+        /// The pairing this record belongs to: the identity the host has, its endpoint and the
+        /// identity the host gave this device. A host paired again is another pairing.
+        id: PairingId,
         /// What the page names the host by.
         reference: String,
         /// What people call the host.
@@ -279,14 +280,14 @@ impl Target {
     const fn key(&self) -> HostKey {
         match self {
             Self::Local => HostKey::Local,
-            Self::Paired { host, .. } => HostKey::Paired(*host),
+            Self::Paired { id, .. } => HostKey::Paired(id.host_device_id),
         }
     }
 
-    const fn pairing(&self) -> Option<DeviceId> {
+    const fn pairing(&self) -> Option<PairingId> {
         match self {
             Self::Local => None,
-            Self::Paired { pairing, .. } => Some(*pairing),
+            Self::Paired { id, .. } => Some(*id),
         }
     }
 }
@@ -501,7 +502,7 @@ pub type Gate = Arc<tokio::sync::Mutex<()>>;
 struct Record {
     /// Taken from the owner's counter: a new pairing with the same host is a new record.
     generation: u64,
-    pairing: Option<DeviceId>,
+    pairing: Option<PairingId>,
     reference: Option<String>,
     name: String,
     contact: HostContact,
@@ -519,6 +520,10 @@ struct Record {
 struct State {
     choice: u64,
     task: Option<Held<tauri::async_runtime::JoinHandle<()>>>,
+    /// The newest choice whose keeper has recorded that it ended. A task reads as finished only
+    /// after its future is dropped, which is after anything the drop wakes, so what looks for a
+    /// keeper reads this and not the task's state.
+    ended: u64,
     in_use: Option<HostKey>,
     slot: Option<Held<Connection>>,
     link: u64,
@@ -526,6 +531,10 @@ struct State {
     reason: Option<String>,
     /// What the words of `reason` are the words of.
     cause: Cause,
+    /// Why the decision that takes a pairing up cannot be made, in plain words, while it cannot.
+    /// They are shown in place of `reason` only where no choice stands over them: see
+    /// [`State::shown_reason`]. A choice, and a decision that can be made, take them away.
+    takeup: Option<String>,
     /// Whether the try that runs for the choice has run past the slow mark, and nothing has ended it
     /// or moved the words since.
     slow: bool,
@@ -551,12 +560,14 @@ impl State {
         let mut state = Self {
             choice: 0,
             task: None,
+            ended: 0,
             in_use: None,
             slot: None,
             link: 0,
             adoption: None,
             reason: None,
             cause: Cause::Own,
+            takeup: None,
             slow: false,
             replaced: 0,
             hosts: BTreeMap::new(),
@@ -597,6 +608,34 @@ impl State {
         self.reason = reason;
         self.cause = cause;
         self.unmark();
+    }
+
+    /// The words a person reads while no connection is held. Those of a decision that takes a
+    /// pairing up and cannot be made are read where the standing words are the application's own,
+    /// with no try behind them, and no keeper runs: while no host is in use, and while a host that is
+    /// in use has no keeper that tries. Over a choice's try, and over a keeper that ended with its
+    /// own words, the standing words are read, so a decision's failure never says what a choice or a
+    /// keeper did not.
+    fn shown_reason(&self) -> Option<String> {
+        let keeper_runs = self.keeper_runs();
+        let free = match self.in_use {
+            None => true,
+            Some(_) => self.cause == Cause::Own && !keeper_runs,
+        };
+        match &self.takeup {
+            Some(words) if free => Some(words.clone()),
+            _ => self.reason.clone(),
+        }
+    }
+
+    /// Whether the keeper of the choice in force has not ended: its task is held and neither its
+    /// record of the end nor the task's state says it is over.
+    fn keeper_runs(&self) -> bool {
+        self.ended < self.choice
+            && self
+                .task
+                .as_ref()
+                .is_some_and(|task| !task.get().inner().is_finished())
     }
 
     /// The try that runs has run past the slow mark.
@@ -651,7 +690,7 @@ impl State {
             None => ConnectionState {
                 connected: false,
                 environment_id: None,
-                reason: self.reason.clone(),
+                reason: self.shown_reason(),
                 rights: None,
                 paired: false,
                 organisation: false,
@@ -787,9 +826,12 @@ impl State {
         }
     }
 
-    /// Takes the slot, the adoption and the task of the choice that ends.
+    /// Takes the slot, the adoption and the task of the choice that ends, and the sentence that the
+    /// take-up told while that choice stood: the one function that ends a choice ends every word
+    /// that belongs to it.
     fn end_choice(&mut self, disposal: &mut Disposal) {
         self.choice += 1;
+        self.takeup = None;
         disposal.connection(self.slot.take());
         disposal.adoption(self.adoption.take());
         disposal.task(self.task.take());
@@ -937,14 +979,17 @@ pub struct VisitTicket {
     key: HostKey,
     generation: u64,
     epoch: u64,
-    pairing: Option<DeviceId>,
+    pairing: Option<PairingId>,
 }
 
 impl VisitTicket {
     /// The identity the host gave this device in the pairing the ticket is for.
     #[must_use]
     pub const fn pairing(&self) -> Option<DeviceId> {
-        self.pairing
+        match self.pairing {
+            Some(id) => Some(id.device_id),
+            None => None,
+        }
     }
 }
 
@@ -1068,6 +1113,32 @@ pub struct Stand {
     pub held: Option<Connection>,
 }
 
+/// Records that the keeper of a choice ended, when it is dropped. A keeper's task holds it after the
+/// guard that wakes the decision, so it is dropped first: the decision that the drop wakes reads an
+/// end that is recorded, and not a task that does not read as finished yet.
+#[derive(Debug)]
+pub struct KeeperEnded {
+    owner: Arc<ContactOwner>,
+    choice: u64,
+}
+
+impl KeeperEnded {
+    /// A guard for the keeper of `choice` of `owner`.
+    #[must_use]
+    pub fn of(owner: &Arc<ContactOwner>, choice: u64) -> Self {
+        Self {
+            owner: Arc::clone(owner),
+            choice,
+        }
+    }
+}
+
+impl Drop for KeeperEnded {
+    fn drop(&mut self) {
+        self.owner.keeper_ended(self.choice);
+    }
+}
+
 /// The owner. See the module's description.
 pub struct ContactOwner {
     state: Mutex<State>,
@@ -1178,6 +1249,23 @@ impl ContactOwner {
         })
     }
 
+    /// Says why the decision that takes a pairing up cannot be made, or, with `None`, that it can.
+    /// Where the words are read, and what takes them away besides this, is
+    /// `State::shown_reason`. Words that are already the ones said change nothing, so nothing is
+    /// published and nobody is woken.
+    ///
+    /// The caller holds the choice gate, as the writers that take the words away do: a choice that
+    /// ends, a choice made and a forget. The decision writes its words in the hold that holds its
+    /// settle step, so no act that takes them away can come between the step and the words, and no
+    /// number of a choice is compared.
+    pub fn say_takeup(&self, words: Option<&str>) {
+        drop(self.commit(|state, _| {
+            if state.takeup.as_deref() != words {
+                state.takeup = words.map(str::to_owned);
+            }
+        }));
+    }
+
     /// Keeps the task of `choice`, unless another choice has been made: then the handle is given
     /// back to be ended.
     pub fn set_task(&self, choice: u64, task: tauri::async_runtime::JoinHandle<()>) -> Disposal {
@@ -1225,10 +1313,13 @@ impl ContactOwner {
 
     /// A host this device no longer holds a record of. The fence moves whether or not a record
     /// exists. When the host was in use its connection and choice end, and none is in use. The
-    /// answer is whether it was.
-    pub fn forget(&self, host: DeviceId, reason: &str) -> Applied<bool> {
+    /// answer is whether it was. The take-up's sentence goes whether or not the host was in use: the
+    /// next decision says again what is still true. A host that was in use takes `reason` as the
+    /// standing words, or none where `reason` is none.
+    pub fn forget(&self, host: DeviceId, reason: Option<&str>) -> Applied<bool> {
         self.commit(|state, disposal| {
             state.fence += 1;
+            state.takeup = None;
             let key = HostKey::Paired(host);
             if let Some(record) = state.hosts.remove(&key) {
                 disposal.record(record);
@@ -1237,10 +1328,70 @@ impl ContactOwner {
             if was_in_use {
                 state.end_choice(disposal);
                 state.in_use = None;
-                state.set_reason(Some(reason.to_owned()), Cause::Own);
+                state.set_reason(reason.map(str::to_owned), Cause::Own);
             }
             was_in_use
         })
+    }
+
+    /// Ends the choice in force when it is a keeper's choice of a pairing other than `keep`: the
+    /// choice number advances, so a keeper that connects late is refused as stale, and its task,
+    /// its connection and their sessions go. The host on this machine and a state with no choice
+    /// are left as they are. The host left behind keeps only a loss, as in a choice of another
+    /// host. The answer is whether the choice ended. The words of the choice that ended are
+    /// cleared, and no sentence takes their place.
+    pub fn end_choice_unless(&self, keep: Option<&PairingId>) -> Applied<bool> {
+        self.commit(|state, disposal| {
+            let Some(key @ HostKey::Paired(_)) = state.in_use else {
+                return false;
+            };
+            let for_keep = keep.is_some_and(|id| {
+                state
+                    .hosts
+                    .get(&key)
+                    .is_some_and(|record| record.pairing.as_ref() == Some(id))
+            });
+            if for_keep {
+                return false;
+            }
+            state.end_choice(disposal);
+            state.in_use = None;
+            // The words of the choice that ended are no longer true, and the step writes no
+            // sentence of its own: the standing words are none.
+            state.set_reason(None, Cause::Own);
+            let epoch = state.next();
+            if let Some(record) = state.hosts.get_mut(&key) {
+                record.inbox_epoch = epoch;
+                disposal.reads.extend(record.read.take());
+                disposal.visits.extend(record.visit.connection.take());
+                if !matches!(record.contact, HostContact::OutOfContact { .. }) {
+                    record.contact = HostContact::Unknown;
+                }
+            }
+            true
+        })
+    }
+
+    /// The number of the choice in force, which advances with every choice that ends.
+    #[must_use]
+    pub fn choice(&self) -> u64 {
+        self.lock().choice
+    }
+
+    /// The choice in force as the settle step compares it: the host on this machine, a keeper's
+    /// choice of one pairing, or none.
+    #[must_use]
+    pub fn holding(&self) -> Holding {
+        let state = self.lock();
+        match state.in_use {
+            Some(HostKey::Local) => Holding::Own,
+            Some(key @ HostKey::Paired(_)) => state
+                .hosts
+                .get(&key)
+                .and_then(|record| record.pairing)
+                .map_or(Holding::Nothing, Holding::Pairing),
+            None => Holding::Nothing,
+        }
     }
 
     /// A connection that reached the host, for `choice`. `last` is the session the keeper last
@@ -1730,7 +1881,7 @@ impl ContactOwner {
             .filter_map(|(key, record)| match (key, record.pairing) {
                 (HostKey::Paired(host), Some(pairing)) => Some(Listed {
                     host: *host,
-                    pairing,
+                    pairing: pairing.device_id,
                     key: *key,
                     generation: record.generation,
                     epoch: record.inbox_epoch,
@@ -1754,6 +1905,42 @@ impl ContactOwner {
             }
             current
         })
+    }
+
+    /// Whether the choice in force is for exactly the pairing `id` and the task that keeps its
+    /// connection has not ended.
+    #[must_use]
+    pub fn keeps_pairing(&self, id: &PairingId) -> bool {
+        let state = self.lock();
+        let key = HostKey::Paired(id.host_device_id);
+        state.in_use == Some(key)
+            && state
+                .hosts
+                .get(&key)
+                .is_some_and(|record| record.pairing.as_ref() == Some(id))
+            && state.keeper_runs()
+    }
+
+    /// Records that the keeper of `choice` has ended. It is told before anything is woken to look for
+    /// the keeper, so that what looks reads an end that is recorded: see [`KeeperEnded`].
+    pub fn keeper_ended(&self, choice: u64) {
+        drop(self.commit(|state, _| {
+            state.ended = state.ended.max(choice);
+        }));
+    }
+
+    /// Whether the choice in force is the host on this machine.
+    #[must_use]
+    pub fn keeps_own_host(&self) -> bool {
+        self.lock().in_use == Some(HostKey::Local)
+    }
+
+    /// The words that the take-up stored, whether or not the connection's state shows them now, for
+    /// a suite that reads what a decision stored.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stored_takeup_words(&self) -> Option<String> {
+        self.lock().takeup.clone()
     }
 
     // The readers of the slot.
@@ -2254,6 +2441,34 @@ pub mod testing {
                 .and_then(|record| record.read.as_ref().map(|read| read.serial()))
         }
 
+        /// Aborts the task that keeps the connection of the choice in force and leaves its handle in
+        /// the choice's record, so that the record reads the task as one that has not finished until
+        /// it is gone, as it does for a task that ends by itself. Says whether a task stood.
+        pub fn abort_task(&self) -> bool {
+            self.lock()
+                .task
+                .as_ref()
+                .map(|task| task.get().abort())
+                .is_some()
+        }
+
+        /// Ends the task that keeps the connection of the choice in force, as the end of the
+        /// application does, and gives its handle back, so that a suite can wait until the task is
+        /// gone. The choice's record stays as it is.
+        pub fn end_task(&self) -> Option<tauri::async_runtime::JoinHandle<()>> {
+            let task = self.lock().task.take()?.into_inner();
+            task.abort();
+            Some(task)
+        }
+
+        /// Whether the keeper of the choice in force still runs: its own state, as the owner keeps
+        /// it, and not whether a connection is held, which a keeper that has ended may still show
+        /// for a moment and a keeper that is still trying does not yet show.
+        #[must_use]
+        pub fn keeper_runs_now(&self) -> bool {
+            self.lock().keeper_runs()
+        }
+
         /// Whether the record of `host` holds a read or a retained connection.
         #[must_use]
         pub fn holds_resources_of(&self, host: kr_protocol::ids::DeviceId) -> bool {
@@ -2514,8 +2729,11 @@ pub mod tests {
     /// The host `byte`, as this device is paired with it under the identity `pairing`.
     fn paired(byte: u8, pairing: u8) -> Target {
         Target::Paired {
-            host: host(byte),
-            pairing: host(pairing),
+            id: PairingId {
+                host_device_id: host(byte),
+                host_endpoint_id: kr_protocol::scalars::EndpointKey::from_bytes([byte; 32]),
+                device_id: host(pairing),
+            },
             reference: format!("reference-{byte}"),
             name: format!("host {byte}"),
         }
@@ -2609,6 +2827,180 @@ pub mod tests {
         assert_eq!(revisions(&owner.since(0)), [1, 2]);
         assert_eq!(owner.snapshot().revision, 2);
         assert!(owner.snapshot().connected);
+    }
+
+    /// The words of a decision that cannot take a pairing up are read where no choice stands over
+    /// them: while no host is in use, and over a host in use only when its keeper has ended and left
+    /// no words of its own. The same words again change nothing the page sees, and a choice takes
+    /// them away.
+    #[tokio::test]
+    async fn the_words_of_a_decision_that_cannot_be_made_never_stand_over_a_choice() {
+        const SAID: &str = "this phone could not read its list of computers";
+        let owner = ContactOwner::new();
+        let standing = owner.snapshot().reason.clone();
+        owner.say_takeup(Some(SAID));
+        assert_eq!(owner.snapshot().reason.as_deref(), Some(SAID));
+        let said = owner.revision();
+        owner.say_takeup(Some(SAID));
+        assert_eq!(
+            owner.revision(),
+            said,
+            "the same words change nothing the page sees"
+        );
+        owner.say_takeup(None);
+        assert_eq!(
+            owner.snapshot().reason,
+            standing,
+            "the words that stood come back"
+        );
+
+        owner.say_takeup(Some(SAID));
+        let choice = owner.choose(&paired(1, 2), "reaching").value;
+        assert_eq!(
+            owner.snapshot().reason.as_deref(),
+            Some("reaching"),
+            "a choice takes the words away"
+        );
+        let keeper = tauri::async_runtime::spawn(std::future::pending::<()>());
+        drop(owner.set_task(choice, keeper));
+        owner.say_takeup(Some(SAID));
+        assert_eq!(
+            owner.snapshot().reason.as_deref(),
+            Some("reaching"),
+            "a keeper that runs keeps its words"
+        );
+
+        let choice = owner.choose(&paired(1, 2), "reaching again").value;
+        drop(owner.set_task(choice, tauri::async_runtime::spawn(async {})));
+        // The keeper's task ends by itself: the case waits until the owner's own state says so, with
+        // a bound, and never for a fixed time.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while owner.keeper_runs_now() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the keeper that has nothing to do ends within its bound");
+        owner.say_takeup(Some(SAID));
+        assert_eq!(
+            owner.snapshot().reason.as_deref(),
+            Some(SAID),
+            "over the words of a choice whose keeper has ended, the decision's words are read"
+        );
+        drop(owner.failed(choice, None, Outcome::Lost, Cause::Unreached, "no answer"));
+        assert_eq!(
+            owner.snapshot().reason.as_deref(),
+            Some("no answer"),
+            "a keeper that ended keeps its own words"
+        );
+    }
+
+    /// A forget takes the words of a decision away, whether or not the host was in use: the next
+    /// decision says again what is still true.
+    #[tokio::test]
+    async fn a_forget_takes_the_words_of_a_decision_away() {
+        const SAID: &str = "this phone could not choose a computer";
+        let owner = ContactOwner::new();
+        let standing = owner.snapshot().reason.clone();
+        owner.say_takeup(Some(SAID));
+        assert_eq!(owner.snapshot().reason.as_deref(), Some(SAID));
+
+        drop(owner.forget(host(1), Some("forgotten")));
+        assert_eq!(
+            owner.snapshot().reason,
+            standing,
+            "the words of the decision are gone"
+        );
+        let said = owner.revision();
+        owner.say_takeup(Some(SAID));
+        assert!(
+            owner.revision() > said,
+            "the next decision can say its words again"
+        );
+    }
+
+    /// Every end of a choice takes the words of the take-up with it, and none leaves them for the
+    /// state that follows: the choice made anew, the choice ended unless it is for the pairing that
+    /// stays, and the host forgotten.
+    #[tokio::test]
+    async fn every_end_of_a_choice_takes_the_words_of_the_take_up_with_it() {
+        const SAID: &str = "this phone could not choose a computer";
+        let owner = ContactOwner::new();
+        drop(owner.choose(&paired(1, 2), "reaching"));
+        owner.say_takeup(Some(SAID));
+        drop(owner.end_choice_unless(None));
+        assert_ne!(
+            owner.snapshot().reason.as_deref(),
+            Some(SAID),
+            "a choice that ends through the step takes the words with it"
+        );
+
+        owner.say_takeup(Some(SAID));
+        assert_eq!(owner.snapshot().reason.as_deref(), Some(SAID));
+        drop(owner.choose(&paired(1, 2), "reaching again"));
+        assert_ne!(
+            owner.snapshot().reason.as_deref(),
+            Some(SAID),
+            "a choice made anew takes the words with it"
+        );
+    }
+
+    /// A choice ends through the owner unless it is for the pairing that stays: the number advances,
+    /// so a connection that arrives late for the choice that ended is refused as stale, and none is
+    /// in force. A choice for the pairing that stays, the host on this machine and no choice at all
+    /// are left as they are.
+    #[tokio::test]
+    async fn a_choice_ends_through_the_owner_unless_it_is_for_the_pairing_that_stays() {
+        let owner = ContactOwner::new();
+        let held = PairingId {
+            host_device_id: host(1),
+            host_endpoint_id: kr_protocol::scalars::EndpointKey::from_bytes([1; 32]),
+            device_id: host(2),
+        };
+        let later = PairingId {
+            device_id: host(3),
+            ..held
+        };
+        let first = owner.choose(&paired(1, 2), "reaching").value;
+        drop(owner.set_task(first, tauri::async_runtime::spawn(async {})));
+        assert_eq!(owner.holding(), Holding::Pairing(held));
+
+        assert!(
+            !owner.end_choice_unless(Some(&held)).value,
+            "a choice for the pairing that stays is not ended"
+        );
+        assert_eq!(owner.choice(), first, "and its number does not move");
+        assert_eq!(owner.holding(), Holding::Pairing(held));
+
+        assert!(
+            owner.end_choice_unless(Some(&later)).value,
+            "a choice for the earlier pairing of the same host ends: pairings are compared"
+        );
+        assert_eq!(owner.choice(), first + 1, "the number advances");
+        assert_eq!(owner.holding(), Holding::Nothing);
+        let (late, _) = connection(7);
+        assert!(
+            matches!(
+                owner.reached(first, None, late).value,
+                Reach::StaleChoice(_)
+            ),
+            "a connection that arrives late for the choice that ended is refused as stale"
+        );
+
+        assert!(
+            !owner.end_choice_unless(None).value,
+            "no choice at all ends nothing"
+        );
+        assert_eq!(owner.choice(), first + 1);
+        let own = owner
+            .choose(&Target::Local, "the host on this machine")
+            .value;
+        assert!(
+            !owner.end_choice_unless(None).value,
+            "the host on this machine is left as it is"
+        );
+        assert_eq!(owner.choice(), own);
+        assert_eq!(owner.holding(), Holding::Own);
     }
 
     #[tokio::test]
@@ -2765,7 +3157,7 @@ pub mod tests {
         assert_eq!(owner.snapshot().inbox_epoch, 0);
         let choice = owner.choose(&paired(1, 2), "reaching").value;
         assert!(owner.snapshot().inbox_epoch > 0);
-        assert!(owner.forget(host(1), "forgotten").value);
+        assert!(owner.forget(host(1), Some("forgotten")).value);
         assert_eq!(owner.snapshot().inbox_epoch, 0);
         assert_ne!(choice, 0);
     }
@@ -2960,8 +3352,8 @@ pub mod tests {
         let choice = owner.choose(&paired(1, 2), "reaching").value;
         assert_eq!(choice, 1);
         drop(owner.choose(&paired(5, 6), "another"));
-        assert!(owner.forget(host(5), "forgotten").value);
-        assert!(!owner.forget(host(1), "forgotten").value);
+        assert!(owner.forget(host(5), Some("forgotten")).value);
+        assert!(!owner.forget(host(1), Some("forgotten")).value);
         for published in &owner.since(0).states {
             assert!(
                 !matches!(published.contact, HostContact::OutOfContact { .. })
@@ -2996,7 +3388,7 @@ pub mod tests {
     async fn forget_advances_the_fence_with_no_record() {
         let owner = ContactOwner::new();
         let before = owner.fence();
-        let forgotten = owner.forget(host(7), "forgotten");
+        let forgotten = owner.forget(host(7), Some("forgotten"));
         assert!(!forgotten.value);
         assert_eq!(owner.fence(), before + 1);
         assert_eq!(forgotten.revision, 0, "nothing the page sees changed");
@@ -3007,7 +3399,7 @@ pub mod tests {
         let owner = ContactOwner::new();
         drop(owner.choose(&paired(1, 2), "reaching"));
         let held = owner.snapshot().inbox_epoch;
-        assert!(owner.forget(host(1), "forgotten").value);
+        assert!(owner.forget(host(1), Some("forgotten")).value);
         drop(owner.choose(&paired(1, 3), "paired again"));
         assert!(owner.snapshot().inbox_epoch > held);
     }
@@ -3147,7 +3539,7 @@ pub mod tests {
         drop(owner.reached(choice, None, held));
         drop(owner.lease_stopped(choice, &session, Outcome::Lost, Cause::Answered, "the stop"));
         assert_eq!(owner.lock().cause, Cause::Answered, "a stop of the lease");
-        drop(owner.forget(host(1), "forgotten"));
+        drop(owner.forget(host(1), Some("forgotten")));
         assert_eq!(owner.lock().cause, Cause::Own, "a forget");
     }
 
@@ -3735,7 +4127,7 @@ pub mod tests {
         let owner = ContactOwner::new();
         let (_, marked_at) = marked(&owner, &paired(1, 2));
         assert_eq!(owner.snapshot().still_reaching, Some(Reaching::Paired));
-        assert!(owner.forget(host(1), "forgotten").value);
+        assert!(owner.forget(host(1), Some("forgotten")).value);
         assert_eq!(
             told_after(&owner, marked_at),
             [(None, false, Some("forgotten".to_owned()))]
@@ -4140,7 +4532,7 @@ pub mod tests {
             owner.plant_adoption(connection(12).0.session().events());
             drop(owner.install(connection(13).0));
             drop(owner.set_task(1, tauri::async_runtime::spawn(async {})));
-            drop(owner.forget(host(1), "forgotten"));
+            drop(owner.forget(host(1), Some("forgotten")));
         });
         assert_eq!(counted, 0, "E2");
 
@@ -4489,7 +4881,7 @@ pub mod tests {
         let a = paired(5, 6);
         // Another generation: the host was forgotten and paired again.
         let old = begun(&owner, &a);
-        drop(owner.forget(host(5), "forgotten"));
+        drop(owner.forget(host(5), Some("forgotten")));
         let new = begun(&owner, &a);
         let (found, connection) = inbox_over(10);
         let committed = owner.commit_visit(&old, found);
@@ -4550,7 +4942,7 @@ pub mod tests {
         // The fence moved.
         let ticket = mismatch(&owner);
         let fence = owner.fence();
-        drop(owner.forget(host(9), "another host"));
+        drop(owner.forget(host(9), Some("another host")));
         assert!(matches!(
             owner.replace(&ticket, &again, fence).value,
             Admit::Stale
@@ -4574,7 +4966,7 @@ pub mod tests {
         drop(owner.choose(&paired(9, 10), "another"));
         // The generation: the host was forgotten and paired again.
         let ticket = mismatch(&owner);
-        drop(owner.forget(host(5), "forgotten"));
+        drop(owner.forget(host(5), Some("forgotten")));
         let _ = begun(&owner, &a);
         assert!(matches!(
             owner.replace(&ticket, &again, owner.fence()).value,
@@ -4595,7 +4987,7 @@ pub mod tests {
         let owner = ContactOwner::new();
         let fence = owner.fence();
         let revision = owner.revision();
-        drop(owner.forget(host(9), "a host with no record"));
+        drop(owner.forget(host(9), Some("a host with no record")));
         assert!(
             owner.fence() > fence,
             "a forget moves the fence with no record"
@@ -4644,7 +5036,7 @@ pub mod tests {
         assert!(rows(&owner, 5)[0].read.is_some());
         // The record is another generation.
         let second = rows(&owner, 5).remove(0);
-        drop(owner.forget(host(5), "forgotten"));
+        drop(owner.forget(host(5), Some("forgotten")));
         read_of(&owner, &a, 12);
         assert!(
             !owner
@@ -4692,7 +5084,7 @@ pub mod tests {
         assert!(!owner.remove_record(&seen).value);
         // The generation: the host was forgotten and paired again.
         let seen = listed(&owner);
-        drop(owner.forget(host(5), "forgotten"));
+        drop(owner.forget(host(5), Some("forgotten")));
         read_of(&owner, &a, 11);
         assert!(!owner.remove_record(&seen).value);
         // Unchanged and one of the others: the record goes, with its read and connection, and its
@@ -4788,7 +5180,7 @@ pub mod tests {
             drop(owner.remove_record(&listed));
             // A rejected commit gives the connection back.
             let ticket = begun(&owner, &a);
-            drop(owner.forget(host(5), "forgotten"));
+            drop(owner.forget(host(5), Some("forgotten")));
             let (found, _) = inbox_over(16);
             drop(owner.commit_visit(&ticket, found));
         });

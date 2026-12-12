@@ -150,6 +150,20 @@ fn approved() -> Vec<(&'static str, String, usize)> {
             .to_owned(),
             1,
         ),
+        // The collector of the take-up module's case that reads what a failing decision logs: it
+        // stands inside the module's `#[cfg(test)]` tests, so no build of the product holds it; its
+        // guard is the default of the case's own thread alone and ends with the case; and the
+        // collector keeps its events in memory and returns them to the case, which prints them
+        // only in the message of an assertion that fails.
+        (
+            "apps/companion/src-tauri/src/takeup.rs",
+            concat!(
+                "let _guard = tracing::dispatcher::set_",
+                "default(&dispatch);"
+            )
+            .to_owned(),
+            1,
+        ),
     ]
 }
 

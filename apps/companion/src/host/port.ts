@@ -804,6 +804,11 @@ export interface DevicesView {
   readonly held_out: readonly DeviceHeldOut[]
   readonly offers: readonly DeviceOffer[]
   readonly outcomes: readonly DeviceHappened[]
+  /**
+   * True when native code could not read its list of paired hosts at the last full ask, so the
+   * other hosts were not asked who they list: the devices above are then partial.
+   */
+  readonly hosts_not_asked: boolean
 }
 
 /** Why drafts are kept on this computer and not sent. */
@@ -1120,7 +1125,23 @@ export interface PairingView {
   readonly state: AttemptState
   readonly invitation: InvitationSummary | null
   readonly sources: PairingSources
+  /** The hosts this computer is paired with. Empty, and no answer, when `hosts_known` is false. */
   readonly hosts: readonly HostRow[]
+  /**
+   * False when native code could not read the list of paired hosts: `hosts` is then empty and says
+   * nothing of the hosts this computer is paired with.
+   */
+  readonly hosts_known: boolean
+  /**
+   * False when native code does not know which host is in use. Every row then says `in_use` false,
+   * which says nothing of the host that is in use: no screen marks a row as in use from it.
+   */
+  readonly in_use_known: boolean
+  /**
+   * False until native code has read the choice once. `in_use_known` is false then too, but no
+   * read has failed: the page says nothing of the choice until this is true.
+   */
+  readonly in_use_settled: boolean
 }
 
 /**
@@ -1235,6 +1256,11 @@ export interface SetupList {
 export interface OwnerView {
   readonly ceremony: CeremonyKind
   readonly requests: readonly ConfirmationRequest[]
+  /**
+   * False until the last visit read the list of paired hosts, and where it could not: `requests`
+   * then says nothing of what the hosts wait for.
+   */
+  readonly hosts_known: boolean
 }
 
 /**
@@ -1377,6 +1403,11 @@ export interface RevocationView {
   readonly feed_origin: string | null
   readonly mailbox: MailboxView
   readonly hosts: readonly RevocationHost[]
+  /**
+   * False when native code could not read the list of paired hosts: `hosts` then holds at most the
+   * host on this computer, and says nothing of the paired hosts there are.
+   */
+  readonly hosts_known: boolean
 }
 
 /* ---- Voice ------------------------------------------------------------------------------------
@@ -3395,9 +3426,10 @@ export function watch(
  *
  * `listen` registers for its changes and `read` asks for it once that registration is complete,
  * so no change falls between the two. `show` is given every change heard, and the read's answer
- * only when no change was heard first: a change heard before the answer is at least as new as it.
- * `failed` is given a failure to register or to read, on the same terms. The returned function
- * stops following, including a registration that completes after it was called.
+ * only when no change was heard after the read began: a change heard after that is newer than the
+ * answer, and one heard before it is older, so the answer stands over it. `failed` is given a
+ * failure to read on the same terms, and a failure to register where no change was heard. The
+ * returned function stops following, including a registration that completes after it was called.
  */
 export function follow<T>(
   listen: (listener: (value: T) => void) => Promise<() => void>,
@@ -3406,20 +3438,22 @@ export function follow<T>(
   failed: (failure: unknown) => void
 ): () => void {
   let stopped = false
-  let heard = false
+  let events = 0
   const following: Watch = watch(
     [
       listen((value) => {
         if (stopped) return
-        heard = true
+        events += 1
         show(value)
       })
     ],
     () => {
       const current = following.read()
       if (current === null) return
+      // The count of changes is taken as the read begins.
+      const began = events
       const answered = (settle: () => void) => {
-        if (current() && !heard) settle()
+        if (current() && events === began) settle()
       }
       // A port can refuse before it returns a promise; that refusal is an answer like any other.
       void (async () => {
@@ -3436,7 +3470,7 @@ export function follow<T>(
       })()
     },
     (failure) => {
-      if (!heard) failed(failure)
+      if (events === 0) failed(failure)
     }
   )
   return () => {

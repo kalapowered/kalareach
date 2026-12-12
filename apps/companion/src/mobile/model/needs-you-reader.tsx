@@ -290,13 +290,15 @@ export function useNeedsYouRead(): NeedsYouRead {
 /**
  * How many things need the person: every actionable item the inbox holds, plus the invitations and
  * the owed confirmations that stand above the list. The chip 'Needs you' and the bar's badge both
- * show this one number.
+ * show this one number. Zero needs a complete owner view. Until visits finish or after a failed
+ * refresh, return null in its place.
  */
-export function useNeedsYouCount(): number {
+export function useNeedsYouCount(): number | null {
   const { actionable } = useNeedsYouRead()
   const invitations = useWaitingInvitations()
-  const owed = useConfirmations()?.requests.length ?? 0
-  return actionable + invitations + owed
+  const owner = useConfirmations()
+  const count = actionable + invitations + (owner?.requests.length ?? 0)
+  return count === 0 && owner?.hosts_known !== true ? null : count
 }
 
 /** Confirmation notices speak for themselves. The badge still counts every request. */

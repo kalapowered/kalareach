@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react'
 
 import { useApp } from '../../app/state'
-import type { HostRow } from '../../host/port'
+import type { HostRow, PairingView } from '../../host/port'
 
 /** How often the "offline for" words are worked out again, in milliseconds. */
 const CLOCK_MS = 30_000
@@ -26,24 +26,50 @@ export function useNow(periodMs: number = CLOCK_MS): number {
 }
 
 /**
- * The computers this phone is paired with: null before they are read, and `unavailable` when the
- * pairing records cannot be read, where the pairing flow says why.
+ * What a read showed of the computer in use. `known`: a read told which one is in use, or that none
+ * is. `unread`: a read ran and could not tell. `waiting`: no read has answered the page yet, so
+ * nothing is said either way.
  */
-export function usePairedComputers(): readonly HostRow[] | 'unavailable' | null {
+export type Choice = 'known' | 'unread' | 'waiting'
+
+/** The computers this phone is paired with, and what a read showed of the one in use. */
+export interface PairedComputers {
+  /**
+   * The computers: null before they are read, and `unavailable` when the pairing records cannot be
+   * read or their list could not be, where the pairing flow says why.
+   */
+  readonly hosts: readonly HostRow[] | 'unavailable' | null
+  readonly choice: Choice
+}
+
+const WAITING: PairedComputers = { hosts: null, choice: 'waiting' }
+const UNAVAILABLE: PairedComputers = { hosts: 'unavailable', choice: 'waiting' }
+
+/** What a view says of the computers and of the one in use. */
+function computersOf(view: PairingView): PairedComputers {
+  const choice: Choice = !view.in_use_settled ? 'waiting' : view.in_use_known ? 'known' : 'unread'
+  return { hosts: view.hosts_known ? view.hosts : 'unavailable', choice }
+}
+
+/** The computers this phone is paired with, and what a read showed of the one in use. */
+export function usePairedComputers(): PairedComputers {
   const { port } = useApp()
-  const [hosts, setHosts] = useState<readonly HostRow[] | 'unavailable' | null>(null)
+  const [computers, setComputers] = useState<PairedComputers>(WAITING)
 
   useEffect(() => {
     let watching = true
     let stop: (() => void) | null = null
-    // The state is read once the listener is registered, so no change can fall between the two.
-    // An event heard before the read answers is at least as new, so the read is let go then.
-    let heard = false
+    // The state is read once the listener is registered, so no change can fall between the two. The
+    // events heard are counted, and the count is taken when the read begins: an event heard after
+    // that is newer than the read's answer, so the answer is let go then. An event heard before the
+    // read began is older, and the answer stands over it.
+    let events = 0
+    let began = 0
     port
       .onPairing((next) => {
-        heard = true
+        events += 1
         if (!watching) return
-        setHosts('unavailable' in next ? 'unavailable' : next.hosts)
+        setComputers('unavailable' in next ? UNAVAILABLE : computersOf(next))
       })
       .then(async (unlisten) => {
         if (!watching) {
@@ -51,11 +77,12 @@ export function usePairedComputers(): readonly HostRow[] | 'unavailable' | null 
           return
         }
         stop = unlisten
+        began = events
         const current = await port.pairingView()
-        if (watching && !heard) setHosts(current.hosts)
+        if (watching && events === began) setComputers(computersOf(current))
       })
       .catch(() => {
-        if (watching && !heard) setHosts('unavailable')
+        if (watching && events === began) setComputers(UNAVAILABLE)
       })
     return () => {
       watching = false
@@ -63,5 +90,5 @@ export function usePairedComputers(): readonly HostRow[] | 'unavailable' | null 
     }
   }, [port])
 
-  return hosts
+  return computers
 }

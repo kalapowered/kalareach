@@ -2960,9 +2960,15 @@ async fn a_stop_waiting_during_a_failed_open_whose_state_cannot_be_read_is_told_
         .phone
         .companion
         .start_call("voice_stop", json!({ "voiceSessionId": null }));
-    // The stop is queued behind the open the owner is waiting for.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let calls = scene.phone.companion.app.state::<Calls>();
+    let queued = tokio::time::timeout(WATCHDOG, async {
+        while !calls.command_waiting() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
     scene.platform.release("open");
+    assert!(queued.is_ok(), "the stop reached the queue");
 
     let closure = tokio::time::timeout(WATCHDOG, stopping)
         .await
@@ -3777,6 +3783,74 @@ async fn choosing_another_host_ends_the_call() {
     scene.stop_host().await;
 }
 
+/// The choice of host is not known while a call runs (the file that keeps it is damaged and a
+/// decision has read it since): the call is not ended, for only a read that names another host ends
+/// it. The owner's check was running all the while: a choice by hand of another host then ends the
+/// call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_is_not_ended_while_the_choice_of_host_is_not_known() {
+    let mut scene = scene().await;
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let other = Host::start(&owner).await;
+    pair(&scene.phone, &other, &owner, &[ActionRight::SessionView]).await;
+    scene.start().await;
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    let view = scene
+        .call("pairing_view", json!({}))
+        .expect("the pairing screen");
+    let another = view["hosts"]
+        .as_array()
+        .expect("hosts")
+        .iter()
+        .find(|row| row["in_use"] == false)
+        .and_then(|row| row["reference"].as_str())
+        .expect("the host not in use")
+        .to_owned();
+
+    std::fs::write(scene.phone.data.path().join("command-host"), "not a host")
+        .expect("the file is damaged");
+    tokio::time::timeout(
+        WATCHDOG,
+        companion_tauri::hosts::take_up_now(scene.phone.companion.app.handle()),
+    )
+    .await
+    .expect("the take-up ends within its bound");
+    assert!(
+        scene.phone.companion.device().host_in_use().is_err(),
+        "the choice is not known while the file is damaged"
+    );
+    // Each tick of the call's own check reads the host first and then asks native code for a sign
+    // of life, so fifteen more signs are fifteen ticks that ended nothing.
+    let signs = scene.platform.count("alive");
+    let ticks = tokio::time::timeout(WATCHDOG, async {
+        while scene.platform.count("alive") < signs + 15 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let state = scene.state();
+    assert_eq!(state["running"], true, "the call went on: {state}");
+    assert!(ticks.is_ok(), "fifteen checks finished");
+    assert!(
+        state["ended"].is_null(),
+        "a choice that is not known ended nothing: {state}"
+    );
+
+    scene
+        .call("hosts_use", json!({ "reference": another }))
+        .expect("the other host is chosen by hand");
+    let ended = scene
+        .state_where("the end", |state| state["ended"]["cause"] == "host_changed")
+        .await;
+    assert_eq!(ended["running"], false, "{ended}");
+    other.stop().await;
+    scene.stop_host().await;
+}
+
 /// The identity `host` gave the one phone paired with it.
 fn the_phone_of(host: &Host) -> kr_protocol::ids::DeviceId {
     let owner = host.owner.as_ref().map(|owner| owner.device_id);
@@ -4067,7 +4141,10 @@ impl companion_tauri::voice::HostReach for FailsWhenTold {
         self.inner.pairing(host)
     }
 
-    fn another_host_in_use(&self, host: &kr_client::pairing::paired::PairedHost) -> bool {
+    fn another_host_in_use(
+        &self,
+        host: &kr_client::pairing::paired::PairedHost,
+    ) -> companion_tauri::voice::Choice {
         self.inner.another_host_in_use(host)
     }
 

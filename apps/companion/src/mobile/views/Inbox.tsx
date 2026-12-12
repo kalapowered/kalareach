@@ -44,7 +44,7 @@ import {
   type HostTag
 } from '../../model/attention'
 import { outcomeMessage, outcomeTone } from '../../model/receipts'
-import { Confirmations } from '../../pairing/Confirmations'
+import { Confirmations, useConfirmations } from '../../pairing/Confirmations'
 import { KeptAnswers, type SendLocks } from '../../views/Questions'
 import { ask } from '../model/call'
 import { useKeepPlace } from '../model/keep-place'
@@ -171,7 +171,8 @@ export function Inbox({
     let current = true
     ask(() => port.pairingView()).then(
       (view) => {
-        if (current) setPaired(view.hosts.map((each) => each.reference))
+        // A list that could not be read is not a list without computers: nothing is taken away by it.
+        if (current && view.hosts_known) setPaired(view.hosts.map((each) => each.reference))
       },
       () => undefined
     )
@@ -298,6 +299,9 @@ export function Inbox({
   const everyInboxHeld = others.contacts.every(
     (other) => others.hosts?.some((visit) => visit.reference === other.reference) ?? false
   )
+  // It is a claim about the requests that wait to be confirmed here too: it waits for a view of the
+  // owner, and the owner's visit that could not read the list of hosts shows none of them.
+  const confirmationsRead = useConfirmations()?.hosts_known === true
   const whereOf = (entry: HostedRow): string => {
     const sessionId = entry.row.item.session_id
     const named = several ? `${entry.host.name} · ` : ''
@@ -443,7 +447,7 @@ export function Inbox({
             }}
           >
             {each.label}
-            {each.id === 'needs' && needsYou > 0 ? ` (${needsYou})` : ''}
+            {each.id === 'needs' && needsYou !== null && needsYou > 0 ? ` (${needsYou})` : ''}
           </button>
         ))}
       </div>
@@ -513,6 +517,7 @@ export function Inbox({
         here !== null &&
         error === null &&
         everyInboxHeld &&
+        confirmationsRead &&
         !showContacts &&
         !showRefusals &&
         rest.length === 0 ? (

@@ -80,6 +80,9 @@ pub struct DevicesView {
     pub offers: Vec<Offer>,
     /// What happened to changes the person asked for, until they dismiss it.
     pub outcomes: Vec<Happened>,
+    /// Whether the last full ask left the other hosts unasked, because the list of paired hosts
+    /// could not be read: the devices above are then only the ones that the hosts asked list.
+    pub hosts_not_asked: bool,
 }
 
 /// A device that holds the key.
@@ -177,6 +180,9 @@ pub(super) struct Listed {
     /// The devices a host lists on a platform that has no ceremony to join with: a phone, or a
     /// Linux computer. Settings are not shared with one, because it could never join them.
     cannot_join: Mutex<BTreeSet<AuthorisationKey>>,
+    /// Whether the last full ask left the other hosts unasked, as the list of paired hosts could not
+    /// be read.
+    not_asked: Mutex<bool>,
     last: Mutex<Option<(Instant, HostAnswers)>>,
 }
 
@@ -252,6 +258,11 @@ impl DeviceDirectory for HostsDirectory {
                 return Ok(Some(answers.clone()));
             }
             let asked = self.hosts.device_lists().await;
+            *self
+                .listed
+                .not_asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = asked.not_asked;
             if asked.lists.is_empty() {
                 // Hosts that refuse to list their devices to this computer, and no host that
                 // listed, have answered, and what they say is that this computer cannot vouch for
@@ -330,10 +341,11 @@ impl DeviceDirectory for HostsDirectory {
                 .collect();
             // A host that refuses to list its devices to this computer says nothing of the devices
             // only it lists, as a host that did not answer says nothing: they are kept, and
-            // nothing is accepted, opened or added on that host's word.
+            // nothing is accepted, opened or added on that host's word. Hosts that were not asked
+            // say nothing either.
             let answers = HostAnswers {
                 reports,
-                silent: asked.silent || asked.refused,
+                silent: asked.silent || asked.refused || asked.not_asked,
             };
             *self
                 .listed
@@ -388,6 +400,7 @@ impl SettingsSync {
             cached.candidates.clear();
             cached.held_out.clear();
             cached.out = false;
+            cached.hosts_not_asked = false;
             return;
         };
         let outcomes = membership
@@ -405,6 +418,7 @@ impl SettingsSync {
             cached.held_out.clear();
             cached.outcomes = outcomes;
             cached.out = true;
+            cached.hosts_not_asked = false;
             return;
         }
         let members = status
@@ -456,6 +470,11 @@ impl SettingsSync {
         cached.held_out = held_out;
         cached.outcomes = outcomes;
         cached.out = false;
+        cached.hosts_not_asked = *self
+            .listed
+            .not_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         cached.offers.clear();
     }
 

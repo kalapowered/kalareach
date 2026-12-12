@@ -320,7 +320,10 @@ fn owner(state: &AppState) -> Result<(PairedHost, EnvironmentId, Arc<Session>, u
                 rights,
                 session.transport().supports_plugin_setup(),
                 session.can_write(),
-                &state.device()?.owner_hosts(),
+                &state
+                    .device()?
+                    .read_owner_hosts()
+                    .map_err(|failure| CommandError::local_failure(failure.to_string()))?,
             ),
     )?;
     Ok(((**host).clone(), environment, session, link))
@@ -343,6 +346,7 @@ impl Scope {
                         self.request.session_id,
                         &self.request.opening,
                         self.host.grant_id,
+                        &PairingId::of(&self.host),
                     )
                     .is_some_and(|worker| worker.ptr_eq(&self.worker))
                 && links.generation() == self.generation
@@ -377,6 +381,7 @@ impl Scope {
                 self.request.session_id,
                 &self.request.opening,
                 self.host.grant_id,
+                &PairingId::of(&self.host),
             )
             .ok_or_else(refused)?;
         require(self.matches(
@@ -896,6 +901,7 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
             request.session_id,
             &request.opening,
             host.grant_id,
+            &PairingId::of(&host),
         )
         .ok_or_else(refused)?;
     let scope = Scope {

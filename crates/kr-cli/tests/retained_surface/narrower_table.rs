@@ -111,7 +111,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "send_prompt",
-                            now: "461099d4541b7046a4296c37ffb7182d924b335872632dd4e6e3c1f5efba2dc5",
+                            now: "a2a5c3761dfcd6d3d288e45fad5c3bb653f85a87b5f35466f91c2bad77c2558f",
                             across: &[
                                 (
                                     "absent",
@@ -124,6 +124,10 @@ pub const NARROWER: &[Narrower] = &[
                                 (
                                     "461099d4541b7046a4296c37ffb7182d924b335872632dd4e6e3c1f5efba2dc5",
                                     "Takes the target from the prompt's own parameters (`typed.target`) and passes it to `WorkerLinks::mutate`; a prompt that names a draft goes through `WorkerLinks::mutate` too when this device is paired with a host, and when it is paired with none the parameters go to `send_draft_prompt`, which builds its target from the parameters' instance and binding revision; the envelope names what the parameters name.",
+                                ),
+                                (
+                                    "a2a5c3761dfcd6d3d288e45fad5c3bb653f85a87b5f35466f91c2bad77c2558f",
+                                    "As the text before it, and the host in use is read with `paired_context()?`, which fails where the host in use is not known: the command ends there and builds no request. The target is taken from the parameters as before, so the envelope names what the parameters name.",
                                 ),
                             ],
                         },
@@ -1180,8 +1184,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "answer",
                 kinds: &[SightKind::Target],
-                now: "0b92cc06a20bac8c3afcd05eb4b32f8440b06ba233defba6b6a55fe223ba75b8",
-                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
+                now: "c2fdd87230c01b5a786318b4820dba5bc913ceb3b8400fbf22011f3650f79b2b",
+                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance. It reads the route with `Host::new(..)?`, which fails where the host in use is not known and then builds no request; what it builds is as before.",
             },
             Account {
                 krate: "companion_tauri",
@@ -1194,21 +1198,21 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "send",
                 kinds: &[SightKind::Target],
-                now: "28804fdf2658b951fb6698b8783d3027ce874a10eda5f89166ca47a3f5ca5a5a",
-                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
+                now: "472df390ef92890fb66d0df38f73d30469341b94cd1ae817488bb9a0dcab3b11",
+                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance. It reads the route with `Host::new(..)?`, which fails where the host in use is not known and then builds no request; what it builds is as before.",
             },
             Account {
                 krate: "companion_tauri",
                 name: "settle",
                 kinds: &[SightKind::Target],
-                now: "ab33480ddee2800614fd52b1d699446281028dff01d4c453eb1dc247e995b52e",
-                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal), closes a file dialog and builds no request, or writes the checkpoint a host gave into the checkpoint file and builds no request; its text names none of the six and sets no application instance.",
+                now: "1eabf568a37678e219655037261dc133652f1f5e52a05fda81fa58ccb5f5a178",
+                why: "The question reader rejects unknown routes and checks the draft target's environment. Pairing checks the saved choice against the host list and closes stale links. No `settle` sets an application instance or sends any of the six.",
             },
             Account {
                 krate: "companion_tauri",
                 name: "target_of",
                 kinds: &[SightKind::Target],
-                now: "f48a4f74fdac8004ab63cf3f470ea54c8e60e34174b19441b404f7eb6efae1f1",
+                now: "7a48992fcd7ae0c1ad9ea96f778db4290591af75126f46b0421bd8352e22a07a",
                 why: "Builds the target of a question's request with `application_instance_id` and `agent_binding_revision` null.",
             },
             Account {
@@ -1292,8 +1296,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "revoke",
                 kinds: &[SightKind::Target],
-                now: "0906585f4124b55148503e211c61e049e12ce4d2f58be4506a96552c25daaffa",
-                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
+                now: "eadad760bebaca249337df55b91a75d7d85547e6050a9ad48daf2c5dae3318dd",
+                why: "Grant and voice revocations target the environment. Device revocation uses the local host or a signed feed request. A missing host gives a refusal or, for unreadable records, a read error. None targets an application instance.",
             },
             Account {
                 krate: "companion_tauri",

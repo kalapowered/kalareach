@@ -196,6 +196,7 @@ impl SyncView {
                 held_out: Vec::new(),
                 offers: Vec::new(),
                 outcomes: Vec::new(),
+                hosts_not_asked: false,
             },
         }
     }

@@ -386,6 +386,7 @@ impl Hosts for ScriptedHosts {
                 lists,
                 silent,
                 refused,
+                not_asked: false,
             }
         })
     }

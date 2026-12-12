@@ -14,6 +14,7 @@ const offer = { plugin_id: 'agent', attempt: 'offered', previous_attempt: null, 
 const list: SetupList = { visit: 'visit', host_device_id: 'studio', environment_id: 'local', rows: [offer] }
 function owner(changes: Partial<ConfirmationRequest> = {}): OwnerView {
   return {
+    hosts_known: false,
     ceremony: 'face_id',
     requests: [{
       reference: 'review', host_name: 'Studio', title: 'Check OpenCode', detail: null, value: null,
@@ -109,6 +110,7 @@ it.each(['not_confirmed', 'unknown', 'expired', 'cannot_check', 'no_ceremony'] a
 it.each(['expired', 'unchecked', 'multiple', 'unavailable'])('rejects a review marked %s', async (reason) => {
   const view = owner({ checkable: reason !== 'unchecked', expires_at_ms: Date.now() + (reason === 'expired' ? -1 : 30000) })
   const { controls, open } = setup({
+    hosts_known: false,
     ceremony: reason === 'unavailable' ? 'none' : view.ceremony,
     requests: reason === 'multiple' ? [...view.requests, ...view.requests] : view.requests
   })

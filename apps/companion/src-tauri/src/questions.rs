@@ -337,16 +337,20 @@ impl Route {
     /// The route the host in use gives. A host this device is paired with is the paired route
     /// whether or not its connection is up; with no host in use the application is on its own
     /// machine's route, where the worker is reached without the daemon.
-    fn of(state: &AppState) -> Self {
-        if state.paired_context().is_none() {
-            return Self::Local;
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure of the read of the host in use when it is not known: no route is chosen.
+    fn of(state: &AppState) -> Result<Self> {
+        if state.paired_context()?.is_none() {
+            return Ok(Self::Local);
         }
-        Self::Paired {
+        Ok(Self::Paired {
             main: state
                 .paired_snapshot()
                 .ok()
                 .map(|(_, environment_id, session, _)| (environment_id, session)),
-        }
+        })
     }
 }
 
@@ -366,16 +370,16 @@ struct Host<'a> {
 }
 
 impl<'a> Host<'a> {
-    fn new(links: &'a WorkerLinks, state: &'a AppState, opening: Option<&'a str>) -> Self {
-        Self {
+    fn new(links: &'a WorkerLinks, state: &'a AppState, opening: Option<&'a str>) -> Result<Self> {
+        Ok(Self {
             links,
             state,
-            route: Route::of(state),
+            route: Route::of(state)?,
             opening,
             exchange: state.questions().exchange(),
             taken: Mutex::new(None),
             sent: AtomicBool::new(false),
-        }
+        })
     }
 
     /// Whether this call sent an answer, or may have: the host may hold it.
@@ -887,7 +891,7 @@ pub async fn read(
     opening: Option<&str>,
     params: QuestionReadParams,
 ) -> Result<QuestionReadResult> {
-    let host = Host::new(links, state, opening);
+    let host = Host::new(links, state, opening)?;
     let session_id = params.session_id;
     let link = host.link(session_id).await.map_err(CommandError::from)?;
     let answer = host
@@ -951,7 +955,7 @@ pub async fn answer(
         ));
     }
     let store = desk.store(shown.target.environment_id).map_err(failure)?;
-    let host = Host::new(links, state, opening);
+    let host = Host::new(links, state, opening)?;
     let keeper = Holding::new(desk.root()?);
     // An answer is named by its question and the time it was kept at, and that name is what a send
     // or a dismissal is held to. So a new answer to a question that already has one kept is kept
@@ -1055,7 +1059,7 @@ pub async fn settle(
     params: &SettleParams,
 ) -> Result<Vec<Settled>> {
     let desk = state.questions();
-    let host = Host::new(links, state, opening);
+    let host = Host::new(links, state, opening)?;
     let mine: Vec<AnswerDraft> = desk
         .kept()
         .answers
@@ -1169,7 +1173,7 @@ pub async fn send(
             "the answer kept for that question has changed: read the kept answers again",
         ));
     }
-    let host = Host::new(links, state, opening);
+    let host = Host::new(links, state, opening)?;
     let environment = host
         .environment(draft.session_id)
         .await

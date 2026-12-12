@@ -140,7 +140,9 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
   })
 
   it('says_in_one_calm_line_that_nothing_waits_and_points_to_the_sessions', async () => {
-    const { port } = fakeHost()
+    const { port, controls } = fakeHost()
+    // The owner's visit has read the list of hosts, and nothing waits to be confirmed.
+    controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
     const empty = withItems(port, () => [])
     const onOpenSessions = vi.fn()
     render(
@@ -225,6 +227,8 @@ describe('a host that cannot be reached', () => {
 
   it('says_nothing_needs_you_only_where_no_computer_is_out_of_contact_or_refusing', async () => {
     const { port, controls } = fakeHost()
+    // The owner's visit has read the list of hosts, and nothing waits to be confirmed.
+    controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
     controls.setPairing({ hosts: [STUDIO] })
     controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
     controls.setInboxHosts([])
@@ -249,7 +253,9 @@ describe('a host that cannot be reached', () => {
   })
 
   it('does_not_say_nothing_needs_you_under_the_banner_of_a_read_that_failed', async () => {
-    const { port } = fakeHost()
+    const { port, controls } = fakeHost()
+    // The owner's visit has read the list of hosts, and nothing waits to be confirmed.
+    controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
     const empty = withItems(port, () => [])
     const readEmpty = empty.attentionRead.bind(empty)
     let failing = false

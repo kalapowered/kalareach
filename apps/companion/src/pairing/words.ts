@@ -458,6 +458,28 @@ export const STOP_LATE_WORDS =
  */
 export const SETUP_GUIDE_ADDRESS = 'reach.kala.to/tester'
 
+/** The device a view's sentence speaks for, as the application's own sentences call it. */
+export type Speaker = 'phone' | 'computer'
+
+/**
+ * What is said where a read ran and could not tell which computer is in use. It is drawn only from
+ * a view that says so, and goes with the first view that does not. A phone says "This phone", and a
+ * computer "This device", as the take-up's own sentences do.
+ */
+export function choiceUnreadWords(speaker: Speaker): string {
+  const subject = speaker === 'phone' ? 'This phone' : 'This device'
+  return `${subject} could not read which computer is in use.`
+}
+
+/**
+ * What is said where the list of paired computers could not be read. A computer says "This
+ * computer", as it always has, and a phone "This phone".
+ */
+export function listUnreadWords(speaker: Speaker): string {
+  const subject = speaker === 'phone' ? 'This phone' : 'This computer'
+  return `${subject} could not read its list of computers.`
+}
+
 /** A grouped verification value spelled for a screen reader: "f 3 c 1, 4 6 f d". */
 export function spelledValue(value: string): string {
   return value

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use companion_platform::scan::Scan;
 use companion_tauri::acquisition::Rates;
-use companion_tauri::device::{Device, Parts};
+use companion_tauri::device::{Device, Holding, Parts};
 use companion_tauri::error::CommandError;
 use companion_tauri::owner::{Owner, RequestView};
 use companion_tauri::pairing::Source;
@@ -32,7 +32,7 @@ use kr_client::pairing::checkpoint::{Acquisition, ReadCause, Unsettled, read_che
 use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::FailureKind;
 use kr_client::pairing::owner::{Ceremony, CeremonyKind, CeremonyOutcome, ReviewOutcome};
-use kr_client::pairing::paired::{PairedHost, PairedHosts, PendingAttempt, Resumable};
+use kr_client::pairing::paired::{PairedHost, PairedHosts, PendingAttempt, Resumable, StopOutcome};
 use kr_client::pairing::room::{RoomError, RoomSocket};
 use kr_crypto::keys::DeviceKeys;
 use kr_crypto::store::{MemoryStore, SecretStore, store_device_keys};
@@ -926,7 +926,9 @@ async fn a_silent_host_holds_up_no_other_hosts_confirmations() {
 /// KR-REQ-13.01: one of this computer's hosts takes each connection, completes the authorised
 /// handshake and then answers nothing, holding the connection open. It holds up no other host's
 /// inbox: the visit to it ends within its bound, the other host's inbox is read, and the silent
-/// host is listed out of contact.
+/// host is listed out of contact. A device with no application state does not know its choice of
+/// host until the settle step has run, and the visit goes to no host while the choice is not known,
+/// so the case runs the step first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_silent_host_holds_up_no_other_hosts_inbox() {
     use companion_tauri::inbox::testing::HostInboxState;
@@ -936,6 +938,7 @@ async fn a_silent_host_holds_up_no_other_hosts_inbox() {
     let host = Host::start(&owner_keys).await;
     let data = tempfile::tempdir().expect("a directory");
     let device = owner_device(&host, &owner_keys, data.path());
+    device.settle(Holding::Nothing);
     let silent = support::SilentHost::start(&owner_keys, "a silent host").await;
     device
         .pairing()
@@ -947,6 +950,7 @@ async fn a_silent_host_holds_up_no_other_hosts_inbox() {
     let visits = tokio::time::timeout(VISIT_WITHIN * 2, desk.visit(&device))
         .await
         .expect("the visit does not wait on the silent host past its bound")
+        .expect("the lists are read")
         .hosts;
     silent.accepted(1).await;
     let state_of = |name: &str| {
@@ -2259,7 +2263,10 @@ async fn a_launch_after_the_stops_mark_keeps_a_pairing_recorded_before_it() {
     hosts
         .record(recorded_before(&pending))
         .expect("the host is recorded");
-    hosts.mark_stopped().expect("the attempt is marked");
+    assert!(
+        matches!(hosts.mark_stopped(), StopOutcome::Marked(_)),
+        "the attempt is marked"
+    );
 
     let (second, control) = relaunched(data.path(), &real);
     tokio::time::sleep(SETTLE).await;
@@ -2416,11 +2423,13 @@ async fn a_late_answer_of_a_stopped_attempt_records_no_pairing() {
 async fn a_launch_finds_a_marked_file_and_ends_it_without_connecting() {
     let data = tempfile::tempdir().expect("a directory");
     let real = real_attempt(data.path()).await;
-    real.device
-        .pairing()
-        .hosts
-        .mark_stopped()
-        .expect("the attempt is marked");
+    assert!(
+        matches!(
+            real.device.pairing().hosts.mark_stopped(),
+            StopOutcome::Marked(_)
+        ),
+        "the attempt is marked"
+    );
     assert!(matches!(
         real.device.pairing().hosts.resumable_attempt(),
         Resumable::Stopped
@@ -2439,8 +2448,10 @@ async fn a_launch_finds_a_marked_file_and_ends_it_without_connecting() {
         .expect("the stop ends the first attempt");
 }
 
-/// The owner's final clear is the clear of the attempt that the mark named: a newer attempt that
-/// another instance stored in its place, between the mark and the clear, keeps its file.
+/// The owner's final clear is the clear of the attempt that its second call named: a newer attempt
+/// that another instance stored in its place, between that call's mark and the clear, keeps its
+/// file. The case holds the second call after its mark, as the stop reads the file again once the
+/// attempt's task has ended; a newer attempt stored before that call is the one the call names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_owners_clear_leaves_a_newer_attempts_file() {
     let _holding = holding().await;
@@ -2463,12 +2474,20 @@ async fn the_owners_clear_leaves_a_newer_attempts_file() {
     };
     let mut newer = stopped_attempt.clone();
     newer.invitation_id = InvitationId::new(Uuid::from_bytes([9; 16]));
+
+    // The attempt's task ends when the hold is let go, and the stop's second call reads the file
+    // then: the newer attempt takes the file once that call has made its mark.
+    let second = device.pairing().hosts.hold_after_stop_mark();
+    held.release();
+    assert!(
+        tokio::task::block_in_place(|| second.wait_reached(WATCHDOG)),
+        "the second call made its mark and let the records' lock go"
+    );
     PairedHosts::open(device.pairing().hosts.directory())
         .expect("another instance")
         .keep_attempt(&newer)
         .expect("a newer attempt of the same host takes the file");
-
-    held.release();
+    second.release();
     assert_eq!(ended(&mut stop).await, Ok(()));
     assert!(
         matches!(
@@ -2512,7 +2531,9 @@ async fn a_launch_before_the_owner_has_marked_takes_the_attempt_up() {
 }
 
 /// A mark that the store refuses, before it writes or at the flush after it, does not hold the
-/// stop back: the owner goes on and clears the file, and the stop answers `Ok`.
+/// stop back: the owner goes on and clears the file. Where the removal can be flushed the stop
+/// answers `Ok`; where no flush works the removal is not proved, and the stop answers a failure
+/// all the same, with the file cleared.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_whose_mark_is_refused_still_ends_the_attempt_and_clears_the_file() {
     for refused_flush in [false, true] {
@@ -2524,16 +2545,117 @@ async fn a_stop_whose_mark_is_refused_still_ends_the_attempt_and_clears_the_file
         let _refused_flush =
             refused_flush.then(|| kr_flush::testing::refuse_flushes_of(hosts.directory()));
 
-        assert_eq!(
-            stopped(device).await,
-            Ok(()),
-            "a refused flush: {refused_flush}"
-        );
+        let answer = stopped(device).await;
+        if refused_flush {
+            assert!(
+                answer.is_err(),
+                "a removal that no flush proves is not an `Ok` stop: {answer:?}"
+            );
+        } else {
+            assert_eq!(answer, Ok(()), "a refused mark");
+        }
         assert!(
             matches!(hosts.waiting_attempt(), Ok(None)),
             "the owner cleared the file, a refused flush: {refused_flush}"
         );
         assert!(matches!(device.view().state, AttemptState::Idle));
+    }
+}
+
+/// A stop that no mark protects is not proved only where its clear removed the file and the proof
+/// of that failed: the forget that orders the attempt's end does not go on over it, and the file is
+/// gone. Where the removal did not run, the stop is refused with the error that it was, the file
+/// stands, and the forget goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_stops_at_a_removal_that_ran_and_is_not_proved_and_not_at_one_that_did_not_run() {
+    for removal_ran in [false, true] {
+        let data = tempfile::tempdir().expect("a directory");
+        let real = real_attempt(data.path()).await;
+        let device = &real.device;
+        let hosts = &device.pairing().hosts;
+        let _refused_mark = (!removal_ran).then(|| hosts.fail_attempt_mark());
+        let _refused_removal = (!removal_ran).then(|| hosts.fail_attempt_removal());
+        let _refused_flush =
+            removal_ran.then(|| kr_flush::testing::refuse_flushes_of(hosts.directory()));
+
+        let order = tokio::time::timeout(STOP_CASE, device.order_forget())
+            .await
+            .expect("the order answers within the case's bound");
+        if removal_ran {
+            assert!(
+                order.is_err(),
+                "a removal that ran and is not proved holds the forget back"
+            );
+            assert!(
+                matches!(hosts.waiting_attempt(), Ok(None)),
+                "the file is gone"
+            );
+        } else {
+            assert!(
+                order.is_ok(),
+                "a removal that did not run is the error it was, and the forget goes on"
+            );
+            assert!(
+                matches!(hosts.waiting_attempt(), Ok(Some(_))),
+                "the file stands, as the removal left it"
+            );
+        }
+    }
+}
+
+/// A stop is protected by the answer of its second call: where the second call proves the mark made
+/// (though the first was refused), and where it cannot prove it for the attempt that the first call
+/// proved marked. A removal that ran and whose proof failed is then the error it was, and the
+/// forget that orders the attempt's end goes on and the file is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_is_protected_by_its_second_mark_and_by_the_first_for_the_same_attempt() {
+    workers();
+    for first_mark_refused in [true, false] {
+        let data = tempfile::tempdir().expect("a directory");
+        let real = real_attempt(data.path()).await;
+        let hosts = &real.device.pairing().hosts;
+        if first_mark_refused {
+            hosts.fail_next_attempt_mark();
+        }
+        let first = hosts.hold_after_stop_mark();
+        let forgetting = tokio::spawn({
+            let device = Arc::clone(&real.device);
+            async move { device.order_forget().await.is_ok() }
+        });
+        assert!(
+            tokio::task::block_in_place(|| first.wait_reached(WATCHDOG)),
+            "the first call made its mark, or was refused it, and let the records' lock go"
+        );
+        let _refused_flush = if first_mark_refused {
+            // The second call makes its mark; only the clear's proof is refused after it.
+            let second = hosts.hold_after_stop_mark();
+            first.release();
+            assert!(
+                tokio::task::block_in_place(|| second.wait_reached(WATCHDOG)),
+                "the second call made its mark and let the records' lock go"
+            );
+            let refused = hosts.fail_folder_flush();
+            second.release();
+            refused
+        } else {
+            // The first call proved the mark: the second cannot prove it again.
+            let refused = hosts.fail_folder_flush();
+            first.release();
+            refused
+        };
+
+        let went_on = tokio::time::timeout(STOP_CASE, forgetting)
+            .await
+            .expect("the order answers within the case's bound")
+            .expect("the order ran");
+        assert!(
+            went_on,
+            "first mark refused: {first_mark_refused}: a stop that the second call or the first mark protects does not hold the forget back"
+        );
+        assert!(
+            matches!(hosts.waiting_attempt(), Ok(None)),
+            "first mark refused: {first_mark_refused}: the file is gone"
+        );
     }
 }
 
@@ -2545,11 +2667,13 @@ async fn a_second_start_does_not_end_an_attempt_that_runs_over_a_marked_file() {
     let data = tempfile::tempdir().expect("a directory");
     let real = real_attempt(data.path()).await;
     let device = &real.device;
-    device
-        .pairing()
-        .hosts
-        .mark_stopped()
-        .expect("the attempt is marked");
+    assert!(
+        matches!(
+            device.pairing().hosts.mark_stopped(),
+            StopOutcome::Marked(_)
+        ),
+        "the attempt is marked"
+    );
 
     device.start();
     tokio::time::sleep(SETTLE).await;
@@ -2586,7 +2710,10 @@ async fn a_second_start_does_not_end_a_marked_file_over_a_finished_attempt() {
     hosts
         .keep_attempt(&pending)
         .expect("the file of an earlier run is kept");
-    hosts.mark_stopped().expect("and marked as stopped");
+    assert!(
+        matches!(hosts.mark_stopped(), StopOutcome::Marked(_)),
+        "and marked as stopped"
+    );
     assert!(matches!(hosts.resumable_attempt(), Resumable::Stopped));
 
     second.start();
@@ -5047,8 +5174,8 @@ const SEEDED_AT_MS: u64 = 1_790_000_000_000;
 /// two failed attempts at `WATCH_RATES`.
 const UNLOOKABLE_VISITS: usize = 10;
 
-/// How long the list of hosts stays unreadable in the case that breaks it, after a cycle has read
-/// it broken: several visits long.
+/// How long the list of hosts stays unreadable in the case that breaks it: eight visits long, and
+/// shorter than the third delay of `BACK_OFF`.
 const HOSTS_UNREADABLE: Duration = Duration::from_millis(400);
 
 /// This computer as the owner of one scripted host, with the files in place that a case sets up
@@ -5268,11 +5395,10 @@ async fn w12_a_checkpoints_file_that_cannot_be_looked_at_sends_no_request_until_
 /// sooner than its delay after the third, whether or not the list was unreadable meanwhile: a cycle
 /// that took the failed read for an empty list would have forgotten the host, which is then due at
 /// once. The list is overwritten with text that is no list, and written back, so that the file is
-/// never absent, which reads as no host. The case sees that a cycle read the broken list by the end
-/// of the connection that carried the last visit: a cycle that cannot read the list lets go of its
-/// sessions, as `retain_current` of an empty list does. A later change that keeps the sessions over
-/// a failed read ends no connection, and the case then fails with no cycle seen while the watcher
-/// still meets the rule; the case would have to see the failed cycle another way.
+/// never absent, which reads as no host. The window with the list broken is several cycles long:
+/// the host logs no visit in it after one cycle's slack, and no end of the connection that carried
+/// the last visit. The case cannot tell a cycle that did not run from a cycle that read nothing:
+/// the cycle timer and the resumption carry that.
 ///
 /// The rule is a floor, so the case asserts a floor: the fourth ask is no sooner than its delay
 /// after the third, and it comes within `AWAITED`. The gap has no upper bound. It is the delay and
@@ -5301,28 +5427,32 @@ async fn w12_a_list_of_hosts_that_cannot_be_read_visits_nothing_and_removes_no_d
         .last()
         .map(|seen| seen.connection);
     assert!(kept.is_some(), "the host is visited before the list breaks");
+    let kept = kept.expect("a visit was logged");
+    let broken = Instant::now();
     std::fs::write(&hosts_file, b"{").expect("the list of hosts is broken");
-    // A cycle that cannot read the list lets go of the session that carries the visits, which the
-    // host logs as the end of that connection: the end shows that a cycle read the broken list. A
-    // visit that a cycle made before it read the list broken is logged before that end, on its
-    // connection, so a visit logged after the end is one that the broken list did not stop.
-    let dropped = ended_connection(host, kept.expect("a visit was logged")).await;
-    assert!(
-        dropped.is_some(),
-        "no cycle read the broken list of hosts within {AWAITED:?}"
-    );
-    let dropped = dropped.expect("the connection ended");
     tokio::time::sleep(HOSTS_UNREADABLE).await;
     let mended = Instant::now();
     std::fs::write(&hosts_file, &records).expect("the list of hosts is written back");
+    // A visit that a cycle began before it read the broken list may be logged one cycle later.
+    let counted_from = broken + WATCH_RATES.visit_every;
     let visits = host
         .asked(Method::OwnerConfirmationPending)
         .into_iter()
-        .filter(|seen| seen.at > dropped.at && seen.at < mended)
+        .filter(|seen| seen.at > counted_from && seen.at < mended)
         .count();
     assert_eq!(
         visits, 0,
         "the host was visited while the list of hosts could not be read"
+    );
+    let ended = host.log().into_iter().find(|seen| {
+        seen.connection == kept
+            && seen.event == Event::Ended
+            && seen.at > broken
+            && seen.at < mended
+    });
+    assert!(
+        ended.is_none(),
+        "the connection that carried the last visit ended while the list of hosts could not be read: {ended:?}"
     );
     let asked = asks(host, Method::BackupCheckpoint, 4).await;
     assert!(
@@ -5769,7 +5899,7 @@ async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settl
     .expect("the device opens");
     owner.start();
     support::record_owned(&owner, &host, "the real host");
-    let mut owned = owner.owner_hosts();
+    let mut owned = owner.read_owner_hosts().expect("the list of hosts is read");
     assert_eq!(owned.len(), 1, "this computer owns the one host");
     let record = owned.remove(0);
 

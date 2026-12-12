@@ -144,6 +144,10 @@ pub struct HostLists {
     /// did not answer says nothing: they are kept, and nothing is accepted, opened or added on that
     /// host's word. When no host listed, it checks nobody and publishes nothing.
     pub refused: bool,
+    /// Whether the other hosts this device owns were not asked, because the list of paired hosts
+    /// could not be read. That is no answer from them, and it leaves the lists above partial: it
+    /// is read as a host that did not answer, and the screen says it.
+    pub not_asked: bool,
 }
 
 /// What settings sync asks of the hosts this device knows: drafts sync, which host holds a session

@@ -76,6 +76,7 @@ pub mod sharing;
 pub mod standing;
 pub mod state;
 pub mod sync_service;
+pub mod takeup;
 pub mod target;
 pub mod terminal;
 #[cfg(feature = "testing")]
@@ -670,7 +671,7 @@ fn tell_the_page_the_records_are_open(app: &tauri::AppHandle) {
 
     let state = app.state::<AppState>();
     if let Ok(device) = state.device() {
-        let _ = app.emit(pairing::PAIRING_EVENT, device.view());
+        publish_the_pairing_view(app, &device);
     }
     if let Ok(owner) = state.owner() {
         let _ = app.emit(pairing::CONFIRMATIONS_EVENT, owner.view());
@@ -682,11 +683,28 @@ fn tell_the_page_the_records_are_open(app: &tauri::AppHandle) {
     }
 }
 
-/// Starts what needs the pairing records: on a phone the host its commands last went to, and
-/// recovery and settings sync, which need this computer's keys.
+/// Whether the open of the pairing records wakes the decision. The start's first change of the
+/// pairing's sources wakes it once on every platform. A phone is woken at the open too. A computer is
+/// woken at the open only where the choice could not be read: with no connection every local command
+/// would be refused. A failed decision is tried again by itself.
+#[must_use]
+pub fn decides_at_the_open(state: &AppState) -> bool {
+    cfg!(mobile)
+        || state
+            .device()
+            .is_ok_and(|device| device.host_in_use().is_err())
+}
+
+/// Starts what needs the pairing records: on a phone the decision that takes up the host its
+/// commands last went to, or a pairing that is owed, and recovery and settings sync, which need
+/// this computer's keys.
 fn start_with_records(app: &tauri::AppHandle) {
-    #[cfg(mobile)]
-    hosts::resume(app);
+    use tauri::Manager as _;
+
+    let state = app.state::<AppState>();
+    if decides_at_the_open(&state) {
+        state.takeup().wake();
+    }
     open_recovery(app);
     open_mailbox(app);
     #[cfg(mobile)]
@@ -1183,6 +1201,18 @@ pub fn start_mailbox<R: tauri::Runtime>(
     Ok(())
 }
 
+/// The lock orders local calls to emit. It cannot guarantee delivery or order
+/// across IPC. A fresh read can recover the current view.
+fn publish_the_pairing_view<R: tauri::Runtime>(app: &tauri::AppHandle<R>, device: &device::Device) {
+    use tauri::Emitter as _;
+
+    device.publish_view(|view| {
+        #[cfg(feature = "testing")]
+        told::tap(app, pairing::PAIRING_EVENT, &view);
+        app.emit(pairing::PAIRING_EVENT, view).is_ok()
+    });
+}
+
 /// Opens this computer as a device that pairs, made of `parts` with its records under `data`, and
 /// as an owner device whose confirmations `ceremony` answers (a revocation is answered by
 /// `revocation_ceremony`, which a phone leaves without one), taking invitations in through `intake`;
@@ -1208,30 +1238,13 @@ pub fn start_pairing<R: tauri::Runtime>(
     let emitter = app.clone();
     let device = device::Device::with(data, parts, move || {
         if let Ok(device) = emitter.state::<AppState>().device() {
-            let view = device.view();
-            let paired = matches!(
-                view.state,
-                kr_client::pairing::candidate::AttemptState::Paired { .. }
-            );
-            #[cfg(feature = "testing")]
-            told::tap(&emitter, pairing::PAIRING_EVENT, &view);
-            let _ = emitter.emit(pairing::PAIRING_EVENT, view);
-            if paired {
-                // A computer that reaches no host takes the first one it pairs with as the one its
-                // commands go to, so a phone that has just paired is talking to the host it paired
-                // with without a second step. Once a host is in use, or while one is reached
-                // (a computer's own host, say), this does nothing.
-                if device.host_in_use().is_none()
-                    && !emitter.state::<AppState>().connection_state().connected
-                    && let Some(host) = device.newest_host()
-                {
-                    let app = emitter.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = hosts::use_first_host(&app, host).await;
-                    });
-                }
-            }
+            publish_the_pairing_view(&emitter, &device);
         }
+        // Every change of the pairing may owe a take-up: a computer that reaches no host takes the
+        // first one it pairs with as the one its commands go to, so a phone that has just paired
+        // talks to the host it paired with without a second step. This only asks; the decision
+        // reads the records itself.
+        emitter.state::<AppState>().takeup().wake();
     })?;
     let revocations = revocation::Revocations::new(Arc::clone(&device), revocation_ceremony);
     let emitter = app.clone();
@@ -1251,6 +1264,22 @@ pub fn start_pairing<R: tauri::Runtime>(
     let reading = Arc::clone(&intake);
     app.state::<AppState>()
         .opened(Arc::clone(&device), Arc::clone(&owner), intake, revocations);
+    // A stop writes the file that keeps the choice of computer under the choice gate, as every
+    // other writer does; this is given before the device can end an attempt that a stop marked.
+    // The work and then the settle step run under one hold of the gate, so no other act sees the
+    // file between them.
+    let gated = app.clone();
+    device.set_gate(move |work| {
+        let state = gated.state::<AppState>();
+        state.under_the_choice_gate(|| {
+            work();
+            drop(state.settle_under_the_gate());
+        });
+    });
+    // The first settle: the device's memory of the host in use starts not known, and this is the
+    // step that sets it.
+    app.state::<AppState>().settle();
+    takeup::start(app);
     device.start();
     owner.start();
     // Where this device reads a code from is asked of the platform without waiting for it, and the

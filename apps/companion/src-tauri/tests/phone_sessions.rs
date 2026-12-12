@@ -112,7 +112,10 @@ fn code(refusal: &Value) -> &str {
 /// Redeems `invitation` as the phone, over a connection of the phone's own, as its Accept flow does.
 async fn redeem(phone: &Phone, host: &Host, invitation_id: InvitationId) {
     let device = phone.companion.device();
-    let paired = device.host_in_use().expect("a host in use");
+    let paired = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     let identity = device.pairing().paired_identity_for(&paired);
     let session = device
         .pairing()
@@ -141,7 +144,12 @@ async fn shared_with(
     session: SessionId,
     selection: RoleSelection,
 ) -> kr_protocol::grant::Grant {
-    let paired = phone.companion.device().host_in_use().expect("a host");
+    let paired = phone
+        .companion
+        .device()
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host");
     let record = adopted
         .host
         .network()
@@ -1692,7 +1700,7 @@ async fn kr_req_19_08_the_phone_holds_no_more_links_than_its_limits() {
         })
         .collect();
     for read in reads {
-        let read = read.await.expect("the call ran").expect("each is answered");
+        let read = answered_within(read).await.expect("each is answered");
         assert_eq!(
             read["questions"].as_array().map(Vec::len),
             Some(1),
@@ -2012,7 +2020,7 @@ async fn kr_req_01_01_a_phone_that_exited_finds_the_session_it_left_and_attaches
         Arc::new(support::NoOwner),
         support::StubIntake::holding("", false),
     );
-    companion_tauri::hosts::resume(again.app.handle());
+    support::took_up(again.app.handle()).await;
     connected(&again).await;
 
     // The session is still the host's, live, and the screen attaches to it again.
@@ -2803,6 +2811,17 @@ fn opening_call(
     )
 }
 
+/// What a call that was started answers, waited for at most [`WATCHDOG`]: a call that does not
+/// answer fails the case at its own bound.
+async fn answered_within(
+    call: tokio::task::JoinHandle<Result<Value, Value>>,
+) -> Result<Value, Value> {
+    tokio::time::timeout(WATCHDOG, call)
+        .await
+        .expect("the call answers within its bound")
+        .expect("the call ran")
+}
+
 /// KR-REQ-19.08: a place among the eight is held from the call to open, not from the link made. Nine
 /// sessions opened together are refused at the ninth whichever connection answers first, and the
 /// host is asked for eight connections and no more.
@@ -2844,7 +2863,7 @@ async fn kr_req_19_08_nine_opens_made_together_hold_eight() {
     let mut opened = 0;
     let mut turned_away = Vec::new();
     for call in calls {
-        match call.await.expect("the call ran") {
+        match answered_within(call).await {
             Ok(standing) => {
                 assert_eq!(standing["state"], "open", "{standing}");
                 opened += 1;
@@ -2944,7 +2963,7 @@ async fn kr_req_19_08_two_opens_that_complete_in_reverse_order_leave_the_later_o
         .expect("the later opens");
     assert_eq!(later["state"], "open", "{later}");
     control.release(0);
-    let earlier = first.await.expect("the call ran").expect("an answer");
+    let earlier = answered_within(first).await.expect("an answer");
     assert_eq!(earlier["state"], "superseded", "{earlier}");
 
     let agents = |opening: &str| {
@@ -2984,7 +3003,7 @@ async fn kr_req_19_08_a_leave_while_the_open_is_in_flight_leaves_no_link() {
     leave(companion, session, "left-early");
     control.stop_holding();
     control.release_all();
-    let answered = opening.await.expect("the call ran").expect("an answer");
+    let answered = answered_within(opening).await.expect("an answer");
     assert_eq!(answered["state"], "superseded", "{answered}");
     assert_eq!(
         companion
@@ -3254,7 +3273,12 @@ async fn kr_req_19_08_a_device_revoked_before_its_admission_is_told_the_hosts_wo
     let session = adopted.workers[0].session_id;
     let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
     let companion = &phone.companion;
-    let device_id = companion.device().host_in_use().expect("a host").device_id;
+    let device_id = companion
+        .device()
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host")
+        .device_id;
 
     let (arrived, release) = adopted.host.controller().pause_connection_registration();
     let opening = opening_call(companion, session, None, "revoked");
@@ -3340,9 +3364,8 @@ async fn kr_req_19_08_an_ambient_open_the_host_changed_under_serves_nothing() {
     control.stop_holding();
     control.release_all();
 
-    let refused = asking
+    let refused = answered_within(asking)
         .await
-        .expect("the call ran")
         .expect_err("a connection made for the host that was forgotten serves nothing");
     assert_eq!(code(&refused), "RESOURCE_UNAVAILABLE", "{refused}");
     assert_eq!(
@@ -3460,7 +3483,7 @@ async fn kr_req_19_08_ambient_calls_for_one_session_share_one_open() {
     control.stop_holding();
     control.release_all();
     for call in calls {
-        call.await.expect("the call ran").expect("answered");
+        answered_within(call).await.expect("answered");
     }
     // The three calls were answered, and the host was asked for one connection among them.
     assert_eq!(control.asked() - asked, 1, "one connection is asked for");
@@ -3521,8 +3544,8 @@ async fn kr_req_19_08_a_busy_ambient_link_is_not_let_go_for_a_fifth() {
     control.stop_holding();
     control.release_all();
     for call in calls {
-        call.await
-            .expect("the call ran")
+        answered_within(call)
+            .await
             .expect("answered on a link nobody let go");
     }
     assert!(
@@ -4443,6 +4466,7 @@ async fn kr_req_19_08_the_watch_after_a_full_budget_says_what_its_last_try_came_
     let host = companion
         .device()
         .host_in_use()
+        .expect("the records read")
         .expect("a host in use")
         .host_device_id;
 
@@ -4614,6 +4638,7 @@ fn host_of(companion: &Companion) -> kr_protocol::ids::DeviceId {
     companion
         .device()
         .host_in_use()
+        .expect("the records read")
         .expect("a host in use")
         .host_device_id
 }
@@ -4886,7 +4911,10 @@ async fn kr_req_19_08_the_main_links_dial_does_not_wait_behind_other_dials() {
     let device = phone.companion.device();
     // A host this phone holds no connection to, so that every place on it is free; the dials reach
     // the governed link and never the real host.
-    let mut elsewhere = device.host_in_use().expect("a host in use");
+    let mut elsewhere = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     elsewhere.host_device_id = kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid());
     let places = companion_tauri::places::budget();
     let others = companion_tauri::places::HOST_CONNECTIONS - 1;
@@ -4971,7 +4999,10 @@ async fn kr_req_19_08_holders_that_ask_for_another_connection_are_refused_and_ev
     let adopted = Adopted::start(1).await;
     let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
     let device = phone.companion.device();
-    let paired = device.host_in_use().expect("a host in use");
+    let paired = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     let host = paired.host_device_id;
     let places = companion_tauri::places::budget();
     let main_only = places.held_on(host);
@@ -5045,7 +5076,10 @@ async fn kr_req_19_08_the_main_link_reconnects_while_other_dials_hold_every_othe
     let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
     let companion = &phone.companion;
     let device = companion.device();
-    let paired = device.host_in_use().expect("a host in use");
+    let paired = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     let host = paired.host_device_id;
     let places = companion_tauri::places::budget();
 
@@ -5106,7 +5140,10 @@ async fn kr_req_19_08_a_connection_that_was_not_opened_says_why() {
     let adopted = Adopted::start(1).await;
     let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
     let device = phone.companion.device();
-    let host = device.host_in_use().expect("a host in use");
+    let host = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     let dial = || async { Connection::paired(&device, &host).await.map(|_| ()) };
 
     // The host refuses the connection for its bound.
@@ -5177,7 +5214,10 @@ async fn kr_req_19_08_the_current_main_link_is_given_its_place_while_a_former_on
     let device = phone.companion.device();
     // A host this phone holds no connection to, so that every place on it is free; the dials reach
     // the governed link and never the real host.
-    let mut elsewhere = device.host_in_use().expect("a host in use");
+    let mut elsewhere = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     elsewhere.host_device_id = kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid());
     let places = companion_tauri::places::budget();
     let others = companion_tauri::places::HOST_CONNECTIONS - 1;
@@ -5608,7 +5648,7 @@ async fn an_upload_that_the_close_of_its_connection_interrupts_ends_and_leaves_n
 
 /// KR-REQ-19.08: a choice that is refused, because the pairing it names is not the one this computer
 /// holds, leaves the sessions a person has open on the host in use as they are: the link of an open
-/// session stays, and the owner's revision does not move.
+/// session stays and serves a command of its opening, and the owner's revision does not move.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_refused_choice_leaves_the_sessions_open_on_the_host_in_use() {
     use tauri::Manager as _;
@@ -5625,10 +5665,14 @@ async fn a_refused_choice_leaves_the_sessions_open_on_the_host_in_use() {
         .expect("a host")
         .to_owned();
 
-    let opened = opening_call(companion, session, None, "before-the-stale-choice")
-        .await
-        .expect("the call ran")
-        .expect("the host opens the session");
+    let opened = answered_within(opening_call(
+        companion,
+        session,
+        None,
+        "before-the-stale-choice",
+    ))
+    .await
+    .expect("the host opens the session");
     assert_eq!(opened["state"], "open", "{opened}");
     assert_eq!(state.paired_links().opened(), 1, "the session is open");
     let before = state.contact_owner().revision();
@@ -5637,6 +5681,7 @@ async fn a_refused_choice_leaves_the_sessions_open_on_the_host_in_use() {
     let mut stale = companion
         .device()
         .host_by_reference(&reference)
+        .expect("the list is read")
         .expect("the pairing is listed");
     stale.device_id =
         kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([42; 16]));
@@ -5652,6 +5697,414 @@ async fn a_refused_choice_leaves_the_sessions_open_on_the_host_in_use() {
         1,
         "the refused choice left the open session's link as it was"
     );
+    // A command of the same opening goes over the link that stayed: a link that is counted and
+    // serves nothing would pass the count alone.
+    companion
+        .call(
+            "session_agents",
+            json!({ "sessionId": session.to_string(), "opening": "before-the-stale-choice" }),
+        )
+        .expect("the link that the refused choice left serves a command of its opening");
+    assert_eq!(
+        state.paired_links().opened(),
+        1,
+        "the command went over the link that stayed and opened no other"
+    );
+    adopted.stop().await;
+}
+
+/// KR-REQ-19.08: a choice that is refused still ends the act in the settle step. Where the file that
+/// keeps the choice names no host, as an earlier file that a power loss brought back does, the
+/// sessions a person has open on the host in use are let go: the link of an open session ends with
+/// the keeper, and a command that needs the host in use finds none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refused_choice_lets_go_of_the_open_sessions_of_a_host_that_the_file_does_not_name() {
+    use companion_tauri::device::UseRead;
+    use companion_tauri::device::usefile::UseState;
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let session = adopted.workers[0].session_id;
+    let (phone, _control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let reference = companion
+        .call("pairing_view", json!({}))
+        .expect("the pairing screen")["hosts"][0]["reference"]
+        .as_str()
+        .expect("a host")
+        .to_owned();
+    let opened = answered_within(opening_call(
+        companion,
+        session,
+        None,
+        "before-the-earlier-file",
+    ))
+    .await
+    .expect("the host opens the session");
+    assert_eq!(opened["state"], "open", "{opened}");
+    assert_eq!(state.paired_links().opened(), 1, "the session is open");
+    let links = state.paired_links().generation();
+
+    let UseRead::State(held) = companion.device().use_read() else {
+        panic!("the file reads");
+    };
+    let none = UseState {
+        in_use: None,
+        seen: held.seen,
+    };
+    std::fs::write(phone.data.path().join("command-host"), none.to_bytes())
+        .expect("the earlier file is back");
+
+    // The listing the choice was made from names another pairing with the same host.
+    let mut stale = companion
+        .device()
+        .host_by_reference(&reference)
+        .expect("the list is read")
+        .expect("the pairing is listed");
+    stale.device_id =
+        kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([43; 16]));
+    let refused = companion_tauri::hosts::use_host(companion.app.handle(), stale).await;
+    assert!(refused.is_err(), "the stale choice is refused");
+    assert_eq!(
+        state.paired_links().opened(),
+        0,
+        "the step let go of the link of the open session"
+    );
+    assert!(
+        state.paired_links().generation() > links,
+        "the links' generation moved with the end of the choice"
+    );
+    assert!(
+        matches!(companion.device().host_in_use(), Ok(None)),
+        "the file names none"
+    );
+    // The doc says that a command finds none: a command of the opening that was let go is refused,
+    // as the one of a forgotten host's screen is.
+    companion
+        .call(
+            "session_agents",
+            json!({ "sessionId": session.to_string(), "opening": "before-the-earlier-file" }),
+        )
+        .expect_err("the opening that was let go is no longer served");
+    adopted.stop().await;
+}
+
+/// KR-REQ-19.08: a refused choice still ends the act in the settle step, and the step lets go of the
+/// ambient link of a call that was answered as it does of the link of an open session. Where the file
+/// that keeps the choice names no host, the ambient link that an answered call left stands no longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refused_choice_lets_go_of_the_ambient_link_of_a_host_that_the_file_does_not_name() {
+    use companion_tauri::device::UseRead;
+    use companion_tauri::device::usefile::UseState;
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let worker = &adopted.workers[0];
+    worker.ask("one");
+    let session = worker.session_id;
+    let (phone, _control) = phone_governed(
+        &adopted,
+        pairing(&[ActionRight::SessionView, ActionRight::QuestionRespond]),
+    )
+    .await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let reference = companion
+        .call("pairing_view", json!({}))
+        .expect("the pairing screen")["hosts"][0]["reference"]
+        .as_str()
+        .expect("a host")
+        .to_owned();
+    answered_within(companion.start_call(
+            "question_read",
+            json!({
+                "params": { "session_id": session.to_string(), "question_id": null, "include_resolved": false },
+            }),
+        )).await
+        .expect("the call is answered");
+    assert_eq!(
+        state.paired_links().ambient(),
+        1,
+        "the answered call left its link"
+    );
+    let links = state.paired_links().generation();
+
+    let UseRead::State(held) = companion.device().use_read() else {
+        panic!("the file reads");
+    };
+    let none = UseState {
+        in_use: None,
+        seen: held.seen,
+    };
+    std::fs::write(phone.data.path().join("command-host"), none.to_bytes())
+        .expect("the earlier file is back");
+
+    // The listing the choice was made from names another pairing with the same host.
+    let mut stale = companion
+        .device()
+        .host_by_reference(&reference)
+        .expect("the list is read")
+        .expect("the pairing is listed");
+    stale.device_id =
+        kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([44; 16]));
+    let refused = companion_tauri::hosts::use_host(companion.app.handle(), stale).await;
+    assert!(refused.is_err(), "the stale choice is refused");
+    assert_eq!(
+        state.paired_links().ambient(),
+        0,
+        "the step let go of the ambient link"
+    );
+    assert!(
+        state.paired_links().generation() > links,
+        "the links' generation moved with the end of the choice"
+    );
+    adopted.stop().await;
+}
+
+/// KR-REQ-19.08: where the settle step cannot read the list of paired hosts, nothing says which host
+/// is in use, so the step lets go of every link of the host that was: the link of an open session and
+/// the ambient link of an answered call stand no longer, and a command of the opening that was let go
+/// is refused. Both links stand before the step, and the decision that the step's end wakes waits at
+/// the gate, so nothing but the step changes a link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_list_that_cannot_be_read_at_the_step_lets_go_of_the_opened_and_the_ambient_link() {
+    use companion_tauri::state::testing::ChoicePoint;
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let worker = &adopted.workers[0];
+    worker.ask("one");
+    let session = worker.session_id;
+    let (phone, _control) = phone_governed(
+        &adopted,
+        pairing(&[ActionRight::SessionView, ActionRight::QuestionRespond]),
+    )
+    .await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    // The call that names no opening is made before the open: once a session is open, such a call
+    // goes to the open session's link and adds no ambient one.
+    answered_within(companion.start_call(
+        "question_read",
+        json!({
+            "params": { "session_id": session.to_string(), "question_id": null, "include_resolved": false },
+        }),
+    ))
+    .await
+    .expect("the call is answered");
+    let opened = answered_within(opening_call(
+        companion,
+        session,
+        None,
+        "before-the-list-is-spoiled",
+    ))
+    .await
+    .expect("the host opens the session");
+    assert_eq!(opened["state"], "open", "{opened}");
+    assert_eq!(
+        (
+            state.paired_links().opened(),
+            state.paired_links().ambient()
+        ),
+        (1, 1),
+        "an open session and an answered call each stand on a link of their own"
+    );
+    let links = state.paired_links().generation();
+
+    let decision = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    let list = phone
+        .data
+        .path()
+        .join(companion_tauri::device::HOSTS_DIRECTORY)
+        .join("hosts.json");
+    let aside = list.with_file_name("hosts.aside");
+    std::fs::copy(&list, &aside).expect("the list is kept aside");
+    std::fs::write(&list, b"this is not a list").expect("the list is spoiled");
+    state.settle();
+
+    assert_eq!(
+        (
+            state.paired_links().opened(),
+            state.paired_links().ambient()
+        ),
+        (0, 0),
+        "no link of the host stands where the list cannot be read"
+    );
+    assert!(
+        state.paired_links().generation() > links,
+        "the links' generation moved with the step"
+    );
+    assert!(
+        state.paired_context().is_err(),
+        "no command is routed while the choice is not known"
+    );
+    companion
+        .call(
+            "session_agents",
+            json!({ "sessionId": session.to_string(), "opening": "before-the-list-is-spoiled" }),
+        )
+        .expect_err("the opening that was let go is no longer served");
+
+    std::fs::rename(&aside, &list).expect("the list is back");
+    decision.release();
+    adopted.stop().await;
+}
+
+/// KR-REQ-19.08: a choice that is refused, because the pairing it names is not the one this computer
+/// holds, leaves the ambient link of the host in use as it was, and a later call for the same session
+/// goes over that link: the host is asked for no other connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refused_choice_leaves_the_ambient_link_of_the_host_in_use_and_it_serves_a_call() {
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let worker = &adopted.workers[0];
+    worker.ask("one");
+    let session = worker.session_id;
+    let (phone, control) = phone_governed(
+        &adopted,
+        pairing(&[ActionRight::SessionView, ActionRight::QuestionRespond]),
+    )
+    .await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let reference = companion
+        .call("pairing_view", json!({}))
+        .expect("the pairing screen")["hosts"][0]["reference"]
+        .as_str()
+        .expect("a host")
+        .to_owned();
+    let read_questions = || {
+        companion.start_call(
+            "question_read",
+            json!({
+                "params": { "session_id": session.to_string(), "question_id": null, "include_resolved": false },
+            }),
+        )
+    };
+    answered_within(read_questions())
+        .await
+        .expect("the call is answered");
+    assert_eq!(
+        state.paired_links().ambient(),
+        1,
+        "the answered call left its link"
+    );
+
+    // The listing the choice was made from names another pairing with the same host.
+    let mut stale = companion
+        .device()
+        .host_by_reference(&reference)
+        .expect("the list is read")
+        .expect("the pairing is listed");
+    stale.device_id =
+        kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([45; 16]));
+    let refused = companion_tauri::hosts::use_host(companion.app.handle(), stale).await;
+    assert!(refused.is_err(), "the stale choice is refused");
+    assert_eq!(
+        state.paired_links().ambient(),
+        1,
+        "the refused choice left the ambient link as it was"
+    );
+
+    let asked = control.asked();
+    answered_within(read_questions())
+        .await
+        .expect("the link that stayed serves a call");
+    assert_eq!(
+        control.asked(),
+        asked,
+        "the call went over the link that stayed and asked the host for no other connection"
+    );
+    assert_eq!(
+        state.paired_links().ambient(),
+        1,
+        "the call used the link that stayed and made no other"
+    );
+    adopted.stop().await;
+}
+
+/// KR-REQ-19.08: the session links follow the pairing that the memory names. Where the keeper's choice
+/// has ended and the memory still names the pairing, no choice ends in the step that reads a file
+/// that names none, and the links of the open sessions go with the pairing all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_memory_that_leaves_a_pairing_lets_go_of_its_links_though_no_choice_ends_in_the_step() {
+    use companion_tauri::device::UseRead;
+    use companion_tauri::device::usefile::UseState;
+    use companion_tauri::state::testing::ChoicePoint;
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let session = adopted.workers[0].session_id;
+    let (phone, _control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let opened = answered_within(opening_call(
+        companion,
+        session,
+        None,
+        "before-the-memory-moves",
+    ))
+    .await
+    .expect("the host opens the session");
+    assert_eq!(opened["state"], "open", "{opened}");
+    assert_eq!(state.paired_links().opened(), 1, "the session is open");
+
+    // The keeper's choice ends and the file still names the pairing. The decision that the end wakes
+    // waits at the gate, so nothing but the step below changes a link.
+    let decision = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    drop(state.contact_owner().end_choice_unless(None));
+    assert!(
+        matches!(companion.device().host_in_use(), Ok(Some(_))),
+        "the memory still names the pairing"
+    );
+    assert_eq!(
+        state.paired_links().opened(),
+        1,
+        "ending the keeper alone lets no link go"
+    );
+    // A command of the same opening goes over the link that stayed: a link that is counted and
+    // serves nothing would pass the count alone.
+    companion
+        .call(
+            "session_agents",
+            json!({ "sessionId": session.to_string(), "opening": "before-the-memory-moves" }),
+        )
+        .expect("the link that stayed serves a command of its opening");
+    let links = state.paired_links().generation();
+
+    let UseRead::State(held) = companion.device().use_read() else {
+        panic!("the file reads");
+    };
+    let none = UseState {
+        in_use: None,
+        seen: held.seen,
+    };
+    std::fs::write(phone.data.path().join("command-host"), none.to_bytes())
+        .expect("the earlier file is back");
+    state.settle();
+
+    assert!(
+        matches!(companion.device().host_in_use(), Ok(None)),
+        "the memory follows the file"
+    );
+    assert_eq!(
+        state.paired_links().opened(),
+        0,
+        "the step let go of the link of the open session: the memory left its pairing"
+    );
+    assert!(
+        state.paired_links().generation() > links,
+        "the links' generation moved with the memory"
+    );
+    companion
+        .call(
+            "session_agents",
+            json!({ "sessionId": session.to_string(), "opening": "before-the-memory-moves" }),
+        )
+        .expect_err("the opening that was let go is no longer served");
+    decision.release();
     adopted.stop().await;
 }
 
@@ -5681,7 +6134,9 @@ async fn a_session_opened_while_a_choice_is_cleaning_up_survives_the_cleanup() {
     // lets go of the sessions of the host before.
     let mut hold = state.hold_the_choice_at(ChoicePoint::BeforeCleanup);
     let choosing = companion.start_call("hosts_use", json!({ "reference": reference }));
-    hold.reached().await;
+    tokio::time::timeout(WATCHDOG, hold.reached())
+        .await
+        .expect("the choice reaches its cleanup");
     assert!(
         state.contact_owner().revision() > before,
         "the owner has accepted the choice, and the page is told it"
@@ -5695,13 +6150,9 @@ async fn a_session_opened_while_a_choice_is_cleaning_up_survives_the_cleanup() {
         "the opening waits for the choice to finish"
     );
     hold.release();
-    choosing
+    answered_within(choosing).await.expect("the choice is made");
+    let opened = answered_within(asking)
         .await
-        .expect("the call ran")
-        .expect("the choice is made");
-    let opened = asking
-        .await
-        .expect("the call ran")
         .expect("the host opens the session");
     assert_eq!(opened["state"], "open", "{opened}");
     assert_eq!(
@@ -5709,6 +6160,156 @@ async fn a_session_opened_while_a_choice_is_cleaning_up_survives_the_cleanup() {
         1,
         "the choice's cleanup did not close the link the opening made"
     );
+    adopted.stop().await;
+}
+
+/// KR-REQ-19.08: an opening that replaces the session's earlier opening ends it as it is admitted,
+/// under the choice gate: while a choice waits before the gate, the admission has already closed
+/// the link of the earlier opening.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_opening_that_replaces_another_closes_the_earlier_link_as_it_is_admitted() {
+    use companion_tauri::state::testing::ChoicePoint;
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let session = adopted.workers[0].session_id;
+    let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let reference = companion
+        .call("pairing_view", json!({}))
+        .expect("the pairing screen")["hosts"][0]["reference"]
+        .as_str()
+        .expect("a host")
+        .to_owned();
+    let opened = answered_within(opening_call(companion, session, None, "the-first-opening"))
+        .await
+        .expect("the host opens the session");
+    assert_eq!(opened["state"], "open", "{opened}");
+    let closed = control.closed();
+
+    // The choice waits before the gate, so the admission comes before its cleanup.
+    let mut at_the_gate = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    let choosing = companion.start_call("hosts_use", json!({ "reference": reference }));
+    tokio::time::timeout(WATCHDOG, at_the_gate.reached())
+        .await
+        .expect("the choice reaches the gate");
+    let admitted = state
+        .under_the_choice_gate(|| state.paired_links().admit(session, "the-second-opening"))
+        .expect("the second opening is admitted");
+    assert!(
+        control.closed() > closed,
+        "the link of the earlier opening stands after the admission that replaced it"
+    );
+    at_the_gate.release();
+    answered_within(choosing).await.expect("the choice is made");
+    drop(admitted);
+    adopted.stop().await;
+}
+
+/// KR-REQ-19.08: an opening that is let go before its dial is first polled answers that it was
+/// superseded and asks for no connection to the host. The case first shows that the count can move:
+/// the dial of an opening that stands counts one connection at the link on its first poll, and the
+/// link holds it there. Then each round counts what an opening that was let go asked for, and fails
+/// at the round that counts one. The rounds are many, so that a choice of the branch to poll first
+/// by chance would ask for a connection in at least one of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_opening_that_is_let_go_before_its_dial_asks_for_no_connection() {
+    use companion_tauri::standing::{Dial, SessionStanding, StandingEvent};
+    use tauri::Manager as _;
+
+    /// How many openings are let go before their dial, one after the other.
+    const ROUNDS: usize = 64;
+
+    let adopted = Adopted::start(1).await;
+    let session = adopted.workers[0].session_id;
+    let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let context = state
+        .paired_context()
+        .expect("the host in use is known")
+        .expect("a host is in use");
+    let dial = Dial::new(context.device, context.host);
+    let links = Arc::clone(state.paired_links());
+    let asked = control.asked();
+    // Each connection asked for from here is held at the link, so no opening reaches the host.
+    control.hold();
+
+    // An opening that stands is dialled: its first poll of the dial counts one connection.
+    let admitted = state
+        .under_the_choice_gate(|| links.admit(session, "the-opening-that-stands"))
+        .expect("the opening is admitted");
+    let dialling = {
+        let links = Arc::clone(&links);
+        let dial = dial.clone();
+        tokio::spawn(async move {
+            links
+                .open(
+                    &dial,
+                    Arc::new(|_event: StandingEvent| {}),
+                    session,
+                    None,
+                    "the-opening-that-stands",
+                    admitted,
+                )
+                .await
+        })
+    };
+    tokio::time::timeout(WATCHDOG, async {
+        while control.asked() == asked {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the dial of an opening that stands asks for a connection");
+    assert_eq!(
+        control.asked(),
+        asked + 1,
+        "the first poll of a dial counts one connection at the link"
+    );
+    links.close_all();
+    let standing = tokio::time::timeout(WATCHDOG, dialling)
+        .await
+        .expect("the opening that was let go answers within its bound")
+        .expect("the opening's task ran")
+        .expect("the opening is answered");
+    assert_eq!(
+        standing,
+        SessionStanding::Superseded,
+        "the dial that was held is let go with the opening"
+    );
+    let counted = control.asked();
+
+    for round in 0..ROUNDS {
+        let opening = format!("let-go-before-the-dial-{round}");
+        let admitted = state
+            .under_the_choice_gate(|| links.admit(session, &opening))
+            .expect("the opening is admitted");
+        links.close_all();
+        let standing = tokio::time::timeout(
+            WATCHDOG,
+            links.open(
+                &dial,
+                Arc::new(|_event: StandingEvent| {}),
+                session,
+                None,
+                &opening,
+                admitted,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("round {round}: the opening answers within its bound"))
+        .expect("the opening is answered");
+        assert_eq!(standing, SessionStanding::Superseded, "round {round}");
+        assert_eq!(
+            control.asked(),
+            counted,
+            "round {round}: a connection was asked for to the host that the close let go"
+        );
+    }
+    control.stop_holding();
+    control.release_all();
     adopted.stop().await;
 }
 
@@ -5805,7 +6406,7 @@ async fn view_takes_control_and_the_reader_proves_the_fence(
         json!({ "view": view, "input": { "kind": "take", "number": 1 } }),
     );
     reader_proves_a_fence(&adopted.workers[0]).await;
-    taking.await.expect("ran").expect("the take is taken");
+    answered_within(taking).await.expect("the take is taken");
     phone
         .companion
         .state_where(channel, |state| state["control"]["state"] == "controlling")
@@ -6264,4 +6865,95 @@ async fn kr_req_13_11_a_phone_lists_the_hosts_launch_commands_and_is_refused_a_s
         .expect("the read is answered");
     assert_eq!(shared["state"], "refused", "{shared}");
     adopted.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ambient_call_skips_an_opening_of_another_pairing() {
+    use companion_tauri::standing::Dial;
+    use tauri::Manager as _;
+    let adopted = Adopted::start(1).await;
+    let session = adopted.workers[0].session_id;
+    let phone = phone_under(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let links = state.paired_links();
+    let device = companion.device();
+    let mut record = device.host_in_use().expect("choice").expect("host");
+    let dial = Dial::new(device.clone(), record.clone());
+    let ambient = tokio::time::timeout(WATCHDOG, links.observe_ambient(&dial, session))
+        .await
+        .expect("bounded")
+        .expect("ambient");
+    let opened = answered_within(opening_call(companion, session, None, "screen"))
+        .await
+        .expect("open");
+    assert_eq!(opened["state"], "open");
+    let same = tokio::time::timeout(WATCHDOG, links.observe_ambient(&dial, session))
+        .await
+        .expect("bounded")
+        .expect("same pairing");
+    assert!(!ambient.same_as(&same));
+    record.device_id = kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid());
+    let other = Dial::new(device, record);
+    let different = tokio::time::timeout(WATCHDOG, links.observe_ambient(&other, session))
+        .await
+        .expect("bounded")
+        .expect("other pairing");
+    assert!(ambient.same_as(&different));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_step_closes_a_live_link_when_the_choice_ends_without_a_previous_pairing() {
+    use companion_tauri::device::UseRead;
+    use companion_tauri::standing::Dial;
+    use companion_tauri::state::testing::ChoicePoint;
+    use tauri::Manager as _;
+    let adopted = Adopted::start(1).await;
+    let session = adopted.workers[0].session_id;
+    let phone = phone_under(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let device = companion.device();
+    let record = device.host_in_use().expect("choice").expect("host");
+    let reference = device.view().hosts[0].reference.clone();
+    let UseRead::State(mut file) = device.use_read() else {
+        panic!("the choice stands")
+    };
+    file.in_use = None;
+    let path = phone.data.path().join("command-host");
+    std::fs::write(&path, file.to_bytes()).expect("clear the choice");
+    let handle = companion.app.handle().clone();
+    tokio::time::timeout(
+        WATCHDOG,
+        support::on_thread(move || handle.state::<companion_tauri::AppState>().settle()),
+    )
+    .await
+    .expect("bounded")
+    .expect("settled");
+    assert!(matches!(device.host_in_use(), Ok(None)));
+    let mut hold = state.hold_the_choice_at(ChoicePoint::AfterCleanup);
+    let choosing = companion.start_call("hosts_use", json!({"reference":reference}));
+    tokio::time::timeout(WATCHDOG, hold.reached())
+        .await
+        .expect("first cleanup");
+    assert!(matches!(device.host_in_use(), Ok(None)));
+    std::fs::write(&path, "damaged").expect("damage the choice");
+    let links = state.paired_links();
+    let dial = Dial::new(device, record);
+    let link = tokio::time::timeout(WATCHDOG, links.observe_ambient(&dial, session))
+        .await
+        .expect("bounded")
+        .expect("live connection");
+    assert_eq!(links.ambient(), 1);
+    assert!(
+        tokio::time::timeout(Duration::ZERO, link.closed())
+            .await
+            .is_err()
+    );
+    hold.release();
+    answered_within(choosing)
+        .await
+        .expect("the choice completed");
+    assert_eq!(links.ambient(), 0);
+    assert!(tokio::time::timeout(WATCHDOG, link.closed()).await.is_ok());
 }

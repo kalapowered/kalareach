@@ -30,8 +30,9 @@ use crate::shown::Shown;
 /// The version of the records this store writes and reads.
 const FORMAT_VERSION: u32 = 1;
 
-/// The largest file this store reads. A record is a few kilobytes.
-const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// The largest file this store reads, and the largest that a file kept beside it is read or
+/// written at. A record is a few kilobytes.
+pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The file the paired hosts are kept in.
 const HOSTS_FILE: &str = "hosts.json";
@@ -263,6 +264,23 @@ impl PendingAttempt {
 struct HostsFile {
     version: u32,
     hosts: Vec<PairedHost>,
+    /// The computers whose forget could not read the attempt that waited for them, or could not
+    /// prove its removal durable: the attempt file may still stand, and a pairing made from it must
+    /// not record the computer again. Where the host is listed, the write that removes its record
+    /// also writes the mark, so the removal and the mark are one rename; for a host that is not
+    /// listed, a write of its own carries the mark. A mark ends when the next attempt is created or
+    /// when a removal of the attempt file is proved. Where the write that ends it fails before its
+    /// rename the mark stays; where it fails after the rename it has ended without proof. Where
+    /// other hands remove the file, the mark stays until the next attempt or clear. It is left out
+    /// while empty, so a file with no mark is byte for byte what it was before the member existed.
+    ///
+    /// Two limits. A build without this member reads a file that holds a mark as an error (some
+    /// views show that as no computers) for as long as a mark stands, until the next attempt that
+    /// is created, or the next removal of the attempt file that is proved, ends every mark. And one
+    /// instance of the application works on one data folder: nothing here claims that an older
+    /// writer beside a newer one keeps a mark.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    forgotten: Vec<DeviceId>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -293,6 +311,10 @@ pub enum FirstWrite {
     /// The waiting attempt is another attempt, which a newer pairing started with another
     /// invitation or another host: that pairing's record and attempt file were left as they were.
     NewerAttempt,
+    /// The waiting attempt is the completion's own, and the host was forgotten while that attempt
+    /// could not be read or its removal was not proved: nothing was written, and the caller ends the
+    /// attempt as a removed pairing.
+    Forgotten,
 }
 
 /// What the name update of a completion found of its pairing.
@@ -317,17 +339,91 @@ enum AttemptStanding {
     Stopped,
 }
 
+/// What a forget found of the stored attempt of the host, and did to it.
+enum AttemptEnd {
+    /// No attempt of the host stands: none is kept, or the one kept names another host.
+    None,
+    /// The attempt of the host was removed, and the removal is durable.
+    Removed(AttemptKey),
+    /// The attempt of the host was removed, and the flush of its folder failed: the removal is not
+    /// proved, and the file may come back.
+    RemovedNotProved(AttemptKey),
+    /// The attempt file cannot be read, so no key says whether it names the host, and it stays.
+    Unreadable,
+}
+
+impl AttemptEnd {
+    /// The attempt that was removed, when one was.
+    const fn key(&self) -> Option<AttemptKey> {
+        match self {
+            Self::Removed(key) | Self::RemovedNotProved(key) => Some(*key),
+            Self::None | Self::Unreadable => None,
+        }
+    }
+
+    /// Whether a file of the host's attempt may still stand or come back, so the forget writes a
+    /// mark with the removal of the record.
+    const fn needs_mark(&self) -> bool {
+        matches!(self, Self::RemovedNotProved(_) | Self::Unreadable)
+    }
+}
+
 /// What a launch finds of the attempt that an earlier run left.
 pub enum Resumable {
     /// No attempt is kept, or the one kept cannot be read.
     Nothing,
     /// An attempt that was waiting for its owner: this run takes it up.
     Attempt(Box<PendingAttempt>),
-    /// An attempt whose stop was marked: it is ended, never taken up.
+    /// An attempt whose stop was marked, or whose computer the person forgot: it is ended, never
+    /// taken up.
     Stopped,
 }
 
 crate::debug_as_name!(Resumable);
+
+/// What the stop of the waiting attempt found of the attempt file and made durable, from one read
+/// and one mark under the records' writer lock.
+pub enum StopOutcome {
+    /// A readable attempt stood, and its file is marked as stopped: the rename of the marked file
+    /// and the flush of its folder both succeeded.
+    Marked(AttemptKey),
+    /// No attempt file stands, and the flush of the folder after that was found succeeded: the
+    /// absence is durable.
+    Absent,
+    /// An attempt file stands and cannot be read. Nothing was written: no key names the file, so it
+    /// is not marked, and it is not absent either.
+    Unreadable(PairingFailure),
+    /// The mark or a flush failed. The attempt file may be marked or absent all the same, and
+    /// neither is proved durable.
+    NotProved {
+        /// The attempt the read found, if it found a readable one: none where no file stood.
+        attempt: Option<AttemptKey>,
+        /// What failed.
+        error: PairingFailure,
+    },
+}
+
+crate::debug_as_name!(StopOutcome);
+
+/// How a clear of the attempt file failed, and whether the removal ran before it did.
+pub struct ClearFailure {
+    /// What failed.
+    pub failure: PairingFailure,
+    /// Whether the file is gone or was already absent, so that only the proof is missing: the flush
+    /// of the folder failed, or the write that ended the marks did. It is false where the removal
+    /// itself did not run: the file stands as it did.
+    pub removed: bool,
+}
+
+crate::debug_as_name!(ClearFailure);
+
+impl ClearFailure {
+    /// The failure alone, for a caller that does not tell the two apart.
+    #[must_use]
+    pub fn into_failure(self) -> PairingFailure {
+        self.failure
+    }
+}
 
 /// What the paired-host file holds, as one read finds it.
 pub enum Records {
@@ -348,18 +444,41 @@ crate::debug_as_name!(Records);
 pub enum ForgetOutcome {
     /// The host's record is of another pairing than the one named: nothing changed.
     Changed,
-    /// The host is no longer paired. `attempt_ended` is the attempt this call removed, and
-    /// `write_error` the failure of the write or of the flush that was to make the end durable: the
-    /// forget is finished, and what stands on disk is not yet proved.
+    /// The host is no longer paired, and the file on disk says so: where the attempt could not be
+    /// ended, the mark of the host stands in it. `attempt_ended` is the attempt this call removed,
+    /// and `write_error` what kept the end from being proved durable: a failure of the hosts write
+    /// after its rename, a failed flush, or, for a host that was not listed, a failed write that
+    /// would only have ended the marks. With a `write_error` the forget is written and not
+    /// proved: the file on disk shows it, and nothing shows that it survives a power loss.
     Gone {
         /// The attempt this call removed, if it removed one.
         attempt_ended: Option<AttemptKey>,
         /// What kept the end from being proved durable, if anything did.
         write_error: Option<PairingFailure>,
     },
-    /// The host is still paired, or its record could not be read again. `attempt_ended` says
-    /// whether the attempt went before the failure.
+    /// The host is listed, as a read of the file after the failure showed: the write did not
+    /// rename. This is the answer only where such a read shows the host listed. `attempt_ended`
+    /// says whether the attempt went before the failure.
     Kept {
+        /// The attempt this call removed, if it removed one.
+        attempt_ended: Option<AttemptKey>,
+        /// Why the host could not be removed.
+        error: PairingFailure,
+    },
+    /// The host is absent from the file, and the mark that holds an attempt back is absent too:
+    /// the attempt of the host could not be read, or its removal was not proved, and the write
+    /// that would have carried the mark failed before its rename. A pairing made from that
+    /// attempt is not refused by a mark. `attempt_ended` says whether the attempt went before the
+    /// failure.
+    Unprotected {
+        /// The attempt this call removed, if it removed one.
+        attempt_ended: Option<AttemptKey>,
+        /// Why the mark could not be written.
+        error: PairingFailure,
+    },
+    /// The write failed and the file could not be read again: the file on disk may hold the
+    /// removal or not.
+    Unproved {
         /// The attempt this call removed, if it removed one.
         attempt_ended: Option<AttemptKey>,
         /// Why the host could not be removed.
@@ -491,7 +610,10 @@ impl PairedHosts {
     /// Returns [`FailureKind::StoreFailed`] when the kept attempt cannot be read and when the
     /// records cannot be read or written: nothing is recorded then. Returns
     /// [`FailureKind::DidNotFinish`] when the person stopped the attempt, as an update of it does:
-    /// nothing is recorded, and the file stays marked for the stop's own clear.
+    /// nothing is recorded, and the file stays marked for the stop's own clear. A host that the file
+    /// holds a mark for is not recorded either, and the answer is [`FirstWrite::Forgotten`]: the
+    /// person forgot the computer, and this attempt, which the forget could not end, must not bring
+    /// it back.
     pub fn record_first(
         &self,
         host: PairedHost,
@@ -501,6 +623,9 @@ impl PairedHosts {
         seams::pass(&self.seams.before_attempt_write);
         let _writing = self.lock();
         match self.attempt_standing(&key)? {
+            AttemptStanding::Names if self.marks()?.contains(&host.host_device_id) => {
+                Ok(FirstWrite::Forgotten)
+            }
             AttemptStanding::Names => {
                 self.record_locked(host)?;
                 Ok(FirstWrite::Recorded)
@@ -564,8 +689,8 @@ impl PairedHosts {
     /// How the waiting attempt that is kept stands toward the attempt `key`: the one test that the
     /// attempt's own task makes before it updates the attempt, writes the first record of its
     /// pairing or clears the attempt. It compares the host as well as the invitation, so an attempt
-    /// with another host is another attempt. The creation of an attempt, the stop owner's clear and
-    /// the forget of a host do not use it.
+    /// with another host is another attempt. The creation of an attempt and the forget of a host do
+    /// not use it.
     ///
     /// # Errors
     ///
@@ -607,11 +732,14 @@ impl PairedHosts {
         self.write_hosts(hosts)
     }
 
-    /// Forgets a paired host.
+    /// Removes the record of a paired host and nothing else: the attempt that waits for the host
+    /// stays, and no mark is made. For a case that needs a store as a forget leaves it; the forget
+    /// of a pairing is [`Self::forget_if`].
     ///
     /// # Errors
     ///
     /// Returns [`FailureKind::StoreFailed`] when the records cannot be read or written.
+    #[cfg(any(test, feature = "testing"))]
     pub fn forget(&self, host_device_id: DeviceId) -> Result<(), PairingFailure> {
         let _writing = self.lock();
         let mut hosts = self.list()?;
@@ -625,10 +753,48 @@ impl PairedHosts {
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when it cannot be written.
+    /// Returns [`FailureKind::StoreFailed`] when the paired-host file cannot be read, and then
+    /// nothing is written: at this step no proof and no finish of the pairing has gone to the host,
+    /// and a pairing that began with a file that no later write could use would fail at its record.
+    /// Returns it too when the attempt cannot be written, and when the marks of forgotten computers
+    /// cannot be ended after it was: the attempt is then written, and the marks stand or have ended
+    /// without proof. Where the write that ends the marks fails, the new attempt file stands and its
+    /// run fails. A launch resumes it, except where the marks stand and one of them names its host:
+    /// the launch then ends it.
     pub fn keep_attempt(&self, attempt: &PendingAttempt) -> Result<(), PairingFailure> {
         let _writing = self.lock();
-        self.write_attempt(attempt)
+        // Before anything is written, so a file that cannot be read stops the keep with the earlier
+        // attempt's file untouched. An absent file is no failure: no computer is paired yet.
+        read_hosts_file(&self.directory)?;
+        self.write_attempt(attempt)?;
+        // That rename replaced the file that the marks guarded, and the write flushed the folder,
+        // so every mark ends here, for every computer: this attempt began after them. A write that
+        // fails before its rename leaves them, and one that fails after it has ended them without
+        // proof; the keep says the failure either way.
+        self.drop_marks()
+    }
+
+    /// Ends every mark in one write of the paired-host file, with the writer lock held. A file that
+    /// holds no mark, or cannot be read, is left as it is.
+    fn drop_marks(&self) -> Result<(), PairingFailure> {
+        let Ok(Some(file)) = read_hosts_file(&self.directory) else {
+            return Ok(());
+        };
+        if file.forgotten.is_empty() {
+            return Ok(());
+        }
+        self.write_hosts_with(file.hosts, Vec::new())
+    }
+
+    /// With the writer lock held, once the attempt file is removed or found absent: the folder is
+    /// flushed whether or not a mark stands, so that a removal, one of a file that was already
+    /// absent too, is durable before the call says it is done. The marks guarded that file, so
+    /// they end once the removal is durable, in one write; a file with no mark costs no write. A
+    /// failed flush leaves the marks, and so does a write that fails before its rename; a write
+    /// that fails after it has ended them without proof; the removal says the failure either way.
+    fn end_marks_after_removal(&self) -> Result<(), PairingFailure> {
+        self.flush_folder_or_fail()?;
+        self.drop_marks()
     }
 
     fn write_attempt(&self, attempt: &PendingAttempt) -> Result<(), PairingFailure> {
@@ -674,18 +840,39 @@ impl PairedHosts {
     /// proof that the file is the caller's own. Every clear that names an attempt does this, the
     /// final clear and the clears after a removed pairing and a repeated pairing among them.
     ///
+    /// A file that the person's stop marked is left as it is, whatever attempt asks: only the owner
+    /// of the stop clears it, through [`Self::clear_stopped_attempt_of`], once what the stop has
+    /// to record is durable.
+    ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed.
-    pub fn clear_attempt_of(&self, key: &AttemptKey) -> Result<(), PairingFailure> {
+    /// Returns a [`ClearFailure`] of kind [`FailureKind::StoreFailed`]. Its `removed` is false when
+    /// the file could not be removed, and true when the flush of the folder after the removal
+    /// failed: the file is then gone, and its removal is not proved durable.
+    pub fn clear_attempt_of(&self, key: &AttemptKey) -> Result<(), ClearFailure> {
+        self.clear_of(key, false)
+    }
+
+    /// Removes the stored attempt of `key` as [`Self::clear_attempt_of`] does, and a file that the
+    /// person's stop marked as well. It is the stop owner's clear, and only that.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Self::clear_attempt_of`] returns.
+    pub fn clear_stopped_attempt_of(&self, key: &AttemptKey) -> Result<(), ClearFailure> {
+        self.clear_of(key, true)
+    }
+
+    /// The clear of the attempt `key`: another attempt's file stays, and a marked file of `key`
+    /// stays unless `owner_of_the_stop` clears it.
+    fn clear_of(&self, key: &AttemptKey, owner_of_the_stop: bool) -> Result<(), ClearFailure> {
         #[cfg(any(test, feature = "testing"))]
         seams::pass(&self.seams.before_attempt_write);
         let _writing = self.lock();
-        if matches!(
-            self.attempt_standing(key),
-            Ok(AttemptStanding::NamesAnother)
-        ) {
-            return Ok(());
+        match self.attempt_standing(key) {
+            Ok(AttemptStanding::NamesAnother) => return Ok(()),
+            Ok(AttemptStanding::Stopped) if !owner_of_the_stop => return Ok(()),
+            _ => {}
         }
         self.remove_attempt_file()
     }
@@ -748,89 +935,118 @@ impl PairedHosts {
     }
 
     /// What a launch finds of the attempt an earlier run left, from one read of the file. A file
-    /// that cannot be read is no attempt to take up, as before.
+    /// that cannot be read is no attempt to take up, as before, and an attempt whose computer the
+    /// person forgot (the paired-host file holds a mark for it) is ended and never taken up, as a
+    /// stopped one is: taking it up would dial a computer that is no longer paired. Where the
+    /// paired-host file cannot be read, the attempt is taken up as before, and its record fails on
+    /// that file.
     #[must_use]
     pub fn resumable_attempt(&self) -> Resumable {
         match self.stored_attempt() {
             Ok(Some(stored)) if stored.stopped => Resumable::Stopped,
+            Ok(Some(stored))
+                if self
+                    .marks()
+                    .is_ok_and(|marks| marks.contains(&stored.attempt.host_device_id)) =>
+            {
+                Resumable::Stopped
+            }
             Ok(Some(stored)) => Resumable::Attempt(Box::new(stored.attempt)),
             Ok(None) | Err(_) => Resumable::Nothing,
         }
     }
 
-    /// Marks the kept attempt as stopped, and says which attempt it was, so that no launch takes it
-    /// up again and the attempt's first write of its pairing and its update are refused. The
-    /// attempt's own clear still removes the file, a pairing recorded before the mark stays, and
-    /// the naming of a pairing and the settling of a checkpoint keep their own rules. It rewrites
-    /// the file whole with the mark, which is durable once that write, the flush of the folder
+    /// Reads the kept attempt and marks it as stopped, in one hold of the writer lock, so that no
+    /// launch takes it up again and the attempt's first write of its pairing and its update are
+    /// refused. The answer tells four things apart, as [`StopOutcome`] says: a readable attempt
+    /// with a durable mark, an attempt file that is durably absent, an attempt file that cannot be
+    /// read, and a mark or a flush that failed. The attempt's own clear leaves the file and only
+    /// the stop's owner clears it, a pairing recorded before the mark stays, and the naming of a
+    /// pairing and the settling of a checkpoint keep their own rules.
+    ///
+    /// The mark rewrites the file whole, and it is durable once that write, the flush of the folder
     /// included, has succeeded: a removal that is lost afterwards brings back a marked file. A
-    /// file that is absent or cannot be read is not marked and says no attempt. A file that is
-    /// already marked has its folder flushed again before the mark is confirmed, since the rename
-    /// that made it may have been followed by a flush that failed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FailureKind::StoreFailed`] when the mark is refused, or when its write or flush
-    /// failed: the file may then be marked all the same, and the mark is not proved durable.
-    pub fn mark_stopped(&self) -> Result<Option<AttemptKey>, PairingFailure> {
+    /// file that is already marked has its folder flushed again before the mark is confirmed,
+    /// since the rename that made it may have been followed by a flush that failed. A file that is
+    /// absent has the folder flushed before it is said absent, since the removal that made it so
+    /// may not be durable. A file that cannot be read is not marked and is not said absent.
+    pub fn mark_stopped(&self) -> StopOutcome {
         #[cfg(any(test, feature = "testing"))]
         seams::pass(&self.seams.before_stop_mark);
-        let marked = {
+        let outcome = {
             let _writing = self.lock();
-            self.mark_locked()
+            self.read_and_mark()
         };
         #[cfg(any(test, feature = "testing"))]
         seams::pass(&self.seams.after_stop_mark);
-        marked
+        outcome
     }
 
-    /// The mark, with the writer lock held.
-    fn mark_locked(&self) -> Result<Option<AttemptKey>, PairingFailure> {
+    /// The read and the mark of the stop, with the writer lock held.
+    fn read_and_mark(&self) -> StopOutcome {
+        let stored = match self.stored_attempt() {
+            Ok(Some(stored)) => stored,
+            Ok(None) => {
+                return match self.flush_folder_or_fail() {
+                    Ok(()) => StopOutcome::Absent,
+                    Err(error) => StopOutcome::NotProved {
+                        attempt: None,
+                        error,
+                    },
+                };
+            }
+            Err(error) => return StopOutcome::Unreadable(error),
+        };
+        let key = stored.attempt.key();
+        let not_proved = |error| StopOutcome::NotProved {
+            attempt: Some(key),
+            error,
+        };
         #[cfg(any(test, feature = "testing"))]
-        if seams::is_on(&self.seams.attempt_mark_fault) {
-            return Err(store_failed(crate::shown!(
+        if seams::is_on(&self.seams.attempt_mark_fault)
+            || seams::take(&self.seams.attempt_mark_fault_once)
+        {
+            return not_proved(store_failed(crate::shown!(
                 "{}: a test made this mark fail",
                 Shown::within(&self.directory, ATTEMPT_FILE)
             )));
         }
-        let Ok(Some(stored)) = self.stored_attempt() else {
-            return Ok(None);
-        };
-        let key = stored.attempt.key();
-        if stored.stopped {
-            kr_flush::flush_directory(&self.directory, kr_flush::NameKind::File).map_err(
-                |error| {
-                    store_failed(crate::shown!(
-                        "{}: {}",
-                        Shown::within(&self.directory, ATTEMPT_FILE),
-                        Shown::io(&error)
-                    ))
-                },
-            )?;
+        let marked = if stored.stopped {
+            self.flush_folder_or_fail()
         } else {
-            self.write_attempt_file(&stored.attempt, true)?;
+            self.write_attempt_file(&stored.attempt, true)
+        };
+        match marked {
+            Ok(()) => StopOutcome::Marked(key),
+            Err(error) => not_proved(error),
         }
-        Ok(Some(key))
     }
 
     /// Forgets the waiting attempt.
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed.
-    pub fn clear_attempt(&self) -> Result<(), PairingFailure> {
+    /// Returns a [`ClearFailure`] of kind [`FailureKind::StoreFailed`]. Its `removed` is false when
+    /// the file could not be removed, and true when the flush of the folder after the removal
+    /// failed, also where no file stood: the file is then gone, and its removal is not proved
+    /// durable.
+    pub fn clear_attempt(&self) -> Result<(), ClearFailure> {
         let _writing = self.lock();
         self.remove_attempt_file()
     }
 
-    /// The removal of the attempt file, whose name is fixed, with the lock held.
-    fn remove_attempt_file(&self) -> Result<(), PairingFailure> {
+    /// The removal of the attempt file, whose name is fixed, with the lock held. A file that was
+    /// already absent is a removal too: both end with the flush of the folder.
+    fn remove_attempt_file(&self) -> Result<(), ClearFailure> {
         #[cfg(any(test, feature = "testing"))]
         if seams::is_on(&self.seams.attempt_removal_fault) {
-            return Err(store_failed(crate::shown!(
-                "{}: a test made this removal fail",
-                Shown::within(&self.directory, ATTEMPT_FILE)
-            )));
+            return Err(ClearFailure {
+                failure: store_failed(crate::shown!(
+                    "{}: a test made this removal fail",
+                    Shown::within(&self.directory, ATTEMPT_FILE)
+                )),
+                removed: false,
+            });
         }
         #[cfg(any(test, feature = "testing"))]
         if seams::is_on(&self.seams.attempt_removal_panic) {
@@ -838,14 +1054,24 @@ impl PairedHosts {
         }
         let path = self.directory.join(ATTEMPT_FILE);
         match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(store_failed(crate::shown!(
-                "{}: {}",
-                Shown::within(&self.directory, ATTEMPT_FILE),
-                Shown::io(&error)
-            ))),
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(ClearFailure {
+                    failure: store_failed(crate::shown!(
+                        "{}: {}",
+                        Shown::within(&self.directory, ATTEMPT_FILE),
+                        Shown::io(&error)
+                    )),
+                    removed: false,
+                });
+            }
         }
+        self.end_marks_after_removal()
+            .map_err(|failure| ClearFailure {
+                failure,
+                removed: true,
+            })
     }
 
     /// What the paired-host file holds. It takes no lock: a reader that acts on what it reads asks
@@ -883,9 +1109,14 @@ impl PairedHosts {
     ///
     /// The attempt goes first, then the host's record. The answer is [`ForgetOutcome::Gone`] without
     /// an error only after the folder that held the attempt was flushed: by the write of the hosts
-    /// file when the host was listed, and by a flush of its own when it was not, and also when the
-    /// attempt's name was already absent, so a retry after a failed flush proves it. A failure after
-    /// the attempt was removed is part of the answer, never an error that says nothing changed.
+    /// file where one is made (the host was listed, or a mark was written), and by a flush of its
+    /// own where none is, and also when the attempt's name was already absent, so a retry after a
+    /// failed flush proves it. A failure after the attempt was removed is part of the answer, never
+    /// an error that says nothing changed.
+    ///
+    /// Where the attempt file cannot be read, or its removal could not be flushed, the host's
+    /// device identity is written as a mark in the same write that removes the record, listed or
+    /// not: the file may still stand or come back, and a pairing made from it records nothing.
     ///
     /// # Errors
     ///
@@ -911,17 +1142,25 @@ impl PairedHosts {
         let listed = hosts
             .iter()
             .any(|held| held.host_device_id == host_device_id);
-        let attempt_ended = self.end_attempt_naming(host_device_id)?;
-        if !listed {
-            let write_error = kr_flush::flush_directory(&self.directory, kr_flush::NameKind::File)
-                .err()
-                .map(|error| {
-                    store_failed(crate::shown!(
-                        "{}: {}",
-                        Shown::root(&self.directory),
-                        Shown::io(&error)
-                    ))
-                });
+        // Read before anything changes, so that a failure here leaves everything as it was.
+        let carried = self.marks()?;
+        let ended = self.end_attempt_naming(host_device_id)?;
+        let attempt_ended = ended.key();
+        let marks = if ended.needs_mark() {
+            let mut marks = carried.clone();
+            if !marks.contains(&host_device_id) {
+                marks.push(host_device_id);
+            }
+            marks
+        } else if matches!(ended, AttemptEnd::Removed(_)) {
+            // The file that the marks guarded is removed and its removal is durable: they end in
+            // this write.
+            Vec::new()
+        } else {
+            carried.clone()
+        };
+        if !listed && marks == carried {
+            let write_error = self.flush_folder_or_fail().err();
             return Ok(ForgetOutcome::Gone {
                 attempt_ended,
                 write_error,
@@ -931,47 +1170,77 @@ impl PairedHosts {
             .into_iter()
             .filter(|held| held.host_device_id != host_device_id)
             .collect();
-        Ok(match self.write_hosts(rest) {
+        Ok(match self.write_hosts_with(rest, marks) {
             Ok(()) => ForgetOutcome::Gone {
                 attempt_ended,
                 write_error: None,
             },
-            // A write that failed after the rename leaves the host unlisted, and a host that is no
-            // longer listed is forgotten whatever the write said.
-            Err(error) => match self.records_held(&guard) {
-                Records::Absent => ForgetOutcome::Gone {
-                    attempt_ended,
-                    write_error: Some(error),
-                },
-                Records::Present(left)
-                    if !left
-                        .iter()
-                        .any(|held| held.host_device_id == host_device_id) =>
-                {
-                    ForgetOutcome::Gone {
-                        attempt_ended,
-                        write_error: Some(error),
-                    }
-                }
-                Records::Present(_) | Records::Unreadable(_) => ForgetOutcome::Kept {
+            // A write that failed before the rename left the old file, and one that failed after it
+            // left the new file, which is durable only once its folder is flushed. The file that
+            // stands says which. A file that cannot be read says neither: the answer is
+            // `Unproved`. A file that lists the host is the old file: `Kept`. A file that does not
+            // list the host answers by its mark: where the attempt was ended durably, or none
+            // stood, the list says it all, and where it was not, the mark of the host in the file
+            // makes the forget `Gone` with the write's failure beside it. Without that mark no read
+            // shows the host listed, and nothing holds the attempt back: `Unprotected`. A read of
+            // the marks that fails is `Unproved`.
+            Err(error) => match self.records_after_failure(&guard) {
+                Records::Unreadable(_) => ForgetOutcome::Unproved {
                     attempt_ended,
                     error,
                 },
+                Records::Present(left)
+                    if left
+                        .iter()
+                        .any(|held| held.host_device_id == host_device_id) =>
+                {
+                    ForgetOutcome::Kept {
+                        attempt_ended,
+                        error,
+                    }
+                }
+                Records::Absent | Records::Present(_) => {
+                    match self.forget_is_proved(&ended, host_device_id) {
+                        Ok(true) => ForgetOutcome::Gone {
+                            attempt_ended,
+                            write_error: Some(error),
+                        },
+                        Ok(false) => ForgetOutcome::Unprotected {
+                            attempt_ended,
+                            error,
+                        },
+                        Err(_) => ForgetOutcome::Unproved {
+                            attempt_ended,
+                            error,
+                        },
+                    }
+                }
             },
         })
     }
 
-    /// Removes the stored attempt when it reads and names `host_device_id`, and says which one it
-    /// was. An attempt that names another host, or cannot be read, is left where it is.
-    fn end_attempt_naming(
+    /// Whether the file on disk proves a forget: where the attempt could not be read or its removal
+    /// was not proved, the host's mark stands in the file, which no pairing made from that attempt
+    /// can get past. Where the attempt was ended durably or none stood, the list says it all.
+    fn forget_is_proved(
         &self,
+        ended: &AttemptEnd,
         host_device_id: DeviceId,
-    ) -> Result<Option<AttemptKey>, PairingFailure> {
-        let Ok(Some(stored)) = self.waiting_attempt() else {
-            return Ok(None);
+    ) -> Result<bool, PairingFailure> {
+        Ok(!ended.needs_mark() || self.marks()?.contains(&host_device_id))
+    }
+
+    /// Removes the stored attempt when it reads and names `host_device_id`, flushes its folder, and
+    /// says what it found and did. An attempt that names another host is left where it is, and so
+    /// is one that cannot be read, which the answer says: no key tells whether it names the host.
+    fn end_attempt_naming(&self, host_device_id: DeviceId) -> Result<AttemptEnd, PairingFailure> {
+        let stored = match self.waiting_attempt() {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return Ok(AttemptEnd::None),
+            Err(_) => return Ok(AttemptEnd::Unreadable),
         };
         if stored.host_device_id != host_device_id {
-            return Ok(None);
+            return Ok(AttemptEnd::None);
         }
         let failed = |detail: Shown| {
             store_failed(crate::shown!(
@@ -989,7 +1258,31 @@ impl PairedHosts {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(failed(Shown::io(&error))),
         }
-        Ok(Some(stored.key()))
+        // The removal is durable once the folder is flushed; until then the file may come back.
+        Ok(match self.flush_folder() {
+            Ok(()) => AttemptEnd::Removed(stored.key()),
+            Err(_) => AttemptEnd::RemovedNotProved(stored.key()),
+        })
+    }
+
+    /// Makes durable what was written, renamed or removed in the records' folder.
+    fn flush_folder(&self) -> std::io::Result<()> {
+        #[cfg(any(test, feature = "testing"))]
+        if seams::is_on(&self.seams.folder_flush_fault) {
+            return Err(std::io::Error::other("a test made this flush fail"));
+        }
+        kr_flush::flush_directory(&self.directory, kr_flush::NameKind::File)
+    }
+
+    /// The flush of the records' folder, with its failure said as a store failure.
+    fn flush_folder_or_fail(&self) -> Result<(), PairingFailure> {
+        self.flush_folder().map_err(|error| {
+            store_failed(crate::shown!(
+                "{}: {}",
+                Shown::root(&self.directory),
+                Shown::io(&error)
+            ))
+        })
     }
 
     /// What the paired-host file holds, read while the caller holds the writer lock.
@@ -997,7 +1290,42 @@ impl PairedHosts {
         read_records(&self.directory)
     }
 
+    /// What the paired-host file holds, read after a write of it failed.
+    fn records_after_failure(&self, writing: &MutexGuard<'_, ()>) -> Records {
+        #[cfg(any(test, feature = "testing"))]
+        if seams::take(&self.seams.hosts_reread_fault) {
+            return Records::Unreadable(store_failed(crate::shown!(
+                "{}: a test made this read fail",
+                Shown::within(&self.directory, HOSTS_FILE)
+            )));
+        }
+        self.records_held(writing)
+    }
+
+    /// The computers that the file holds a mark for, none when there is no file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FailureKind::StoreFailed`] when the file cannot be read.
+    fn marks(&self) -> Result<Vec<DeviceId>, PairingFailure> {
+        Ok(read_hosts_file(&self.directory)?
+            .map(|file| file.forgotten)
+            .unwrap_or_default())
+    }
+
+    /// Writes `hosts` with the marks that the file holds now, so no writer drops a mark by
+    /// accident: a mark goes only where a case of its own says it does.
     fn write_hosts(&self, hosts: Vec<PairedHost>) -> Result<(), PairingFailure> {
+        let marks = self.marks()?;
+        self.write_hosts_with(hosts, marks)
+    }
+
+    /// Writes `hosts` and `forgotten` as the whole file, in one rename.
+    fn write_hosts_with(
+        &self,
+        hosts: Vec<PairedHost>,
+        forgotten: Vec<DeviceId>,
+    ) -> Result<(), PairingFailure> {
         #[cfg(any(test, feature = "testing"))]
         if seams::is_on(&self.seams.hosts_write_fault) {
             return Err(store_failed(crate::shown!(
@@ -1008,6 +1336,7 @@ impl PairedHosts {
         let bytes = serde_json::to_vec(&HostsFile {
             version: FORMAT_VERSION,
             hosts,
+            forgotten,
         })
         .map_err(|error| {
             store_failed(crate::shown!(
@@ -1015,10 +1344,29 @@ impl PairedHosts {
                 Shown::json(&error)
             ))
         })?;
+        // The writer keeps the reader's limit: a file that a read refuses as too large is not
+        // published, so the records that stand stay readable.
+        if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_FILE_BYTES) {
+            return Err(store_failed(crate::shown!(
+                "{}: the paired hosts would be larger than the {} bytes that a read accepts",
+                Shown::within(&self.directory, HOSTS_FILE),
+                MAX_FILE_BYTES
+            )));
+        }
         self.revision.fetch_add(1, Ordering::AcqRel);
         let result = self.write(HOSTS_FILE, &bytes);
         self.revision.fetch_add(1, Ordering::Release);
-        result
+        result?;
+        // The new file stands. Its folder is flushed inside the write, and a case makes that flush
+        // fail here, after the rename, where the file cannot be proved durable.
+        #[cfg(any(test, feature = "testing"))]
+        if seams::is_on(&self.seams.hosts_flush_fault) {
+            return Err(store_failed(crate::shown!(
+                "{}: a test made this flush fail",
+                Shown::within(&self.directory, HOSTS_FILE)
+            )));
+        }
+        Ok(())
     }
 
     fn read(&self, name: &'static str) -> Result<Option<Vec<u8>>, PairingFailure> {
@@ -1063,12 +1411,12 @@ pub(super) fn read_hosts(directory: &Path) -> Result<Vec<PairedHost>, PairingFai
 fn read_records(directory: &Path) -> Records {
     match read_hosts_file(directory) {
         Ok(None) => Records::Absent,
-        Ok(Some(hosts)) => Records::Present(hosts),
+        Ok(Some(file)) => Records::Present(file.hosts),
         Err(failure) => Records::Unreadable(failure),
     }
 }
 
-fn read_hosts_file(directory: &Path) -> Result<Option<Vec<PairedHost>>, PairingFailure> {
+fn read_hosts_file(directory: &Path) -> Result<Option<HostsFile>, PairingFailure> {
     let Some(bytes) = read_in(directory, HOSTS_FILE)? else {
         return Ok(None);
     };
@@ -1091,7 +1439,7 @@ fn read_hosts_file(directory: &Path) -> Result<Option<Vec<PairedHost>>, PairingF
             FORMAT_VERSION
         )));
     }
-    Ok(Some(file.hosts))
+    Ok(Some(file))
 }
 
 fn read_in(directory: &Path, name: &'static str) -> Result<Option<Vec<u8>>, PairingFailure> {
@@ -1217,8 +1565,19 @@ mod seams {
         pub(super) after_stop_mark: Mutex<Option<Gate>>,
         /// In the mark, where it fails before it writes anything.
         pub(super) attempt_mark_fault: AtomicBool,
-        /// In `write_hosts`, before the file is written.
+        /// In the mark, where the next one fails before it writes anything and the ones after it
+        /// do not.
+        pub(super) attempt_mark_fault_once: AtomicBool,
+        /// In `write_hosts_with`, before the file is written.
         pub(super) hosts_write_fault: AtomicBool,
+        /// In `write_hosts_with`, after the file is written: the new file stands and its flush
+        /// failed.
+        pub(super) hosts_flush_fault: AtomicBool,
+        /// In the flush of the records' folder that a removal of the attempt file is followed by.
+        pub(super) folder_flush_fault: AtomicBool,
+        /// In the read of the paired-host file that a forget makes after its write failed, which
+        /// fails once.
+        pub(super) hosts_reread_fault: AtomicBool,
     }
 
     pub(super) fn arm(slot: &Mutex<Option<Gate>>) -> Held {
@@ -1250,6 +1609,11 @@ mod seams {
 
     pub(super) fn is_on(flag: &AtomicBool) -> bool {
         flag.load(Ordering::SeqCst)
+    }
+
+    /// Whether the flag was on, and turns it off: a failure that happens once.
+    pub(super) fn take(flag: &AtomicBool) -> bool {
+        flag.swap(false, Ordering::SeqCst)
     }
 }
 
@@ -1307,11 +1671,41 @@ impl PairedHosts {
         seams::fault(&self.seams.attempt_mark_fault)
     }
 
+    /// Makes the next mark of a stop fail before it writes anything. The mark after it is not
+    /// affected.
+    pub fn fail_next_attempt_mark(&self) {
+        self.seams
+            .attempt_mark_fault_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Makes a write of the paired-host file fail before it writes anything, until the fault is
     /// dropped.
     #[must_use]
     pub fn fail_hosts_write(&self) -> Fault<'_> {
         seams::fault(&self.seams.hosts_write_fault)
+    }
+
+    /// Makes a write of the paired-host file report a failure after it has written the file, as a
+    /// write does whose folder flush fails once the rename is done: the new file stands, and it is
+    /// not proved durable. It holds until the fault is dropped.
+    #[must_use]
+    pub fn fail_hosts_flush(&self) -> Fault<'_> {
+        seams::fault(&self.seams.hosts_flush_fault)
+    }
+
+    /// Makes the flush of the records' folder that follows the removal of an attempt file fail,
+    /// until the fault is dropped.
+    #[must_use]
+    pub fn fail_folder_flush(&self) -> Fault<'_> {
+        seams::fault(&self.seams.folder_flush_fault)
+    }
+
+    /// Makes the read of the paired-host file that a forget makes after its write failed fail once,
+    /// until the fault is dropped.
+    #[must_use]
+    pub fn fail_the_read_after_a_failed_write(&self) -> Fault<'_> {
+        seams::fault(&self.seams.hosts_reread_fault)
     }
 }
 

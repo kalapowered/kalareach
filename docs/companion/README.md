@@ -393,8 +393,33 @@ module:
   `pairing`, each written whole and renamed into place. They hold no secret.
 - The service it pairs through is `https://reach.kala.to` until the person picks another, and the
   choice is kept in `pairing-origin`.
-- The host its commands go to is kept in `command-host`, written whole and renamed into place, and a
-  choice that could not be kept is not made.
+- The host its commands go to, and the pairings that the last decision of the application saw, are
+  kept in `command-host`, written whole and renamed into place. The file is one JSON object with
+  three members, each required: `version` (1),
+  `in_use` (a digest or null) and `seen` (a sorted list of digests). A pairing is one SHA-256
+  digest over a label of the file and the host's identity, the host's endpoint and the identity
+  the host gave the device, so no endpoint key stands in the file in the clear, which the phone's
+  backup carries. A file that is absent means no host in use, with every listed pairing seen. A
+  file that cannot be read, or that is not exactly this shape, is an error with words, and a
+  choice by hand mends it. A bare host identity written by an earlier build is migrated when the
+  application opens; a device that could not write the migrated file refuses to start a pairing
+  until it can.
+- Which computer a paired phone talks to is decided in one place, from these records: the list of
+  paired computers, `command-host` and the attempt that may still wait. The decision runs when a
+  pairing ends and when the application starts, and it never takes a pairing that the person
+  left, that is still being made or that the person stopped. After every decision, choice and
+  forget, and after a stop's step that sees the pairings, one step reads `command-host` and the
+  list of computers together under one lock. A stop whose owner ends first makes no such step.
+  What that step reads is what the application remembers of the host in use. A file or list that
+  cannot be read leaves the choice not known, which is not none. When a read or a write fails, the
+  connection's state says in one plain sentence that the decision could not choose a computer and
+  tries again by itself, at the pace of the keeper's own retries. Where the decision read the saved
+  choice as damaged and the step read the choice as not known, it says instead that the saved
+  choice is damaged and to pick a computer by hand. Neither sentence names a host, a path or a
+  system number; those go to the log. A sentence is shown only while no connection is held and no
+  choice or keeper has words of its own. Every end of a choice, every forget that goes through, a
+  choice by hand that goes through and a step that reads the choice otherwise than before takes it
+  away.
 - The last release matrix this computer accepted from the managed service is kept in
   `release-matrix`, and it is read again at start, when a pairing attempt starts, when the
   application comes to the front and when the phone unlocks, whenever the kept copy is six hours old

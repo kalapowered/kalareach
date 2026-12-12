@@ -74,7 +74,7 @@ export function SessionBar({
   /** What the way back is called: the place it leads to, and how many things wait for the person. */
   readonly backName: string
   /** How many things wait for the person, which the mark on the way back shows above zero. */
-  readonly waiting: number
+  readonly waiting: number | null
   readonly surface: Surface
   /**
    * Whether a host is being reached now, or null before anything has said. The bar does not show it:
@@ -107,7 +107,7 @@ export function SessionBar({
           onClick={onBack}
         >
           <BackGlyph surface={surface} />
-          {waiting > 0 ? (
+          {waiting !== null && waiting > 0 ? (
             <span className="m-back-mark" aria-hidden="true" data-testid="waiting-mark">
               {markOf(waiting)}
             </span>

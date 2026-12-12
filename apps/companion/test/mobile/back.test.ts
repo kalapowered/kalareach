@@ -23,6 +23,7 @@ describe('the way back from a session', () => {
 
   it('is named for the place it leads to, with how many things wait for the person', () => {
     expect(backName({ tab: 'sessions' }, 0)).toBe('Back to sessions')
+    expect(backName({ tab: 'attention' }, null)).toBe('Back to Needs you')
     expect(backName({ tab: 'attention' }, 0)).toBe('Back to Needs you')
     expect(backName({ tab: 'hosts' }, 0)).toBe('Back to computers')
     expect(backName({ tab: 'sessions' }, 3)).toBe('Back to sessions, 3 waiting for you')

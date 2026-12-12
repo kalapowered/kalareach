@@ -53,6 +53,14 @@ pub const fn through_rounds(rounds: u32) -> Duration {
         .saturating_add(WATCHDOG)
 }
 
+/// Takes the host up now, as the application does at its start, and waits for it at most
+/// [`WATCHDOG`]: a take-up that does not end fails the case at its own bound.
+pub async fn took_up<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    tokio::time::timeout(WATCHDOG, companion_tauri::hosts::take_up_now(app))
+        .await
+        .expect("the take-up ends within its bound");
+}
+
 /// The file the record of the slow phone-session waits is kept in, in the run's evidence folder.
 pub const WAIT_RECORD: &str = "companion-phone-session-waits.txt";
 
@@ -266,6 +274,30 @@ pub fn on_relay(relay: &str, resolver: &str) -> kr_transport::config::EndpointCo
             ..kr_transport::config::DiscoveryConfig::default()
         },
         ..kr_transport::config::EndpointConfig::default()
+    }
+}
+
+/// Makes the page's call of `command` with `body` in `window`, and waits for what the page receives.
+fn invoke(
+    window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    command: String,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, serde_json::Value> {
+    let answered = tauri::test::get_ipc_response(
+        window,
+        tauri::webview::InvokeRequest {
+            cmd: command,
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: BUNDLE.parse().expect("the bundle's address"),
+            body: tauri::ipc::InvokeBody::Json(body),
+            headers: Default::default(),
+            invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+        },
+    );
+    match answered {
+        Ok(answer) => Ok(answer.deserialize().expect("an answer the page can read")),
+        Err(refusal) => Err(refusal),
     }
 }
 
@@ -519,37 +551,32 @@ pub fn record_owned(device: &Device, host: &Host, name: &str) {
         .expect("the host is recorded");
 }
 
-/// Records `host`, which was started with this computer's keys as its owner, as a host this
+/// The record of `host`, which was started with this computer's keys as its owner, as a host this
 /// computer owns whose grant answers to the organisation `requirement` names, as far as this
-/// computer's own record goes.
-pub fn record_owned_under(
-    device: &Device,
+/// computer's own record goes. The caller records it.
+pub fn owned_under(
     host: &Host,
     name: &str,
     requirement: kr_protocol::grant::OrganisationRequirement,
-) {
+) -> PairedHost {
     let record = host.owner.clone().expect("the owner device");
     let identity = host.network().pairing().identity();
-    device
-        .pairing()
-        .hosts
-        .record(PairedHost {
-            host_device_id: identity.device_id,
-            host_key_revision: DeviceKeyRevision::new(1),
-            host_keys: identity.keys,
-            host_endpoint_id: host.network().endpoint_id(),
-            network_config: host.network().network_config().expect("the configuration"),
-            device_id: record.device_id,
-            grant_id: record.grant.grant_id,
-            proposed_grant: kr_protocol::pairing::ProposedGrant {
-                organisation: kr_protocol::scalars::Nullable::some(requirement),
-                ..kr_pairing::grants::personal_owner_grant()
-            },
-            name: Some(name.to_owned()),
-            paired_at_ms: record.paired_at_ms.get(),
-            device_key_revision: DeviceKeyRevision::new(1),
-        })
-        .expect("the host is recorded");
+    PairedHost {
+        host_device_id: identity.device_id,
+        host_key_revision: DeviceKeyRevision::new(1),
+        host_keys: identity.keys,
+        host_endpoint_id: host.network().endpoint_id(),
+        network_config: host.network().network_config().expect("the configuration"),
+        device_id: record.device_id,
+        grant_id: record.grant.grant_id,
+        proposed_grant: kr_protocol::pairing::ProposedGrant {
+            organisation: kr_protocol::scalars::Nullable::some(requirement),
+            ..kr_pairing::grants::personal_owner_grant()
+        },
+        name: Some(name.to_owned()),
+        paired_at_ms: record.paired_at_ms.get(),
+        device_key_revision: DeviceKeyRevision::new(1),
+    }
 }
 
 /// Whether this computer is in contact with the host named `name`, as the pairing screen shows it.
@@ -940,6 +967,19 @@ pub async fn next_read_hold(
         .expect("a hold")
 }
 
+/// Detaches blocking work from runtime shutdown. The caller bounds the receiver.
+pub fn on_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let (answer, receiver) = tokio::sync::oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        let _ = answer.send(work());
+    });
+    tokio::spawn(async move { receiver.await.expect("the worker answered") })
+}
+
 impl Companion {
     /// Starts the backend on `parts`, with its records under `data`, answering confirmations
     /// through `ceremony` and pasting through `paste`.
@@ -1311,6 +1351,27 @@ impl Companion {
         }
     }
 
+    /// Calls `command` as `call` does and keeps what the page receives as `call` keeps it, but waits
+    /// for the answer at most `within`: a call that does not answer fails the case at its own bound.
+    /// The call runs on a plain thread of its own and answers through a channel; at the bound the
+    /// thread is left behind, and the end of the runtime does not wait for it.
+    pub async fn call_within(
+        &self,
+        command: &str,
+        body: serde_json::Value,
+        within: Duration,
+    ) -> Result<serde_json::Value, serde_json::Value> {
+        let answered = tokio::time::timeout(within, self.start_call(command, body))
+            .await
+            .unwrap_or_else(|_| panic!("{command} answers within {within:?}"))
+            .expect("the call ran");
+        match &answered {
+            Ok(answer) => self.answered.keep(answer),
+            Err(refusal) => self.answered.keep(refusal),
+        }
+        answered
+    }
+
     /// Starts `command` as `call` makes it, and returns at once with what will answer: the call
     /// goes on while the test does something else, as a page's call does.
     pub fn start_call(
@@ -1320,24 +1381,7 @@ impl Companion {
     ) -> tokio::task::JoinHandle<Result<serde_json::Value, serde_json::Value>> {
         let window = self.window.clone();
         let command = command.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let answered = tauri::test::get_ipc_response(
-                &window,
-                tauri::webview::InvokeRequest {
-                    cmd: command,
-                    callback: tauri::ipc::CallbackFn(0),
-                    error: tauri::ipc::CallbackFn(1),
-                    url: BUNDLE.parse().expect("the bundle's address"),
-                    body: tauri::ipc::InvokeBody::Json(body),
-                    headers: Default::default(),
-                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
-                },
-            );
-            match answered {
-                Ok(answer) => Ok(answer.deserialize().expect("an answer the page can read")),
-                Err(refusal) => Err(refusal),
-            }
-        })
+        on_thread(move || invoke(&window, command, body))
     }
 
     /// Every state `channel` has been sent so far.
@@ -1654,10 +1698,12 @@ pub async fn invited_under(
     phone.paste.copy(qr_text.as_str(), false);
     let companion = &phone.companion;
     companion
-        .call("pairing_paste", json!({}))
+        .call_within("pairing_paste", json!({}), WATCHDOG)
+        .await
         .expect("the invitation is read");
     companion
-        .call("pairing_start_read", json!({}))
+        .call_within("pairing_start_read", json!({}), WATCHDOG)
+        .await
         .expect("pairing starts");
     invited.invitation_id
 }
@@ -1841,6 +1887,9 @@ struct LinkState {
     garbling_answer_to: Option<String>,
     /// How many requests and mutations of each method were sent to a host, on any connection.
     sent: std::collections::BTreeMap<String, usize>,
+    /// Which connections sent a request or a mutation of each method, each by the number it was
+    /// asked for under.
+    carriers: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
     /// The action each mutation sent to a host was sent under, by method, in the order sent.
     sent_actions: std::collections::BTreeMap<String, Vec<String>>,
     last_grant: std::collections::BTreeMap<String, Option<kr_protocol::ids::GrantId>>,
@@ -2317,6 +2366,17 @@ impl LinkControl {
             .unwrap_or(0)
     }
 
+    /// How many connections sent a request or a mutation of `method` to a host: a session that is
+    /// kept counts once however many times it asks, and a session opened anew counts again.
+    pub fn connections_that_sent(&self, method: kr_protocol::method::Method) -> usize {
+        self.state
+            .lock()
+            .expect("the record")
+            .carriers
+            .get(method.as_str())
+            .map_or(0, std::collections::BTreeSet::len)
+    }
+
     /// Holds each connection to a host whose grant answers to an organisation, from now on, the
     /// moment its lease has been presented and before anything else is done on it, until the test
     /// releases them.
@@ -2527,13 +2587,19 @@ impl LinkControl {
             .map(|(_, refusal)| refusal.clone())
     }
 
-    /// Counts `frame` among the requests sent, and says whether its answer is to be lost.
-    fn sent_and_lost(&self, frame: &ControlFrame) -> bool {
+    /// Counts `frame`, sent on the connection asked for as number `connection`, among the requests
+    /// sent, and says whether its answer is to be lost.
+    fn sent_and_lost(&self, frame: &ControlFrame, connection: usize) -> bool {
         let Some(method) = method_of(frame) else {
             return false;
         };
         let mut state = self.state.lock().expect("the record");
         *state.sent.entry(method.to_owned()).or_default() += 1;
+        state
+            .carriers
+            .entry(method.to_owned())
+            .or_default()
+            .insert(connection);
         if let ControlFrame::Mutation(request) = frame {
             use kr_protocol::confirmation::{ConfirmationSubject, OwnerConfirmationRequestParams};
             if let Ok(OwnerConfirmationRequestParams {
@@ -2898,7 +2964,8 @@ impl ControlledLink {
             .lock()
             .expect("the record")
             .push(std::time::Instant::now());
-        self.control
+        let number = self
+            .control
             .asked
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *self
@@ -2965,6 +3032,7 @@ impl ControlledLink {
         let tapped = Arc::new(Tapped {
             inner: transport,
             control: Arc::clone(&self.control),
+            number,
             garbled: Mutex::new(Vec::new()),
             receipted: Mutex::new(Vec::new()),
             admitted: Mutex::new(Vec::new()),
@@ -3122,6 +3190,9 @@ struct Tapped {
     /// The requests on this connection whose answers are to be an admission of the action in place
     /// of the performed result.
     admitted: Mutex<Vec<kr_protocol::ids::RequestId>>,
+    /// The number this connection was asked for under: the count of connections asked for before
+    /// it.
+    number: usize,
     /// The method of each request sent on this connection that has not been answered.
     asked: Mutex<std::collections::HashMap<kr_protocol::ids::RequestId, String>>,
     /// The newest heartbeat request sent on this connection.
@@ -3269,7 +3340,7 @@ impl Tapped {
         if let Some(refusal) = self.control.refusal_of(frame) {
             return Err(kr_client::ClientError::Host(refusal));
         }
-        let lost = self.control.sent_and_lost(frame);
+        let lost = self.control.sent_and_lost(frame, self.number);
         self.note_asked(frame);
         if let Some(request) = self.control.garbled_request(frame) {
             self.garbled.lock().expect("the record").push(request);
@@ -3342,7 +3413,7 @@ impl Tapped {
             kr_protocol::method::Method::OwnerConfirmationComplete,
             kr_protocol::method::Method::PluginSetup,
         ].iter().any(|item| method == item.as_str()));
-        let lost = !setup && self.control.sent_and_lost(frame);
+        let lost = !setup && self.control.sent_and_lost(frame, self.number);
         self.note_asked(frame);
         if let Some(request) = self.control.garbled_request(frame) {
             self.garbled.lock().expect("the record").push(request);
@@ -3375,7 +3446,7 @@ impl Tapped {
         if outcome != kr_client::transport::SendOutcome::Whole {
             return Ok(outcome);
         }
-        if lost || (setup && self.control.sent_and_lost(frame)) {
+        if lost || (setup && self.control.sent_and_lost(frame, self.number)) {
             // The host has the request and acts on it; the caller never hears.
             return Err(kr_client::ClientError::ConnectionEnded);
         }
@@ -4481,6 +4552,7 @@ pub fn reference_for(companion: &Companion, host: &Host) -> String {
         .find(|reference| {
             device
                 .host_by_reference(reference)
+                .expect("the list is read")
                 .is_some_and(|paired| paired.host_endpoint_id == host.network().endpoint_id())
         })
         .expect("the host is listed")

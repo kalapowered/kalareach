@@ -276,6 +276,36 @@ impl Rig {
     }
 }
 
+/// Where the list of paired hosts cannot be read, the hosts that this computer owns are not asked,
+/// and the answer says so: it is not an answer in which every host that was asked listed nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owned_hosts_that_cannot_be_listed_are_not_asked_and_the_answer_says_so() {
+    let rig = Rig::start().await;
+    let whole = rig.asked().await;
+    assert!(
+        !whole.not_asked,
+        "the hosts are asked while the list is read"
+    );
+    assert_eq!(whole.lists.len(), 2, "both hosts listed their devices");
+
+    let records = rig._data.path().join("pairing").join("hosts.json");
+    std::fs::write(&records, "not a list of hosts").expect("the list is damaged");
+    // The connection that the application holds to the host in use is asked over, and it stands
+    // until a settle step reads the list: the case runs that step, as a return of the person does,
+    // so that no connection is held to a host that nothing says is in use.
+    support::took_up(rig.companion.app.handle()).await;
+    let unread = rig.asked().await;
+    assert!(
+        unread.not_asked,
+        "the answer says that the other hosts were not asked"
+    );
+    assert!(
+        unread.lists.is_empty(),
+        "no owned host was asked: {:?}",
+        unread.lists.len()
+    );
+}
+
 /// A host in use keeps its terminal view while the member check asks another owned host, one on the
 /// same relay with another resolver, and that host's word that it revoked a device is heard: the
 /// device is taken out of the settings' membership, so the next key is not wrapped to it. The
@@ -464,7 +494,7 @@ async fn a_paired_host_the_run_did_not_dial_is_not_in_the_map() {
         Arc::new(Confirms),
         StubIntake::holding("", false),
     );
-    companion_tauri::hosts::resume(companion.app.handle());
+    support::took_up(companion.app.handle()).await;
     connected(&companion).await;
     assert_eq!(
         control.relay_urls().await,
@@ -535,7 +565,7 @@ async fn forgetting_a_host_takes_it_out_of_the_one_endpoint() {
         control.at_the_forget(move || {
             seen.lock()
                 .expect("the record")
-                .push(device.host_by_reference(&reference).is_none());
+                .push(matches!(device.host_by_reference(&reference), Ok(None)));
         });
     }
     companion
@@ -551,8 +581,8 @@ async fn forgetting_a_host_takes_it_out_of_the_one_endpoint() {
     // The command has returned: the state holds no such host, and the endpoint's relay addresses
     // hold the one both hosts named and not the one only the forgotten host named.
     assert!(
-        device.host_by_reference(&reference).is_none(),
-        "the records hold no such host"
+        matches!(device.host_by_reference(&reference), Ok(None)),
+        "the records are read and hold no such host"
     );
     assert_eq!(
         control.relay_urls().await,
@@ -600,7 +630,7 @@ fn visit_started(
     device: &Arc<companion_tauri::device::Device>,
 ) -> tokio::task::JoinHandle<InboxHosts> {
     let (desk, device) = (Arc::clone(desk), Arc::clone(device));
-    tokio::spawn(async move { desk.visit(&device).await })
+    tokio::spawn(async move { desk.visit(&device).await.expect("the lists are read") })
 }
 
 /// A visit that began before the person forgot a host does not put the host back into the device's
@@ -868,7 +898,11 @@ async fn the_local_cleanup_is_done_when_the_link_is_told_to_forget_the_host() {
         Wiring::product().expect("the product's wiring"),
         |_| {},
     ));
-    state.inbox().visit(&device).await;
+    state
+        .inbox()
+        .visit(&device)
+        .await
+        .expect("the lists are read");
     let record = record_of(&device, &visited);
     assert!(
         registrations

@@ -84,6 +84,7 @@ use std::time::Duration;
 use companion_tauri::account::carrier::{Boxed, Carrier, Ending, Plan, Unavailable};
 use companion_tauri::account::{Account, AccountSlot};
 use companion_tauri::acquisition::Rates;
+use companion_tauri::device::usefile::{Mark, UseState};
 use companion_tauri::inbox::testing::HostInboxState;
 use companion_tauri::inbox::{HostInbox, InboxDesk};
 use companion_tauri::lease::LeaseDesk;
@@ -91,8 +92,10 @@ use companion_tauri::owner::Owner;
 use kr_client::Session;
 use kr_client::organisation::{LeaseStop, LeaseTimer};
 use kr_client::pairing::BoxFuture;
+use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::link::LinkError;
 use kr_client::pairing::owner::{Ceremony, CeremonyKind, CeremonyOutcome, ReviewOutcome};
+use kr_client::pairing::paired::PairedHost;
 use kr_client::services::account::{
     AccountService, AccountToken, Client, IssuedGrant, PendingAuthorisation, RefreshToken,
     SignedInAccount,
@@ -751,7 +754,7 @@ impl Rig {
     /// is not using.
     async fn inbox_of(&self, desk: &Arc<InboxDesk>) -> Found {
         let device = self.companion().device();
-        let mut rows = desk.visit(&device).await.hosts;
+        let mut rows = desk.visit(&device).await.expect("the lists are read").hosts;
         assert_eq!(rows.len(), 1, "the member host is the one host visited");
         Found::of(desk, rows.remove(0))
     }
@@ -2919,6 +2922,32 @@ impl Ceremony for GatedCeremony {
     }
 }
 
+/// Makes the file that keeps the choice of host list `record` as a pairing that the take-up has
+/// seen. The take-up takes up a pairing that no computer in use and no earlier decision has seen,
+/// and the scene below records its owned host after the application started: the take-up would
+/// start a keeper to the host beside the watcher, which these cases are not about. The write holds
+/// the choice gate, as every write of that file does.
+async fn seen_before_it_is_recorded(phone: &Phone, record: &PairedHost) {
+    let state = UseState {
+        in_use: None,
+        seen: BTreeSet::from([Mark::of(&PairingId::of(record))]),
+    };
+    let file = phone.data.path().join("command-host");
+    let handle = phone.companion.app.handle().clone();
+    tokio::time::timeout(
+        WATCHDOG,
+        support::on_thread(move || {
+            handle
+                .state::<companion_tauri::AppState>()
+                .under_the_choice_gate(|| companion_tauri::device::usefile::write(&file, &state))
+        }),
+    )
+    .await
+    .expect("the choice gate is taken within its bound")
+    .expect("the choice gate is taken")
+    .expect("the file that keeps the choice is written");
+}
+
 /// The host's owner as a second device of the test's: it holds the owner's keys, and its record of
 /// the host says the host's grant for it answers to the organisation, as a member's does. The host
 /// asks nothing of it (its grant on the host names no organisation) and refuses the lease it is
@@ -2927,6 +2956,8 @@ impl Ceremony for GatedCeremony {
 struct OwnerDevice {
     phone: Phone,
     tokens: Arc<SignedInAccount>,
+    /// What the device's connections to the host went through, which counts the ones it opened.
+    control: Arc<LinkControl>,
 }
 
 impl OwnerDevice {
@@ -2943,8 +2974,7 @@ impl OwnerDevice {
             ceremony,
         )
         .await;
-        support::record_owned_under(
-            &phone.companion.device(),
+        let owned = support::owned_under(
             &rig.fixture.host,
             "the test host",
             OrganisationRequirement {
@@ -2952,7 +2982,19 @@ impl OwnerDevice {
                 policy_revision: rig.fixture.revision,
             },
         );
-        Self { phone, tokens }
+        seen_before_it_is_recorded(&phone, &owned).await;
+        phone
+            .companion
+            .device()
+            .pairing()
+            .hosts
+            .record(owned)
+            .expect("the host is recorded");
+        Self {
+            phone,
+            tokens,
+            control,
+        }
     }
 
     /// The watcher of the hosts this device owns, which the application started with the device. A
@@ -3014,6 +3056,210 @@ async fn an_owner_watcher_lets_its_session_go_when_the_account_signs_out() {
         .await;
     let row = owner.row_where(asks_to_sign_in_row).await;
     assert!(row["refusal"].is_string(), "{row}");
+}
+
+/// The watcher of the hosts a device owns prunes nothing where the list of paired hosts cannot be
+/// read: the list says nothing of the pairings, so the request that waits stays listed through
+/// every cycle that cannot read it, and is still the one listed once the list reads again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_the_request_that_waits() {
+    let rig = Rig::start().await;
+    let owner = OwnerDevice::of(&rig, Arc::new(NoOwner)).await;
+    let mut client = rig.fixture.host.client().await;
+    net_support::pairing::request(
+        rig.fixture.host.environment_id,
+        &mut client,
+        an_invitation(),
+    )
+    .await
+    .expect("the host asks its owner");
+    let watcher = owner.watcher();
+    let waiting = support::listed(&watcher, |request| request.checkable).await;
+
+    let list = owner
+        .phone
+        .data
+        .path()
+        .join(companion_tauri::device::HOSTS_DIRECTORY)
+        .join("hosts.json");
+    let aside = list.with_file_name("hosts.aside");
+    std::fs::copy(&list, &aside).expect("the list is kept aside");
+    std::fs::write(&list, b"this is not a list").expect("the list is spoiled");
+
+    // The watcher visits every `visit_every`: three of them hold at least two cycles that read no
+    // list. A cycle that pruned would empty the requests, and none would come back without a list.
+    let until = tokio::time::Instant::now() + Rates::PRODUCT.visit_every * 3;
+    while tokio::time::Instant::now() < until {
+        assert!(
+            watcher
+                .view()
+                .requests
+                .iter()
+                .any(|request| request.reference == waiting.reference),
+            "the request that waits is pruned on a list that cannot be read"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    std::fs::rename(&aside, &list).expect("the list is back");
+    let again = support::listed(&watcher, |request| request.reference == waiting.reference).await;
+    assert_eq!(
+        again.reference, waiting.reference,
+        "the same request is listed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_with_a_new_host_waits_for_the_visit_before_reporting_a_complete_list() {
+    use tauri::Manager as _;
+    let rig = Rig::start().await;
+    let control = LinkControl::new();
+    control.ignore_presentation();
+    let (phone, _tokens) = signed_in_phone(
+        &rig.fixture,
+        &rig.served,
+        &rig.waits,
+        &control,
+        Some(&rig.fixture.owner),
+        Arc::new(NoOwner),
+    )
+    .await;
+    let watcher = phone
+        .companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .owner()
+        .expect("owner");
+    until_list_read(&watcher, true).await;
+    let owned = support::owned_under(
+        &rig.fixture.host,
+        "the test host",
+        OrganisationRequirement {
+            organisation_id: rig.fixture.organisation.organisation_id,
+            policy_revision: rig.fixture.revision,
+        },
+    );
+    seen_before_it_is_recorded(&phone, &owned).await;
+    let told = &phone.companion.told;
+    let before = told.len();
+    let last_flag = || {
+        told.texts()
+            .into_iter()
+            .skip(before)
+            .filter_map(|text| {
+                let view: serde_json::Value = serde_json::from_str(&text).ok()?;
+                view.get("requests")?;
+                view["hosts_known"].as_bool()
+            })
+            .next_back()
+    };
+    control.hold_next_request(Method::OwnerConfirmationPending);
+    phone
+        .companion
+        .device()
+        .pairing()
+        .hosts
+        .record(owned)
+        .expect("the new host");
+    control.until_request_held().await;
+    let known = watcher.view().hosts_known;
+    let during = last_flag();
+    control.release_request();
+    assert!(!known, "the previous empty list no longer applies");
+    assert_eq!(
+        during,
+        Some(false),
+        "the owner reported the change before the visit"
+    );
+    let complete = tokio::time::timeout(WATCHDOG, async {
+        while !watcher.view().hosts_known || last_flag() != Some(true) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        complete.is_ok(),
+        "the owner reported completion after the visit"
+    );
+}
+
+/// The watcher of the hosts a device owns keeps the session it opened to a host through every cycle
+/// that cannot read the list of paired hosts: the list says nothing of the pairings, so the session
+/// is not let go, and the visit once the list reads again asks over it, on no connection opened
+/// anew. The case counts the connections that carried the question of what the host waits for. The
+/// watcher's attempt to get the host's checkpoint dials a connection of its own and asks another
+/// question, so it is not among them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_its_session_to_the_host() {
+    let rig = Rig::start().await;
+    let owner = OwnerDevice::of(&rig, Arc::new(NoOwner)).await;
+    let mut client = rig.fixture.host.client().await;
+    net_support::pairing::request(
+        rig.fixture.host.environment_id,
+        &mut client,
+        an_invitation(),
+    )
+    .await
+    .expect("the host asks its owner");
+    let watcher = owner.watcher();
+    let waiting = support::listed(&watcher, |request| request.checkable).await;
+    let opened = owner
+        .control
+        .connections_that_sent(Method::OwnerConfirmationPending);
+    assert!(
+        opened >= 1,
+        "the watcher opened a connection to read what the host waits for"
+    );
+
+    let list = owner
+        .phone
+        .data
+        .path()
+        .join(companion_tauri::device::HOSTS_DIRECTORY)
+        .join("hosts.json");
+    let aside = list.with_file_name("hosts.aside");
+    // A cycle that read the list has ended its visits and its prune, so the next cycle that cannot
+    // read it finds the session the watcher holds.
+    until_list_read(&watcher, true).await;
+    std::fs::copy(&list, &aside).expect("the list is kept aside");
+    std::fs::write(&list, b"this is not a list").expect("the list is spoiled");
+    // A cycle that read no list has decided what to do with the session.
+    until_list_read(&watcher, false).await;
+    std::fs::rename(&aside, &list).expect("the list is back");
+    // A request that the host is sent after the list is back is a visit that came after it.
+    let visits = owner.control.sent(Method::OwnerConfirmationPending);
+    tokio::time::timeout(WATCHDOG, async {
+        while owner.control.sent(Method::OwnerConfirmationPending) == visits {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a visit follows the list's return within its bound");
+
+    let again = support::listed(&watcher, |request| request.reference == waiting.reference).await;
+    assert_eq!(
+        again.reference, waiting.reference,
+        "the same request is listed"
+    );
+    assert_eq!(
+        owner
+            .control
+            .connections_that_sent(Method::OwnerConfirmationPending),
+        opened,
+        "a cycle that could not read the list let the session go, and the next visit opened another"
+    );
+}
+
+/// Waits until the watcher's view says `wanted` of its last cycle's read of the list of paired
+/// hosts, for at most the watchdog.
+async fn until_list_read(watcher: &Owner, wanted: bool) {
+    tokio::time::timeout(WATCHDOG, async {
+        while watcher.view().hosts_known != wanted {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a cycle of the watcher says what it read within its bound");
 }
 
 /// Whether the pairing screen's row says in its words that the account must sign in.
@@ -3170,6 +3416,7 @@ async fn an_inbox_answer_a_slow_host_holds_has_nothing_of_a_host_whose_account_s
     let member = rig.member_reference();
     let member_host = device
         .host_by_reference(&member)
+        .expect("the list is read")
         .expect("the member host is listed")
         .host_device_id;
     let (mut member_visit, mut slow) = holding_visits_but(desk.watch_visits(), member_host);
@@ -3181,7 +3428,7 @@ async fn an_inbox_answer_a_slow_host_holds_has_nothing_of_a_host_whose_account_s
             .await;
         visit_held(&mut slow).await.release();
     });
-    let rows = rows.hosts;
+    let rows = rows.expect("the lists are read").hosts;
     let listed = rows
         .iter()
         .find(|row| row.reference == member)
@@ -3283,6 +3530,7 @@ async fn an_account_that_left_invalidates_the_hosts_earlier_cache() {
         .companion()
         .device()
         .host_by_reference(&member)
+        .expect("the list is read")
         .expect("the member host is listed")
         .host_device_id;
     let (mut member_visit, mut slow) =
@@ -3520,9 +3768,9 @@ async fn a_lease_stop_reads_refused_with_its_words_before_the_next_attempt() {
             .is_some_and(|words| words.contains("not a member")),
         "the organisation's words: {ended}"
     );
-    // The connection's end follows the stop, and tells nothing more: no second event, no loss.
+    // The next dial follows the end of the previous connection.
+    rig.holds_the_application_back().await;
     rig.companion().told_everything().await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
     let told = contacts_told(&rig);
     assert!(!told.contains(&"out_of_contact".to_owned()), "{told:?}");
     assert_eq!(

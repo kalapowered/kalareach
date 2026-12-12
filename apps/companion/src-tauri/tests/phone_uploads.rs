@@ -1928,16 +1928,15 @@ async fn kr_req_13_12_forgetting_a_host_removes_its_uploads_copies_and_drafts() 
         .as_str()
         .expect("a reference to the host")
         .to_owned();
-    let host = companion
-        .device()
-        .host_by_reference(&reference)
-        .expect("the pairing is listed");
-    companion_tauri::hosts::forget_host(companion.app.handle(), &host)
+    companion
+        .call_within("hosts_forget", json!({"reference":reference}), WATCHDOG)
         .await
         .expect("the host is forgotten");
     gate.release();
     // The removal waits for the sender it stopped; it is over before the folder is read.
-    desk_of(companion).idle().await;
+    tokio::time::timeout(WATCHDOG, desk_of(companion).idle())
+        .await
+        .expect("cleanup finished");
 
     assert_eq!(everything(), 0, "nothing is kept for the forgotten host");
     let told = tokio::time::timeout(WATCHDOG, sending)
@@ -9884,4 +9883,37 @@ async fn kr_req_13_12_a_failed_copy_write_removes_the_sends_own_entry_and_copy()
         "the upload left the desk"
     );
     adopted.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_forget_removes_the_transfer_from_both_the_upload_and_the_draft() {
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let companion = &phone.companion;
+    let desk = desk_of(companion);
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let drafts = state.paired_drafts();
+    let paired = paired_of(companion).await;
+    let handle = published_for(&adopted, &desk, &paired).await;
+    let id = handle.transfer_id;
+    attached_as(
+        &adopted,
+        &drafts,
+        &paired,
+        adopted.workers[0].session_id,
+        &handle,
+    )
+    .await;
+    let who = paired.who();
+    assert!(desk.holds(&who, id) && drafts.holds(&who, id));
+    let reference = companion.device().view().hosts[0].reference.clone();
+    companion
+        .call_within("hosts_forget", json!({"reference":reference}), WATCHDOG)
+        .await
+        .expect("the host is forgotten");
+    tokio::time::timeout(WATCHDOG, desk.idle())
+        .await
+        .expect("cleanup finished");
+    assert!(!desk.holds(&who, id));
+    assert!(!drafts.holds(&who, id));
 }

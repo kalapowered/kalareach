@@ -37,7 +37,8 @@ const EVERYTHING = {
       { reference: 'w', name: LONG_NAME, waiting: true }
     ],
     offers: [{ reference: 'o', name: 'the-laptop' }],
-    outcomes: [{ what: 'addition', ended: 'refused', name: LONG_NAME }]
+    outcomes: [{ what: 'addition', ended: 'refused', name: LONG_NAME }],
+    hosts_not_asked: false
   }
 } as const
 

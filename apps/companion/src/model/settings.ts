@@ -156,6 +156,10 @@ export function describeDevices(devices: DevicesView): string {
     : `The settings are shared with ${String(others)} other devices.`
 }
 
+/** What the list of devices lacks when this computer could not read its list of computers. */
+export const DEVICES_NOT_ASKED =
+  'Your other computers were not asked: this computer could not read its list of them.'
+
 /** Why this computer has not yet read the shared settings. */
 export const DEVICES_WAITING =
   'The shared settings were sealed before this computer joined, or before a device was taken out. ' +

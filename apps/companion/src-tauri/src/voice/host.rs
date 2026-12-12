@@ -70,9 +70,9 @@ pub trait HostReach: Send + Sync + 'static {
     /// not a pairing that is gone.
     fn pairing(&self, host: &PairedHost) -> Pairing;
 
-    /// Whether the commands of this application now go to a host other than `host`: another
-    /// paired host, or this computer's own.
-    fn another_host_in_use(&self, host: &PairedHost) -> bool;
+    /// Where the commands of this application go now, as against `host`: to another paired host
+    /// or this computer's own, to `host` or none, or not known.
+    fn another_host_in_use(&self, host: &PairedHost) -> Choice;
 
     /// The key this device signs a voice confirmation with: its own identity key for the host it
     /// is paired with, the one that signs its authority-bearing requests.
@@ -92,6 +92,18 @@ pub enum Pairing {
     Gone,
     /// The records could not be read.
     Unreadable,
+}
+
+/// Where this application's commands go, as against the host of a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// To a host other than the call's: another paired host, or this computer's own.
+    Another,
+    /// To the call's host, or to none.
+    NotAnother,
+    /// The choice is not known: no settle step has read its file and the list of pairings, or the
+    /// last one could not, or the list cannot be read now. A call is not ended on it.
+    Unknown,
 }
 
 /// How an application reaches the host its commands go to.
@@ -167,15 +179,29 @@ impl<R: Runtime> HostReach for AppReach<R> {
         }
     }
 
-    fn another_host_in_use(&self, host: &PairedHost) -> bool {
+    fn another_host_in_use(&self, host: &PairedHost) -> Choice {
         let state = self.app.state::<AppState>();
-        if let Some(chosen) = state.device().ok().and_then(|device| device.host_in_use()) {
-            return chosen.host_device_id != host.host_device_id;
+        match state.device().ok().map(|device| device.host_in_use()) {
+            Some(Ok(Some(chosen))) => {
+                return if chosen.host_device_id == host.host_device_id {
+                    Choice::NotAnother
+                } else {
+                    Choice::Another
+                };
+            }
+            // A choice that cannot be read is neither a host in use nor none.
+            Some(Err(_)) => return Choice::Unknown,
+            Some(Ok(None)) | None => {}
         }
         // None is chosen: only this computer's own host is another one.
-        state
+        if state
             .connection()
             .is_ok_and(|connection| matches!(connection.standing(), Standing::Owner))
+        {
+            Choice::Another
+        } else {
+            Choice::NotAnother
+        }
     }
 
     fn authorisation_key(&self) -> Result<AuthorisationKeyPair> {

@@ -27,6 +27,7 @@ import { RemoveListed } from '../../components/RemoveListed'
 import { useListedComputers } from '../../components/useListedComputers'
 import { LISTED_IN_ACCOUNT, listedDay } from '../../model/account'
 import { PairingFlow } from '../../pairing/PairingFlow'
+import { choiceUnreadWords } from '../../pairing/words'
 import { accountName } from '../../views/account-name'
 import { useOtherHosts } from '../model/hosts-inbox'
 import { useNotifications } from '../model/push'
@@ -61,7 +62,7 @@ export function MobileHosts({
   readonly environmentId?: string | null
 }): ReactNode {
   const { port, say } = useApp()
-  const computers = usePairedComputers()
+  const { hosts: computers, choice } = usePairedComputers()
   // The account's list says which rows are paired here as it is read, so it is read again when the
   // computers this phone is paired with change.
   const inAccount = useListedComputers(
@@ -531,6 +532,13 @@ export function MobileHosts({
   return (
     <div className="pl-place" ref={place} tabIndex={-1}>
       {error ? <Banner tone="warning" title="Could not load your computers." detail={error} /> : null}
+      {/* Said once, only after a read that could not tell which computer is in use. No card is marked
+          as in use meanwhile, and each keeps its control: a press writes the choice. */}
+      {choice === 'unread' ? (
+        <p className="pl-fact" role="status" data-testid="choice-unread">
+          {choiceUnreadWords('phone')}
+        </p>
+      ) : null}
       <ul className="pl-cards" data-testid="computer-cards">
         {paired.map(card)}
       </ul>

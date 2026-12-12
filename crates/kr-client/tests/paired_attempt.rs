@@ -12,9 +12,11 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::paired::{
-    AttemptMode, FirstWrite, ForgetOutcome, PairedHost, PairedHosts, PendingAttempt,
+    AttemptMode, FirstWrite, ForgetOutcome, PairedHost, PairedHosts, PendingAttempt, Resumable,
+    StopOutcome,
 };
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
@@ -419,4 +421,749 @@ fn kr_req_13_12_a_clear_removes_an_unreadable_attempt_file_and_an_absent_file_is
     let cut = records.clear_attempt_of(&key);
     assert!(cut.is_ok(), "a cut file is removed: {cut:?}");
     assert!(!attempt_file(&records).exists(), "the cut file is removed");
+}
+
+/// What `hosts.json` holds now, as a reader of the file sees it.
+fn hosts_file(records: &PairedHosts) -> serde_json::Value {
+    let bytes = std::fs::read(records.directory().join("hosts.json")).expect("the hosts file");
+    serde_json::from_slice(&bytes).expect("the hosts file is JSON")
+}
+
+/// The marks that `hosts.json` holds: the identities of the computers forgotten while their attempt
+/// could not be read or proved removed. A file with no mark has no member, byte for byte, and a
+/// store that has no file yet, because no write of it has gone through, holds none.
+fn marks(records: &PairedHosts) -> Vec<serde_json::Value> {
+    if !records.directory().join("hosts.json").exists() {
+        return Vec::new();
+    }
+    hosts_file(records)
+        .get("forgotten")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The identity of `paired` as the marks hold it.
+fn id_of(paired: &PairedHost) -> serde_json::Value {
+    serde_json::to_value(paired.host_device_id).expect("an identity")
+}
+
+/// A forget of a listed computer whose attempt file cannot be read writes the computer's identity
+/// as a mark in the same write that removes the record, and leaves the file that cannot be read.
+#[test]
+fn a_forget_that_cannot_read_the_attempt_writes_the_mark_with_the_removal() {
+    let (_directory, records) = store();
+    let paired = host(1);
+    records
+        .record(paired.clone())
+        .expect("the host is recorded");
+    std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+
+    let outcome = records
+        .forget_if(paired.host_device_id, paired.device_id)
+        .expect("the forget answers");
+    assert!(
+        matches!(
+            outcome,
+            ForgetOutcome::Gone {
+                attempt_ended: None,
+                write_error: None
+            }
+        ),
+        "the forget is done: {outcome:?}"
+    );
+    assert!(listed(&records).is_empty(), "the record is removed");
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&paired)],
+        "the same write holds the mark"
+    );
+    assert!(
+        attempt_file(&records).exists(),
+        "a file that cannot be read stays"
+    );
+}
+
+/// A forget of a computer that is not listed writes the mark too, where the attempt file cannot be
+/// read, and leaves the computers that are listed.
+#[test]
+fn a_forget_of_a_computer_that_is_not_listed_writes_the_mark_where_the_attempt_cannot_be_read() {
+    let (_directory, records) = store();
+    let kept = host(5);
+    let not_listed = host(1);
+    records.record(kept.clone()).expect("the host is recorded");
+    std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+
+    let outcome = records
+        .forget_if(not_listed.host_device_id, not_listed.device_id)
+        .expect("the forget answers");
+    assert!(
+        matches!(
+            outcome,
+            ForgetOutcome::Gone {
+                write_error: None,
+                ..
+            }
+        ),
+        "the forget is done: {outcome:?}"
+    );
+    assert_eq!(
+        listed(&records),
+        vec![kept.host_device_id],
+        "the listed computer stays"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&not_listed)],
+        "the computer that was not listed is marked"
+    );
+}
+
+/// An attempt that reads and names the host is ended and leaves no mark, so the file holds what it
+/// held before the member existed; one that names another host stays, and no mark is written.
+#[test]
+fn a_forget_of_a_readable_attempt_writes_no_mark_and_leaves_another_hosts_attempt() {
+    let (_directory, records) = store();
+    let paired = host(1);
+    records
+        .record(paired.clone())
+        .expect("the host is recorded");
+    let pending = waiting(&paired, 1, AttemptMode::Direct);
+    records.keep_attempt(&pending).expect("the attempt is kept");
+
+    let outcome = records
+        .forget_if(paired.host_device_id, paired.device_id)
+        .expect("the forget answers");
+    match outcome {
+        ForgetOutcome::Gone {
+            attempt_ended: Some(key),
+            write_error: None,
+        } => assert_eq!(key, pending.key(), "the attempt of the host is ended"),
+        _ => panic!("the forget ends the attempt of the host: {outcome:?}"),
+    }
+    assert!(!attempt_file(&records).exists(), "the attempt is removed");
+    assert!(
+        hosts_file(&records).get("forgotten").is_none(),
+        "a file with no mark has no member"
+    );
+
+    let other = host(5);
+    records
+        .record(paired.clone())
+        .expect("the host is recorded again");
+    let another = waiting(&other, 2, AttemptMode::Direct);
+    records.keep_attempt(&another).expect("the attempt is kept");
+    records
+        .forget_if(paired.host_device_id, paired.device_id)
+        .expect("the forget answers");
+    assert_eq!(
+        records
+            .waiting_attempt()
+            .expect("readable")
+            .map(|held| held.key()),
+        Some(another.key()),
+        "the attempt of another host stays"
+    );
+    assert!(
+        hosts_file(&records).get("forgotten").is_none(),
+        "no mark is written for an attempt that is another host's"
+    );
+}
+
+/// An attempt of the host that is removed but whose folder flush fails is not proved removed, so the
+/// computer is marked in the write that removes the record.
+#[test]
+fn a_forget_whose_attempt_removal_cannot_be_flushed_writes_the_mark() {
+    let (_directory, records) = store();
+    let paired = host(1);
+    records
+        .record(paired.clone())
+        .expect("the host is recorded");
+    let pending = waiting(&paired, 1, AttemptMode::Direct);
+    records.keep_attempt(&pending).expect("the attempt is kept");
+
+    let flush = records.fail_folder_flush();
+    let outcome = records
+        .forget_if(paired.host_device_id, paired.device_id)
+        .expect("the forget answers");
+    drop(flush);
+    assert!(
+        matches!(
+            outcome,
+            ForgetOutcome::Gone {
+                attempt_ended: Some(_),
+                write_error: None
+            }
+        ),
+        "the forget is done: {outcome:?}"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&paired)],
+        "a removal that is not proved durable is marked"
+    );
+}
+
+/// A store that holds `forgotten`'s mark and `kept`'s record, and an attempt file that cannot be
+/// read: `forgotten` was forgotten while its attempt file could not be read.
+fn marked(forgotten: &PairedHost, kept: &PairedHost) -> (tempfile::TempDir, PairedHosts) {
+    let (directory, records) = store();
+    records.record(forgotten.clone()).expect("recorded");
+    records.record(kept.clone()).expect("recorded");
+    std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+    records
+        .forget_if(forgotten.host_device_id, forgotten.device_id)
+        .expect("the forget answers");
+    assert_eq!(marks(&records), vec![id_of(forgotten)], "the mark stands");
+    (directory, records)
+}
+
+/// A new attempt whose file cannot be written leaves the marks: they end only after the write.
+#[test]
+fn a_new_attempt_whose_file_cannot_be_written_leaves_the_marks() {
+    let (forgotten, kept) = (host(1), host(5));
+    let (_directory, records) = marked(&forgotten, &kept);
+    std::fs::remove_file(attempt_file(&records)).expect("the file that cannot be read goes");
+    std::fs::create_dir(attempt_file(&records))
+        .expect("a folder stands at the attempt file's path");
+
+    let refused = records.keep_attempt(&waiting(&host(9), 2, AttemptMode::Direct));
+    assert!(refused.is_err(), "the attempt's rename fails");
+    assert_eq!(marks(&records), vec![id_of(&forgotten)], "the mark stays");
+}
+
+/// The bytes of the file that keeps `pending`, as a store writes them.
+fn attempt_bytes(pending: &PendingAttempt) -> Vec<u8> {
+    let (_directory, scratch) = store();
+    scratch.keep_attempt(pending).expect("the attempt is kept");
+    std::fs::read(attempt_file(&scratch)).expect("the attempt file")
+}
+
+/// Puts the attempt `pending` in the store's attempt file, as the store keeps it: a file that only
+/// its owner may touch, which the store reads. A file made with the process's own mode is refused
+/// as insecure, and reads as one that cannot be read.
+fn put_attempt(records: &PairedHosts, pending: &PendingAttempt) {
+    kr_ipc::paths::write_owner_only_file(&attempt_file(records), &attempt_bytes(pending))
+        .expect("the attempt is put in its file");
+}
+
+/// The creation of an attempt of any computer ends every mark, once its attempt write returned: the
+/// attempt began after the forgets. A write of the marks' end that fails leaves them, and the keep
+/// says so.
+#[test]
+fn a_new_attempt_ends_every_mark_once_its_file_is_written() {
+    let (forgotten, kept) = (host(1), host(5));
+    let (_directory, records) = marked(&forgotten, &kept);
+    let fault = records.fail_hosts_write();
+    let refused = records.keep_attempt(&waiting(&kept, 2, AttemptMode::Direct));
+    drop(fault);
+    assert!(refused.is_err(), "the keep says that the marks stay");
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&forgotten)],
+        "a failed write leaves the mark"
+    );
+
+    records
+        .keep_attempt(&waiting(&kept, 3, AttemptMode::Direct))
+        .expect("the attempt is kept");
+    assert!(
+        hosts_file(&records).get("forgotten").is_none(),
+        "the keep of an attempt ends every mark"
+    );
+    assert_eq!(
+        listed(&records),
+        vec![kept.host_device_id],
+        "the records are as they were"
+    );
+}
+
+/// Each removal of the attempt file ends every mark once the folder is flushed: the clear of the
+/// task and the clear of nothing in particular. A failed flush or write leaves the marks, and the
+/// clear says so.
+#[test]
+fn a_removal_of_the_attempt_file_ends_every_mark_after_the_flush() {
+    let (forgotten, kept) = (host(1), host(5));
+    let key = waiting(&kept, 2, AttemptMode::Direct).key();
+    for how in ["clear", "clear of a key"] {
+        let (_directory, records) = marked(&forgotten, &kept);
+        let flush = records.fail_folder_flush();
+        let unflushed = match how {
+            "clear" => records.clear_attempt(),
+            _ => records.clear_attempt_of(&key),
+        };
+        drop(flush);
+        assert!(unflushed.is_err(), "{how}: a failed flush is said");
+        assert_eq!(
+            marks(&records),
+            vec![id_of(&forgotten)],
+            "{how}: a failed flush leaves the mark"
+        );
+
+        let write = records.fail_hosts_write();
+        std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+        let unwritten = match how {
+            "clear" => records.clear_attempt(),
+            _ => records.clear_attempt_of(&key),
+        };
+        drop(write);
+        assert!(unwritten.is_err(), "{how}: a failed write is said");
+        assert_eq!(
+            marks(&records),
+            vec![id_of(&forgotten)],
+            "{how}: a failed write leaves the mark"
+        );
+
+        std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+        match how {
+            "clear" => records.clear_attempt(),
+            _ => records.clear_attempt_of(&key),
+        }
+        .expect("the file is removed");
+        assert!(
+            hosts_file(&records).get("forgotten").is_none(),
+            "{how}: the removal ends the mark"
+        );
+    }
+}
+
+/// A forget that removes a readable attempt of another computer durably ends the marks too: the
+/// file they guarded is gone.
+#[test]
+fn a_forget_that_removes_an_attempt_durably_ends_the_marks_of_other_computers() {
+    let (forgotten, kept) = (host(1), host(5));
+    let (_directory, records) = marked(&forgotten, &kept);
+    let pending = waiting(&kept, 2, AttemptMode::Direct);
+    put_attempt(&records, &pending);
+
+    records
+        .forget_if(kept.host_device_id, kept.device_id)
+        .expect("the forget answers");
+    assert!(
+        hosts_file(&records).get("forgotten").is_none(),
+        "the removal of the file that the marks guarded ends them"
+    );
+}
+
+/// A store that holds the mark of `forgotten`, a record of `kept`, and the readable attempt `pending`
+/// of `forgotten`: the forget could not read the attempt file, which reads again now, as when a
+/// task was in a write of it while the forget came.
+fn marked_with_attempt(
+    forgotten: &PairedHost,
+    kept: &PairedHost,
+    pending: &PendingAttempt,
+) -> (tempfile::TempDir, PairedHosts) {
+    let (directory, records) = marked(forgotten, kept);
+    put_attempt(&records, pending);
+    (directory, records)
+}
+
+/// A task that writes the first record of its pairing after its computer was forgotten, where the
+/// forget could not end the attempt, is refused: nothing is recorded, and the clear of its own
+/// attempt removes the file and, with it, the mark that guarded it.
+#[test]
+fn a_running_attempt_of_a_forgotten_computer_is_refused_and_its_clear_ends_the_mark() {
+    let (forgotten, kept) = (host(1), host(5));
+    let pending = waiting(&forgotten, 1, AttemptMode::Direct);
+    let (_directory, records) = marked_with_attempt(&forgotten, &kept, &pending);
+
+    let first = first_answered(records.record_first(forgotten.clone(), pending.key()));
+    assert_eq!(first, "Forgotten", "the first write is refused");
+    assert_eq!(
+        listed(&records),
+        vec![kept.host_device_id],
+        "the computer is not recorded again"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&forgotten)],
+        "the refusal itself ends nothing: the file still stands"
+    );
+
+    records
+        .clear_attempt_of(&pending.key())
+        .expect("the attempt's own clear");
+    assert!(!attempt_file(&records).exists(), "its own clear removes it");
+    assert!(
+        hosts_file(&records).get("forgotten").is_none(),
+        "the removal of the file ends the mark"
+    );
+}
+
+/// The clear that follows a refused first write is keyed: another attempt's file stays with the
+/// mark that guards it, and so does a stopped attempt's file, whose own refusal stands.
+#[test]
+fn the_clear_after_a_refused_first_write_leaves_another_attempt_and_a_stopped_one() {
+    let (forgotten, kept) = (host(1), host(5));
+    let older = waiting(&forgotten, 1, AttemptMode::Direct);
+    let newer = waiting(&forgotten, 2, AttemptMode::Direct);
+    let (_directory, records) = marked_with_attempt(&forgotten, &kept, &newer);
+
+    let first = first_answered(records.record_first(forgotten.clone(), older.key()));
+    assert_eq!(
+        first, "NewerAttempt",
+        "another attempt is not refused as forgotten"
+    );
+    records
+        .clear_attempt_of(&older.key())
+        .expect("a clear of another attempt does nothing");
+    assert_eq!(
+        std::fs::read(attempt_file(&records)).ok(),
+        Some(attempt_bytes(&newer)),
+        "the other attempt's file stands"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&forgotten)],
+        "the mark stands with the file that it guards"
+    );
+
+    assert!(
+        matches!(records.mark_stopped(), StopOutcome::Marked(_)),
+        "the attempt is stopped"
+    );
+    let stopped = first_answered(records.record_first(forgotten.clone(), newer.key()));
+    assert!(
+        stopped.starts_with(&format!("{:?}", FailureKind::DidNotFinish)),
+        "a stopped attempt keeps its own refusal: {stopped}"
+    );
+    records
+        .clear_attempt_of(&newer.key())
+        .expect("an attempt's own clear leaves the stop");
+    assert!(
+        attempt_file(&records).exists(),
+        "only the owner of the stop clears the stopped file"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&forgotten)],
+        "the mark stands with the stopped file"
+    );
+}
+
+/// A forget whose write fails before its rename leaves the old file, so where the attempt could not
+/// be read and no mark is on disk it answers the failure and changes nothing, listed computer or
+/// not, with a file of hosts or none. The same forget whose write fails after the rename answers
+/// 'gone' with the failure, and the mark stands in the new file.
+#[test]
+fn a_forget_answers_gone_only_where_the_file_on_disk_proves_it() {
+    for (listed_computer, other_listed) in [(true, true), (false, true), (false, false)] {
+        let (_directory, records) = store();
+        let (paired, other) = (host(1), host(5));
+        if listed_computer {
+            records.record(paired.clone()).expect("recorded");
+        }
+        if other_listed {
+            records.record(other.clone()).expect("recorded");
+        }
+        std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+        let what = format!("listed {listed_computer}, another listed {other_listed}");
+
+        let fault = records.fail_hosts_write();
+        let refused = records
+            .forget_if(paired.host_device_id, paired.device_id)
+            .expect("the forget answers");
+        drop(fault);
+        assert_eq!(
+            matches!(refused, ForgetOutcome::Kept { .. }),
+            listed_computer,
+            "{what}: kept is the answer only where a read shows the computer listed: {refused:?}"
+        );
+        assert!(
+            !matches!(refused, ForgetOutcome::Gone { .. }),
+            "{what}: a write that failed before its rename proves no forget: {refused:?}"
+        );
+        assert_eq!(
+            matches!(refused, ForgetOutcome::Unprotected { .. }),
+            !listed_computer,
+            "{what}: a computer that is not listed and has no mark is unprotected: {refused:?}"
+        );
+        assert!(marks(&records).is_empty(), "{what}: no mark is on disk");
+        assert_eq!(
+            listed(&records).contains(&paired.host_device_id),
+            listed_computer,
+            "{what}: the list is as it was"
+        );
+
+        let fault = records.fail_hosts_flush();
+        let unproved = records
+            .forget_if(paired.host_device_id, paired.device_id)
+            .expect("the forget answers");
+        drop(fault);
+        assert!(
+            matches!(
+                unproved,
+                ForgetOutcome::Gone {
+                    write_error: Some(_),
+                    ..
+                }
+            ),
+            "{what}: a failure after the rename answers gone with the failure: {unproved:?}"
+        );
+        assert_eq!(
+            marks(&records),
+            vec![id_of(&paired)],
+            "{what}: the new file holds the mark"
+        );
+        assert!(
+            !listed(&records).contains(&paired.host_device_id),
+            "{what}: the computer is not listed"
+        );
+    }
+}
+
+/// A forget of a computer that is not listed, whose attempt cannot be read and whose mark cannot be
+/// written, is not answered as kept and not as gone: the list does not hold the computer, no mark
+/// holds its attempt back, and the file that stands says neither.
+#[test]
+fn a_forget_of_an_unlisted_computer_whose_mark_cannot_be_written_is_neither_kept_nor_gone() {
+    for other_listed in [true, false] {
+        let (_directory, records) = store();
+        let (paired, other) = (host(1), host(5));
+        if other_listed {
+            records.record(other).expect("recorded");
+        }
+        std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+        let what = format!("another listed {other_listed}");
+
+        let fault = records.fail_hosts_write();
+        let outcome = records
+            .forget_if(paired.host_device_id, paired.device_id)
+            .expect("the forget answers");
+        drop(fault);
+        assert!(
+            !matches!(outcome, ForgetOutcome::Kept { .. }),
+            "{what}: no read shows the computer listed: {outcome:?}"
+        );
+        assert!(
+            !matches!(outcome, ForgetOutcome::Gone { .. }),
+            "{what}: nothing holds the attempt back: {outcome:?}"
+        );
+        assert!(
+            matches!(
+                outcome,
+                ForgetOutcome::Unprotected {
+                    attempt_ended: None,
+                    ..
+                }
+            ),
+            "{what}: the host is absent and the mark is absent too: {outcome:?}"
+        );
+        assert!(marks(&records).is_empty(), "{what}: no mark is on disk");
+        assert!(
+            !listed(&records).contains(&paired.host_device_id),
+            "{what}: the computer is not listed"
+        );
+        assert!(
+            attempt_file(&records).exists(),
+            "{what}: the attempt that could not be read stands"
+        );
+    }
+}
+
+/// A forget whose write fails after its rename, and whose file cannot be read again, answers that
+/// the removal is not proved.
+#[test]
+fn a_forget_that_cannot_read_the_file_again_after_a_failed_write_is_unproved() {
+    let (_directory, records) = store();
+    let paired = host(1);
+    records.record(paired.clone()).expect("recorded");
+
+    let flush = records.fail_hosts_flush();
+    let reread = records.fail_the_read_after_a_failed_write();
+    let answered = records
+        .forget_if(paired.host_device_id, paired.device_id)
+        .expect("the forget answers");
+    drop(reread);
+    drop(flush);
+    assert!(
+        matches!(answered, ForgetOutcome::Unproved { .. }),
+        "the removal is not proved: {answered:?}"
+    );
+    assert!(
+        !listed(&records).contains(&paired.host_device_id),
+        "the new file stands, and it does not list the host"
+    );
+}
+
+/// Where the attempt of the computer was removed durably, no mark is needed: the list says all, so
+/// a forget of a computer that is not listed answers 'gone' with the failure of a write that came
+/// before its rename, and the marks that stood stay.
+#[test]
+fn a_forget_that_removed_its_attempt_durably_answers_gone_where_the_list_says_so() {
+    let (forgotten, kept) = (host(1), host(5));
+    let (_directory, records) = marked(&forgotten, &kept);
+    let third = host(9);
+    let pending = waiting(&third, 2, AttemptMode::Direct);
+    put_attempt(&records, &pending);
+
+    let fault = records.fail_hosts_write();
+    let outcome = records
+        .forget_if(third.host_device_id, third.device_id)
+        .expect("the forget answers");
+    drop(fault);
+    assert!(
+        matches!(
+            outcome,
+            ForgetOutcome::Gone {
+                attempt_ended: Some(_),
+                write_error: Some(_)
+            }
+        ),
+        "the attempt is gone, and the computer is not listed: {outcome:?}"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&forgotten)],
+        "the write failed, so the marks stand"
+    );
+}
+
+/// The creation of an attempt reads the paired-host file first and fails where it cannot be read:
+/// nothing is written, and the file of an earlier attempt stands as it was. A file that is absent
+/// is no failure.
+#[test]
+fn the_creation_of_an_attempt_fails_where_the_paired_hosts_cannot_be_read() {
+    let (_directory, records) = store();
+    let paired = host(1);
+    let earlier = waiting(&paired, 1, AttemptMode::Direct);
+    records.keep_attempt(&earlier).expect("an earlier attempt");
+    let before = std::fs::read(attempt_file(&records)).expect("the earlier attempt's file");
+
+    std::fs::write(
+        records.directory().join("hosts.json"),
+        b"this is not the paired hosts",
+    )
+    .expect("a file that cannot be read");
+    let refused = records.keep_attempt(&waiting(&paired, 2, AttemptMode::Direct));
+    assert!(
+        refused.is_err(),
+        "the keep fails where the paired hosts cannot be read"
+    );
+    assert_eq!(
+        std::fs::read(attempt_file(&records)).ok(),
+        Some(before),
+        "nothing was written: the earlier attempt's file stands"
+    );
+
+    std::fs::remove_file(records.directory().join("hosts.json")).expect("the file is removed");
+    records
+        .keep_attempt(&waiting(&paired, 3, AttemptMode::Direct))
+        .expect("an absent file is no failure");
+}
+
+/// The writer keeps the reader's limit of 4 MiB: a file of exactly that size is written and reads,
+/// and one byte more is refused, with the records as they were.
+#[test]
+fn the_records_are_written_up_to_the_limit_of_a_read_and_no_further() {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let named = |letters: usize| {
+        let mut paired = host(1);
+        paired.name = Some("x".repeat(letters));
+        paired
+    };
+    let (_directory, records) = store();
+    let file = records.directory().join("hosts.json");
+    records
+        .record(named(0))
+        .expect("a record with an empty name");
+    let base = usize::try_from(std::fs::metadata(&file).expect("the file").len())
+        .expect("a length that fits");
+
+    let written = records.record(named(LIMIT - base));
+    assert!(
+        written.is_ok(),
+        "a file of exactly the limit is written: {written:?}"
+    );
+    assert_eq!(
+        std::fs::metadata(&file).expect("the file").len(),
+        u64::try_from(LIMIT).expect("a limit that fits"),
+        "the file is as large as a read accepts"
+    );
+    assert_eq!(
+        listed(&records),
+        vec![host(1).host_device_id],
+        "a file of that size reads"
+    );
+
+    let before = std::fs::read(&file).expect("the file");
+    let refused = records.record(named(LIMIT - base + 1));
+    assert!(
+        refused.is_err(),
+        "one byte more than a read accepts is refused"
+    );
+    assert_eq!(
+        std::fs::read(&file).ok(),
+        Some(before),
+        "the records that stand are as they were"
+    );
+}
+
+/// A launch ends the attempt of a computer that the file holds a mark for, as it ends a stopped one,
+/// and takes up the attempt of another computer. Where the paired-host file cannot be read, the
+/// attempt is taken up as before.
+#[test]
+fn a_launch_ends_the_attempt_of_a_marked_computer_and_takes_up_another_computers() {
+    let (forgotten, kept) = (host(1), host(5));
+    let pending = waiting(&forgotten, 1, AttemptMode::Direct);
+    let (_directory, records) = marked_with_attempt(&forgotten, &kept, &pending);
+    assert!(
+        matches!(records.resumable_attempt(), Resumable::Stopped),
+        "the attempt of the marked computer is ended"
+    );
+
+    let other = waiting(&kept, 2, AttemptMode::Direct);
+    put_attempt(&records, &other);
+    assert!(
+        matches!(records.resumable_attempt(), Resumable::Attempt(_)),
+        "the attempt of another computer is taken up while the mark stands"
+    );
+
+    put_attempt(&records, &pending);
+    std::fs::write(
+        records.directory().join("hosts.json"),
+        b"this is not the paired hosts",
+    )
+    .expect("a file that cannot be read");
+    assert!(
+        matches!(records.resumable_attempt(), Resumable::Attempt(_)),
+        "where the paired hosts cannot be read, the answer of before stands"
+    );
+}
+
+/// A file that holds a mark and another computer keeps the mark through every write of the records
+/// that is not the one that drops it: a revision raised, a name set and a record made.
+#[test]
+fn a_mark_survives_a_revision_a_name_and_a_record_of_another_computer() {
+    let (_directory, records) = store();
+    let forgotten = host(1);
+    let kept = host(5);
+    records.record(forgotten.clone()).expect("recorded");
+    records.record(kept.clone()).expect("recorded");
+    std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+    records
+        .forget_if(forgotten.host_device_id, forgotten.device_id)
+        .expect("the forget answers");
+    let marked = vec![id_of(&forgotten)];
+    assert_eq!(marks(&records), marked, "the computer is marked");
+
+    records
+        .raise_revision(
+            kept.host_device_id,
+            kept.device_id,
+            DeviceKeyRevision::new(2),
+        )
+        .expect("the revision is raised");
+    assert_eq!(marks(&records), marked, "a raised revision keeps the mark");
+
+    records
+        .name_pairing(PairingId::of(&kept), Some("renamed".to_owned()))
+        .expect("the name is set");
+    assert_eq!(marks(&records), marked, "a name keeps the mark");
+
+    records
+        .record(host(9))
+        .expect("another computer is recorded");
+    assert_eq!(marks(&records), marked, "a record keeps the mark");
+    assert_eq!(listed(&records).len(), 2, "both writes took effect");
 }
