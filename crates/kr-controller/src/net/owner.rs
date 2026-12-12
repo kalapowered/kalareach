@@ -1935,6 +1935,28 @@ impl OwnerAuthority {
             .map_err(ControllerError::registry)
     }
 
+    pub(crate) fn spend_setup(
+        &self,
+        plan: &kr_protocol::confirmation::PluginSetupPlan,
+        digest: Digest256,
+    ) -> Result<ConfirmedAction> {
+        if self.setup_pairing(&plan.params, &plan.actor_id)? != plan.pairing_digest {
+            return Err(confirmation_required(
+                "the initiating owner's grant changed",
+            ));
+        }
+        let rights = CanonicalSet::new();
+        let expected = self.expectation(
+            SensitiveAction::GrantExecutableCapability,
+            digest,
+            None,
+            &rights,
+        );
+        self.spend_answered(&expected,&|display| {
+            matches!(display,ConfirmationDisplay::PluginSetup(shown) if shown.as_ref()==plan)
+        },"catalogue")
+    }
+
     pub(crate) fn under_setup_owner<T>(
         &self,
         plan: &kr_protocol::confirmation::PluginSetupPlan,

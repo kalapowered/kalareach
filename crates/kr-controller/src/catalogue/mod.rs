@@ -237,6 +237,16 @@ fn setup_refused() -> ProtocolError {
     )
 }
 
+pub(crate) fn require_setup_revision(
+    plan: &kr_protocol::confirmation::PluginSetupPlan,
+    revision: u64,
+) -> Answer<()> {
+    if revision != plan.admission_revision.get() {
+        return Err(setup_refused());
+    }
+    Ok(())
+}
+
 struct SetupAuthority<'a> {
     admission: &'a dyn Authority,
     owner: &'a crate::service::net::owner::OwnerAuthority,
@@ -255,25 +265,18 @@ impl Authority for SetupAuthority<'_> {
         {
             return Err(missing_setup());
         }
-        let rights = kr_protocol::scalars::CanonicalSet::new();
-        let expectation = self.owner.expectation(
-            kr_protocol::pairing::SensitiveAction::GrantExecutableCapability,
-            digest,
-            None,
-            &rights,
-        );
-        self.selection.while_current(|| {
-            self.admission.check()?;
-            let live=self.owner.setup_pairing(&self.plan.params,&self.plan.actor_id)
-                .map_err(|error|CatalogueError::Refused(error.to_protocol_error()))?;
-            if live!=self.plan.pairing_digest {
-                return Err(missing_setup());
-            }
-            let answer=self.owner.spend_answered(&expectation,&|display|{
-                matches!(display,kr_protocol::confirmation::ConfirmationDisplay::PluginSetup(shown) if shown.as_ref()==self.plan)
-            },"catalogue").map_err(|error|CatalogueError::Refused(error.to_protocol_error()))?;
-            self.confirmed.set((answer,digest)).map_err(|_|missing_setup())
-        }).ok_or_else(missing_setup)?
+        self.selection
+            .while_current(|| {
+                self.admission.check()?;
+                let answer = self
+                    .owner
+                    .spend_setup(self.plan, digest)
+                    .map_err(|error| CatalogueError::Refused(error.to_protocol_error()))?;
+                self.confirmed
+                    .set((answer, digest))
+                    .map_err(|_| missing_setup())
+            })
+            .ok_or_else(missing_setup)?
     }
 
     fn check(&self) -> CatalogueResult<()> {
@@ -1226,9 +1229,8 @@ impl CatalogueModule {
                 let plan = catalogue
                     .setup_plan(&params, host, &actor, pairing, winner.1.identity())
                     .map_err(ProtocolError::from)?;
-                if plan.admission_revision.get() != winner.0
-                    || winner.1.while_current(|| ()).is_none()
-                {
+                require_setup_revision(&plan, winner.0)?;
+                if winner.1.while_current(|| ()).is_none() {
                     return Err(setup_refused());
                 }
                 Ok(crate::service::net::owner::Resolved {
@@ -2192,9 +2194,7 @@ impl CatalogueModule {
                         selection.identity(),
                     )
                     .map_err(ProtocolError::from)?;
-                if revision != plan.admission_revision.get() {
-                    return Err(setup_refused());
-                }
+                require_setup_revision(&plan, revision)?;
                 let authority = SetupAuthority {
                     plan: &plan,
                     owner,

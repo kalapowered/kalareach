@@ -111,16 +111,34 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
             &AtomicBool::new(false),
         )
     };
-    let rights = CanonicalSet::new();
-    let expectation = owner.expectation(action, digest, None, &rights);
-    let spend = || owner.spend_answered(&expectation, &|shown| *shown == display, "catalogue");
+    let spend = || owner.spend_setup(&plan, digest);
+    assert!(crate::catalogue::require_setup_revision(&plan, 6).is_ok());
+    assert_eq!(
+        crate::catalogue::require_setup_revision(&plan, 7)
+            .err()
+            .map(|error| error.code),
+        Some(kr_protocol::error::ErrorCode::PermissionDenied)
+    );
     assert!(spend().is_err());
     assert!(answer(&sibling, &other, ConfirmationChannel::OwnerDevicePresence).is_err());
     assert!(answer(&caller, &first, ConfirmationChannel::PairedOwnerDevice).is_err());
     assert!(!pending(&caller, true)[0].answered);
     answer(&caller, &first, ConfirmationChannel::OwnerDevicePresence).expect("presence");
     assert!(pending(&caller, true)[0].answered);
-    let confirmed = spend().expect("one recorded answer");
+    let mut altered = plan.clone();
+    altered.params.version.push('1');
+    let required = kr_protocol::error::ErrorCode::OwnerConfirmationRequired;
+    assert_eq!(
+        owner
+            .spend_setup(&altered, digest)
+            .err()
+            .map(|error| error.to_protocol_error().code),
+        Some(required)
+    );
+    assert!(pending(&caller, true)[0].answered);
+    let accepted = spend();
+    assert!(accepted.is_ok(), "{accepted:?}");
+    let confirmed = accepted.expect("checked");
     assert!(spend().is_err());
     assert!(pending(&caller, true).is_empty());
     assert_eq!(
