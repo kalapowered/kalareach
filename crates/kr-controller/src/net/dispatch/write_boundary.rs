@@ -616,12 +616,12 @@ async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_grant_
         );
         let frame = batch();
         let redecide = || true;
-        let relaying = Relaying {
+        let relay = || Relaying {
             grant: decided_for_rows_above(&controller),
             redecide: &redecide,
         };
         let (written, ()) = tokio::join!(
-            ends(connection.output().write(&frame, &[], Some(relaying))),
+            ends(connection.output().write(&frame, &[], Some(relay()))),
             async {
                 stream.waited(1).await;
                 if revoked {
@@ -641,17 +641,28 @@ async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_grant_
             }
         );
         if revoked {
-            assert_eq!(
-                written,
-                Written::Withdrawn,
-                "the revocation ends the batch that waits"
-            );
+            let closed_before_retry = stream.closed();
             assert!(stream.reached().is_empty(), "nothing reached the peer");
             assert!(
                 stream.frames().is_empty(),
                 "no row above was received once the grant was revoked"
             );
-            assert!(stream.closed(), "and the connection is closed with it");
+
+            // The barrier also advances the epoch, which can stop the old batch on its own.
+            // Retry at the new epoch on the same connection, with the writer free.
+            let retry = ends(connection.output().write(&frame, &[], Some(relay()))).await;
+            assert!(stream.reached().is_empty(), "the retry reached the peer");
+            assert!(stream.frames().is_empty(), "the peer received the retry");
+            assert_eq!(retry, Written::Withdrawn);
+            assert_eq!(
+                written,
+                Written::Withdrawn,
+                "the revocation ends the batch that waits"
+            );
+            assert!(
+                closed_before_retry,
+                "the original write closed the connection"
+            );
         } else {
             assert_eq!(
                 written,
