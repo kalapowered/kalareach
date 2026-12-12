@@ -1,6 +1,7 @@
 package to.kala.reach
 
 import android.view.ViewGroup
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.descendants
@@ -12,6 +13,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,6 +24,7 @@ class StartupBackTest {
     fun theCurrentDocumentReleasesEachPressOnceAfterRecreation() {
         assertTrue(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))
         val delivered = LinkedBlockingQueue<String>(8)
+        var deadline = 0L
         ActivityScenario.launch(KeyboardInsetsActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 val registration = ViewModelProvider(activity)[BackRegistration::class.java]
@@ -36,17 +39,19 @@ class StartupBackTest {
                 dispatcher.onBackPressed()
                 assertTrue("Back waits for the page", delivered.isEmpty())
                 assertTrue(registration.pending.waiting)
+                deadline = registration.pending.deadline
             }
             scenario.recreate()
             scenario.onActivity { activity ->
                 val registration = ViewModelProvider(activity)[BackRegistration::class.java]
                 assertTrue("The replacement inherits the presses", registration.pending.waiting)
                 val dispatcher = activity.onBackPressedDispatcher
+                assertEquals(deadline, registration.pending.deadline)
                 val back = StartupBack(activity, registration.pending)
                 back.install()
                 dispatcher.addCallback(activity, object : OnBackPressedCallback(true) {
                     override fun handleOnBackPressed() {
-                        delivered.offer("current")
+                        delivered.offer("framework")
                     }
                 })
                 val content = activity.findViewById<ViewGroup>(android.R.id.content)
@@ -54,26 +59,39 @@ class StartupBackTest {
                 back.attach(web)
                 dispatcher.onBackPressed()
                 assertTrue("The page has no listener yet", delivered.isEmpty())
+                web.webChromeClient = object : WebChromeClient() {
+                    override fun onReceivedTitle(view: WebView, title: String) {
+                        if (title.startsWith("delivered")) delivered.offer(title)
+                    }
+                }
                 web.loadDataWithBaseURL(
                     "http://tauri.localhost/",
                     """<!doctype html><script>
+                      let count = 0;
+                      krBackState.onmessage = ({ data }) => {
+                        if (data === 'probe') krBackState.postMessage('ready');
+                        if (data === 'check') {
+                          krBackState.postMessage('present');
+                          krBackState.postMessage('present');
+                        }
+                        if (data === 'back') {
+                          count++;
+                          if (count >= 3) document.title = 'delivered ' + count;
+                        }
+                      };
                       krBackState.postMessage('opening');
-                      krBackState.postMessage('ready');
-                      krBackState.postMessage('ready');
                     </script>""",
                     "text/html", "UTF-8", null,
                 )
             }
-            repeat(3) {
-                assertEquals("The current stack receives three presses", "current", delivered.poll(5, TimeUnit.SECONDS))
-            }
+            assertEquals("The current stack receives three presses", "delivered 3", delivered.poll(5, TimeUnit.SECONDS))
             scenario.onActivity { activity ->
                 val registration = ViewModelProvider(activity)[BackRegistration::class.java]
                 assertFalse(registration.pending.waiting)
                 activity.onBackPressedDispatcher.onBackPressed()
-                assertEquals("The next Back goes directly to the stack", "current", delivered.poll())
-                assertTrue(delivered.isEmpty())
             }
+            assertEquals("The next Back reaches the same stack", "delivered 4", delivered.poll(5, TimeUnit.SECONDS))
+            assertNull(delivered.poll(300, TimeUnit.MILLISECONDS))
         }
     }
 }

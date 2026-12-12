@@ -69,17 +69,20 @@ const noHistory = [
   }
 ]
 
-// One call, in the host port's module, asks the framework for the Back event, once for each page load.
+// Only the host port can receive Android Back.
 const noBackEventRequest = [
-  { selector: 'Identifier[name="onBackButtonPress"]', message: 'Only src/host/tauri.ts asks the framework for the Back event.' },
-  { selector: 'Literal[value="onBackButtonPress"]', message: 'Only src/host/tauri.ts asks the framework for the Back event.' },
-  { selector: 'TemplateElement[value.cooked="onBackButtonPress"]', message: 'Only src/host/tauri.ts asks the framework for the Back event.' },
+  { selector: 'Identifier[name="krBackState"]', message: 'Only the host port owns Android Back.' },
+  { selector: 'Literal[value="krBackState"]', message: 'Only the host port owns Android Back.' },
+  { selector: 'TemplateElement[value.cooked="krBackState"]', message: 'Only the host port owns Android Back.' },
+  { selector: 'Identifier[name="onBackButtonPress"]', message: 'Use the native Back channel in the host port.' },
+  { selector: 'Literal[value="onBackButtonPress"]', message: 'Use the native Back channel in the host port.' },
+  { selector: 'TemplateElement[value.cooked="onBackButtonPress"]', message: 'Use the native Back channel in the host port.' },
   {
     selector:
       'CallExpression:matches([callee.name="addPluginListener"], [callee.property.name="addPluginListener"], ' +
       '[callee.property.value="addPluginListener"]):matches([arguments.0.value="back-button"], ' +
       '[arguments.1.value="back-button"], [arguments.1.quasis.0.value.cooked="back-button"])',
-    message: 'Only src/host/tauri.ts asks the framework for the Back event.'
+    message: 'Use the native Back channel in the host port.'
   }
 ]
 
@@ -137,7 +140,7 @@ export default tseslint.config(
   },
   {
     // The interface's sources: no history entry and no listener of the browser's moves, one module for
-    // the framework's Back event and one caller of the host port's Back. A test may move the browser to
+    // the native Back channel and one caller of the host port's Back. A test may move the browser to
     // set a case up.
     files: ['src/**/*.ts', 'src/**/*.tsx'],
     rules: {

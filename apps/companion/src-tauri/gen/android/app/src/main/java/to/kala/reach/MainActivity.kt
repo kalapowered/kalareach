@@ -9,7 +9,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.core.view.ViewCompat
 import androidx.lifecycle.ViewModel
-import app.tauri.AppPlugin
 import to.kala.reach.companion.mobile.CallBridgeHolder
 import to.kala.reach.companion.mobile.CurrentTokenHolder
 import to.kala.reach.companion.mobile.PendingBack
@@ -28,9 +27,7 @@ internal fun Activity.restoreMainLaunch(saved: Bundle?) {
   if (saved != null) setIntent(freshLaunch(this, saved.pendingAttention(intent)))
 }
 
-// A replacement activity inherits this flag. A new process starts with its own Tauri setup.
 internal class BackRegistration : ViewModel() {
-  var bound = false
   val pending = PendingBack()
 }
 
@@ -41,13 +38,6 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
-    // Tauri installs AppPlugin once per process, but its Back callback belongs to the
-    // original activity. Replace that plugin before the new page registers its listener.
-    // Tauri attaches the WebView in onWebViewCreated after this hook.
-    if (page == null && backRegistration.bound) {
-      getPluginManager().load(null, "app", AppPlugin(this), "null")
-    }
-    backRegistration.bound = true
     startupBack.attach(webView)
     page = webView
     ViewCompat.requestApplyInsets(findViewById(android.R.id.content))

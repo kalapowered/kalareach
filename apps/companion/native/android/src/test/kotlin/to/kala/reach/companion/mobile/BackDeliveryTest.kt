@@ -2,80 +2,87 @@ package to.kala.reach.companion.mobile
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackDeliveryTest {
     private val origin = "http://tauri.localhost"
     private val page = Any()
-    private val delivery = BackDelivery()
+    private val delivery = BackDelivery<Any>()
 
     @Test
     fun acceptsOnlyTheBundledOrigin() {
-        for (other in listOf("null", "http://tauri.localhost.evil.test", "https://tauri.localhost", "$origin:81")) {
-            assertFalse(delivery.receive(other, true, page, "opening"))
+        for (other in listOf("null", "http://localhost:4187", "$origin.evil.test", "https://tauri.localhost", "$origin:81")) {
+            assertFalse(BackDelivery.accepts(other, true, "opening"))
         }
-        assertTrue(delivery.receive(origin, true, page, "opening"))
-        assertFalse(delivery.receive("http://localhost:4187", true, page, "ready"))
-        assertEquals(BackDelivery.State.WAITING, delivery.state)
+        for (word in listOf("opening", "ready", "present")) {
+            assertTrue(BackDelivery.accepts(origin, true, word))
+            assertFalse(BackDelivery.accepts(origin, false, word))
+        }
+        for (word in listOf(null, "back", "ready\n", "probe", "gone", "failed", "check")) {
+            assertFalse(BackDelivery.accepts(origin, true, word))
+        }
     }
 
     @Test
-    fun rejectsSubframesEvenAtTheBundledOrigin() {
-        assertFalse(delivery.receive(origin, false, page, "opening"))
-        assertTrue(delivery.receive(origin, true, page, "opening"))
-        assertFalse(delivery.receive(origin, false, page, "ready"))
-        assertFalse(delivery.receive(origin, false, page, "failed"))
-        assertEquals(BackDelivery.State.WAITING, delivery.state)
+    fun onlyTheProbedSenderCanBecomeCurrent() {
+        val opening = checkNotNull(delivery.opening(page))
+        assertFalse(delivery.ready(page))
+        assertTrue(delivery.probe(opening))
+        assertFalse(delivery.probe(opening))
+        assertFalse(delivery.ready(Any()))
+        assertTrue(delivery.ready(page))
+        assertFalse(delivery.ready(page))
+        assertSame(page, delivery.current)
     }
 
     @Test
-    fun rejectsStalePagesAndDuplicateRegistration() {
-        assertTrue(delivery.receive(origin, true, page, "opening"))
-        assertFalse(delivery.receive(origin, true, page, "opening"))
-        assertTrue(delivery.receive(origin, true, page, "gone"))
-        assertFalse(delivery.receive(origin, true, page, "opening"))
+    fun aReloadNeedsNoUnloadAndAnOldOpeningCannotReclaimThePage() {
+        assertTrue(delivery.probe(checkNotNull(delivery.opening(page))))
+        assertTrue(delivery.ready(page))
         val next = Any()
-        assertTrue(delivery.receive(origin, true, next, "opening"))
-        assertFalse(delivery.receive(origin, true, page, "ready"))
-        assertFalse(delivery.receive(origin, true, page, "gone"))
-        assertTrue(delivery.receive(origin, true, next, "ready"))
-        assertFalse(delivery.receive(origin, true, next, "ready"))
-        assertFalse(delivery.receive(origin, true, next, "failed"))
-        assertEquals(BackDelivery.State.READY, delivery.state)
+        val replacement = checkNotNull(delivery.opening(next))
+        assertSame(page, delivery.current)
+        assertTrue(delivery.probe(replacement))
+        assertFalse(delivery.ready(page))
+        assertTrue(delivery.ready(next))
+        assertNull(delivery.opening(page))
+        assertNull(delivery.opening(next))
+        assertFalse(delivery.ready(page))
+        assertFalse(delivery.probe(replacement))
+        assertSame(next, delivery.current)
+        val late = checkNotNull(delivery.opening(Any()))
+        assertTrue(delivery.probe(late))
+        assertSame(next, delivery.current)
     }
 
     @Test
-    fun rejectsUnknownAndOutOfOrderStates() {
-        assertFalse(delivery.receive(origin, true, page, "ready"))
-        assertFalse(delivery.receive(origin, true, page, "failed"))
-        assertTrue(delivery.receive(origin, true, page, "opening"))
-        for (bad in listOf(null, "", " ready", "READY", "back", "ready\n")) {
-            assertFalse(delivery.receive(origin, true, page, bad))
-        }
-        assertEquals(BackDelivery.State.WAITING, delivery.state)
-    }
-
-    @Test
-    fun aFailedRegistrationDoesNotBecomeReady() {
-        assertTrue(delivery.receive(origin, true, page, "opening"))
-        assertTrue(delivery.receive(origin, true, page, "failed"))
-        assertFalse(delivery.receive(origin, true, page, "ready"))
-        assertEquals(BackDelivery.State.FAILED, delivery.state)
-        val unsupported = BackDelivery()
-        unsupported.unavailable()
-        assertEquals(BackDelivery.State.FAILED, unsupported.state)
+    fun navigationAndPauseInvalidateOutstandingVisualCallbacks() {
+        val first = checkNotNull(delivery.opening(page))
+        val next = Any()
+        val second = checkNotNull(delivery.opening(next))
+        assertFalse(delivery.probe(first))
+        assertFalse(delivery.ready(page))
+        delivery.suspendProbe()
+        assertFalse(delivery.probe(second))
+        assertFalse(delivery.ready(next))
+        assertTrue(delivery.probe(checkNotNull(delivery.candidate)))
+        assertTrue(delivery.ready(next))
     }
 
     @Test
     fun onlyEightEarlyPressesSurviveAndEachLeavesOnce() {
         val pending = PendingBack()
-        repeat(20) { pending.press() }
+        repeat(20) { pending.press(500L + it) }
         assertTrue(pending.waiting)
+        assertEquals(10_500L, pending.deadline)
         assertEquals(8, pending.take())
         assertFalse(pending.waiting)
         assertEquals(0, pending.take())
-        pending.press()
+        pending.press(50_000)
+        assertEquals(60_000L, pending.deadline)
         assertEquals(1, pending.take())
         assertEquals(0, PendingBack().take())
     }

@@ -205,7 +205,6 @@ fn the_page_opens_nothing_itself_and_a_link_goes_through_the_scheme_policy() {
     for (file, capabilities) in [
         ("default.json", capabilities()),
         ("mobile.json", mobile_capabilities()),
-        ("android.json", android_capabilities()),
     ] {
         let granted = granted(&capabilities);
         assert!(
@@ -497,36 +496,16 @@ fn the_mobile_capability_is_no_wider_than_the_desktop_one() {
     );
 }
 
-fn android_capabilities() -> serde_json::Value {
-    read(&crate_root().join("capabilities/android.json"))
-}
-
-/// Android's Back key reaches the page as an event that the page listens for. The grant is that one
-/// registration, for Android alone, the application's own window and the bundled interface; it
-/// reaches no shell, filesystem, network, process or event emission.
 #[test]
-fn the_android_capability_is_the_one_listener_of_the_back_key() {
-    let capabilities = android_capabilities();
-    assert_eq!(
-        capabilities["platforms"],
-        serde_json::json!(["android"]),
-        "iOS has no Back key, and a desktop has none"
-    );
-    assert_eq!(
-        capabilities["windows"],
-        serde_json::json!(["main"]),
-        "the grant is to the application's own window and to no other"
-    );
-    assert_eq!(
-        capabilities["local"],
-        serde_json::Value::Bool(true),
-        "the grant is to the bundled interface, never to remote content"
-    );
-    assert_eq!(
-        granted(&capabilities),
-        vec!["core:app:allow-register-listener".to_owned()],
-        "the Android grant is the registration of the Back key's listener and nothing else"
-    );
+fn back_needs_no_app_listener_grant() {
+    assert!(!crate_root().join("capabilities/android.json").exists());
+    for capability in [capabilities(), mobile_capabilities()] {
+        assert!(
+            granted(&capability)
+                .iter()
+                .all(|grant| !grant.starts_with("core:app:"))
+        );
+    }
 }
 
 /// KR-REQ-13.08: every platform's build carries the one bundled interface; no platform points it

@@ -3,7 +3,7 @@
  * for each branch of a selector.
  *
  * The rules (`eslint.config.js`: no history entry, no listener of the browser's moves, one module for
- * the framework's Back event, one caller of the host port's Back) read syntax, so these are the forms
+ * the native Back channel, one caller of the host port's Back) read syntax, so these are the forms
  * that they read. The lint treats a disable comment that disables nothing as an error: a rule that stops
  * reading one of these forms fails the lint here. The forms that this check does not inspect are listed
  * once, in `test/back-history-source.test.ts`.
@@ -69,6 +69,12 @@ export function plants(): void {
   window['onhashchange'] = handler
   // eslint-disable-next-line no-restricted-syntax -- the bare global handler
   onpopstate = handler
+  // eslint-disable-next-line no-restricted-syntax -- the native channel identifier
+  void ({ krBackState: 1 })
+  // eslint-disable-next-line no-restricted-syntax -- the native channel name
+  void 'krBackState'
+  // eslint-disable-next-line no-restricted-syntax -- the native channel template
+  void `krBackState`
   // eslint-disable-next-line no-restricted-syntax -- the request for the framework's Back event
   void onBackButtonPress(handler)
   // eslint-disable-next-line no-restricted-syntax -- the request by a bracket with a literal name
