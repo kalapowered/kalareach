@@ -1402,6 +1402,13 @@ pub const NARROWER: &[Narrower] = &[
             },
             Account {
                 krate: "kr_plugin_catalogue",
+                name: "Changes::only_refused_receipts",
+                kinds: &[SightKind::Names],
+                now: "fe95d921253aba7c01639340808b1f06ddef3cec9f80f2c5917d6fa47d31031a",
+                why: "Uses `Method::from_wire` to check stored receipts before setup history starts. Only refused writes in `PluginCatalogues` or `Plugins` qualify. It builds and sends no worker request.",
+            },
+            Account {
+                krate: "kr_plugin_catalogue",
                 name: "file:bundled-plugins/targets/packages/kalareach/claude-code/0.5.0/fixtures/conformance.json",
                 kinds: &[SightKind::Unread],
                 now: "2dae4c0cf28d5cb2e3bb1cfc802a090df11f93d64701412cd1c0851fbf15b7e7",
