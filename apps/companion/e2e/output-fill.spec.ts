@@ -345,14 +345,23 @@ test.describe("a session's retained output of returns and erases with nothing pr
         return null
       })
     /**
-     * The rows that the page at the end takes: the fragments of its text. It is the last page that
-     * the view holds, whatever cursor the host gave it, since the host's output starts where what it
-     * held before this case went.
+     * The rects that the page at the end takes: the fragments of its text, which an engine reports as
+     * it does (Chromium gives a rect of its own to each line end, WebKit does not), so that only what
+     * every engine gives at least is asserted below. It is the last page that the view holds, whatever
+     * cursor the host gave it, since the host's output starts where what it held before this case went.
      */
     const rows = () =>
       scroll.evaluate((element) => {
         const pages = element.querySelectorAll<HTMLElement>('[data-from]')
         return pages.item(pages.length - 1).getClientRects().length
+      })
+    /** How far the foot of the older page, which is the first the view holds, is from the top of the view. */
+    const olderFoot = () =>
+      scroll.evaluate((element) => {
+        const rects = element.querySelector<HTMLElement>('[data-from]')?.getClientRects()
+        const last = rects?.item(rects.length - 1)
+        if (last === undefined || last === null) return null
+        return last.bottom - (element.getBoundingClientRect().top + element.clientTop)
       })
 
     // The read that the scroll asks for is held until the line's place has been measured.
@@ -368,12 +377,16 @@ test.describe("a session's retained output of returns and erases with nothing pr
     await expect(scroll.locator('[data-from]')).toHaveCount(2)
     // The line the edge joins is wrapped anew, as the case is built to make it. The window did not
     // begin at the start of the output, so the page at the end showed the text after its first line
-    // and the line of 40 characters was not there; joined to the 79 before it, it takes two
-    // fragments of the page, one character in the row of 39 and then a row of 39. The line being
-    // read has not moved.
-    await expect.poll(rows).toBe(rowsBefore + 2)
+    // and the line of 40 characters was not there; joined to the 79 before it, it takes at least two
+    // fragments of the page, one character in the row of 39 and then a row of 39 (an engine may
+    // report more rects for them). The older page's rows are above the line being read, and the line
+    // has not moved.
+    await expect.poll(rows).toBeGreaterThanOrEqual(rowsBefore + 2)
     const after = await place()
     expect(Math.abs((after ?? Number.POSITIVE_INFINITY) - (placed ?? 0))).toBeLessThanOrEqual(1)
+    const older = await olderFoot()
+    expect(older).not.toBeNull()
+    expect(older ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual((after ?? Number.NEGATIVE_INFINITY) + 1)
     await page.screenshot({ path: screenshotPath(`scrollback-output-place-${test.info().project.name}`) })
   })
 
