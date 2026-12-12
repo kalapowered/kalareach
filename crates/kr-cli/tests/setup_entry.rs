@@ -133,6 +133,167 @@ fn setup_with_json_and_without_yes_is_refused_before_a_release_is_admitted() {
     assert!(!world.host.store.is_store(), "no release was admitted");
 }
 
+fn agents_only(json: bool) -> Vec<&'static str> {
+    use kr_cli::setup::plan::Step;
+    let mut args = vec!["setup", "--yes"];
+    if json {
+        args.push("--json");
+    }
+    for step in Step::ALL {
+        if step != Step::Agents {
+            args.extend(["--skip", step.id()]);
+        }
+    }
+    args
+}
+
+/// A protected journal can still have every hook, or it can have lost some files.
+/// Neither case gives setup permission to repair it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_reports_unfinished_changes_without_touching_the_agent() {
+    let mut host = Host::bare();
+    let home = StartedEnvironment::within(host.tree.root())
+        .home()
+        .to_path_buf();
+    host.store = Store::at(home.join("store"));
+    host.install(&Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1));
+    let controller = host.store.stable(Program::Controller);
+    host.start_daemon(&controller).await;
+    let search = host.scratch("search");
+    kr_ipc::testing::place_script(&search.join("codex"), "#!/bin/sh\nexit 1\n");
+    let path = [("PATH", search.as_os_str())];
+    let (first, report) = host.kr_json_with(&path, &agents_only(true));
+    assert!(
+        first.status.success() && report["ok"] == true,
+        "{}",
+        text(&first)
+    );
+    let hooks = home.join(".codex/hooks.json");
+    let original_hooks = std::fs::read(&hooks).expect("installed hooks");
+    let skill = home.join(".agents/skills/kalareach-contact/SKILL.md");
+    let journal = host
+        .tree
+        .environment()
+        .state_dir()
+        .join("agent-tools/codex-user.json");
+    let mut record: Value =
+        serde_json::from_slice(&std::fs::read(&journal).expect("journal")).expect("record");
+    record["version"] = Value::from(3);
+    for (state, change, verb, partial) in [
+        ("removing", "removal", "remove", false),
+        ("removing", "removal", "remove", true),
+        ("reinstalling", "reinstallation", "install", true),
+    ] {
+        assert!(host.stop_the_daemon().await);
+        record["state"] = Value::from(state);
+        let saved = serde_json::to_vec(&record).expect("record");
+        std::fs::write(&journal, &saved).expect("stopped change");
+        if state == "removing" && partial {
+            std::fs::remove_file(&skill).expect("partial undo");
+        }
+        host.start_daemon(&controller).await;
+        let (child, answer) = host.kr_json(&[
+            "skill",
+            "install",
+            "--from-setup",
+            "--agent",
+            "codex",
+            "--scope",
+            "user",
+            "--json",
+        ]);
+        assert!(child.status.success(), "{}", text(&child));
+        assert_eq!(
+            answer,
+            serde_json::json!({"ok":false,"unfinished":"codex","change":change})
+        );
+        let command = format!("kr skill {verb} --agent codex --scope user");
+        for json in [false, true] {
+            let (output, report) = host.kr_json_with(&path, &agents_only(json));
+            let words = text(&output);
+            assert_eq!(output.status.code(), Some(1), "{words}");
+            assert!(
+                !words.contains("is ready")
+                    && !words.contains("left off")
+                    && !words.contains("Codex is connected"),
+                "{words}"
+            );
+            assert!(!words.contains("--from-setup"), "{words}");
+            if json {
+                assert_eq!(report["ok"], false, "{words}");
+                let row = report["steps"]
+                    .as_array()
+                    .expect("steps")
+                    .iter()
+                    .find(|row| row["step"] == "agents")
+                    .expect("agents");
+                assert_eq!(row["outcome"], "failed", "{words}");
+                let detail = row["detail"].as_str().expect("change and recovery");
+                assert!(
+                    detail.to_lowercase().contains(change) && detail.contains(&command),
+                    "{detail}"
+                );
+            } else {
+                assert!(words.contains("Hooks may still be active"), "{words}");
+                assert!(words.lines().any(|line| line == command), "{words}");
+            }
+        }
+        assert_eq!(std::fs::read(&journal).expect("protected"), saved);
+        assert_eq!(std::fs::read(&hooks).expect("active hooks"), original_hooks);
+        assert_eq!(skill.exists(), !partial);
+    }
+    // An earlier skip recorded neither the cause nor whether the removal finished.
+    let (removed, _) = host.kr_json(&[
+        "skill", "remove", "--agent", "codex", "--scope", "user", "--json",
+    ]);
+    assert!(removed.status.success(), "{}", text(&removed));
+    assert!(host.stop_the_daemon().await);
+    let receipts = journal.with_file_name("actions");
+    std::fs::rename(&receipts, host.tree.root().join("prior-actions"))
+        .expect("isolate the next receipt");
+    host.start_daemon(&controller).await;
+    let guided = [
+        "skill",
+        "install",
+        "--from-setup",
+        "--agent",
+        "codex",
+        "--scope",
+        "user",
+        "--json",
+    ];
+    let (sent, skipped) = host.kr_json(&guided);
+    assert!(sent.status.success(), "{}", text(&sent));
+    assert_eq!(skipped, serde_json::json!({"ok":true,"left_off":"codex"}));
+    assert!(host.stop_the_daemon().await);
+    let mut paths = std::fs::read_dir(&receipts).expect("receipts");
+    let receipt = paths.next().expect("a skip").expect("a file").path();
+    assert!(paths.next().is_none());
+    let mut old: Value =
+        serde_json::from_slice(&std::fs::read(&receipt).expect("skip")).expect("record");
+    old.as_object_mut()
+        .expect("object")
+        .remove("user_protection")
+        .expect("protected action");
+    std::fs::write(&receipt, old.to_string()).expect("earlier skip");
+    std::fs::rename(&journal, host.tree.root().join("prior-journal")).expect("lost journal");
+    host.start_daemon(&controller).await;
+    let (sent, change) = host.kr_json(&guided);
+    assert!(sent.status.success(), "{}", text(&sent));
+    assert_eq!(
+        change,
+        serde_json::json!({"ok":false,"unfinished":"codex","change":"unconfirmed"})
+    );
+    let (output, _) = host.kr_json_with(&path, &agents_only(false));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text(&output)
+            .lines()
+            .any(|line| line == "kr skill status --agent codex --scope user")
+    );
+    assert!(!skill.exists());
+}
+
 /// Setup connects one agent, then the owner removes it.
 /// A replacement daemon still sees that choice, even with an unusable setup summary.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -149,16 +310,8 @@ async fn setup_leaves_removed_codex_off_after_restart_and_connects_new_claude_co
     let search = host.scratch("search");
     kr_ipc::testing::place_script(&search.join("codex"), "#!/bin/sh\nexit 1\n");
     let setup = |host: &Host, json| {
-        let mut args = vec!["setup", "--yes"];
-        if json {
-            args.push("--json");
-        }
-        for step in kr_cli::setup::plan::Step::ALL {
-            if step != kr_cli::setup::plan::Step::Agents {
-                args.extend(["--skip", step.id()]);
-            }
-        }
-        let (output, report) = host.kr_json_with(&[("PATH", search.as_os_str())], &args);
+        let (output, report) =
+            host.kr_json_with(&[("PATH", search.as_os_str())], &agents_only(json));
         assert!(output.status.success(), "{}", text(&output));
         if json {
             assert_eq!(report["ok"], true, "{report}");
