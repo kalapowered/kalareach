@@ -1682,7 +1682,13 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                 .map(|cap| cap.capability.to_string())
                 .collect::<Vec<_>>();
             capabilities.sort();
-            assert_eq!(capabilities, plan.requested);
+            let mut requested = plan
+                .requested
+                .iter()
+                .map(|name| format!("plugin.{name}/1"))
+                .collect::<Vec<_>>();
+            requested.sort();
+            assert_eq!(capabilities, requested);
             assert!(pending(true).await.pending.is_empty());
             assert!(offers().await.setup.is_empty());
             assert_eq!(send().await.expect("same answer"), first);
