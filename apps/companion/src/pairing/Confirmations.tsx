@@ -105,10 +105,12 @@ function outcomeTone(outcome: ReviewOutcome): 'success' | 'pending' | 'danger' {
 export function useConfirmations(): {
   readonly ceremony: CeremonyKind
   readonly requests: readonly ConfirmationRequest[]
+  /** False while the last visit could not read the list of hosts: no request is then known to be absent. */
+  readonly hosts_known: boolean
 } | null {
   const { confirmations } = useApp()
   const { view, shown } = useSyncExternalStore(confirmations.subscribe, confirmations.current)
-  return view === null ? null : { ceremony: view.ceremony, requests: shown }
+  return view === null ? null : { ceremony: view.ceremony, requests: shown, hosts_known: view.hosts_known }
 }
 
 /** A row, and whether it is leaving. */

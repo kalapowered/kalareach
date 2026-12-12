@@ -249,7 +249,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   const waiting = useNeedsYouCount()
   const destinations = useMemo<readonly Destination[]>(
     () => [
-      { id: 'attention', label: 'Needs you', glyph: <AttentionGlyph />, badge: waiting },
+      { id: 'attention', label: 'Needs you', glyph: <AttentionGlyph />, badge: waiting ?? undefined },
       { id: 'sessions', label: 'Sessions', glyph: <SessionsGlyph /> },
       { id: 'hosts', label: 'Computers', glyph: <HostsGlyph /> }
     ],
