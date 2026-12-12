@@ -270,7 +270,10 @@ export class OutputReader {
   }
 
   /** The text in `bytes`, continuing from whatever the previous call left unfinished. */
-  read(bytes: Uint8Array): string {
+  read(
+    bytes: Uint8Array,
+    observe?: (character: string, escape: Escape, returned: boolean, offset: number) => void
+  ): string {
     // A UTF-8 sequence that this page ends in the middle of is held back and finished by the next.
     const whole = this.#tail.length === 0 ? bytes : joined(this.#tail, bytes)
     const end = completeEnd(whole)
@@ -279,6 +282,7 @@ export class OutputReader {
     let out = ''
     for (const character of decoded) {
       const code = character.codePointAt(0) ?? 0
+      observe?.(character, this.#escape, this.#returned, out.length)
       switch (this.#escape) {
         case 'escape':
           if (character === '[') this.#escape = 'csi'
@@ -400,4 +404,114 @@ export function textOfPages(pages: readonly OutputPage[], begins: boolean): read
   const first = texts.findIndex((text) => text.includes('\n'))
   if (first < 0) return texts
   return texts.map((text, index) => (index < first ? '' : index === first ? text.slice(text.indexOf('\n') + 1) : text))
+}
+
+/** UTF-16 offsets in the joined page text. The last version occupies [last, end). */
+export interface OutputRepaint {
+  /** Absolute byte cursor of the first return between versions. */
+  readonly key: string
+  readonly start: number
+  readonly last: number
+  readonly end: number
+  readonly count: number
+}
+
+/**
+ * Only group complete, nonblank versions separated by a return and an explicit line erase.
+ * The reader still emits every version. An uncertain line stays visible in full.
+ * Return null if the number of groups would exceed the display limit.
+ */
+export function compactRuns(pages: readonly OutputPage[], begins: boolean): readonly OutputRepaint[] | null {
+  const reader = new OutputReader()
+  const runs: OutputRepaint[] = []
+  let length = 0
+  let cut = begins ? 0 : -1
+  let start = 0
+  let last = 0
+  let key = ''
+  let count = 1
+  let printable = false
+  let erased = false
+  let invalid = false
+  let parameters = ''
+  let previous: string | undefined
+  const incomplete = !begins || (pages[0] !== undefined && cutAtStart(pages[0].bytes) > 0)
+
+  function finish(end: number) {
+    if (!invalid && printable && count >= 3 && runs.length <= 2048) {
+      runs.push({ key, start: start - cut, last: last - cut, end: end - cut, count })
+    }
+  }
+
+  function reset(offset: number) {
+    start = last = offset
+    count = 1
+    printable = erased = invalid = false
+  }
+
+  for (const [index, page] of pages.entries()) {
+    if (previous !== undefined && page.from !== previous) return []
+    previous = page.next
+    const skipped = index === 0 ? cutAtStart(page.bytes) : 0
+    let nextByte = skipped
+    const text = reader.read(page.bytes.subarray(skipped), (character, escape, returned, offset) => {
+      // CR is one byte in UTF-8. Its cursor remains exact even after malformed input.
+      const cr = character === '\r' ? page.bytes.indexOf(13, nextByte) : -1
+      if (cr >= 0) nextByte = cr + 1
+      const code = character.codePointAt(0) ?? 0
+      if (escape === 'escape' && character === '[') {
+        parameters = ''
+        return
+      }
+      if (escape === 'csi') {
+        if (character === 'm') return
+        if (character === 'K' && returned && ['', '0', '2'].includes(parameters)) {
+          erased = true
+          return
+        }
+        if (((code >= 48 && code <= 57) || character === ';') && parameters.length < 64) {
+          parameters += character
+          return
+        }
+      }
+      if (escape !== 'none') {
+        invalid = true
+        return
+      }
+      if (code === 0x1b) return
+      if (character === '\r') {
+        if (returned) invalid = true
+        if (count === 1 && !returned) key = String(BigInt(page.from) + BigInt(cr))
+        return
+      }
+      const at = length + offset
+      if (character === '\n') {
+        if (cut < 0) cut = at + 1
+        if (!erased) finish(at)
+        reset(at + 1)
+        return
+      }
+      if (code < 32 || (code >= 127 && code <= 159) || code === 0xfffd) {
+        invalid = true
+        if (character !== '\t' && code !== 0xfffd) return
+      }
+      if (returned) {
+        if (cut < 0) cut = at + 1
+        if ((at === start || (start === 0 && incomplete)) && erased && !invalid) {
+          reset(at + 1)
+        } else {
+          if (!erased || !printable) invalid = true
+          count += 1
+          last = at + 1
+          printable = erased = false
+        }
+      }
+      if (!printable && character.trim() !== '') printable = true
+    })
+    length += text.length
+    if (runs.length > 2048) return null
+  }
+  const state = reader.state
+  if (state.escape === 'none' && state.tail.length === 0 && !state.returned) finish(length)
+  return runs.length > 2048 ? null : runs
 }
