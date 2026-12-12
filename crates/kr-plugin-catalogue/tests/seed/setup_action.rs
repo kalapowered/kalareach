@@ -13,6 +13,7 @@ struct Answer {
     digest: Digest256,
     confirmed: bool,
     stand: bool,
+    after_package: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Authority for Answer {
@@ -29,7 +30,13 @@ impl Authority for Answer {
                 detail: "withdrawn".to_owned(),
             });
         }
-        commit()
+        commit()?;
+        if matches!(effect, Effect::Package(_))
+            && let Some(change) = &self.after_package
+        {
+            change();
+        }
+        Ok(())
     }
     fn owner_confirmed(&self) -> bool {
         self.confirmed
@@ -122,6 +129,7 @@ async fn setup_settles_one_enabled_installation_and_the_exact_receipt() {
             digest: plan.action_digest().expect("digest"),
             confirmed: true,
             stand: true,
+            after_package: None,
         };
         let before = installed(&catalogue);
         let revision = plan.admission_revision.get();
@@ -242,6 +250,7 @@ async fn setup_refuses_a_different_offer_or_an_intervening_owner_decision() {
         digest: plan.action_digest().expect("digest"),
         confirmed: true,
         stand: true,
+        after_package: None,
     };
     catalogue
         .set_enabled(environment(), &plugin(), false)
@@ -264,5 +273,38 @@ async fn setup_refuses_a_different_offer_or_an_intervening_owner_decision() {
             .grant
             .capabilities()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn setup_rechecks_the_snapshot_after_staging_before_any_row_changes() {
+    let (home, mut catalogue, plan, key) = fixture(SetupPrior::NeverInstalled).await;
+    let path = home.path().to_owned();
+    let answer = Answer {
+        digest: plan.action_digest().expect("digest"),
+        confirmed: true,
+        stand: true,
+        after_package: Some(Box::new(move || {
+            let old = old_connection(&path);
+            assert_eq!(old.execute("UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='admission_revision'",[]).expect("advance revision"),1);
+        })),
+    };
+    assert!(
+        apply(&mut catalogue, &plan, &key, &answer, true)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        catalogue.admission_revision().expect("revision"),
+        plan.admission_revision.get() + 1
+    );
+    assert!(installed(&catalogue).is_none());
+    assert_eq!(
+        catalogue
+            .receipt(&key)
+            .expect("read")
+            .expect("receipt")
+            .state,
+        ReceiptState::Dispatching
     );
 }
