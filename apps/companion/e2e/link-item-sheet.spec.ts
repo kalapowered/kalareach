@@ -7,12 +7,12 @@
  * foot's controls are whole and reached.
  */
 
-import { expect, test, type JSHandle, type Page } from './page-errors'
+import { expect, test, type Page } from './page-errors'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { bringIntoView } from './answer-press'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
-import { press } from './tap'
+import { press, TAP } from './tap'
 import type { LinkFacts } from '../src/host/port'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -95,69 +95,38 @@ const dismissed = (page: Page) => page.evaluate(() => window.krTestHost?.linkIte
 
 const refusedLine = (page: Page) => page.getByTestId('needs-you-refused')
 
-/** What the page recorded of the sheet's settle state, and of the presses on it, from the moment it was armed. */
-interface SettleRecord {
-  /** The state as the attribute reads now: 'true', 'false', or null where no sheet is drawn. */
-  last: string | null
-  /** Each change of the state since the record was armed, with the page's clock at the change. */
-  readonly changes: { readonly settled: string | null; readonly at: number }[]
-  /** The page's clock at the start of each pointer press since the record was armed. */
-  readonly presses: number[]
+// Keep the page clock still between the change and the pointer press. A round trip to the
+// browser can take longer than the entire settle time.
+async function readyForChange(page: Page): Promise<string> {
+  const at = Date.now()
+  await page.clock.install({ time: new Date(at - 60_000) })
+  const id = await openLinkSheet(page, { width: 390, height: 844 })
+  const sheet = page.getByTestId('needs-you-sheet')
+  await expect(sheet).toHaveAttribute('data-settled', 'true')
+  await page.clock.pauseAt(new Date(at))
+  await expect(sheet).toHaveAttribute('data-settled', 'true')
+  return id
 }
 
-/**
- * Arms, in the page, a record of the sheet's settle state and of the presses on the page. It is armed BEFORE
- * the change that is to start the time again. The state lasts for the settle time only (500 ms), which a round
- * trip of a loaded machine can outlast, so the page records it as it comes and the case reads the record, and
- * never watches for the state from outside once the change is made.
- */
-async function recordSettling(page: Page): Promise<JSHandle<SettleRecord>> {
-  return page.evaluateHandle(() => {
-    const state = () => document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-settled') ?? null
-    const record: SettleRecord = { last: state(), changes: [], presses: [] }
-    new MutationObserver(() => {
-      const now = state()
-      if (now === record.last) return
-      record.last = now
-      record.changes.push({ settled: now, at: performance.now() })
-    }).observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-settled'],
-      childList: true,
-      subtree: true
-    })
-    window.addEventListener(
-      'pointerdown',
-      (event) => {
-        record.presses.push(event.timeStamp)
-      },
-      true
-    )
-    return record
-  })
+async function earlyPress(page: Page, holdThroughExpiry = false): Promise<void> {
+  const sheet = page.getByTestId('needs-you-sheet')
+  const open = page.getByTestId('link-open')
+  await expect(sheet).toHaveAttribute('data-settled', 'false', { timeout: 10_000 })
+  await page.clock.runFor(INSIDE)
+  await expect(sheet).toHaveAttribute('data-settled', 'false')
+  const box = await open.boundingBox()
+  if (box === null) throw new Error('Open is missing')
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await expect(refusedLine(page)).toContainText(/Nothing opened/)
+  await page.clock.runFor(holdThroughExpiry ? AFTER : TAP)
+  await expect(sheet).toHaveAttribute('data-settled', String(holdThroughExpiry))
+  await page.mouse.up()
+  await expect(refusedLine(page)).toBeVisible()
+  await expect(refusedLine(page)).toContainText(/Nothing opened/)
+  expect(await opened(page), 'a press inside the time opened nothing').toBe(0)
+  await page.clock.resume()
 }
-
-/**
- * Resolves as soon as the record shows that the sheet's answers stopped taking a press: the time that the
- * answers stand still ran again after the record was armed. The record is polled and not the state. A failure
- * shows the record, the state now and whether the page is visible, so that a change that never came is told
- * from one that came and was not read.
- */
-async function untilUnsettled(record: JSHandle<SettleRecord>): Promise<void> {
-  const seen = () =>
-    record.evaluate((each) => ({
-      unsettled: each.changes.some((change) => change.settled === 'false'),
-      changes: each.changes,
-      now: each.last,
-      visibility: document.visibilityState
-    }))
-  await expect
-    .poll(seen, { message: 'the time that the answers stand still ran again', timeout: 10_000, intervals: [50] })
-    .toMatchObject({ unsettled: true })
-}
-
-/** The record as text, for the message of a case: when the state changed and when each press began. */
-const told = async (record: JSHandle<SettleRecord>): Promise<string> => JSON.stringify(await record.jsonValue())
 
 /**
  * Resolves in the page once the window stands at `height` and the page's measures have stood still for three
@@ -196,20 +165,13 @@ async function untilHeightTaken(page: Page, height: number): Promise<void> {
 }
 
 test('a press before the settle time opens nothing, and one good press opens once', async ({ page }) => {
-  await openLinkSheet(page, { width: 390, height: 844 })
-  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-  const settling = await recordSettling(page)
+  await readyForChange(page)
   // A turn of the phone starts the time again, however long the sheet has stood: a press inside it opens
   // nothing and says why.
   await page.evaluate(() => {
     window.dispatchEvent(new Event('resize'))
   })
-  await untilUnsettled(settling)
-  await page.waitForTimeout(INSIDE)
-  expect(await press(page, page.getByTestId('link-open')), 'the press is a pointer’s').toBe(true)
-  await expect(refusedLine(page)).toBeVisible()
-  await expect(refusedLine(page)).toContainText(/Nothing opened/)
-  expect(await opened(page), 'a press inside the time opened nothing').toBe(0)
+  await earlyPress(page)
   // A refused press starts the clock again: a press well after it commits, once.
   await page.waitForTimeout(AFTER)
   expect(await press(page, page.getByTestId('link-open'))).toBe(true)
@@ -220,39 +182,41 @@ test('a press before the settle time opens nothing, and one good press opens onc
   expect(await dismissed(page), 'an open is no dismissal').toBe(0)
 })
 
-test('a press when the facts arrive again inside the time opens nothing', async ({ page }) => {
-  const id = await openLinkSheet(page, { width: 390, height: 844 })
-  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-  const settling = await recordSettling(page)
-  // The item is revised on the computer: the next read lists a new revision and the facts are read again.
-  await page.evaluate(
-    ({ question, given }) => {
-      const host = window.krTestHost
-      if (host === undefined) throw new Error('the host is not held')
-      host.questions.revise(question, { question: 'A program opened a link, again.' })
-      host.linkItems.script(question, { outcome: 'facts', facts: { ...given, question_id: question, revision: '3' } })
-    },
-    { question: id, given: { ...FACTS } }
-  )
-  await untilUnsettled(settling)
-  expect(await press(page, page.getByTestId('link-open'))).toBe(true)
-  expect(await opened(page), `a press just after the facts arrive opens nothing: ${await told(settling)}`).toBe(0)
-  await page.waitForTimeout(AFTER)
-  expect(await press(page, page.getByTestId('link-open'))).toBe(true)
-  await expect.poll(() => opened(page)).toBe(1)
-})
+for (const hold of [false, true]) {
+  const release = hold ? 'after the settle time' : 'inside the settle time'
+  test(`a press when the facts arrive again opens nothing on release ${release}`, async ({ page }) => {
+    const id = await readyForChange(page)
+    await expect(page.getByTestId('link-path')).toHaveText('/inbox')
+    await page.evaluate(
+      ({ question, given }) => {
+        const host = window.krTestHost
+        if (host === undefined) throw new Error('the host is not held')
+        host.questions.revise(question, { question: 'A program opened a link, again.' })
+        host.linkItems.script(question, { outcome: 'facts', facts: { ...given, question_id: question } })
+      },
+      { question: id, given: { ...FACTS, revision: '3', path: '/other', drawn: 'shop.example.com/other' } }
+    )
+    // Wake the next scheduled read. The new path proves the sheet drew the revised facts.
+    await page.clock.fastForward(1_500)
+    await expect(page.getByTestId('link-path')).toHaveText('/other')
+    await earlyPress(page, hold)
+    await page.waitForTimeout(AFTER)
+    expect(await press(page, page.getByTestId('link-open'))).toBe(true)
+    await expect.poll(() => opened(page)).toBe(1)
+    expect(await page.evaluate(() => window.krTestHost?.linkItems.opened[0])).toMatchObject({
+      expected_revision: '3',
+      drawn: 'shop.example.com/other'
+    })
+  })
+}
 
 test('a press just after the application returns to the foreground opens nothing', async ({ page }) => {
-  await openLinkSheet(page, { width: 390, height: 844 })
-  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-  const settling = await recordSettling(page)
+  await readyForChange(page)
   // The page is hidden and shown again, as the application is when the person comes back from a browser.
   await page.evaluate(() => {
     document.dispatchEvent(new Event('visibilitychange'))
   })
-  await untilUnsettled(settling)
-  expect(await press(page, page.getByTestId('link-open'))).toBe(true)
-  expect(await opened(page), `a press just after the return opens nothing: ${await told(settling)}`).toBe(0)
+  await earlyPress(page)
   await page.waitForTimeout(AFTER)
   expect(await press(page, page.getByTestId('link-open'))).toBe(true)
   await expect.poll(() => opened(page)).toBe(1)
@@ -385,70 +349,75 @@ async function openLongHost(page: Page): Promise<number> {
   return need / share
 }
 
-test('the block that commits is never left over the lines of a host that the sheet takes its form for', async ({ page }) => {
-  // The heights run through the line where the room holds the host above the block and the block. Wherever the
-  // block stands at the sheet's lower edge the whole host is above it; where the room holds both with some to
-  // spare the sheet takes that form, and where it does not hold both the block is the last part of the scroll.
-  // The figures of every height are in the failure's message.
-  const threshold = await openLongHost(page)
-  const forms = new Set<string>()
-  const ran: string[] = []
-  for (let height = Math.ceil((threshold + 80) / 10) * 10; height >= Math.max(300, threshold - 80); height -= 10) {
-    await page.setViewportSize({ width: 390, height })
-    await untilHeightTaken(page, height)
-    const state = await measureFit(page)
-    const spare = state.room - (state.above + state.block)
-    ran.push(`${String(height)}:${state.fit}:${spare.toFixed(0)}`)
-    forms.add(state.fit)
-    const where = `at ${String(height)} points high, with ${spare.toFixed(1)} points of room left over: ${JSON.stringify(state)}`
-    if (state.fit === 'fits') {
-      // The check allows two points: the fit's own tolerance is a point, a height that is rounded may add a half
-      // of one, and half a point is to spare.
-      expect(
-        state.hostBottom <= state.blockTop + 2,
-        `the block stays at the sheet's lower edge and the whole host is above it, ${where}`
-      ).toBe(true)
+// Each range crosses the boundary so that each sweep must see both forms.
+for (const band of ['upper', 'lower']) {
+  test(`the block that commits never covers the host when it fits (${band} heights)`, async ({ page }) => {
+    // The heights run through the line where the room holds the host above the block and the block. Wherever the
+    // block stands at the sheet's lower edge the whole host is above it; where the room holds both with some to
+    // spare the sheet takes that form, and where it does not hold both the block is the last part of the scroll.
+    // The figures of every height are in the failure's message.
+    const threshold = await openLongHost(page)
+    const forms = new Set<string>()
+    const ran: string[] = []
+    const top = Math.ceil((threshold + (band === 'upper' ? 80 : 10)) / 10) * 10
+    const bottom = Math.max(300, threshold - (band === 'upper' ? 20 : 80))
+    for (let height = top; height >= bottom; height -= 10) {
+      await page.setViewportSize({ width: 390, height })
+      await untilHeightTaken(page, height)
+      const state = await measureFit(page)
+      const spare = state.room - (state.above + state.block)
+      ran.push(`${String(height)}:${state.fit}:${spare.toFixed(0)}`)
+      forms.add(state.fit)
+      const where = `at ${String(height)} points high, with ${spare.toFixed(1)} points of room left over: ${JSON.stringify(state)}`
+      if (state.fit === 'fits') {
+        // The check allows two points: the fit's own tolerance is a point, a height that is rounded may add a half
+        // of one, and half a point is to spare.
+        expect(
+          state.hostBottom <= state.blockTop + 2,
+          `the block stays at the sheet's lower edge and the whole host is above it, ${where}`
+        ).toBe(true)
+      }
+      if (spare >= 20) expect(state.fit, `the room holds the host above the block and the block, ${where}`).toBe('fits')
+      if (spare <= -20) expect(state.fit, `the room holds not both, ${where}`).toBe('scrolls')
     }
-    if (spare >= 20) expect(state.fit, `the room holds the host above the block and the block, ${where}`).toBe('fits')
-    if (spare <= -20) expect(state.fit, `the room holds not both, ${where}`).toBe('scrolls')
-  }
-  expect([...forms].sort(), `the heights run through both forms (height, form, room left over: ${ran.join(' ')})`).toEqual([
-    'fits',
-    'scrolls'
-  ])
-})
+    expect([...forms].sort(), `the heights run through both forms (height, form, room left over: ${ran.join(' ')})`).toEqual([
+      'fits',
+      'scrolls'
+    ])
+  })
 
-test('the sheet never takes the form that fits at a height where the guard finds the host under the block', async ({
-  page
-}) => {
-  // The fit and the press guard read the host by one frame, the element's. The glyphs of the last line end above
-  // that frame by what a line of 1.3 leaves under them, so a fit that read the glyphs would take the fitting
-  // form for a height where the guard finds the host's frame under the block. Every whole point of height in
-  // a band around the line is run, and wherever the sheet takes the fitting form the host's frame ends above the
-  // block's top, within the guard's tolerance of a point and a half of one more that the block's rounded height
-  // may add.
-  const threshold = await openLongHost(page)
-  const forms = new Set<string>()
-  const ran: string[] = []
-  for (let height = Math.floor(threshold) - 6; height <= Math.ceil(threshold) + 6; height += 1) {
-    await page.setViewportSize({ width: 390, height })
-    await untilHeightTaken(page, height)
-    const state = await measureFit(page)
-    const clear = state.blockTop - state.hostBottom
-    ran.push(`${String(height)}:${state.fit}:${clear.toFixed(1)}`)
-    forms.add(state.fit)
-    if (state.fit === 'fits') {
-      expect(
-        clear >= -1.5,
-        `at ${String(height)} points high the host's frame ends ${(-clear).toFixed(1)} points under the block's top: ${JSON.stringify(state)}`
-      ).toBe(true)
+  test(`the sheet fits only when the guard finds the host above the block (${band} heights)`, async ({ page }) => {
+    // The fit and the press guard read the host by one frame, the element's. The glyphs of the last line end above
+    // that frame by what a line of 1.3 leaves under them, so a fit that read the glyphs would take the fitting
+    // form for a height where the guard finds the host's frame under the block. Every whole point of height in
+    // a band around the line is run, and wherever the sheet takes the fitting form the host's frame ends above the
+    // block's top, within the guard's tolerance of a point and a half of one more that the block's rounded height
+    // may add.
+    const threshold = await openLongHost(page)
+    const forms = new Set<string>()
+    const ran: string[] = []
+    const bottom = Math.floor(threshold) - (band === 'upper' ? 3 : 6)
+    const top = Math.ceil(threshold) + (band === 'upper' ? 6 : 3)
+    for (let height = bottom; height <= top; height += 1) {
+      await page.setViewportSize({ width: 390, height })
+      await untilHeightTaken(page, height)
+      const state = await measureFit(page)
+      const clear = state.blockTop - state.hostBottom
+      ran.push(`${String(height)}:${state.fit}:${clear.toFixed(1)}`)
+      forms.add(state.fit)
+      if (state.fit === 'fits') {
+        expect(
+          clear >= -1.5,
+          `at ${String(height)} points high the host's frame ends ${(-clear).toFixed(1)} points under the block's top: ${JSON.stringify(state)}`
+        ).toBe(true)
+      }
     }
-  }
-  expect([...forms].sort(), `the band holds both forms (height, form, points between host and block: ${ran.join(' ')})`).toEqual([
-    'fits',
-    'scrolls'
-  ])
-})
+    expect([...forms].sort(), `the band holds both forms (height, form, points between host and block: ${ran.join(' ')})`).toEqual([
+      'fits',
+      'scrolls'
+    ])
+  })
+}
 
 test('a second press while an open runs opens nothing', async ({ page }) => {
   await openLinkSheet(page, { width: 390, height: 844 })
