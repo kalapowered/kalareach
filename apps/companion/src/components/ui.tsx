@@ -1105,13 +1105,8 @@ function ToastCard({
     }
   }, [shell])
 
-  // The card is never drawn above the screen or over the top bar. Its foot rests where the style puts
-  // it (above the tab bar, a keyboard or a composer, whichever reaches highest). Where that leaves no
-  // height for it even with its words at one line, it is HELD: its top lies one gap under the top bar's
-  // foot, so it lies over the upper part of what is under it for its short time, and its words are cut
-  // to one line with an ellipsis (a reader has the whole sentence from the live region). The decision
-  // is made on the card's one-line form, so it does not depend on the form that the card is in; only
-  // `translate` moves the card, and no motion is added.
+  // Measure the resting one-line form each time. A compact notice must not supply the
+  // height that decides whether the resting form fits on the next observation.
   useLayoutEffect(() => {
     const element = card.current
     const frame = element?.offsetParent
@@ -1124,15 +1119,41 @@ function ToastCard({
       const gap = probe.getBoundingClientRect().height
       probe.remove()
       const frameBox = frame.getBoundingClientRect()
-      const limit = (bar?.getBoundingClientRect().bottom ?? frameBox.top) - frameBox.top - frame.clientTop + gap
-      // Where the card's top lies with its words at one line (its foot does not move with its height).
+      const origin = frameBox.top + frame.clientTop
+      const start = bar?.getBoundingClientRect().bottom ?? origin
+      element.removeAttribute('data-compact')
       element.setAttribute('data-held', '')
-      const down = limit - element.offsetTop + 0.5
-      if (down > 0) {
-        element.style.setProperty('--toast-down', `${String(down)}px`)
-      } else {
+      const down = start - origin + gap - element.offsetTop + 0.5
+      if (down <= 0) {
         element.removeAttribute('data-held')
         element.style.removeProperty('--toast-down')
+        return
+      }
+      element.style.setProperty('--toast-down', `${String(down)}px`)
+      const title = bar?.querySelector('.m-sessionbar-title')
+      if (!title) return
+      const keyboard = parseFloat(getComputedStyle(frame).getPropertyValue('--keyboard')) || 0
+      let end = frameBox.bottom - keyboard
+      for (const control of frame.querySelectorAll('.m-composer :is(button, textarea, input, a[href])')) {
+        const box = control.getBoundingClientRect()
+        if (box.height > 0 && box.width > 0) end = Math.min(end, box.top)
+      }
+      if (start + gap + element.offsetHeight + 1 <= end) return
+
+      const target = element.querySelector<HTMLElement>('.toast-controls .icon-btn')?.offsetHeight
+      if (!target) return
+      const space = end - start - target
+      if (space >= 0) {
+        const top = start - origin + Math.min(gap, space / 2)
+        element.style.setProperty('--notice-top', `${String(top)}px`)
+        element.setAttribute('data-compact', 'row')
+      } else {
+        const box = title.getBoundingClientRect()
+        const top = box.top - origin + (box.height - target) / 2
+        element.style.setProperty('--notice-top', `${String(top)}px`)
+        element.style.setProperty('--notice-left', `${String(box.left - frameBox.left - frame.clientLeft)}px`)
+        element.style.setProperty('--notice-width', `${String(box.width)}px`)
+        element.setAttribute('data-compact', 'title')
       }
     }
     measure()
@@ -1141,6 +1162,11 @@ function ToastCard({
     sizes?.observe(element)
     const bar = frame.querySelector('.m-topbar')
     if (bar !== null) sizes?.observe(bar)
+    const place = frame.querySelector('.m-main')
+    place?.addEventListener('scroll', measure, { passive: true })
+    for (const node of frame.querySelectorAll('.m-sessionbar-title, .m-composer, .m-composer-line')) {
+      sizes?.observe(node)
+    }
     // The bars, the keyboard and the composer publish their reach on the document: a change of any
     // of them moves the card's foot without changing the size of anything that is watched.
     const published =
@@ -1149,6 +1175,8 @@ function ToastCard({
     return () => {
       sizes?.disconnect()
       published?.disconnect()
+      place?.removeEventListener('scroll', measure)
+      element.removeAttribute('data-compact')
       element.removeAttribute('data-held')
       element.style.removeProperty('--toast-down')
     }
@@ -1178,6 +1206,10 @@ function ToastCard({
       className="toast"
       data-leaving={leaving ? 'true' : undefined}
       aria-hidden={leaving ? true : undefined}
+      onMouseDown={(event) => {
+        // A pointer dismissal leaves the keyboard, selection and composition with the draft.
+        if (shell && document.activeElement?.matches('.m-composer textarea')) event.preventDefault()
+      }}
       data-with-action={action === undefined ? undefined : ''}
       onTransitionEnd={(event) => {
         // The fade is what is drawn to the last: the card is gone when it has ended.

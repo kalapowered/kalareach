@@ -161,6 +161,9 @@
  * state never grows the bar with the text.
  */
 .m-sessionbar {
+  /* Keep the session in place and leave the space below the bar clear for a notice. */
+  padding-block-end: 0;
+  margin-block-end: var(--gap-2);
   --sb-state-size: min(calc(var(--chrome-unit) * 0.75), 14px);
 }
 
@@ -1727,6 +1730,74 @@
   text-overflow: ellipsis;
 }
 
+/* A short session can have just one target between the bar and the first control.
+   A held notice fades in place, even if the keyboard moves during its entry. */
+.m-shell:has(> .m-sessionbar) > .toast[data-held] {
+  transform: none;
+  transition-property: opacity;
+}
+
+.m-shell > .toast[data-compact] {
+  bottom: auto;
+  top: var(--notice-top);
+  translate: none;
+  height: var(--target);
+  max-block-size: none;
+  padding: 0;
+  border: none;
+  box-shadow: inset 0 0 0 1px var(--control-line);
+  flex-wrap: nowrap;
+  gap: 0;
+  font-size: min(0.75rem, 14px);
+}
+
+.m-shell > .toast[data-compact='title'] {
+  left: var(--notice-left);
+  width: var(--notice-width);
+  right: auto;
+}
+
+.m-shell:has(> .toast[data-compact='title']) .m-sessionbar-title {
+  opacity: 0;
+}
+
+.toast[data-compact] .toast-main {
+  display: block;
+  min-width: 0;
+}
+
+.toast[data-compact] .toast-main > [aria-hidden] {
+  display: none;
+}
+
+.toast[data-compact] .toast-text {
+  display: block;
+  padding-inline-start: 6px;
+}
+
+.toast[data-compact] .toast-controls {
+  gap: 0;
+}
+
+.toast[data-compact][data-with-action] .toast-controls {
+  width: min(100%, calc(var(--target) + 60px));
+}
+
+.toast[data-compact] button:active {
+  transform: none;
+}
+
+.toast[data-compact] .btn {
+  padding: 0;
+  font-size: min(0.75rem, 13px);
+  width: min(60px, calc(100% - var(--target)));
+  height: var(--target);
+}
+
+.toast[data-compact] button:focus-visible {
+  outline-offset: -3px;
+}
+
 /* A tighter measure than the toast's own keeps a notice of a few short words whole in its box at the
    largest text, where each line is tall. */
 .m-shell > .toast .toast-main {
@@ -1795,6 +1866,11 @@
 
   .m-topbar {
     padding-block: var(--gap-1);
+  }
+
+  .m-sessionbar {
+    padding-block: calc(var(--safe-top) + var(--gap-1)) 0;
+    margin-block-end: var(--gap-1);
   }
 }
 
