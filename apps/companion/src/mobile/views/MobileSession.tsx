@@ -170,6 +170,7 @@ import { useBook } from '../../app/drafts'
 import type { Lifecycle } from '../useLifecycle'
 import { minimumTarget, type Surface } from '../platform'
 import { ApprovalOffer } from '../../views/Approvals'
+import { outputVersions } from '../../views/OutputVersions'
 import { RetainedOutput } from '../../views/Output'
 
 /** What the view slot shows: a view, or the kept output over it. */
@@ -278,6 +279,7 @@ export function MobileSession({
     () => ({ token: token ?? null, running: standingOpen }),
     [token, standingOpen]
   )
+  const versions = useMemo(() => outputVersions(JSON.stringify([sessionId, token])), [sessionId, token])
   const { unread, answered: agentRead } = useSessionAgent(sessionId, { gate })
   // Whether the host serves this session's conversation, read while the screen is open. The view is
   // the person's press, else the route, else the conversation (`view.ts`): nothing the host says moves
@@ -2279,21 +2281,17 @@ export function MobileSession({
           // What the session wrote, as the host keeps it: read as the desktop reads it, under this
           // screen's opening so the output is the grant's, and kept where the reader left it when
           // the view changes.
-          <>
-            <div className="ms-output-close">
-              <Button
-                data-testid="close-output"
-                onClick={() => {
-                  remember()
-                  closeOutput()
-                  paneRef.current?.focus({ preventScroll: true })
-                }}
-              >
-                Close the output
-              </Button>
-            </div>
-            <RetainedOutput key={sessionId} sessionId={sessionId} gate={gate} />
-          </>
+          <RetainedOutput
+            key={versions.key}
+            sessionId={sessionId}
+            gate={gate}
+            phone={versions}
+            onClose={() => {
+              remember()
+              closeOutput()
+              paneRef.current?.focus({ preventScroll: true })
+            }}
+          />
         ) : liveScreen === false ? (
           <div className="m-empty">
             <p data-testid="no-live-screen">{NO_LIVE_SCREEN_WORDS}</p>

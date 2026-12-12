@@ -1078,11 +1078,15 @@
 .m-session[data-pane='output'] .retained-output {
   flex: 1 1 auto;
   min-block-size: 0;
+  container-type: inline-size;
+  gap: var(--gap-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .m-session[data-pane='output'] .output-scroll {
   flex: 1 1 auto;
-  min-block-size: 0;
+  min-block-size: calc(var(--target) + 26px);
   max-block-size: none;
 }
 
@@ -1097,12 +1101,121 @@
   margin-block-start: var(--gap-3);
 }
 
-/* The one control over the kept output, which goes back to where the person came from. */
-.ms-output-close {
+/* Close has its own column. The controls and the text move together if the
+ * keyboard leaves less room than a row of controls and a row of output. */
+.ms-output-tools {
   flex: none;
-  display: flex;
-  justify-content: flex-end;
-  padding-block-end: var(--gap-2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--target);
+  gap: var(--gap-1);
+  align-items: center;
+  padding: 4px;
+}
+
+.ms-output-tools .segmented {
+  justify-self: start;
+  max-inline-size: 100%;
+  flex-wrap: nowrap;
+}
+
+.ms-output-tools .segmented button {
+  transition: none;
+  justify-content: center;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.ms-output-tools > .icon-btn {
+  color: var(--text);
+  background: var(--subtle);
+}
+
+.ms-output-tools .segmented button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--text);
+  border-color: var(--line);
+  font-weight: 600;
+}
+
+.ms-output-tools > p,
+.output-pages {
+  grid-column: 1 / -1;
+}
+
+.output-pages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gap-1);
+}
+
+.output-pages > .btn {
+  padding-inline: 2px;
+}
+
+.output-short,
+.output-pages svg {
+  display: none;
+}
+
+@container (max-width: 12rem) {
+  .output-pages span {
+    display: none;
+  }
+
+  .output-pages svg {
+    display: block;
+    inline-size: max(24px, 0.625rem);
+    block-size: max(24px, 0.625rem);
+  }
+}
+
+@container (max-width: 8rem) {
+  .output-full {
+    display: none;
+  }
+
+  .output-short {
+    display: inline;
+  }
+}
+
+@container (max-width: 16rem) {
+  .output-qualifier {
+    display: none;
+  }
+
+  .ms-output-tools .segmented {
+    justify-self: stretch;
+  }
+
+  :root[data-surface] .ms-output-tools .segmented button {
+    padding-inline: 2px;
+  }
+}
+
+.output-reveal {
+  display: block;
+  max-inline-size: 100%;
+  min-block-size: var(--target);
+  min-inline-size: var(--target);
+  padding: 0.3em min(6px, 0.5em);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-control);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 0.8125rem/1.3 var(--font-system);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: none;
+}
+
+.output-reveal:active {
+  background: var(--subtle);
+}
+
+.output-reveal:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /*

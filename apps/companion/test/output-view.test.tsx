@@ -20,6 +20,7 @@ import { fakeHost } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
 import type { Openings } from '../src/model/openings'
 import { PAST_THE_END } from '../src/model/output'
+import { matchVersions, outputVersions } from '../src/views/OutputVersions'
 import { RetainedOutput } from '../src/views/Output'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -827,6 +828,80 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(await readLiveEnd(controls, asked)).toBe(8)
   })
 
+  it('keeps the eight phone reads across mode changes during a fill and a return from another pane', async () => {
+    laidOut()
+    const { port, asked, controls, release } = holding(5)
+    controls.records.appendOutput(SESSION_BUILD, (REPAINT + 'printed line').repeat(14 * 256))
+    const phone = outputVersions('build')
+    const pane = (
+      <RetainedOutput sessionId={SESSION_BUILD} phone={phone} pageBytes={4096} windowBytes={81920} cadenceMs={600000} />
+    )
+    const view = render(<AppProvider port={port}>{pane}</AppProvider>)
+    await waitFor(() => { expect(asked).toHaveLength(5) })
+    const before = held()
+    fireEvent.click(screen.getByRole('button', { name: 'All versions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Compact' }))
+    expect(held()).toEqual(before)
+    expect(asked).toHaveLength(5)
+    release()
+    await waitFor(() => { expect(held()).toHaveLength(9) }, { timeout: 6000 })
+    await turn()
+    expect(olderReads(asked)).toBe(8)
+    view.rerender(<AppProvider port={port}>{null}</AppProvider>)
+    view.rerender(<AppProvider port={port}>{pane}</AppProvider>)
+    await turn()
+    expect(olderReads(asked)).toBe(8)
+    expect(held()).toHaveLength(9)
+  })
+
+  it('keeps an expanded line as older and newer pages replace both of its ends', async () => {
+    laidOut(600)
+    const { port, controls } = scripted()
+    const printed = Array.from({ length: 24 }, (_, i) => String(i).padStart(4, '0'))
+    controls.records.appendOutput(SESSION_BUILD, REPAINT + printed.join(REPAINT))
+    const phone = outputVersions('build')
+    render(
+      <AppProvider port={port}>
+        <RetainedOutput sessionId={SESSION_BUILD} phone={phone} pageBytes={32} windowBytes={64} cadenceMs={600000} />
+      </AppProvider>
+    )
+    const show = await screen.findByRole('button', { name: 'Show 7 earlier versions' })
+    await turn()
+    fireEvent.click(show)
+    const text = () => screen.getByTestId('output-scroll').querySelector('.output-text')?.textContent
+    for (const first of [12, 8, 4]) {
+      await turn()
+      fireEvent.click(screen.getByRole('button', { name: 'Older' }))
+      await waitFor(() => { expect(text()).toContain(printed.slice(first, first + 8).join('\n')) })
+      expect(screen.getByRole('button', { name: 'Hide 7 earlier versions' })).toHaveAttribute('aria-expanded', 'true')
+      expect(text()).not.toContain(printed[first + 8])
+      expect(held()).toHaveLength(2)
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'All versions' }))
+    for (const first of [8, 12, 16]) {
+      await turn()
+      fireEvent.click(screen.getByRole('button', { name: 'Newer' }))
+      await waitFor(() => { expect(text()).toBe(printed.slice(first, first + 8).join('\n')) })
+      expect(held()).toHaveLength(2)
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Compact' }))
+    expect(screen.getByRole('button', { name: 'Hide 7 earlier versions' })).toHaveAttribute('aria-expanded', 'true')
+    expect(text()).toContain(printed.slice(16).join('\n'))
+  })
+
+  it('never transfers a disclosure between adjacent return ranges, even beyond safe integer precision', () => {
+    const first = 9007199254740993n
+    const range = (offset: bigint) => ({
+      key: String(first + offset), lastKey: String(first + offset + 20n), start: 0, last: 4, end: 5, count: 3
+    })
+    const selected = { all: false, expanded: [range(0n)] }
+    expect(matchVersions(selected, [range(-21n), range(21n)]).expanded).toEqual([])
+    const next = matchVersions(selected, [range(-21n), range(20n), range(41n)])
+    expect(next.expanded).toEqual([{ key: String(first + 20n), lastKey: String(first + 40n) }])
+    expect(matchVersions(next, [range(40n)]).expanded).toHaveLength(1)
+    expect(matchVersions(next, [range(41n)]).expanded).toHaveLength(0)
+  })
+
   it('never lets a page go from the live end to make room for an older one', async () => {
     laidOut()
     const { port, asked, controls } = scripted()
@@ -1132,6 +1207,41 @@ describe('the view reading older pages by itself while its text does not fill it
     )
     await turn()
     expect(asked).toHaveLength(7)
+  })
+
+  it('keeps a phone at the live end on a resize scroll before observation and honours the next reader scroll', async () => {
+    resized.length = 0
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    laidOut()
+    const { port, controls, asked } = scripted()
+    controls.records.appendOutput(SESSION_BUILD, 'visible\n'.repeat(40))
+    render(
+      <AppProvider port={port}>
+        <RetainedOutput sessionId={SESSION_BUILD} phone={outputVersions('reflow')} cadenceMs={600000} />
+      </AppProvider>
+    )
+    await waitFor(() => { expect(held()).toHaveLength(1) })
+    await turn()
+    const element = screen.getByTestId('output-scroll')
+    const reads = asked.length
+    const before = element.scrollHeight
+    // An earlier resize clamped the scroll to zero. Its scroll event arrives after the font grew.
+    laidOut(300, 48)
+    expect(element.scrollHeight).toBeGreaterThan(before)
+    element.scrollTop = 0
+    fireEvent.scroll(element)
+    expect(element).toHaveAttribute('data-following', 'true')
+    expect(element.scrollTop).toBe(element.scrollHeight)
+    expect(asked).toHaveLength(reads)
+    // At the same layout a scroll really does belong to the reader.
+    element.scrollTop = 140
+    fireEvent.scroll(element)
+    expect(element).toHaveAttribute('data-following', 'false')
+    act(() => {
+      for (const observer of resized) observer()
+    })
+    expect(element.scrollTop).toBe(140)
+    expect(asked).toHaveLength(reads)
   })
 
   it('puts the newest rows at the foot again when the pane gets shorter while the window follows', async () => {
