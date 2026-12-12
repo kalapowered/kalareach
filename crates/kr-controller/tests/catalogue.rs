@@ -1305,6 +1305,7 @@ async fn a_daemon_seeds_its_catalogue_only_when_it_is_asked_to() {
         "a daemon that is not asked to seed lists no catalogue"
     );
 
+    // A test build of this program has the tester feature only if its command line names it.
     let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("the bundle compiled in");
     let passes = controller.passes_asked();
     let outcome = controller.seed_catalogue(&bundle).await;

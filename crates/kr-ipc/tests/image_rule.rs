@@ -88,8 +88,9 @@ const PRODUCT_FEATURES: [(&str, &str); 4] = [
     ("kr-term", "conformance"),
     // A feature of the product for a tester cut alone: it compiles the tester set's root keys and
     // embeds the tester bundle in place of the development one. A production build never sets it
-    // and no member of the workspace does; the shipped-hold gate sets it for its held tester build
-    // only. It is no seam a test acts through.
+    // and no member of the workspace does. Three steps set it: a tester cut's build step, the held
+    // tester build of the shipped-hold gate, and the hosted `rust` job's test step of the
+    // catalogue crate with its second clippy line. It is no seam a test acts through.
     ("kr-plugin-catalogue", "tester-trust"),
 ];
 

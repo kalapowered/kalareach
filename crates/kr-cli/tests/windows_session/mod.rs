@@ -1153,6 +1153,7 @@ impl WorkerHost {
     ///
     /// Panics when the bundle is not whole.
     pub async fn seed_bundled_agents(&self) {
+        // A test build of this program has the tester feature only if its command line names it.
         let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("a whole bundle");
         let outcome = self
             .controller

@@ -122,6 +122,7 @@ async fn answers(host: &kr_ipc::testing::TempHost) -> (HostDoctorResult, PluginL
 /// it has no catalogue at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_daemon_seeds_its_catalogue_from_the_bundle_only_when_started_with_seed() {
+    // A test build of this program has the tester feature only if its command line names it.
     let bundle =
         kr_plugin_catalogue::SeedBundle::embedded().expect("the committed bundle is whole");
 

@@ -21,9 +21,9 @@
 # the three strings of the stand-in service manager's seam (the variable `KR_MANAGER_STAND_IN`, the
 # sentence of its refusal and the marker's file name `kr-manager-stand-in.installation`), which
 # proves that a search which finds nothing is not a search that cannot find, and no program of
-# either release build may hold any of them. It builds the control daemon with the tester set as a
-# held build of its own (`-p kr-controller --features kr-plugin-catalogue/tester-trust`): that
-# program has to hold the key identifier of every role of the tester root file and the root's
+# either release build may hold any of them. The control daemon with the tester set is the second
+# build, a held build of its own (`-p kr-controller --features kr-plugin-catalogue/tester-trust`):
+# that program has to hold the key identifier of every role of the tester root file and the root's
 # identifiers that the generated trust file of the tester set names, and no program of either
 # release build may hold one. The profile is the release one throughout: it is what a person
 # installs.

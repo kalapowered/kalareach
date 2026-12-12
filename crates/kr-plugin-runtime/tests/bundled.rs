@@ -177,6 +177,7 @@ async fn the_bundled_generation_seeds_a_fresh_installation_with_nothing_reachabl
 
     let home = tempfile::tempdir().expect("a directory");
     let mut catalogue = offline_catalogue(home.path());
+    // A test build of this program has the tester feature only if its command line names it.
     let bundle = SeedBundle::embedded().expect("the committed bundle is whole");
     assert!(
         catalogue.repositories().expect("records").is_empty(),

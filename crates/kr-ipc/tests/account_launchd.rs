@@ -983,6 +983,7 @@ fn a_shipped_program_holds_none_of_the_launchd_refusal() {
         .join("../../bundled-plugins-tester/metadata/root.json");
     let root = std::fs::read_to_string(&root)
         .unwrap_or_else(|error| panic!("the tester root file cannot be read: {error}"));
+    // The gate's own run alone covers how this list is assembled from the two files.
     let mut identifiers = role_identifiers(&root).unwrap_or_else(|error| panic!("{error}"));
     identifiers.extend(
         tester_identifiers(&text)
