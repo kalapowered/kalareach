@@ -843,6 +843,10 @@ fn particulars(subject: &Subject, host_states_placement_reading: bool) -> Option
                     "Catalogue revision",
                     plan.admission_revision.get().to_string(),
                 ),
+                exact(
+                    "Command selection",
+                    kr_protocol::scalars::to_base64url(plan.selection_digest.as_bytes()),
+                ),
                 exact("Action", params.action_id.to_string()),
                 exact("Host", plan.host_device_id.to_string()),
                 exact("Device", params.device_id.to_string()),
@@ -1232,6 +1236,111 @@ mod tests {
         listed.request.destination_rights = CanonicalSet::new();
         listed.subject = Ok(subject);
         listed
+    }
+
+    #[test]
+    fn a_setup_shows_the_signed_effect_and_all_release_and_pairing_facts() {
+        use kr_protocol::agent_programs::SetupPrior;
+        use kr_protocol::catalogue::PluginSetupParams;
+        use kr_protocol::confirmation::PluginSetupPlan;
+        use kr_protocol::ids::{ActionId, ActorId, GrantId};
+        use kr_protocol::scalars::{U64, to_base64url};
+        let installation = installation();
+        for prior in [SetupPrior::UntouchedSeed, SetupPrior::NeverInstalled] {
+            let params = PluginSetupParams {
+                action_id: ActionId::new(Uuid::from_bytes([2; 16])),
+                device_id: DeviceId::new(Uuid::from_bytes([3; 16])),
+                grant_id: GrantId::new(Uuid::from_bytes([4; 16])),
+                environment_id: installation.environment_id,
+                catalogue_id: "official".to_owned(),
+                plugin_id: kr_protocol::ids::PluginId::new("kalareach/codex").expect("id"),
+                version: "0.4.0".to_owned(),
+                package_digest: installation.package_digest.clone(),
+                prior,
+                grant: vec!["command_integration.launch".to_owned()],
+            };
+            let plan = PluginSetupPlan {
+                notices: install_notices(&params.grant)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                params: params.clone(),
+                host_device_id: DeviceId::new(Uuid::from_bytes([5; 16])),
+                actor_id: ActorId::new("device:phone").expect("actor"),
+                pairing_digest: Digest256::from_bytes([6; 32]),
+                selection_digest: Digest256::from_bytes([7; 32]),
+                enrolment: "8".repeat(32),
+                root_digest: "9".repeat(64),
+                generation: U64::new(10),
+                index_digest: "a".repeat(64),
+                admission_revision: U64::new(11),
+                publisher_id: "kalareach".to_owned(),
+                ceiling: vec!["metadata.match".to_owned()],
+                requested: vec![
+                    "command_integration.launch".to_owned(),
+                    "metadata.match".to_owned(),
+                ],
+                grant_statement: Nullable::some("Launches the command.".to_owned()),
+                enabled: true,
+            };
+            let listed = listed_subject(
+                Subject::PluginSetup(Box::new(plan.clone())),
+                SensitiveAction::GrantExecutableCapability,
+            );
+            let view = describe("setup", "studio", &listed, NOW);
+            assert!(view.checkable);
+            assert_eq!(view.expires_at_ms, listed.request.expires_at_ms.get());
+            assert_eq!(view.title, "Set up a plugin");
+            assert_eq!(view.statement, plan.grant_statement.0);
+            assert_eq!(view.notice, Some(plan.notices.join(" ")));
+            let change = match prior {
+                SetupPrior::UntouchedSeed => "Grant permissions to the enabled bundled plugin.",
+                SetupPrior::NeverInstalled => "Install and enable this plugin.",
+            };
+            assert_eq!(
+                view.facts,
+                vec![
+                    fact("Change", change, false),
+                    fact("Plugin", "kalareach/codex 0.4.0", true),
+                    fact("From", "official", false),
+                    fact("Package hash", &grouped_hex(&params.package_digest), true),
+                    fact("Granted", "command_integration.launch", true),
+                    fact("Allowed by the repository", "metadata.match", true),
+                    fact(
+                        "Settings",
+                        "Existing settings can take effect. Setup starts no program.",
+                        false
+                    ),
+                    fact("Publisher", "kalareach", true),
+                    fact(
+                        "Requested",
+                        "command_integration.launch, metadata.match",
+                        true
+                    ),
+                    fact("Environment", &params.environment_id.to_string(), true),
+                    fact("Repository", &plan.enrolment, true),
+                    fact("Root hash", &grouped_hex(&plan.root_digest), true),
+                    fact("Index generation", "10", true),
+                    fact("Index hash", &grouped_hex(&plan.index_digest), true),
+                    fact("Catalogue revision", "11", true),
+                    fact(
+                        "Command selection",
+                        &to_base64url(plan.selection_digest.as_bytes()),
+                        true
+                    ),
+                    fact("Action", &params.action_id.to_string(), true),
+                    fact("Host", &plan.host_device_id.to_string(), true),
+                    fact("Device", &params.device_id.to_string(), true),
+                    fact("Actor", "device:phone", true),
+                    fact("Grant", &params.grant_id.to_string(), true),
+                    fact(
+                        "Grant hash",
+                        &to_base64url(plan.pairing_digest.as_bytes()),
+                        true
+                    )
+                ]
+            );
+        }
     }
 
     fn enrolment() -> CatalogueTrustPlan {
