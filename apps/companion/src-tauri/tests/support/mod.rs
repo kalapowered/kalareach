@@ -1146,6 +1146,25 @@ impl Companion {
         }
     }
 
+    /// Calls `command` as `call` does and keeps what the page receives as `call` keeps it, but waits
+    /// for the answer at most `within`: a call that does not answer fails the case at its own bound.
+    pub async fn call_within(
+        &self,
+        command: &str,
+        body: serde_json::Value,
+        within: Duration,
+    ) -> Result<serde_json::Value, serde_json::Value> {
+        let answered = tokio::time::timeout(within, self.start_call(command, body))
+            .await
+            .unwrap_or_else(|_| panic!("{command} answers within {within:?}"))
+            .expect("the call ran");
+        match &answered {
+            Ok(answer) => self.answered.keep(answer),
+            Err(refusal) => self.answered.keep(refusal),
+        }
+        answered
+    }
+
     /// Starts `command` as `call` makes it, and returns at once with what will answer: the call
     /// goes on while the test does something else, as a page's call does.
     pub fn start_call(

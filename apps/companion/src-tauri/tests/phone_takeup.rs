@@ -302,8 +302,9 @@ async fn refused_choice(
 
 /// A forget of `reference` with the decision that its end wakes held at the gate: answers what the
 /// forget told, every view the moment it was told and the hold. The baseline `before` is read
-/// again once the hold stands, and the case fails where the views moved since.
-fn forgotten_by_hand(
+/// again once the hold stands, and the case fails where the views moved since. The forget is waited
+/// for at most [`TAKEN_WITHIN`].
+async fn forgotten_by_hand(
     companion: &Companion,
     before: &Views,
     reference: &str,
@@ -311,7 +312,13 @@ fn forgotten_by_hand(
     let state = companion.app.state::<companion_tauri::AppState>();
     let later = state.hold_the_choice_at(ChoicePoint::BeforeGate);
     unmoved_since(before, &views_of(companion));
-    let told = companion.call("hosts_forget", json!({ "reference": reference }));
+    let told = companion
+        .call_within(
+            "hosts_forget",
+            json!({ "reference": reference }),
+            TAKEN_WITHIN,
+        )
+        .await;
     (told, views_of(companion), later)
 }
 
@@ -1181,7 +1188,7 @@ async fn a_forget_whose_first_write_fails_at_the_flush_leaves_the_file_as_it_sta
         "the connection to the host in use is up"
     );
     let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
-    let (answered, after, decision) = forgotten_by_hand(companion, &before, &reference);
+    let (answered, after, decision) = forgotten_by_hand(companion, &before, &reference).await;
     drop(refused_flush);
     let refused = answered.expect_err("the forget is refused");
     assert!(
@@ -1276,7 +1283,7 @@ async fn a_forget_that_failed_at_the_flush_is_undone_by_the_earlier_file_and_the
     let before = views_of(companion);
 
     let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
-    let (answered, after, decision) = forgotten_by_hand(companion, &before, &reference);
+    let (answered, after, decision) = forgotten_by_hand(companion, &before, &reference).await;
     drop(refused_flush);
     let refused = answered.expect_err("the forget is refused");
     assert!(
@@ -1501,7 +1508,7 @@ async fn a_forget_whose_records_cannot_be_read_again_ends_the_connection_and_lea
     let hosts = &device.pairing().hosts;
     let flush = hosts.fail_hosts_flush();
     let reread = hosts.fail_the_read_after_a_failed_write();
-    let (answered, after, waiting) = forgotten_by_hand(companion, &before, &reference);
+    let (answered, after, waiting) = forgotten_by_hand(companion, &before, &reference).await;
     drop(reread);
     drop(flush);
     assert!(answered.is_err(), "the failure is told");
@@ -1566,7 +1573,7 @@ async fn an_unproved_forget_whose_read_still_lists_the_host_says_nothing_of_a_ho
     let hosts = &device.pairing().hosts;
     let write = hosts.fail_hosts_write();
     let reread = hosts.fail_the_read_after_a_failed_write();
-    let (answered, after, waiting) = forgotten_by_hand(companion, &before, &reference);
+    let (answered, after, waiting) = forgotten_by_hand(companion, &before, &reference).await;
     drop(reread);
     drop(write);
     let told = answered.expect_err("the forget did not come to proof");
@@ -3852,7 +3859,7 @@ async fn a_forget_that_fails_over_a_damaged_file_takes_the_damaged_sentence_away
     let reference = reference_for(companion, &host);
     let device = companion.device();
     let write = device.pairing().hosts.fail_hosts_write();
-    let (answered, after, waiting) = forgotten_by_hand(companion, &before, &reference);
+    let (answered, after, waiting) = forgotten_by_hand(companion, &before, &reference).await;
     drop(write);
     answered.expect_err("the forget did not finish");
     assert!(
