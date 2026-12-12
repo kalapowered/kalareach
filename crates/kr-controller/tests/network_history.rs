@@ -574,18 +574,22 @@ impl Rig {
     /// Turns privacy mode on or off at the daemon's local socket, and waits until the worker holds
     /// the mode: its retained output removed when it is on.
     async fn privacy(&self, enabled: bool) {
-        self.host
-            .client()
-            .await
-            .mutate(
-                Method::PrivacySet,
-                ActionId::new(kr_ipc::new_uuid()),
-                ActionTarget::environment(self.host.environment_id),
-                &PrivacySetParams { enabled },
-            )
-            .await
-            .expect("the call reaches the daemon")
-            .expect("privacy mode is set");
+        tokio::time::timeout(PATIENCE, async {
+            self.host
+                .client()
+                .await
+                .mutate(
+                    Method::PrivacySet,
+                    ActionId::new(kr_ipc::new_uuid()),
+                    ActionTarget::environment(self.host.environment_id),
+                    &PrivacySetParams { enabled },
+                )
+                .await
+                .expect("the call reaches the daemon")
+                .expect("privacy mode is set");
+        })
+        .await
+        .expect("the daemon set privacy mode within the bound");
         until("the worker holding privacy mode", || async {
             let session = self.worker.runtime().session();
             session.privacy().is_enabled() == enabled

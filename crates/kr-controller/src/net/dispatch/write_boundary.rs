@@ -730,14 +730,47 @@ async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_connec
     }
 }
 
+/// What the attempt of [`Publishing`] saw of the change of privacy mode it started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ChangeSeen {
+    /// The change was under way: it had asked for the state's write side, which the attempt held
+    /// the read side of, and had not ended.
+    under_way: bool,
+    /// The generation stayed as it was for [`HELD_FOR`] after the change was seen under way, and
+    /// the change had not ended.
+    generation_held: bool,
+}
+
+/// How long the attempt of [`Publishing`] watches the generation once it has seen the change under
+/// way. A change that could publish would have moved the generation long before.
+const HELD_FOR: Duration = Duration::from_millis(300);
+
 /// A sink whose attempt, the hand-over of one frame's bytes, starts a change of privacy mode on
-/// another thread and keeps the attempt going for a while. It says whether the change had ended
-/// when the attempt did.
+/// another thread and keeps the attempt going until it has seen the change under way and watched
+/// the generation for a fixed bound. It says what it saw.
+///
+/// The attempt is synchronous by design, so its waits are bounded spins on atomics and a clock, and
+/// none of them is a sleep.
 struct Publishing {
     controller: Arc<Controller>,
-    published_inside: std::sync::Mutex<Option<bool>>,
+    seen: std::sync::Mutex<Option<ChangeSeen>>,
     publisher: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     frames: std::sync::Mutex<Vec<ControlFrame>>,
+}
+
+/// Waits until the change that `publisher` makes has ended, and fails the test when it has not
+/// within [`WAIT_BOUND`].
+async fn ended(publisher: std::thread::JoinHandle<()>) {
+    tokio::time::timeout(WAIT_BOUND, async {
+        while !publisher.is_finished() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the change did not end within {WAIT_BOUND:?}"));
+    publisher
+        .join()
+        .expect("the change ended once the attempt had");
 }
 
 impl std::fmt::Debug for Publishing {
@@ -756,13 +789,39 @@ impl FrameSink for Arc<Publishing> {
         Box::pin(async move {
             Ok(admits(&mut || {
                 let controller = Arc::clone(&self.controller);
-                let publisher = std::thread::spawn(move || privacy_changes(&controller, true));
-                std::thread::sleep(Duration::from_millis(300));
+                let generation = controller.privacy.generation_now();
+                let publisher = std::thread::spawn({
+                    let controller = Arc::clone(&controller);
+                    move || privacy_changes(&controller, true)
+                });
+                // The change is under way once it has asked for the state's write side, which
+                // this attempt holds the read side of. A change that was never seen under way
+                // before it ended was not held by the attempt.
+                let until = std::time::Instant::now() + WAIT_BOUND;
+                while !controller.privacy.state().observed().changing
+                    && !publisher.is_finished()
+                    && std::time::Instant::now() < until
+                {
+                    std::thread::yield_now();
+                }
+                let under_way =
+                    controller.privacy.state().observed().changing && !publisher.is_finished();
+                // A change that could publish would have moved the generation long before this
+                // bound ends.
+                let mut generation_held = under_way;
+                let watched_until = std::time::Instant::now() + HELD_FOR;
+                while generation_held && std::time::Instant::now() < watched_until {
+                    generation_held = controller.privacy.generation_now() == generation
+                        && !publisher.is_finished();
+                    std::thread::yield_now();
+                }
                 *self
-                    .published_inside
+                    .seen
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(publisher.is_finished());
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ChangeSeen {
+                    under_way,
+                    generation_held,
+                });
                 *self
                     .publisher
                     .lock()
@@ -787,7 +846,7 @@ async fn a_change_of_privacy_mode_waits_for_the_attempt_that_is_handing_rows_abo
     let controller = super::super::tests::daemon(&temp).await;
     let sink = Arc::new(Publishing {
         controller: Arc::clone(&controller),
-        published_inside: std::sync::Mutex::new(None),
+        seen: std::sync::Mutex::new(None),
         publisher: std::sync::Mutex::new(None),
         frames: std::sync::Mutex::new(Vec::new()),
     });
@@ -809,13 +868,18 @@ async fn a_change_of_privacy_mode_waits_for_the_attempt_that_is_handing_rows_abo
         Written::Sent,
         "the first frame goes under the generation the link was made under"
     );
-    assert_eq!(
-        *sink
-            .published_inside
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-        Some(false),
-        "the change began during the attempt and had not ended when the attempt did"
+    let seen = sink
+        .seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .expect("the attempt ran and said what it saw");
+    assert!(
+        seen.under_way,
+        "the change was seen under way during the attempt, waiting for the state"
+    );
+    assert!(
+        seen.generation_held,
+        "the generation stayed as it was until the attempt had ended"
     );
     let publisher = sink
         .publisher
@@ -823,9 +887,7 @@ async fn a_change_of_privacy_mode_waits_for_the_attempt_that_is_handing_rows_abo
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
         .expect("the attempt started a change");
-    publisher
-        .join()
-        .expect("the change ended once the attempt had");
+    ended(publisher).await;
     assert_ne!(
         controller.privacy.generation_now(),
         grant.privacy_generation.expect("a link with rows above"),
