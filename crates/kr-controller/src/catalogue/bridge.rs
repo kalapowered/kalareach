@@ -448,7 +448,8 @@ impl WorkerBridge {
     /// module's snapshots (`epoch`): a whole frame ends the need that a partial one made only if
     /// its snapshot is no older than the newest partial one's. The check that a computation's
     /// result is whole is made where the computation ends, and a frame is taken after it: a
-    /// partial computation can end and send its frame between the two.
+    /// partial computation can end and send its frame between the two. A caller that never notes a
+    /// frame's epoch gets the order of the frames alone, as before the epochs.
     pub fn note_epoch(&self, session_id: SessionId, frame: FrameId, epoch: u64) {
         let mut members = self.members();
         let Some(member) = members.members.get_mut(&session_id) else {
@@ -1189,6 +1190,50 @@ mod tests {
             .expect("a frame");
         bridge.accept(member, report(above, 3, Vec::new()));
         assert!(!bridge.needs_round(member, 5, &installed));
+    }
+
+    /// A second partial frame made from an older snapshot than the first one leaves what the
+    /// member is owed as it was: a whole frame made from a snapshot between the two, answered above
+    /// both frames, ends nothing, and one made from a snapshot as new as the newest partial one's
+    /// ends the need.
+    #[test]
+    fn a_later_partial_frame_from_an_older_snapshot_does_not_lower_what_the_member_is_owed() {
+        let bridge = known_bridge(3);
+        let member = recorded(&bridge, 1);
+        let installed = |_: &ReleaseKey| true;
+        let newest = bridge
+            .next_frame(member, 5, BTreeSet::new(), keys(&[release(2)]))
+            .expect("a frame");
+        bridge.note_epoch(member, newest, 5);
+        bridge.unanswered(member);
+        let older = bridge
+            .next_frame(member, 5, BTreeSet::new(), keys(&[release(2)]))
+            .expect("a frame");
+        bridge.note_epoch(member, older, 3);
+        bridge.unanswered(member);
+
+        let between = bridge
+            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .expect("a frame");
+        bridge.note_epoch(member, between, 4);
+        assert_eq!(
+            bridge.accept(member, report(between, 1, Vec::new())),
+            Acceptance::Reconciled
+        );
+        assert!(
+            bridge.needs_round(member, 5, &installed),
+            "a whole frame from a snapshot older than the newest partial one's ends no need"
+        );
+
+        let current = bridge
+            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .expect("a frame");
+        bridge.note_epoch(member, current, 5);
+        bridge.accept(member, report(current, 2, Vec::new()));
+        assert!(
+            !bridge.needs_round(member, 5, &installed),
+            "the control: a whole frame from a snapshot as new as the newest partial one's does"
+        );
     }
 
     /// The first frame of a snapshot that holds a release back makes the same record as any
