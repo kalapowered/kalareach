@@ -2110,6 +2110,27 @@ fn capabilities_from(text: &str) -> CatalogueResult<Vec<PluginCapability>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn each_local_write_consumes_the_creation_witness() {
+        for sql in [
+            "INSERT INTO installations VALUES ('env','plugin','key','repo','publisher','name','version','digest',1,0,'[]','[]','[]','[]')",
+            "INSERT INTO enrolments VALUES ('key','repo','local','metadata','targets',X'00','{}','[]',NULL,NULL,0)",
+        ] {
+            let root = tempfile::tempdir().expect("directory");
+            let db = Db::open(root.path()).expect("catalogue");
+            let count = || {
+                db.connection
+                    .query_row("SELECT count(*) FROM temp.creation", [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .expect("creation")
+            };
+            assert_eq!(count(), 1);
+            db.connection.execute(sql, []).expect("prior write");
+            assert_eq!(count(), 0);
+        }
+    }
+
     fn recorded(path: &Path) -> i64 {
         Connection::open(path)
             .expect("opens")

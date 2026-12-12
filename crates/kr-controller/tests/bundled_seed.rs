@@ -246,3 +246,51 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
         "no repository is enrolled again and nothing is warned about: {catalogue:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_first_controller_can_start_package_history() {
+    let host = kr_ipc::testing::TempHost::create();
+    let program = host.root().join("kr-controller");
+    kr_ipc::testing::place_program(
+        std::path::Path::new(env!("CARGO_BIN_EXE_kr-controller")),
+        &program,
+    );
+    let directory = host.environment().state_dir().join("catalogue");
+    let file = directory.join(kr_plugin_catalogue::db::DATABASE_FILE);
+    for _ in 0..2 {
+        let daemon = Daemon::start(&program, &host, true);
+        let (_, plugins) = answers(&host).await;
+        assert!(!plugins.plugins.is_empty());
+        let db = rusqlite::Connection::open(&file).expect("catalogue");
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, 4);
+        let count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM setup_history h
+            JOIN installations i USING(environment_id,plugin_id,enrolment_key,package_digest)
+            WHERE h.seeded=1 AND environment_id=?1",
+                [host.environment_id().to_string()],
+                |row| row.get(0),
+            )
+            .expect("history");
+        assert_eq!(usize::try_from(count), Ok(plugins.plugins.len()));
+        drop(db);
+        drop(daemon);
+    }
+    std::fs::rename(&directory, host.root().join("previous-catalogue"))
+        .expect("save the first catalogue");
+    let _daemon = Daemon::start(&program, &host, true);
+    let (_, plugins) = answers(&host).await;
+    assert!(!plugins.plugins.is_empty());
+    let db = rusqlite::Connection::open(&file).expect("replacement");
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='setup_history'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("schema");
+    assert_eq!(count, 0);
+}

@@ -6031,6 +6031,47 @@ async fn a_rollback_is_refused_naming_a_store_the_older_release_cannot_read() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_refuses_a_catalogue_with_package_history() {
+    let mut host = Host::bare();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1).reading(reading_a_store_at(
+        "catalogue",
+        0,
+        3,
+    ));
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    host.install(&one);
+    let controller = host.store.stable(Program::Controller);
+    host.start_daemon(&controller).await;
+    let archive = host.scratch("archives").join("two.tar.gz");
+    two.archive(&archive);
+    let (result, said) = host.kr_json(&[
+        "host",
+        "update",
+        "--archive",
+        &archive.display().to_string(),
+        "--json",
+    ]);
+    assert!(result.status.success(), "{said}");
+    assert!(host.stop_the_daemon().await);
+    let root = host.tree.environment().state_dir().join("catalogue");
+    std::fs::rename(&root, host.tree.root().join("old-catalogue")).expect("save the original");
+    seeded_catalogue(&root, &host).await;
+    let (result, said) = host.kr_json(&["host", "rollback", "--json"]);
+    assert_eq!(result.status.code(), Some(1), "{said}");
+    let reason = said["message"].as_str().expect("refusal");
+    assert!(
+        reason.contains("catalogue")
+            && reason.contains("schema version 4")
+            && reason.contains("versions 0 to 3"),
+        "{said}"
+    );
+    assert_eq!(
+        host.store.current().expect("current"),
+        Some(two.name().clone())
+    );
+}
+
 /// KR-REQ-10.02: a rollback to a release that reads the registry through 16 is refused for the
 /// registry this build writes, which is at 28, with the platform proxy key on or off. The refusal
 /// names the registry, its environment, the version it is at and what the release reads, and every

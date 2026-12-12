@@ -659,6 +659,11 @@ mod tests {
         let first = ControllerIdentity::initialise(&store, environment).expect("generates");
         let second = ControllerIdentity::load(&store, environment).expect("loads");
         assert_eq!(first.public_key(), second.public_key());
+        assert!(first.newly_initialised());
+        assert!(!second.newly_initialised());
+        let recovered =
+            ControllerIdentity::open(&store, environment, false).expect("the existing key wins");
+        assert!(!recovered.newly_initialised());
         assert!(matches!(
             ControllerIdentity::initialise(&store, environment),
             Err(VerificationError::IdentityAlreadyPresent)

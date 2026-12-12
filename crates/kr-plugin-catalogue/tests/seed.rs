@@ -3493,3 +3493,375 @@ async fn setup_history_never_returns_after_removal_even_if_the_marker_is_lost() 
     assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
     assert_eq!(history(&catalogue, digest), None);
 }
+
+#[tokio::test]
+async fn an_empty_file_is_not_an_environment_witness() {
+    let scratch = tempfile::tempdir().expect("a directory");
+    let generation = adapter(scratch.path()).await;
+    let bundle = seed_bundle(&generation);
+    for kind in [
+        "no identity",
+        "another identity",
+        "removed before format zero",
+        "old format",
+    ] {
+        let home = tempfile::tempdir().expect("a directory");
+        let root = home.path().join("catalogue");
+        if kind == "removed before format zero" {
+            let mut old = Catalogue::open(&root, local()).expect("legacy");
+            old.set_fetches_network(false);
+            old.seed(&bundle, environment(), budgets()).await;
+            old.uninstall(environment(), &plugin()).expect("remove");
+            drop(old);
+            old_connection(home.path())
+                .execute_batch(
+                    "DELETE FROM settings; DELETE FROM enrolments;
+                DELETE FROM retired_releases; PRAGMA user_version=0",
+                )
+                .expect("an unstamped catalogue");
+        } else if kind == "old format" {
+            std::fs::create_dir_all(&root).expect("catalogue directory");
+            old_connection(home.path())
+                .execute_batch("PRAGMA user_version=2")
+                .expect("version");
+        }
+        let mut catalogue = Catalogue::open(&root, local()).expect("opens");
+        catalogue.set_fetches_network(false);
+        if kind != "no identity" {
+            let id = if kind == "another identity" {
+                EnvironmentId::new(Uuid::from_bytes([7; 16]))
+            } else {
+                environment()
+            };
+            catalogue.record_creation(id).expect("witness");
+        }
+        let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+        assert!(outcome.failure.is_none(), "{kind}: {}", outcome.report());
+        assert_eq!(recorded_format(home.path()), 2, "{kind}");
+        assert_eq!(
+            history(&catalogue, generation.manifest_digest()),
+            None,
+            "{kind}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn older_writers_cannot_restore_history_by_restoring_a_version() {
+    let scratch = tempfile::tempdir().expect("a directory");
+    let generation = adapter(scratch.path()).await;
+    let bundle = seed_bundle(&generation);
+    for actual_mark in [false, true] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        let old = old_connection(home.path());
+        catalogue.seed(&bundle, environment(), budgets()).await;
+        assert_eq!(
+            history(&catalogue, generation.manifest_digest()),
+            Some(UntouchedSeed)
+        );
+        if actual_mark {
+            old.execute_batch(
+                "BEGIN IMMEDIATE;
+              INSERT INTO settings VALUES ('seeded:older','tester')
+              ON CONFLICT(name) DO UPDATE SET value=excluded.value;
+              PRAGMA user_version=3; COMMIT;
+              DELETE FROM settings WHERE name='seeded:older'; PRAGMA user_version=4",
+            )
+            .expect("old tester writer");
+        } else {
+            old.execute_batch("PRAGMA user_version=3")
+                .expect("downgrade");
+        }
+        drop(catalogue);
+        let mut reopened = offline(home.path());
+        assert_eq!(recorded_format(home.path()), 4);
+        old.execute_batch("PRAGMA user_version=4")
+            .expect("restore the number");
+        assert_eq!(history(&reopened, generation.manifest_digest()), None);
+        reopened
+            .uninstall(environment(), &plugin())
+            .expect("management still works");
+    }
+}
+
+#[tokio::test]
+async fn an_enrolment_conflict_retires_both_destinations_only_on_success() {
+    let scratch = tempfile::tempdir().expect("directory");
+    let generation = adapter(scratch.path()).await;
+    let bundle = seed_bundle(&generation);
+    for conflict in [
+        "UPDATE OR REPLACE enrolments SET repository_id='official' WHERE repository_id='other'",
+        "UPDATE OR REPLACE enrolments SET enrolment_key=(SELECT value FROM settings WHERE name='setup:key') WHERE repository_id='other'",
+        "UPDATE OR REPLACE enrolments SET repository_id='official',enrolment_key=(SELECT value FROM settings WHERE name='setup:key') WHERE repository_id='other'",
+        "INSERT OR REPLACE INTO enrolments SELECT 'replacement','official',kind,metadata_url,targets_url,root,budgets,ceiling,NULL,NULL,0 FROM enrolments WHERE repository_id='other'",
+        "INSERT OR REPLACE INTO enrolments SELECT (SELECT value FROM settings WHERE name='setup:key'),'third',kind,metadata_url,targets_url,root,budgets,ceiling,NULL,NULL,0 FROM enrolments WHERE repository_id='other'",
+    ] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        catalogue.seed(&bundle, environment(), budgets()).await;
+        let writer = old_connection(home.path());
+        writer.execute_batch("PRAGMA recursive_triggers=OFF; PRAGMA foreign_keys=OFF;
+            CREATE TEMP TABLE original AS SELECT * FROM enrolments;
+            INSERT INTO enrolments SELECT 'other-key','other',kind,metadata_url,targets_url,root,budgets,ceiling,NULL,NULL,0 FROM original;
+            INSERT OR IGNORE INTO enrolments SELECT * FROM original;
+            UPDATE OR IGNORE enrolments SET repository_id='official' WHERE repository_id='other';
+            INSERT INTO enrolments SELECT * FROM original WHERE true ON CONFLICT DO NOTHING;
+            UPDATE enrolments SET active_generation=active_generation WHERE repository_id='other'").expect("unrelated writes");
+        assert!(
+            writer
+                .execute("INSERT INTO enrolments SELECT * FROM original", [])
+                .is_err()
+        );
+        assert_eq!(
+            history(&catalogue, generation.manifest_digest()),
+            Some(UntouchedSeed)
+        );
+        writer.execute_batch(conflict).expect("replace");
+        let retired: String = writer
+            .query_row(
+                "SELECT value FROM settings WHERE name='setup:origin'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("decision");
+        assert_eq!(retired, "retired", "{conflict}");
+        assert_eq!(history(&catalogue, generation.manifest_digest()), None);
+    }
+}
+
+#[tokio::test]
+async fn a_decision_outlives_restoration_of_the_history_row() {
+    let scratch = tempfile::tempdir().expect("directory");
+    let generation = adapter(scratch.path()).await;
+    let bundle = seed_bundle(&generation);
+    for never in [true, false] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        if never {
+            catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+        }
+        catalogue.seed(&bundle, environment(), budgets()).await;
+        let writer = old_connection(home.path());
+        writer
+            .execute_batch("CREATE TEMP TABLE stale AS SELECT * FROM setup_history")
+            .expect("save row");
+        catalogue.stop_seed_at(None);
+        catalogue.seed(&bundle, environment(), budgets()).await;
+        if never {
+            catalogue
+                .uninstall(environment(), &plugin())
+                .expect("remove");
+            writer
+                .execute_batch("DELETE FROM settings WHERE name GLOB 'seed_installed:*'")
+                .expect("lose marker");
+        } else {
+            catalogue
+                .pin_package(environment(), &plugin(), Some(generation.manifest_digest()))
+                .expect("pin");
+            catalogue
+                .pin_package(environment(), &plugin(), None)
+                .expect("unpin");
+        }
+        writer
+            .execute_batch("INSERT OR REPLACE INTO setup_history SELECT * FROM stale")
+            .expect("stale restore");
+        assert_eq!(history(&catalogue, generation.manifest_digest()), None);
+    }
+}
+
+#[tokio::test]
+async fn later_packages_and_releases_require_continuous_tracking() {
+    let scratch = tempfile::tempdir().expect("directory");
+    let generation = adapter(scratch.path()).await;
+    let (lock, mut files) = seed_files(&generation);
+    let mut lock: serde_json::Value = serde_json::from_str(&lock).expect("lock");
+    lock["packages"] = serde_json::json!([]);
+    files.retain(|name, _| !name.starts_with("targets/packages/"));
+    let empty = SeedBundle::from_files(
+        lock.to_string().as_bytes(),
+        files,
+        seed_bundle(&generation).trust().clone(),
+    )
+    .expect("metadata alone");
+    let bundle = seed_bundle(&generation);
+    let mut tracked = Vec::new();
+    for first in [&empty, &bundle] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+        let stopped = catalogue.seed(first, environment(), budgets()).await;
+        assert!(
+            stopped.enrolled && stopped.activated.is_some(),
+            "{}",
+            stopped.report()
+        );
+        tracked.push(home);
+    }
+    generation
+        .rewrite_with(GenerationSpec {
+            package_version: "0.2.0".to_owned(),
+            ..adapter_spec(2)
+        })
+        .await;
+    let later = seed_bundle(&generation);
+    let next = later.packages()[0].manifest.digest;
+    assert_ne!(next, generation.manifest_digest());
+    for home in tracked {
+        let mut catalogue = offline(home.path());
+        let outcome = catalogue.seed(&later, environment(), budgets()).await;
+        assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+        assert_eq!(history(&catalogue, next), Some(UntouchedSeed));
+        assert_eq!(history(&catalogue, generation.manifest_digest()), None);
+    }
+}
+
+#[tokio::test]
+async fn a_changed_tester_root_retires_an_untouched_seed() {
+    let home = tempfile::tempdir().expect("directory");
+    let scratch = tempfile::tempdir().expect("directory");
+    let first = adapter(home.path()).await;
+    let second = adapter(scratch.path()).await;
+    let mut catalogue = offline(home.path());
+    let first_bundle = seed_bundle_trusting(&first, support::tester_trust_of(&first));
+    let second_bundle = seed_bundle_trusting(&second, support::tester_trust_of(&second));
+    catalogue.trust_as(first_bundle.trust().clone());
+    catalogue
+        .seed(&first_bundle, environment(), budgets())
+        .await;
+    assert_eq!(
+        history(&catalogue, first.manifest_digest()),
+        Some(UntouchedSeed)
+    );
+    catalogue.trust_as(second_bundle.trust().clone());
+    catalogue.stop_seed_at(Some(SeedPoint::AfterTesterRootDisabled));
+    let stopped = catalogue
+        .seed(&second_bundle, environment(), budgets())
+        .await;
+    assert!(stopped.failure.is_some());
+    assert_eq!(history(&catalogue, first.manifest_digest()), None);
+    catalogue.stop_seed_at(None);
+    catalogue
+        .seed(&second_bundle, environment(), budgets())
+        .await;
+    assert_eq!(history(&catalogue, second.manifest_digest()), None);
+}
+
+#[tokio::test]
+async fn an_unmarked_catalogue_must_exclude_every_tester_origin() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = adapter(home.path()).await;
+    let mut catalogue = offline(home.path());
+    catalogue
+        .seed(&seed_bundle(&generation), environment(), budgets())
+        .await;
+    catalogue.trust_as(SeedTrust::named(Vec::new(), 1, None));
+    assert!(catalogue.holds_no_tester_standing().expect("records"));
+    let writer = old_connection(home.path());
+    for name in ["tester_left:removed", "seeded:unknown"] {
+        writer
+            .execute("INSERT INTO settings VALUES (?1,'unknown')", [name])
+            .expect("uncertain origin");
+        assert!(!catalogue.holds_no_tester_standing().expect("records"));
+        writer
+            .execute("DELETE FROM settings WHERE name=?1", [name])
+            .expect("restore");
+    }
+    writer
+        .execute_batch("DELETE FROM settings WHERE name='setup:lineage'")
+        .expect("missing lineage");
+    assert!(!catalogue.holds_no_tester_standing().expect("records"));
+}
+
+#[tokio::test]
+async fn normal_sync_preserves_only_the_installed_release() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = adapter(home.path()).await;
+    let mut catalogue = offline(home.path());
+    let bundle = seed_bundle(&generation);
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    let original = generation.manifest_digest();
+    generation
+        .rewrite_with(GenerationSpec {
+            package_version: "0.2.0".to_owned(),
+            ..adapter_spec(2)
+        })
+        .await;
+    let later = seed_bundle(&generation);
+    let outcome = catalogue.seed(&later, environment(), budgets()).await;
+    assert_eq!(
+        outcome.activated,
+        Some(later.generation()),
+        "{}",
+        outcome.report()
+    );
+    assert!(outcome.installed.is_empty());
+    assert_eq!(history(&catalogue, original), Some(UntouchedSeed));
+    assert_eq!(
+        history(&catalogue, later.packages()[0].manifest.digest),
+        None
+    );
+}
+
+#[tokio::test]
+async fn damaged_history_cannot_block_a_write_before_the_next_read() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = adapter(home.path()).await;
+    let mut catalogue = offline(home.path());
+    catalogue
+        .seed(&seed_bundle(&generation), environment(), budgets())
+        .await;
+    let writer = old_connection(home.path());
+    writer.execute_batch("DROP TRIGGER setup_update;
+        CREATE TRIGGER setup_update AFTER UPDATE ON installations BEGIN DELETE FROM setup_history; END;
+        DROP TABLE setup_history").expect("old broken dependency");
+    catalogue
+        .pin_package(environment(), &plugin(), Some(generation.manifest_digest()))
+        .expect("pin before read");
+    let retired: String = writer
+        .query_row(
+            "SELECT value FROM settings WHERE name='setup:origin'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("decision");
+    assert_eq!(retired, "retired");
+    drop(catalogue);
+    let mut reopened = offline(home.path());
+    assert_eq!(recorded_format(home.path()), 4);
+    reopened
+        .uninstall(environment(), &plugin())
+        .expect("remove");
+}
+
+#[tokio::test]
+async fn an_old_seed_writer_cannot_hide_a_change_to_the_mark() {
+    let scratch = tempfile::tempdir().expect("directory");
+    let generation = adapter(scratch.path()).await;
+    for sql in [
+        "INSERT INTO settings VALUES ('seeded:older','tester')",
+        "UPDATE settings SET value='tester' WHERE name GLOB 'seeded:*'",
+        "DELETE FROM settings WHERE name GLOB 'seeded:*'",
+        "DELETE FROM settings WHERE name GLOB 'setup:decision:*'",
+    ] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        let writer = old_connection(home.path());
+        catalogue
+            .seed(&seed_bundle(&generation), environment(), budgets())
+            .await;
+        assert_eq!(
+            history(&catalogue, generation.manifest_digest()),
+            Some(UntouchedSeed)
+        );
+        writer.execute_batch(sql).expect("marker change");
+        let retired: String = writer
+            .query_row(
+                "SELECT value FROM settings WHERE name='setup:origin'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("decision");
+        assert_eq!(retired, "retired", "{sql}");
+    }
+}
