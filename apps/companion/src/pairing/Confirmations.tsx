@@ -200,10 +200,7 @@ export function Confirmations({ surface = 'desktop' }: { readonly surface?: Surf
   // and the next Tab reaches its buttons.
   useEffect(() => {
     if (focusing === null) return
-    const row = placed.current.get(focusing)
-    if (row === undefined) return
-    row.focus()
-    confirmations.focused()
+    if (confirmations.takeFocus(focusing)) placed.current.get(focusing.reference)?.focus()
   }, [focusing, rows, confirmations])
 
   const counting = shown.length > 0

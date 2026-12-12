@@ -22,6 +22,7 @@ import type { ActionRight } from '@kalareach/protocol'
 
 import type { HostPort, StoredHold, TerminalPlace } from '../host/port'
 import { AnnouncementScope } from '../components/announcements'
+import { sheetsHeld } from '../components/reviewGuard'
 import { closeSheets, type ToastAction, type ToastMessage } from '../components/ui'
 import { ChannelShelf } from '../model/channel-messages'
 import { AccountMark, ConnectedHost, stampedPort } from '../host/stamped'
@@ -310,11 +311,9 @@ export function AppProvider({
         const action: ToastAction = {
           label: 'Review',
           act: () => {
-            // A sheet that is open is in the way of where this leads, and the row it focuses would
-            // be behind it.
+            if (sheetsHeld() || !review()) return
             closeSheets()
             go({ view: 'attention' })
-            review()
           }
         }
         setToast((current) =>
@@ -324,6 +323,10 @@ export function AppProvider({
         )
       })
   )
+
+  useEffect(() => {
+    if (place.view !== 'attention') confirmations.cancelFocus()
+  }, [confirmations, place])
 
   const value = useMemo<AppValue>(
     () => ({

@@ -299,21 +299,12 @@ export function useNeedsYouCount(): number {
   return actionable + invitations + owed
 }
 
-/**
- * The identity of each thing that the count counts: the inbox of every host, the invitations and the
- * confirmations that are owed, each under the host or kind it came from. It is null while the inbox
- * of the host in use holds no read, so that a first read and a read after a failure or a change of
- * connection are not taken for a change in what waits.
- */
+/** Confirmation notices speak for themselves. The badge still counts every request. */
 export function useNeedsYouKeys(): readonly string[] | null {
   const { waitingKeys } = useNeedsYouRead()
   const invitations = useWaitingInvitationKeys()
-  const owed = useConfirmations()?.requests
   return useMemo(
-    () =>
-      waitingKeys === null
-        ? null
-        : [...waitingKeys, ...invitations, ...(owed ?? []).map((request) => `confirmation|${request.reference}`)],
-    [waitingKeys, invitations, owed]
+    () => waitingKeys === null ? null : [...waitingKeys, ...invitations],
+    [waitingKeys, invitations]
   )
 }

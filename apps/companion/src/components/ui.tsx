@@ -25,6 +25,7 @@ import { createPortal } from 'react-dom'
 import markLight from '../assets/kala-mark.svg'
 import markDark from '../assets/kala-mark-dark.svg'
 import { Announcer, AnnouncementScope, useAnnounced, useAnnouncedIn, useAnnouncer } from './announcements'
+import { useReviewHold } from './reviewGuard'
 import { frameOfElement } from './resting'
 import { noticeRoom, sessionTargets } from './noticeRoom'
 import { BACK_LAYER, useBackItem } from './back-stack'
@@ -1856,6 +1857,7 @@ export function Sheet({
    */
   readonly layer?: number
 }): ReactNode {
+  useReviewHold(held)
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const scrimRef = useRef<HTMLDivElement | null>(null)
   const animation = useRef<Animation | null>(null)

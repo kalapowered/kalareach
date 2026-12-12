@@ -11,7 +11,7 @@
  * rather than about a screen, and both are what the recovery banner and the inbox are drawn from.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { ActionRight } from '@kalareach/protocol'
 
@@ -125,6 +125,10 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   const lifecycle = useLifecycle(storage)
   useRebind(connection?.connected === true, lifecycle)
   useKeyboardInset()
+
+  useLayoutEffect(() => {
+    if (place.tab !== 'attention') confirmations.cancelFocus()
+  }, [confirmations, place])
 
   // Review requests focus on a confirmation row. The phone keeps its own place,
   // so open Needs you for that request, without navigating on ordinary updates.
