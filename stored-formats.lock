@@ -133,7 +133,7 @@
         "version": 4,
         "migrates_from": 0
       },
-      "digest": "954a07b01ff142e3a36ae7ec688005ae6c8ad9e7ca4eae791cfbe9ae4e85dfa4",
+      "digest": "bd5eb97b74cb6702ca87f1f600b784cfcda788ab97341c5e1ad44cce4722e4d2",
       "kept": [
         "EnrolmentBudgets",
         "CatalogueAddResult",
@@ -147,6 +147,9 @@
         "PluginGrantResult",
         "ProtocolError",
         "CapabilityRequest",
+        "SetupHistory (crates/kr-plugin-catalogue/src/db.rs)",
+        "RepositoryKind (crates/kr-plugin-catalogue/src/repository.rs)",
+        "words of repository kinds",
         "MetadataVersions (crates/kr-plugin-catalogue/src/trust.rs)",
         "words of capability names"
       ]
