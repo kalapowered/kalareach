@@ -281,6 +281,60 @@ async function sheetAtRest(page: Page, name: string): Promise<void> {
     .toBe(0)
 }
 
+/**
+ * Records what a press on `opener` does in the page, so that a sheet that does not stand says why: each pointer, mouse,
+ * click and focus event and each resize of the visual viewport, with the time since the record began and where the
+ * control lay, how far the shell's scroll and the keyboard's measure stood; and each time a dialog came into the page
+ * or left it. The function that is returned gives the record.
+ */
+async function watchPress(page: Page, opener: Locator): Promise<() => Promise<string>> {
+  await opener.evaluate((node) => {
+    const held = window as typeof window & { stopPressRecord?: () => void; pressRecord?: string[] }
+    held.stopPressRecord?.()
+    const lines: string[] = []
+    const began = performance.now()
+    const named = (target: EventTarget | null): string =>
+      target instanceof Element ? `${target.tagName.toLowerCase()}.${target.getAttribute('class') ?? ''}` : 'not an element'
+    const stand = (): string => {
+      const at = node.getBoundingClientRect()
+      const keyboard = getComputedStyle(document.documentElement).getPropertyValue('--keyboard').trim()
+      const main = document.querySelector('.m-main')?.scrollTop ?? Number.NaN
+      return `control ${at.left.toFixed(1)},${at.top.toFixed(1)} ${at.width.toFixed(1)}x${at.height.toFixed(1)}, main scrolled ${main.toFixed(1)}, keyboard ${keyboard}, expanded ${String(node.getAttribute('aria-expanded'))}, focus on ${named(document.activeElement)}`
+    }
+    const note = (what: string): void => {
+      if (lines.length < 60) lines.push(`${(performance.now() - began).toFixed(0)} ms ${what}; ${stand()}`)
+    }
+    const types = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'focusin', 'focusout'] as const
+    const heard = (event: Event): void => {
+      note(`${event.type} on ${named(event.target)}`)
+    }
+    for (const type of types) document.addEventListener(type, heard, true)
+    const viewport = window.visualViewport
+    const resized = (): void => {
+      note('the visual viewport resized')
+    }
+    viewport?.addEventListener('resize', resized)
+    const holdsDialog = (part: Node): boolean =>
+      part instanceof Element && (part.matches('[role="dialog"]') || part.querySelector('[role="dialog"]') !== null)
+    const watcher = new MutationObserver((records) => {
+      for (const record of records) {
+        if (Array.from(record.addedNodes).some(holdsDialog)) note('a dialog came into the page')
+        if (Array.from(record.removedNodes).some(holdsDialog)) note('a dialog left the page')
+      }
+    })
+    watcher.observe(document.body, { childList: true, subtree: true })
+    held.stopPressRecord = () => {
+      for (const type of types) document.removeEventListener(type, heard, true)
+      viewport?.removeEventListener('resize', resized)
+      watcher.disconnect()
+    }
+    held.pressRecord = lines
+    note('the record begins')
+  })
+  return () =>
+    page.evaluate(() => (window as typeof window & { pressRecord?: string[] }).pressRecord?.join('\n') ?? 'no record')
+}
+
 /** Whether the stand-in keyboard is down: the visual viewport has the height of the window. */
 async function keyboardIsDown(page: Page): Promise<boolean> {
   return page.evaluate(
@@ -730,8 +784,15 @@ for (const phone of [PHONES[1], PHONES[3]]) {
         await each.opener.evaluate((node) => {
           node.scrollIntoView({ block: 'center' })
         })
+        const record = await watchPress(page, each.opener)
         await each.opener.click()
-        await sheetAtRest(page, each.title)
+        try {
+          await sheetAtRest(page, each.title)
+        } catch (error) {
+          throw new Error(`the ${each.name} sheet does not stand after the press. What the page heard:\n${await record()}`, {
+            cause: error
+          })
+        }
         const sheet = page.getByRole('dialog', { name: each.title })
         // No keyboard stands while a sheet is open: the press took the focus from the field.
         await expect(field).not.toBeFocused()
