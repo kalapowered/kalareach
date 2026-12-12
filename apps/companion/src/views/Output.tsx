@@ -502,9 +502,12 @@ export function RetainedOutput({
    * Whether the pane is away from the live end with a text that does not overflow it, so that nothing
    * can be scrolled and no scroll event can bring the reader back: the window does not follow, and the
    * pane has a height. It holds the stops of the reads that fill a short view that apply to it: a
-   * closed view, and an opening that changed, was replaced or is not open.
+   * closed view, and an opening that changed, was replaced or is not open. It judges the opening by
+   * the render it runs under, which is the newest where it runs in the commit that made it. A check
+   * that `waited` for a read on its way may run under a render that has been replaced since, so it
+   * also asks for the opening as the newest render has it.
    */
-  const stranded = useCallback((): boolean => {
+  const stranded = useCallback((waited: boolean): boolean => {
     const element = scroller.current
     if (waiting || element === null || element.clientHeight === 0 || overflows(element)) return false
     const window = now()
@@ -514,7 +517,9 @@ export function RetainedOutput({
       fill.begun = true
       fill.under = token
     }
-    return fill.under === token && token === latest.current.token && !latest.current.waiting && current()
+    return (
+      fill.under === token && current() && (!waited || (token === latest.current.token && !latest.current.waiting))
+    )
   }, [waiting, token, current, now])
 
   /**
@@ -557,9 +562,13 @@ export function RetainedOutput({
    */
   const fillShortView = useCallback(async () => {
     // A read on its way may be the one that fills the view: it is waited for, and then the view is looked at.
-    while (reading.current !== null && reading.current.under === token) await reading.current.done
+    let waited = false
+    while (reading.current !== null && reading.current.under === token) {
+      waited = true
+      await reading.current.done
+    }
     if (wantsOlder()) await readOlder(filling.current)
-    else if (stranded()) {
+    else if (stranded(waited)) {
       if (atEnd(now())) change((window) => placed(window, true, null))
       else if (!catchUp.current.failed) await readNewer(true)
     }
