@@ -3932,11 +3932,12 @@ async fn a_window_above_the_live_screen_is_installed_again_when_a_resize_lays_th
     let oldest = header.oldest_retained_row.get();
     let top = header.viewport.top_row.get();
     let live = header.viewport.screen_top_row.get();
-    // First, that the row the window held is above the new live top, so that the case has bite on
-    // the high side: a layout that left it at or below the live screen would clamp nothing.
+    // First, that the wider layout joined the wrapped rows so far that the row the window held lies
+    // past the new live top, so that the case has bite on the high side: a row that was still
+    // among the rows above the live screen would be clamped to nothing.
     assert!(
-        held < live,
-        "the row the window held is above the new live top: held {held}, live {live}"
+        held > live,
+        "the row the window held is past the new live top: held {held}, live {live}"
     );
     assert!(
         oldest <= top && top <= live,
