@@ -1581,9 +1581,19 @@ fn kr_req_23_28_and_23_29_every_method_has_one_exhaustive_authority_entry() {
             "{} is in the group and the daemon does not serve it",
             entry.name
         );
-        let AuthorityDecision::Listed(listed) =
-            decide(entry.name, MethodVersion::V1, ActorIngress::LocalIpc)
-        else {
+        let local = decide(entry.name, MethodVersion::V1, ActorIngress::LocalIpc);
+        let listed = if entry.method == Method::PluginSetup {
+            assert!(matches!(
+                local,
+                AuthorityDecision::Denied(kr_protocol::authority::DenialReason::ForbiddenIngress {
+                    ingress: ActorIngress::LocalIpc
+                })
+            ));
+            decide(entry.name, MethodVersion::V1, ActorIngress::PairedDevice)
+        } else {
+            local
+        };
+        let AuthorityDecision::Listed(listed) = listed else {
             panic!("{} is not listed", entry.name);
         };
         assert_eq!(listed.name, entry.name);
@@ -1608,7 +1618,7 @@ fn kr_req_23_28_and_23_29_every_method_has_one_exhaustive_authority_entry() {
             );
         }
     }
-    assert_eq!(seen, 13, "five catalogue methods and eight plugin methods");
+    assert_eq!(seen, 14, "five catalogue methods and nine plugin methods");
 
     // The methods that change the host are writes, so the check above reaches them: the
     // catalogue's four and the plugins' six.

@@ -43,8 +43,8 @@ use kr_pairing::budget::DurableClientBudgetStore;
 use kr_pairing::code::EnteredCode;
 use kr_pairing::platform::{BootIdentity, ClientBudgetStore, PairingClock};
 use kr_protocol::confirmation::{
-    ConfirmationDisplay, ConfirmationSubject, DescribedAction, OwnerConfirmationCompleteParams, OwnerConfirmationCompleteResult,
-    OwnerConfirmationPendingResult,
+    ConfirmationDisplay, ConfirmationSubject, DescribedAction, OwnerConfirmationCompleteParams,
+    OwnerConfirmationCompleteResult, OwnerConfirmationPendingResult,
 };
 use kr_protocol::error::ErrorCode;
 use kr_protocol::grant::GrantExpiry;

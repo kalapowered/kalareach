@@ -3921,9 +3921,21 @@ mod tests {
             ) {
                 continue;
             }
-            let AuthorityDecision::Listed(listed) =
-                decide(entry.name, MethodVersion::V1, ActorIngress::LocalIpc)
-            else {
+            let local = decide(entry.name, MethodVersion::V1, ActorIngress::LocalIpc);
+            let listed = if entry.method == Method::PluginSetup {
+                assert!(matches!(
+                    local,
+                    AuthorityDecision::Denied(
+                        kr_protocol::authority::DenialReason::ForbiddenIngress {
+                            ingress: ActorIngress::LocalIpc
+                        }
+                    )
+                ));
+                decide(entry.name, MethodVersion::V1, ActorIngress::PairedDevice)
+            } else {
+                local
+            };
+            let AuthorityDecision::Listed(listed) = listed else {
                 panic!("{} is not listed", entry.name);
             };
             assert_eq!(listed.name, entry.name);

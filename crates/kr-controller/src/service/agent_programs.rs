@@ -128,7 +128,11 @@ impl Controller {
     async fn agent_programs(
         self: &Arc<Self>,
         device_manages_host: bool,
-    ) -> Result<(HostAgentProgramsListResult, Option<u64>, std::collections::BTreeMap<PluginId, agent_programs::Selection>)> {
+    ) -> Result<(
+        HostAgentProgramsListResult,
+        Option<u64>,
+        std::collections::BTreeMap<PluginId, agent_programs::Selection>,
+    )> {
         // One look at a time. The blocking thread of the look holds the permit until it ends, so a
         // look whose caller gave up leaves no room for a second one on a stalled disk.
         let permit = Arc::clone(&self.agent_program_look)
