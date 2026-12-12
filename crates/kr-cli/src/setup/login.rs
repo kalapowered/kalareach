@@ -138,17 +138,49 @@ impl Boot {
     }
 }
 
+/// What the words call the definition's file: where no boot start is chosen, it is the service
+/// definition and no more.
+const fn subject_of(chosen: bool) -> &'static str {
+    if chosen {
+        "the boot start's service definition"
+    } else {
+        "the service definition"
+    }
+}
+
+/// What a boot start that was left off says of a definition's file in the states that the writer
+/// cures only by the person's hand: what is wrong with the file and what to do with the file. The
+/// words name no command that sets the boot start, since a person who turned it off is not told to
+/// turn it on; `kr host startup` says more.
+fn left_off_by_hand(state: State, chosen: bool) -> Option<Words> {
+    let subject = subject_of(chosen);
+    let show = Call::StartupShow.shows();
+    let text = match state {
+        State::Changed => shown!(
+            "{} was changed after kr wrote it; restore it or remove it; `{}` says more",
+            subject,
+            show
+        ),
+        State::Foreign => shown!(
+            "a file that kr did not write stands where the service definition belongs; remove it; `{}` says more",
+            show
+        ),
+        State::Unrecorded => shown!(
+            "{} is what kr writes, and kr has no record of writing it; remove it; `{}` says more",
+            subject,
+            show
+        ),
+        _ => return None,
+    };
+    Some(Words::naming(text, [show]))
+}
+
 /// What a definition's file in the states that the writer cures only by the person's hand needs,
 /// by the writer's own words (`service_manager::State::trouble`). The boot install is named only
 /// where the keys are in the owner-only directory: the writer refuses it for any other keys, and
 /// there `kr host startup` is the one command, whose own output names the one that fits.
 fn by_hand(state: State, chosen: bool, directory: bool) -> Option<Words> {
-    // Where no boot start is chosen, the file is the service definition and no more.
-    let subject = if chosen {
-        "the boot start's service definition"
-    } else {
-        "the service definition"
-    };
+    let subject = subject_of(chosen);
     let (install, show) = (Call::StartupBoot.retry(), Call::StartupShow.shows());
     match (state, directory) {
         (State::Changed, true) => Some(Words::naming(
@@ -576,7 +608,10 @@ fn late(boot: &Boot, before: &Record, linger: Option<Lingering>) -> Late {
         .definition
         .and_then(|state| by_hand(state, boot.chosen, directory));
     if before.holds(Step::Boot) && boot.absent() && directory {
-        if let Some(words) = by_hand_words {
+        if let Some(words) = boot
+            .definition
+            .and_then(|state| left_off_by_hand(state, boot.chosen))
+        {
             return Late::LeftOff(Outcome::LeftOff(words.about_the_definition()));
         }
         // The boot command alone does not turn lingering on: where both halves are off, the line
