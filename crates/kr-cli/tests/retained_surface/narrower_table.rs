@@ -1296,8 +1296,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "revoke",
                 kinds: &[SightKind::Target],
-                now: "eadad760bebaca249337df55b91a75d7d85547e6050a9ad48daf2c5dae3318dd",
-                why: "Grant and voice revocations target the environment. Device revocation uses the local host or a signed feed request. A missing host gives a refusal or, for unreadable records, a read error. None targets an application instance.",
+                now: "9cf65e226020b620333d8c95b8198fd1e75a76a41035bd4023074c1e1174dfa7",
+                why: "Grant and voice revocations target environments. Device revocation uses the local host or a signed feed request. A missing host gives a refusal or, for unreadable records, a read error. The harness sends nothing. None targets an application instance.",
             },
             Account {
                 krate: "companion_tauri",
