@@ -1064,6 +1064,10 @@ async fn a_release_the_records_do_not_end_gets_no_state_while_its_index_is_unrea
 /// pin decides it from the identity alone, and in a tester build no command repairs that index.
 /// It is still held back. The control: a release that is the pinned one, where the pin also names a
 /// build record that only the index could show, is held back with its index and gets no state.
+/// The package's line says why it is left out with the index's reason in every one of these cases,
+/// so that the doctor shows the index's own remedy once and no advice that cannot work (installing
+/// the package again reads the same index); once the index reads again, a pin that refuses the
+/// identity is the reason the package's line gives.
 #[tokio::test]
 async fn a_release_whose_identity_the_pin_refuses_is_ended_while_its_index_cannot_be_read() {
     let home = tempfile::tempdir().expect("a temporary directory");
@@ -1075,6 +1079,7 @@ async fn a_release_whose_identity_the_pin_refuses_is_ended_while_its_index_canno
         key_of_release(&earlier),
     );
     let live = [earlier];
+    let documents = index_documents_of(&catalogue, &official);
     assert!(
         spoil_the_index_of(&catalogue, &official, false) > 0,
         "the store holds an index document"
@@ -1116,16 +1121,31 @@ async fn a_release_whose_identity_the_pin_refuses_is_ended_while_its_index_canno
         let [left] = admissions.not_admitted.as_slice() else {
             panic!("{what}: {:?}", admissions.not_admitted);
         };
-        assert_eq!(
+        assert!(
             matches!(left.reason, NotAdmittedReason::IndexUnreadable(_)),
-            pinned_identity,
-            "{what}: the reason says what holds the release: {:?}",
+            "{what}: while the index cannot be read, the reason is the index's: {:?}",
             left.reason
         );
-        assert_eq!(
+    }
+
+    // The index reads again: a pin that refuses the identity is the reason the package's line
+    // gives, as it is where the index never failed. The pinned identity is left out of this loop:
+    // its pin refuses only for a build record.
+    repair(&documents);
+    for (what, trust) in planted_pins(&generation) {
+        if what == "a build record the entry lacks" {
+            continue;
+        }
+        catalogue.trust_as(trust);
+        let admissions = catalogue
+            .admissions(environment(), &live, &this_host())
+            .expect("admissions");
+        let [left] = admissions.not_admitted.as_slice() else {
+            panic!("{what}: {:?}", admissions.not_admitted);
+        };
+        assert!(
             matches!(left.reason, NotAdmittedReason::TesterPackageNotPinned(_)),
-            !pinned_identity,
-            "{what}: {:?}",
+            "{what}: the index reads again, so the pin's reason shows: {:?}",
             left.reason
         );
     }
