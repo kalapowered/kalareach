@@ -379,6 +379,12 @@ pub struct Discarded {
     pub bytes: u64,
 }
 
+enum Retention {
+    Kept,
+    Private,
+    Stale,
+}
+
 /// One instance's retained semantic entries.
 ///
 /// Privacy mode disables content-history retention prospectively (section 24): while the broker's
@@ -522,11 +528,8 @@ impl SemanticLog {
         under: ObservedUnder,
         admitted: PrivacyMark,
     ) -> Result<StreamCursor, Exhausted> {
-        // Under privacy mode `append` keeps nothing and clears what is held, as it always does.
-        if self.lane.unchanged_since(admitted) || self.lane.is_private() {
-            return self.append(kind, text, at, under);
-        }
-        self.spend()
+        self.push(kind.as_str(), text, at, under, admitted)
+            .map(|(cursor, _)| cursor)
     }
 
     /// Appends one observed entry, made under `under`, and returns its cursor.
@@ -541,10 +544,10 @@ impl SemanticLog {
         at: TimestampMs,
         under: ObservedUnder,
     ) -> Result<StreamCursor, Exhausted> {
-        self.push(kind.as_str(), text, at, under)
+        self.append_reported(kind, text, at, under, self.lane.privacy_mark())
     }
 
-    /// Records one entry of a kind that the caller has decided, and returns its cursor.
+    /// Takes one cursor and decides whether to keep the entry and its associated metadata.
     ///
     /// Private to this module and the module of the one writer of an agent's words, so that no
     /// other code can name a kind the closed list does not hold.
@@ -554,13 +557,14 @@ impl SemanticLog {
         text: impl Into<String>,
         at: TimestampMs,
         under: ObservedUnder,
-    ) -> Result<StreamCursor, Exhausted> {
+        admitted: PrivacyMark,
+    ) -> Result<(StreamCursor, Retention), Exhausted> {
+        // Once private, this entry still leaves a gap if retention resumes during the write.
+        let private = self.lane.is_private();
         let cursor = self.spend()?;
-        if self.lane.is_private() {
-            // Nothing is recorded while privacy mode is on. What a reader asks for from before this
-            // is a gap, never an entry.
+        if private {
             self.discard();
-            return Ok(cursor);
+            return Ok((cursor, Retention::Private));
         }
         let mut text = text.into();
         let kept = text.floor_char_boundary(MAX_ENTRY_TEXT_BYTES);
@@ -568,6 +572,17 @@ impl SemanticLog {
         text.truncate(kept);
         // The prefix is all that is kept, so the allocation of a longer text is not.
         text.shrink_to_fit();
+        // Check the original mark after preparing the text. Read the epoch on both sides of
+        // the check so a complete on/off cycle during its flag read also invalidates the mark.
+        let epoch = self.lane.privacy_epoch();
+        if !self.lane.unchanged_since(admitted) || self.lane.privacy_epoch() != epoch {
+            if self.lane.is_private() {
+                self.discard();
+                return Ok((cursor, Retention::Private));
+            }
+            // A late entry must not clear history from the new generation.
+            return Ok((cursor, Retention::Stale));
+        }
         self.entries.push_back((
             cursor,
             AgentSnapshotEntry {
@@ -586,7 +601,7 @@ impl SemanticLog {
             }
         }
         self.drop_routes_of_evicted();
-        Ok(cursor)
+        Ok((cursor, Retention::Kept))
     }
 
     /// Returns the cursor the next entry will take.

@@ -26,7 +26,7 @@ use kr_plugin_sdk::connector::FieldPath;
 use kr_protocol::ids::{AgentBindingRevision, AgentThreadId, ApplicationInstanceId, StreamCursor};
 use kr_protocol::scalars::TimestampMs;
 
-use super::{Exhausted, ObservedUnder, SemanticLog};
+use super::{Exhausted, ObservedUnder, Retention, SemanticLog};
 use crate::broker::PackageIdentity;
 use crate::broker::gateway::member_at;
 use crate::broker::observation::PrivacyMark;
@@ -261,23 +261,20 @@ impl SemanticLog {
         }) {
             return Err(WordsRefused::Repeated);
         }
-        if !(self.lane.unchanged_since(admitted) || self.lane.is_private()) {
-            self.spend().map_err(|Exhausted| WordsRefused::Exhausted)?;
-            return Err(WordsRefused::PrivacyChanged);
+        let (cursor, retention) = self
+            .push(MESSAGE_KIND, words.text, at, under, admitted)
+            .map_err(|Exhausted| WordsRefused::Exhausted)?;
+        match retention {
+            Retention::Private => return Ok(cursor),
+            Retention::Stale => return Err(WordsRefused::PrivacyChanged),
+            Retention::Kept => {}
         }
         let identity = (words.conversation, words.upstream_message);
-        let cursor = self
-            .push(MESSAGE_KIND, words.text, at, under)
-            .map_err(|Exhausted| WordsRefused::Exhausted)?;
-        // What was not kept leaves no identity and no package behind: a log in privacy mode holds
-        // nothing.
-        if self.entries.back().is_some_and(|(held, _)| *held == cursor) {
-            self.words_seen.push_back(identity);
-            while self.words_seen.len() > MAX_MESSAGE_ENTRIES {
-                self.words_seen.pop_front();
-            }
-            self.routed_by.push_back((cursor, words.package));
+        self.words_seen.push_back(identity);
+        while self.words_seen.len() > MAX_MESSAGE_ENTRIES {
+            self.words_seen.pop_front();
         }
+        self.routed_by.push_back((cursor, words.package));
         self.keep_to_the_message_budget();
         Ok(cursor)
     }
