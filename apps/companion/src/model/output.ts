@@ -418,6 +418,135 @@ export interface OutputRepaint {
   readonly count: number
 }
 
+const ZLE_RESET = '\r\r\u001b[0m\u001b[27m\u001b[24m\u001b[J'
+const NONBLANK = /[\p{L}\p{N}\p{P}\p{S}]/u
+
+/**
+ * Zsh's line editor can redraw a prompt without a line feed. Match the reset and
+ * the entire frame, never the words. An edit ends the group with its last frame
+ * still visible. A later redraw starts afresh, even on the same line.
+ */
+function zleRepaints(add: (run: OutputRepaint) => void) {
+  let matched = 0
+  let afterReturn = false
+  let page = ''
+  let byte = 0
+  let phase: 'idle' | 'left' | 'erased' | 'right' | 'balanced' | 'paste' = 'idle'
+  let parameters = ''
+  let printable = false
+  let start = 0
+  let end = 0
+  let forward = 0
+  let width = 0
+  let group: OutputRepaint | undefined
+  let groupForward = 0
+  let groupWidth = 0
+
+  function finish() {
+    if (group && group.count >= 3) add(group)
+    group = undefined
+    phase = 'idle'
+    matched = 0
+  }
+
+  // EL can end a frame or introduce a right prompt. Wait for the next token
+  // before counting it. Only the next complete frame can hide this one.
+  function closeFrame() {
+    if (phase !== 'erased' && phase !== 'balanced' && phase !== 'paste') {
+      finish()
+      return
+    }
+    if (groupForward !== forward || groupWidth !== width) finish()
+    if (group) {
+      const lastKey = String(BigInt(page) + BigInt(byte))
+      group = { key: group.count === 1 ? lastKey : group.key, lastKey,
+        start: group.start, last: start, end, count: group.count + 1 }
+    } else {
+      groupForward = forward
+      groupWidth = width
+      group = { key: '', lastKey: '', start, last: start, end, count: 1 }
+    }
+    phase = 'idle'
+  }
+
+  function interrupt() {
+    closeFrame()
+    finish()
+  }
+
+  function observe(character: string, escape: Escape, at: number, from: string, cr: number) {
+    const firstReturn = cr >= 0 && !afterReturn && escape === 'none'
+    afterReturn = cr >= 0
+    if (firstReturn) {
+      closeFrame()
+      matched = 1
+      page = from
+      byte = cr
+      return
+    }
+    if (matched) {
+      if (character !== ZLE_RESET[matched]) return finish()
+      matched += 1
+      if (matched === ZLE_RESET.length) {
+        matched = 0
+        phase = 'left'
+        start = at + 1 // The reader emits one pending newline before the first character.
+        printable = false
+        forward = width = 0
+      }
+      return
+    }
+    if (phase === 'idle') return
+    if (escape === 'escape' && character === '[') {
+      parameters = ''
+      return
+    }
+    if (escape === 'csi') {
+      if (/[0-9;?]/.test(character) && parameters.length < 64) {
+        parameters += character
+        return
+      }
+      if (phase === 'left' && character === 'm' && /^[0-9;]*$/.test(parameters)) return
+      if (phase === 'left' && printable && character === 'K' && parameters === '') {
+        phase = 'erased'
+        end = at
+        return
+      }
+      if (phase === 'erased' && character === 'C') {
+        if (!/^[1-9][0-9]{0,3}$/.test(parameters) || Number(parameters) > 2048) return finish()
+        forward = Number(parameters)
+        phase = 'right'
+        printable = false
+        return
+      }
+      // Check the syntax of the two moves, without estimating a cursor position.
+      if (phase === 'right' && printable && character === 'D' && parameters === String(forward + width)) {
+        phase = 'balanced'
+        end = at
+        return
+      }
+      if (character === 'h' && parameters === '?2004') {
+        if (group || (phase !== 'erased' && phase !== 'balanced')) return finish()
+        phase = 'paste'
+        return
+      }
+      return interrupt()
+    }
+    if (escape !== 'none') return interrupt()
+    if (character === '\u001b') return
+    if (phase !== 'left' && phase !== 'right') return interrupt()
+    const code = character.codePointAt(0) ?? 0
+    if (code < 32 || (code >= 127 && code <= 159) || code === 0xfffd) return finish()
+    if (phase === 'right') {
+      width += 1
+      if (code > 126 || forward + width > 2048) return finish()
+    }
+    if (!printable && NONBLANK.test(character)) printable = true
+  }
+
+  return { observe, end: interrupt }
+}
+
 /**
  * Only group complete, nonblank versions separated by a return and an explicit line erase.
  * The reader still emits every version. An uncertain line stays visible in full.
@@ -446,15 +575,23 @@ export function compactRuns(pages: readonly OutputPage[], begins: boolean): read
   // The first byte available to this device may be halfway through a printed version.
   const incomplete = !begins || (pages[0] !== undefined && (pages[0].from !== '0' || cutAtStart(pages[0].bytes) > 0))
 
-  function finish(end: number) {
-    if (invalid || !printable || count < 3) return
+  function add(run: OutputRepaint) {
     if (runs.length === 2048) {
       overflow = true
       return
     }
+    runs.push({ ...run, start: run.start - cut, last: run.last - cut, end: run.end - cut })
+  }
+
+  // A double return invalidates the generic rule for the whole line. The two
+  // observers therefore never emit overlapping ranges.
+  const zle = zleRepaints(add)
+
+  function finish(end: number) {
+    if (invalid || !printable || count < 3) return
     const key = String(BigInt(keyPage) + BigInt(keyByte))
     const lastKey = String(BigInt(lastPage) + BigInt(lastByte))
-    runs.push({ key, lastKey, start: start - cut, last: last - cut, end: end - cut, count })
+    add({ key, lastKey, start, last, end, count })
   }
 
   function reset(offset: number) {
@@ -472,6 +609,7 @@ export function compactRuns(pages: readonly OutputPage[], begins: boolean): read
       // CR is one byte in UTF-8. Its cursor remains exact even after malformed input.
       const cr = character === '\r' ? page.bytes.indexOf(13, nextByte) : -1
       if (cr >= 0) nextByte = cr + 1
+      zle.observe(character, escape, length + offset, page.from, cr)
       const code = character.codePointAt(0) ?? 0
       if (escape === 'escape' && character === '[') {
         parameters = ''
@@ -528,12 +666,13 @@ export function compactRuns(pages: readonly OutputPage[], begins: boolean): read
           printable = erased = false
         }
       }
-      if (!printable && /[\p{L}\p{N}\p{P}\p{S}]/u.test(character)) printable = true
+      if (!printable && NONBLANK.test(character)) printable = true
     })
     length += text.length
     if (overflow) return null
   }
   const state = reader.state
+  zle.end()
   if (state.escape === 'none' && state.tail.length === 0 && !state.returned) finish(length)
   return overflow ? null : runs
 }
