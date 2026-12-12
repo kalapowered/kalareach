@@ -674,13 +674,19 @@ export function MobileSession({
             handle
           })
           if (removedFiles.current.has(localId)) return
-          say(`${handle.original_file_name} is uploaded and kept with this draft.`)
+          say(`${handle.original_file_name} is uploaded and kept with this draft.`, {
+            tone: 'success',
+            held: { result: 'Uploaded', file: handle.original_file_name }
+          })
           void paths.attach(sessionId, naming, handle)
         })
         .catch((failure: unknown) => {
           settle({ upload: 'failed' })
           if (removedFiles.current.has(localId)) return
-          say(`${picked.name} was not uploaded: ${failureMessage(failure)}`, 'danger')
+          say(`${picked.name} was not uploaded: ${failureMessage(failure)}`, {
+            tone: 'danger',
+            held: { result: 'Failed', file: picked.name }
+          })
         })
     },
     [changeFiles, nameSession, paths, port, say, sessionId, surface]

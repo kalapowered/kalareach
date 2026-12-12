@@ -1792,6 +1792,46 @@
   text-overflow: ellipsis;
 }
 
+.toast-file {
+  display: none;
+}
+
+/* The full receipt stays available to readers. Only the file name can shrink. */
+.toast[data-held] .toast-detail {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.toast[data-held] .toast-file {
+  display: flex;
+  gap: var(--gap-1);
+}
+
+.toast-result {
+  flex: none;
+}
+
+.toast-file bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.toast[data-compact='title'] .toast-text:has(.toast-file) {
+  padding-inline: 0;
+  font-size: min(0.75rem, 12px);
+}
+
+.toast[data-compact='title'] .toast-file {
+  justify-content: center;
+}
+
+.toast[data-compact='title'] .toast-file bdi {
+  display: none;
+}
+
 /* A short session can have just one target between the bar and the first control.
    A held notice fades in place, even if the keyboard moves during its entry. */
 .m-shell > .toast[data-still] {
