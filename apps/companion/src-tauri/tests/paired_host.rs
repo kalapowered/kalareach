@@ -12,7 +12,10 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use companion_tauri::device::UseRead;
+use companion_tauri::device::usefile::Mark;
 use kr_client::pairing::candidate::CandidateRoom;
+use kr_client::pairing::checkpoint::PairingId;
 use kr_crypto::keys::DeviceKeys;
 use kr_crypto::store::MemoryStore;
 use kr_protocol::invitation::{InviteEntry, InviteGrantKind};
@@ -1115,6 +1118,33 @@ async fn a_choice_of_host_that_cannot_be_kept_is_not_made() {
     let companion = &phone.companion;
     connection(companion, true).await;
     pair(&phone, &second, &owner, &[ActionRight::SessionView]).await;
+    // The new pairing is owed to a decision, which marks it seen in the file that keeps the choice,
+    // staged under the name that is blocked below: the case goes on once the file says so and the
+    // choice gate, which every write of that file holds, is free.
+    let device = companion.device();
+    tokio::time::timeout(WATCHDOG, async {
+        loop {
+            let listed = device.pairing().hosts.list().expect("the list is read");
+            if let UseRead::State(state) = device.use_read()
+                && listed
+                    .iter()
+                    .all(|host| state.seen.contains(&Mark::of(&PairingId::of(host))))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the decision marks the new pairing seen");
+    let handle = companion.app.handle().clone();
+    tokio::task::spawn_blocking(move || {
+        handle
+            .state::<companion_tauri::AppState>()
+            .under_the_choice_gate(|| ());
+    })
+    .await
+    .expect("the gate is free once the decision has written");
     let view = companion
         .call("pairing_view", json!({}))
         .expect("the pairing screen");
