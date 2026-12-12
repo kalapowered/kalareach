@@ -2393,7 +2393,7 @@
     },
     "AgentSetupOffer": {
       "additionalProperties": false,
-      "description": "A suggestion for the matching program's exact build release.",
+      "description": "A suggestion for the matching package's exact build release.",
       "properties": {
         "grant": {
           "description": "Requested capability identifiers.",
@@ -2404,7 +2404,7 @@
         },
         "plugin_id": {
           "$ref": "#/$defs/PluginId",
-          "description": "The program identifier."
+          "description": "The package identifier."
         },
         "prior": {
           "$ref": "#/$defs/SetupPrior",
@@ -30356,7 +30356,7 @@
     },
     "PluginSetupPlan": {
       "additionalProperties": false,
-      "description": "A snapshot of the local release and the authority for this action.\nThe host signs the expiry and nonce in the enclosing challenge.",
+      "description": "A snapshot of the local release and the authority for this action.\nThe owner signs the challenge, including its expiry and nonce.",
       "properties": {
         "actor_id": {
           "$ref": "#/$defs/ActorId",
@@ -30433,6 +30433,10 @@
         "root_digest": {
           "description": "The accepted root.",
           "type": "string"
+        },
+        "selection_digest": {
+          "$ref": "#/$defs/Digest256",
+          "description": "The winning command, search path generation and trusted executable."
         }
       },
       "required": [
@@ -30440,6 +30444,7 @@
         "host_device_id",
         "actor_id",
         "pairing_digest",
+        "selection_digest",
         "enrolment",
         "root_digest",
         "generation",

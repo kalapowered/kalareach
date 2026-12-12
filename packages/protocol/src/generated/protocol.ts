@@ -19563,7 +19563,7 @@ export interface SearchPathRecord {
   source: 'kr_command'
 }
 /**
- * A suggestion for the matching program's exact build release.
+ * A suggestion for the matching package's exact build release.
  */
 export interface AgentSetupOffer {
   /**
@@ -23221,7 +23221,7 @@ export interface CatalogueBudgets4 {
 }
 /**
  * A snapshot of the local release and the authority for this action.
- * The host signs the expiry and nonce in the enclosing challenge.
+ * The owner signs the challenge, including its expiry and nonce.
  */
 export interface PluginSetupPlan {
   /**
@@ -23281,6 +23281,10 @@ export interface PluginSetupPlan {
    * The accepted root.
    */
   root_digest: string
+  /**
+   * A 32-byte SHA-256 digest. On the wire it is a CBOR byte string; in JSON it is unpadded base64url.
+   */
+  selection_digest: string
 }
 /**
  * The request that can spend the answer.
