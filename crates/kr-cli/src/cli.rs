@@ -2462,13 +2462,13 @@ pub enum SkillCommand {
         /// Which installation.
         #[command(flatten)]
         arguments: SkillArguments,
-        /// Keep an integration the owner removed off during setup.
+        /// Respect user removals and interrupted reinstalls during setup.
         #[arg(long, hide = true)]
         from_setup: bool,
     },
     /// Report what is installed, and what no longer matches what was written.
     Status(SkillArguments),
-    /// Undo exactly what an installation recorded.
+    /// Undo recorded changes where safe. At user scope, block automatic reinstallation.
     Remove(SkillArguments),
 }
 
