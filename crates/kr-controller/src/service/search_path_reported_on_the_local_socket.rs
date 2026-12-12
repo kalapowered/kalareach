@@ -134,6 +134,41 @@ fn files_under(root: &Path) -> BTreeSet<(PathBuf, u64)> {
     found
 }
 
+/// How long the case lets pass between two reads of the state root, how many reads in a row must
+/// agree for the tree to count as still, and how many reads it makes in all. The agreeing reads
+/// span more than the period of the daemon's privacy tick, and the total is a bound of its own: a
+/// tree that is written without end fails the case in place of holding it.
+const SETTLING_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+const SETTLING_AGREEING: usize = 6;
+const SETTLING_READS: usize = 120;
+
+/// The files under `root` once the daemon has stopped writing them by itself: `SETTLING_AGREEING`
+/// reads in a row, `SETTLING_PAUSE` apart, that agree. A daemon goes on with work of its own after
+/// it has started (the first pass of its privacy tick, the reconciliations it spawns), and on a
+/// busy host that work can land between one reading of its tree and the next, whatever a request
+/// did.
+async fn settled_files_under(root: &Path) -> BTreeSet<(PathBuf, u64)> {
+    let mut last = files_under(root);
+    let mut agreeing = 1;
+    for _ in 0..SETTLING_READS {
+        tokio::time::sleep(SETTLING_PAUSE).await;
+        let now = files_under(root);
+        if now == last {
+            agreeing += 1;
+            if agreeing >= SETTLING_AGREEING {
+                return now;
+            }
+        } else {
+            agreeing = 1;
+            last = now;
+        }
+    }
+    panic!(
+        "the files under {} were still changing after {SETTLING_READS} reads",
+        root.display()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_report_from_the_daemons_user_is_kept_and_a_second_report_replaces_the_first() {
     let door = Door::new().await;
@@ -232,13 +267,18 @@ async fn a_report_over_a_bound_is_refused_whole_and_the_record_stands() {
 async fn a_report_writes_nothing_under_the_state_root() {
     let door = Door::new().await;
     let state = door.controller.paths.state_root().to_path_buf();
-    let before = files_under(&state);
+    // The daemon's own writes after its start end before the first reading and again before the
+    // second, so a difference between them is what the two reports left.
+    let before = settled_files_under(&state).await;
     kept(&door.send(&[dir("one"), dir("two")]).await);
     kept(&door.send(&[dir("three")]).await);
-    let after = files_under(&state);
-    assert_eq!(
-        before, after,
-        "a report changed the files under the state root"
+    let after = settled_files_under(&state).await;
+    // The files that stand in one reading and not in the other, each with its length: what the
+    // two reports changed, and nothing else of the tree.
+    let changed: Vec<&(PathBuf, u64)> = before.symmetric_difference(&after).collect();
+    assert!(
+        changed.is_empty(),
+        "a report changed the files under the state root: {changed:?}"
     );
 }
 
