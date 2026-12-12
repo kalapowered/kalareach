@@ -461,10 +461,12 @@ test('keeps four rows of the last screen under the words of an ended terminal at
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+  // The rows' own pitch is the grid's line height. It is not read from the tops of two drawn lines: the terminal's room
+  // here is one row, so the host is told one row and the last screen holds one line, whose second line is not there.
   const pitch = () =>
     page.evaluate(() => {
-      const lines = Array.from(document.querySelectorAll('[data-testid="mobile-terminal-line"]'))
-      return (lines[1]?.getBoundingClientRect().top ?? 0) - (lines[0]?.getBoundingClientRect().top ?? 0)
+      const grid = document.querySelector('.m-terminal-grid')
+      return grid === null ? Number.NaN : parseFloat(getComputedStyle(grid).lineHeight)
     })
   const first = await pitch()
   expect(first, 'the pitch of the rows at the ordinary zoom').toBeGreaterThan(0)
