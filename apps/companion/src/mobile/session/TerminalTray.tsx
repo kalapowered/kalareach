@@ -55,7 +55,7 @@ export function TerminalTray({
   readonly note: TerminalNote | null
   readonly warnings: readonly ScreenWarning[]
   readonly position: string | null
-  /** Brings a window in the history back to the live screen, or null while the window is not above it. */
+  /** Brings a window in the history back to the live screen, or null while the window is not above it or the view cannot move. */
   readonly onLive: (() => void) | null
   /** The mode, in words. */
   readonly modeWords: string

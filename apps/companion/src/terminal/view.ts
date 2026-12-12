@@ -108,8 +108,9 @@ export interface TerminalViewing {
   readonly live: () => void
   /**
    * Whether the view can take a move now: it is attached and has not ended. It is false while a view
-   * that was open attaches again, though the frame it drew is kept, and once the view has ended: a
-   * move made then goes nowhere, so nothing offers one.
+   * that was open attaches again, though the frame it drew is kept, and once the view has ended. It
+   * decides only whether the way back to the live screen is offered: the tray's moves stay on while
+   * a frame is kept (`room`), and a drag or a wheel turn is sent once the open has answered.
    */
   readonly movable: boolean
   /**

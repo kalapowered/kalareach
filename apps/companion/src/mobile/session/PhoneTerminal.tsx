@@ -530,8 +530,8 @@ export function PhoneTerminal({
       {/* The way back, in the thumb's corner, while the window is above the live screen, the view can move and the
           tray is shut. The press is its own: no drag begins under it, and its mouse-down is cancelled, so it
           takes no focus and the program's field keeps it. It covers the last row's end only while the window is above.
-          The layer round it is the terminal's own area, which the control is measured against so that it never
-          stands taller than the terminal does. */}
+          The layer round it is the terminal's own area, which the control is measured against: where the engine knows
+          the container unit, as both engines that the build targets do, it never stands taller than the terminal does. */}
       {onLive === null ? null : (
         <div className="m-terminal-live-room">
           <span className="m-terminal-live">

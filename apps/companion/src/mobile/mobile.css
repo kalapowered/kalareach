@@ -8,7 +8,8 @@
  * Three rules govern the layout. Spacing is measured in the bars' unit, so a larger system text
  * size scales the layout with the text up to one and a half times the base size, and holds the
  * space around the text there, where the text goes on growing. Every control is at least `--target`
- * in both dimensions, which is 44 on iOS and 48 on Android. And every edge that can be under a notch,
+ * in both dimensions, which is 44 on iOS and 48 on Android, except the floating Live control over a
+ * terminal that leaves it less room than that: it is as high as the room. And every edge that can be under a notch,
  * a home indicator or a rounded corner is padded by the platform's own safe-area inset.
  */
 
@@ -1187,7 +1188,8 @@
  * screen, the view can move and the tray is shut. It stands over the last row's end for as long as all three
  * hold and no longer. It is a button like the others: their target, their press, and nothing of its own that moves.
  *
- * It lies wholly inside the terminal's area at every text size. The layer is that area, drawn over the terminal
+ * Where the engine knows the container unit, as both engines that the build targets do, it lies wholly inside the
+ * terminal's area at every text size; an engine without the unit draws today's control. The layer is that area, drawn over the terminal
  * and out of the way of a finger; it is out of the flow, so it takes no part in the terminal's height, and the
  * control is measured against its height (`cqh`). Where the terminal leaves the control the height that its text
  * and its target need, the control is drawn as a button is. Where it leaves less, the control's padding gives way
