@@ -385,6 +385,11 @@ test('a key that brings Dismiss into view puts it clear of the soft edge, at the
   await openWithNotices(page, SMALL, '312%')
   const stack = page.locator('.ms-banners')
   await expect(stack).toHaveAttribute('role', 'region')
+  // A new notice resets the scroll position. Wait for both notices before placing Dismiss at the edge.
+  await expect(stack.locator('.ms-banners-lead strong')).toHaveText('Connected again')
+  const dismiss = restartNotice(page).getByRole('button', { name: 'Dismiss' })
+  await expect(dismiss).toBeVisible()
+  await stack.focus()
   // Scrolled so that only the top of Dismiss shows above the lower edge.
   await stack.evaluate((node) => {
     const control = Array.from(node.querySelectorAll('button')).find((each) => each.textContent === 'Dismiss')
@@ -393,9 +398,16 @@ test('a key that brings Dismiss into view puts it clear of the soft edge, at the
     node.scrollTop = Math.max(0, inside - (node.clientHeight - 60))
   })
   await expect(stack).toHaveAttribute('data-below', '')
-  await stack.focus()
-  await page.keyboard.press('Tab')
-  await expect(restartNotice(page).getByRole('button', { name: 'Dismiss' })).toBeFocused()
+  // data-below is already present at the top. Wait for the scroll event and check the starting position.
+  await expect(stack).toHaveAttribute('data-above', '')
+  await expect.poll(() => dismiss.evaluate((button) => {
+    const edge = button.closest('.ms-banners')?.getBoundingClientRect().bottom
+    const box = button.getBoundingClientRect()
+    return edge !== undefined && box.top < edge && box.bottom > edge
+  }), { message: 'Dismiss crosses the lower edge before Tab' }).toBe(true)
+  await expect(stack).toBeFocused()
+  await stack.press('Tab')
+  await expect(dismiss).toBeFocused()
   // How far its box lies into the zone of an edge that is drawn: none where no edge is drawn.
   const intrusion = () =>
     page.evaluate(() => {
