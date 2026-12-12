@@ -1203,6 +1203,28 @@ export interface ConfirmationRequest {
   readonly checkable: boolean
 }
 
+export type SetupStatus =
+  | 'available'
+  | 'pending'
+  | 'unknown'
+  | 'refused'
+  | 'completed'
+  | 'excluded'
+
+export interface SetupRow {
+  readonly plugin_id: string
+  readonly label: string
+  readonly status: SetupStatus
+  readonly reference: string | null
+}
+
+export interface SetupList {
+  readonly visit: string
+  readonly host_device_id: string
+  readonly environment_id: string
+  readonly rows: readonly SetupRow[]
+}
+
 /** The confirmations this computer's hosts ask for. */
 export interface OwnerView {
   readonly ceremony: CeremonyKind
@@ -3013,6 +3035,11 @@ export interface HostPort {
    * reaches it.
    */
   onPairing(listener: (view: PairingView | PairingUnavailable) => void): Promise<() => void>
+
+  setupList(sessionId: string, opening: string): Promise<SetupList>
+  setupAsk(reference: string): Promise<OwnerView>
+  setupFinish(reference: string): Promise<SetupStatus>
+  setupCancel(visit: string): Promise<void>
 
   /** The confirmations this computer's hosts ask for. */
   ownerConfirmations(): Promise<OwnerView>

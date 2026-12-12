@@ -487,3 +487,58 @@ for (const phone of PHONES) {
     }
   }
 }
+
+for (const phone of PHONES) {
+  for (const text of TEXTS) {
+    for (const colorScheme of ['light', 'dark'] as const) {
+      test(`setup review and keyboard, ${phone.label}, ${text.label}, ${colorScheme}`, async ({ page }) => {
+        const surface = test.info().project.name === 'webkit' ? 'ios' : 'android'
+        await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+        await page.setViewportSize({ width: phone.width, height: phone.height })
+        await withSystemTextScale(page, text.scale)
+        await page.goto(`/harness.html?surface=${surface}&tab=attention`)
+        await page.addStyleTag({ content: '.m-shell { --safe-top: 20px; --safe-bottom: 34px; }' })
+        const session = await page.evaluate(() => {
+          const host = window.krTestHost
+          if (!host) throw new Error('Missing host')
+          host.reachAsPhone({ rights: ['session.view', 'host.manage', 'terminal.input'] })
+          host.offerAgents(0)
+          host.setSetup({
+            visit: 'visit', host_device_id: 'studio', environment_id: 'local',
+            rows: [{ plugin_id: 'agent', label: 'OpenCode', status: 'available', reference: 'offer' }]
+          }, {
+            ceremony: 'passcode',
+            requests: [{
+              reference: 'review', host_name: 'Studio', title: 'Set up OpenCode', detail: null, value: null,
+              facts: [{ label: 'Release', value: '1.2', code: true }], notice: null, statement: null,
+              placement: null, reading: null, checkable: true, expires_at_ms: Date.now() + 60000
+            }]
+          }, 'completed')
+          const id = host.addShellSession()
+          document.dispatchEvent(new Event('visibilitychange'))
+          return id
+        })
+        await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+        await page.locator(`.pl-row[data-session="${session}"]`).click()
+        const setup = page.getByRole('button', { name: 'Set up OpenCode' })
+        const confirm = page.getByRole('button', { name: 'Confirm with your passcode' })
+        for (const [button, state] of [[setup, 'setup'], [confirm, 'review']] as const) {
+          await expect(button).toBeEnabled()
+          await button.focus()
+          await bringToCentre(button)
+          expect(await standsStill(button)).toBe(true)
+          await page.waitForTimeout(SETTLE_MS + 100)
+          const hit = await touchAtCentre(button)
+          expect(hit.met).toBe(NOTHING_ELSE)
+          expect(hit.cutBy).toBe('')
+          await picture(page, `${state}-${colorScheme}`, phone, text)
+          await page.keyboard.press('Enter')
+        }
+        await expect(page.getByText('OpenCode: Setup complete')).toBeVisible()
+        await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
+        expect(await page.evaluate(() => window.krTestHost?.launches.length)).toBe(0)
+        expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual(['review'])
+      })
+    }
+  }
+}

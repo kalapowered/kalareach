@@ -61,8 +61,9 @@ export function useReaderPlace({
   readonly messages: ReadonlySet<string>
   /** How many sends this device has made: a send brings its maker to the end. */
   readonly sendCount: number
-  /** Changes when the rows that are drawn change. */
+  /** A ready launcher opens at its first action and keeps any subsequent manual scroll. */
   readonly keepTop?: boolean
+  /** Changes when the rows that are drawn change. */
   readonly rowsKey: string
   /** The log that is read: the opening's token, or the session's identifier where there is no opening. */
   readonly scope: string

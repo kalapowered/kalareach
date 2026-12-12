@@ -885,3 +885,37 @@ describe('the palette read of a session whose terminal view holds the input, on 
     expect(controls.launches).toHaveLength(0)
   })
 })
+
+describe('agent setup eligibility', () => {
+  it.each(['owner', 'guest', 'taken', 'running', 'unserved', 'local'])('checks the opening for %s', async (kind) => {
+    const { port, controls } = fakeHost()
+    if (kind !== 'local') {
+      controls.reachAsPhone({
+        rights: kind === 'guest' ? ['session.view', 'terminal.input'] : ['session.view', 'terminal.input', 'host.manage']
+      })
+    }
+    if (kind === 'taken') controls.computerHoldsInput(true)
+    if (kind === 'running') controls.launchScenario('not_at_prompt')
+    if (kind === 'unserved') controls.launchScenario('not_served')
+    controls.offerAgents(2)
+    controls.setSetup({
+      host_device_id: 'studio', environment_id: 'local', visit: 'one',
+      rows: [{ label: 'OpenCode', plugin_id: 'agent', status: 'available', reference: 'offer' }]
+    }, { requests: [], ceremony: 'none' }, 'refused')
+    const session = openShellSession(port, controls)
+    await screen.findByTestId('palette', {}, WAIT)
+    const button = { name: 'Set up OpenCode' }
+    if (kind === 'owner') {
+      await screen.findByRole('button', button, WAIT)
+      expect(controls.setupCalls[0]).toMatch(new RegExp(`^list:${session}:.+`))
+      fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }))
+      await waitFor(() => { expect(controls.setupCalls).toContain('cancel:one') }, WAIT)
+    } else {
+      await quiet()
+      expect(screen.queryByRole('button', button)).toBeNull()
+      expect(controls.setupCalls).toEqual([])
+    }
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toEqual([])
+  })
+})

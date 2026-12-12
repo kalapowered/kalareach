@@ -92,3 +92,32 @@
 .m-stream[data-launcher] > .m-images > .btn:active {
   background: var(--subtle);
 }
+
+.m-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+  padding-block: var(--gap-2);
+  border-block-start: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.m-setup p {
+  margin: 0;
+}
+
+.m-setup-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+
+.m-setup-row > .btn:first-child {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  text-align: start;
+}
+
+.m-setup .btn {
+  min-block-size: max(44px, var(--target));
+}

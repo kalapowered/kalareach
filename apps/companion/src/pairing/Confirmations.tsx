@@ -256,54 +256,7 @@ export function Confirmations({ surface = 'desktop' }: { readonly surface?: Surf
             tabIndex={-1}
             aria-labelledby={`confirmation-${request.reference}`}
           >
-            <div className="spacer">
-              <p className="confirmation-title" id={`confirmation-${request.reference}`}>
-                <strong>{request.title}</strong>
-                <span className="small muted"> · {request.host_name}</span>
-              </p>
-              {request.detail !== null ? <p className="small">{request.detail}</p> : null}
-              {request.facts.length > 0 ? (
-                <dl className="confirmation-facts small" data-testid="confirmation-facts">
-                  {request.facts.map((fact) => (
-                    <div className="confirmation-fact" key={fact.label}>
-                      <dt className="muted">{fact.label}</dt>
-                      <dd data-code={fact.code ? 'true' : undefined}>{fact.value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              ) : null}
-              {request.notice !== null ? (
-                <p className="small warning-text confirmation-notice" data-testid="confirmation-notice">
-                  {request.notice}
-                </p>
-              ) : null}
-              {request.statement !== null ? (
-                <figure className="confirmation-statement" data-testid="confirmation-statement">
-                  <figcaption className="small muted">The publisher says</figcaption>
-                  <blockquote className="small">{request.statement}</blockquote>
-                </figure>
-              ) : null}
-              {request.placement !== null ? (
-                <figure className="confirmation-statement" data-testid="confirmation-placement">
-                  <figcaption className="small muted">
-                    This host&apos;s exact reading of the placement
-                  </figcaption>
-                  <blockquote className="small">{request.placement}</blockquote>
-                </figure>
-              ) : null}
-              {request.reading !== null ? (
-                <figure className="confirmation-statement" data-testid="confirmation-reading">
-                  <figcaption className="small muted">
-                    This host&apos;s exact reading of the command integration
-                  </figcaption>
-                  <blockquote className="small">{request.reading}</blockquote>
-                </figure>
-              ) : null}
-              {request.value !== null ? (
-                <p className="small" data-testid="confirmation-value">
-                  It should show <SpelledValue value={request.value} />.
-                </p>
-              ) : null}
+            <ConfirmationDetails request={request}>
               {!request.checkable ? (
                 <p className="small warning-text" data-testid="cannot-check">
                   This request could not be checked, so it cannot be confirmed here.
@@ -317,7 +270,7 @@ export function Confirmations({ surface = 'desktop' }: { readonly surface?: Surf
                       : 'Confirm this on your phone, or on another device that can check it is you.'}
                 </p>
               ) : null}
-            </div>
+            </ConfirmationDetails>
             <div className="confirmation-actions">
               <span className="small muted tabular">{secondsLeft(request.expires_at_ms, now)}</span>
               {request.checkable && label !== null ? (
@@ -348,5 +301,66 @@ export function Confirmations({ surface = 'desktop' }: { readonly surface?: Surf
         ))}
       </ul>
     </section>
+  )
+}
+
+export function ConfirmationDetails({
+  request,
+  children
+}: {
+  readonly request: ConfirmationRequest
+  readonly children?: ReactNode
+}): ReactNode {
+  return (
+    <div className="spacer">
+      <p className="confirmation-title" id={`confirmation-${request.reference}`}>
+        <strong>{request.title}</strong>
+        <span className="small muted"> · {request.host_name}</span>
+      </p>
+      {request.detail !== null ? <p className="small">{request.detail}</p> : null}
+      {request.facts.length > 0 ? (
+        <dl className="confirmation-facts small" data-testid="confirmation-facts">
+          {request.facts.map((fact) => (
+            <div className="confirmation-fact" key={fact.label}>
+              <dt className="muted">{fact.label}</dt>
+              <dd data-code={fact.code ? 'true' : undefined}>{fact.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {request.notice !== null ? (
+        <p className="small warning-text confirmation-notice" data-testid="confirmation-notice">
+          {request.notice}
+        </p>
+      ) : null}
+      {request.statement !== null ? (
+        <figure className="confirmation-statement" data-testid="confirmation-statement">
+          <figcaption className="small muted">The publisher says</figcaption>
+          <blockquote className="small">{request.statement}</blockquote>
+        </figure>
+      ) : null}
+      {request.placement !== null ? (
+        <figure className="confirmation-statement" data-testid="confirmation-placement">
+          <figcaption className="small muted">
+            This host&apos;s exact reading of the placement
+          </figcaption>
+          <blockquote className="small">{request.placement}</blockquote>
+        </figure>
+      ) : null}
+      {request.reading !== null ? (
+        <figure className="confirmation-statement" data-testid="confirmation-reading">
+          <figcaption className="small muted">
+            This host&apos;s exact reading of the command integration
+          </figcaption>
+          <blockquote className="small">{request.reading}</blockquote>
+        </figure>
+      ) : null}
+      {request.value !== null ? (
+        <p className="small" data-testid="confirmation-value">
+          It should show <SpelledValue value={request.value} />.
+        </p>
+      ) : null}
+      {children}
+    </div>
   )
 }

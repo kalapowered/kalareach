@@ -1371,3 +1371,19 @@ describe('the desktop port and the person\'s settings', () => {
     expect(told).toBe(2)
   })
 })
+
+it('names only the opening, setup references and visit in the native setup commands', async () => {
+  const port = tauriPort()
+  await port.setupList('shell', 'opening')
+  await port.setupAsk('offer')
+  await port.ownerConfirmationReview('review')
+  await port.setupFinish('offer')
+  await port.setupCancel('visit')
+  expect(shell.invoked.map(({ command, args }) => [command, args])).toEqual([
+    ['setup_list', { request: { session_id: 'shell', opening: 'opening' } }],
+    ['setup_ask', { request: { reference: 'offer' } }],
+    ['owner_confirmation_review', { request: { reference: 'review' } }],
+    ['setup_finish', { request: { reference: 'offer' } }],
+    ['setup_cancel', { request: { visit: 'visit' } }]
+  ])
+})

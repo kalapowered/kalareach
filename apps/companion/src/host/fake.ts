@@ -89,6 +89,8 @@ import type {
   RecoveryArchive,
   OpenRequest,
   OtherHost,
+  SetupList,
+  SetupStatus,
   OwnerView,
   PairingUnavailable,
   PairingSources,
@@ -1213,6 +1215,8 @@ export interface FakeHostControls {
   setConfirmations(view: OwnerView): void
   /** What the next review answers. */
   setReviewOutcome(outcome: ReviewOutcome): void
+  setSetup(list: SetupList, review: OwnerView, result: SetupStatus): void
+  readonly setupCalls: string[]
   /** The references the page asked to review, in order. */
   readonly reviewed: string[]
   /**
@@ -1600,6 +1604,10 @@ export function fakeHost(
     for (const listener of ownerListeners) listener(owner)
   }
   let reviewOutcome: ReviewOutcome = 'confirmed'
+  const setupCalls: string[] = []
+  let setup: SetupList = { visit: 'empty', host_device_id: 'studio', environment_id: 'local', rows: [] }
+  let setupReview: OwnerView = { ceremony: 'none', requests: [] }
+  let setupResult: SetupStatus = 'refused'
   const reviewed: string[] = []
   let registering: Promise<void> = Promise.resolve()
   /** Adds `listener` to `set` once registration completes, and resolves then with its stop. */
@@ -3604,6 +3612,29 @@ export function fakeHost(
       if (revocationReplyLost !== null) return refused('OUTCOME_UNKNOWN', revocationReplyLost)
       return Promise.resolve(revocation)
     },
+    setupList: (sessionId, opening) => {
+      setupCalls.push(`list:${sessionId}:${opening}`)
+      return Promise.resolve(setup)
+    },
+    setupAsk: (reference) => {
+      setupCalls.push(`ask:${reference}`)
+      return Promise.resolve(setupReview)
+    },
+    setupFinish: (reference) => {
+      setupCalls.push(`finish:${reference}`)
+      setup = {
+        ...setup,
+        visit: `${setup.visit}-next`,
+        rows: setup.rows.map((row) =>
+          row.reference === reference ? { ...row, reference: null, status: setupResult } : row
+        )
+      }
+      return Promise.resolve(setupResult)
+    },
+    setupCancel: (visit) => {
+      setupCalls.push(`cancel:${visit}`)
+      return Promise.resolve()
+    },
     ownerConfirmations: () => Promise.resolve(owner),
     ownerConfirmationReview: (reference) => {
       reviewed.push(reference)
@@ -5159,6 +5190,12 @@ export function fakeHost(
     },
     setReviewOutcome(outcome) {
       reviewOutcome = outcome
+    },
+    setupCalls,
+    setSetup(list, review, result) {
+      setup = list
+      setupReview = review
+      setupResult = result
     },
     reviewed,
     holdInboxHosts() {

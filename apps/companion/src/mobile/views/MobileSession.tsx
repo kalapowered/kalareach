@@ -134,6 +134,7 @@ import { useCompositionGuard } from '../session/composition-guard'
 import { useAfterRelease } from '../session/use-after-release'
 import { fitField } from '../session/field-fit'
 import { LaunchChips } from '../session/LaunchChips'
+import { AgentSetup, setupPrompt } from '../session/AgentSetup'
 import { Palette } from '../session/Palette'
 import { NO_LIVE_SCREEN_WORDS, emptyWordsOf, paletteOf } from '../session/palette-rules'
 import { useAgentStart } from '../session/useAgentStart'
@@ -1139,6 +1140,21 @@ export function MobileSession({
     terminalCommands,
     agentName
   })
+
+  const setup =
+    paletteWanted &&
+    inContact &&
+    paired &&
+    standingOpen &&
+    standing.via === 'owner' &&
+    grantId === null &&
+    showsLiveScreen &&
+    rights?.includes('host.manage') &&
+    start.armed === null &&
+    !chips.flying &&
+    (palette.kind === 'no-offer' || (palette.kind === 'starts' && palette.lit))
+      ? setupPrompt(paletteReads.reading)
+      : null
 
   const send = useCallback(
     (action: ComposerAction, text: string, anyway = false, quoting: Supersession | null = null) => {
@@ -2182,16 +2198,27 @@ export function MobileSession({
             panel={standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
             launcher={palette.kind === 'starts' ? (palette.lit ? 'ready' : 'blocked') : palette.kind === 'no-offer' ? 'ready' : null}
             foot={
-              <Palette
-                state={palette}
-                armed={start.armed}
-                flying={chips.flying}
-                target={target}
-                onStart={(offer) => {
-                  start.press(offer)
-                }}
-                onTerminal={showTerminalOnTab}
-              />
+              <>
+                <Palette
+                  state={palette}
+                  armed={start.armed}
+                  flying={chips.flying}
+                  target={target}
+                  onStart={(offer) => {
+                    start.press(offer)
+                  }}
+                  onTerminal={showTerminalOnTab}
+                />
+                {setup !== null && token ? (
+                  <AgentSetup
+                    key={JSON.stringify([sessionId, token, visit.number, setup])}
+                    port={port}
+                    session={sessionId}
+                    opening={token}
+                    openings={openings}
+                  />
+                ) : null}
+              </>
             }
             // Before the first answer the conversation is being read, which is not the same as
             // empty: the view says which it knows.

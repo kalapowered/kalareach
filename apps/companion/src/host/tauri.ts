@@ -54,6 +54,8 @@ import type {
   RecoveryArchive,
   OpenRequest,
   OtherHost,
+  SetupList,
+  SetupStatus,
   OwnerView,
   PairingOrigin,
   PairingUnavailable,
@@ -713,6 +715,11 @@ export function tauriPort(): HostPort {
     pairingStop: () => call<undefined>('pairing_stop', {}),
     onPairing: (listener) => listening<PairingView | PairingUnavailable>(PAIRING_EVENT, listener),
 
+    setupList: (sessionId, opening) =>
+      call<SetupList>('setup_list', { request: { session_id: sessionId, opening } }),
+    setupAsk: (reference) => call<OwnerView>('setup_ask', { request: { reference } }),
+    setupFinish: (reference) => call<SetupStatus>('setup_finish', { request: { reference } }),
+    setupCancel: (visit) => call<void>('setup_cancel', { request: { visit } }),
     ownerConfirmations: () => call<OwnerView>('owner_confirmations', {}),
     ownerConfirmationReview: (reference) =>
       call<ReviewOutcome>('owner_confirmation_review', { request: { reference } }),
