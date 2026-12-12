@@ -2389,6 +2389,102 @@ async fn a_forget_stops_an_attempt_that_waits_on_the_network_and_a_later_pairing
     waited_for.stop().await;
 }
 
+/// A forget whose stop of an attempt on the network cannot be proved durable does not go on. The
+/// attempt has stored no file, so the stop flushes the records' folder to say that none stands, and
+/// flushes it again when it clears: with the flush of that folder refused both are not proved, and
+/// the stop is not protected. The forget is refused with the stop's own words and says nothing of a
+/// host forgotten, the attempt has ended, and the host stays listed. A forget asked once the flush
+/// works goes through, and a pairing that the person starts after it records its computer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_that_cannot_prove_the_stop_of_an_attempt_on_the_network_does_not_go_on() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let listed = Host::start(&owner).await;
+    let waited_for = Host::start(&owner).await;
+    let control = LinkControl::new();
+    let phone = unpaired_phone_controlled(&waited_for, &control);
+    let companion = &phone.companion;
+    // The start's own decision ends before the host is listed by a direct write.
+    until_no_choice_is_under_way(companion).await;
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(paired_with(&listed, "Desk"))
+        .expect("the first host is listed");
+
+    let offered = pasted_invitation_of(&phone, &waited_for, &owner).await;
+    control.hold();
+    companion
+        .call("pairing_start_read", json!({}))
+        .expect("the attempt starts");
+    until_held(&control, 1).await;
+    assert!(
+        !matches!(companion.device().view().state, AttemptState::Idle),
+        "the attempt waits on the network before it keeps its file"
+    );
+    assert!(
+        matches!(
+            companion.device().pairing().hosts.waiting_attempt(),
+            Ok(None)
+        ),
+        "the attempt has stored no file"
+    );
+
+    let refused_flush =
+        kr_flush::testing::refuse_flushes_of(phone.data.path().join(HOSTS_DIRECTORY));
+    let told = companion.call(
+        "hosts_forget",
+        json!({ "reference": reference_for(companion, &listed) }),
+    );
+    drop(refused_flush);
+    let refusal = told.expect_err("the stop of the attempt could not be proved");
+    let words = refusal["message"].as_str().unwrap_or_default();
+    assert!(
+        !words.contains("forgot the host") && !words.contains("data for the host is gone"),
+        "a forget that did not go on says nothing of a host forgotten: {refusal}"
+    );
+    assert!(
+        matches!(companion.device().view().state, AttemptState::Idle),
+        "the stop ended the attempt"
+    );
+    control.stop_holding();
+    control.release_all();
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(
+        listed_by(companion)
+            .iter()
+            .map(|each| each.host_device_id)
+            .collect::<Vec<_>>(),
+        vec![declared_by(&listed)],
+        "the host stays listed and the stopped attempt records no computer"
+    );
+
+    companion
+        .call(
+            "hosts_forget",
+            json!({ "reference": reference_for(companion, &listed) }),
+        )
+        .expect("the host is forgotten once the flush works");
+    assert!(
+        listed_by(companion).is_empty(),
+        "the host is forgotten by the forget that was asked again"
+    );
+    // The invitation that the stopped attempt held is still on offer, and a host offers one at a
+    // time: the owner withdraws it before the person starts the later pairing.
+    withdrawn(&waited_for, offered).await;
+    pair(&phone, &waited_for, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        listed_by(companion)
+            .iter()
+            .map(|each| each.host_device_id)
+            .collect::<Vec<_>>(),
+        vec![declared_by(&waited_for)],
+        "a pairing started after the forget records its computer"
+    );
+    listed.stop().await;
+    waited_for.stop().await;
+}
+
 /// A start is refused while a forget is under way, from the moment it has stopped the attempt until
 /// it has written, and is allowed again once it has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
