@@ -123,8 +123,8 @@ pub(crate) fn target_of(host: &PairedHost) -> Target {
 /// stopped. Returns a local failure when the forget did not come to proof, in words that follow
 /// what the settle step read of the list after the act: that the host is still listed (it did not
 /// finish, and can be tried again), that it is not listed (it is forgotten), or that the list could
-/// not be read. Where the rest of the forgetting ran, the failure says that this computer's data for
-/// the host is gone, whatever proof the removal came to.
+/// not be read. Where the removal ran and was not proved, and the list no longer holds the host, the
+/// failure says that the host may come back after a restart.
 pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> Result<Publication> {
     let state = app.state::<AppState>();
     let device = state.device()?;
@@ -191,11 +191,9 @@ pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> R
 /// - the host is not listed: it is forgotten;
 /// - the list could not be read: whether the host is forgotten is not known.
 ///
-/// `cleaned` says that the rest of the forgetting ran (this computer's contact, lease and data for
-/// the host), whatever proof the removal came to: the sentence then says that the data is gone, and,
-/// where the list no longer holds the host, that it may come back after a restart. The
-/// branch that tried no change to the file says that nothing was written. What the store said goes
-/// to the log.
+/// `cleaned` says that the rest of the forgetting ran, whatever proof the removal came to: the
+/// sentence then says, where the list no longer holds the host, that it may come back after a
+/// restart. What the store said goes to the log.
 fn forget_failed(
     failure: &ForgetFailure,
     read: Option<&Settle>,
@@ -210,16 +208,10 @@ fn forget_failed(
         None => "this computer could not read whether the host is forgotten.",
     }
     .to_owned();
-    if failure.wrote_nothing() {
-        words.push_str(" Nothing was written.");
-    }
-    if cleaned {
-        words.push_str(" This computer's data for the host is gone.");
-        // The removal ran and was not confirmed as saved, and the list no longer holds the host: a
-        // power loss can bring the earlier file back. No other branch says it.
-        if listed == Some(false) {
-            words.push_str(" The host may come back after a restart.");
-        }
+    // The removal ran and was not confirmed as saved, and the list no longer holds the host: a
+    // power loss can bring the earlier file back. No other branch says it.
+    if cleaned && listed == Some(false) {
+        words.push_str(" The host may come back after a restart.");
     }
     CommandError::local_failure(words)
 }
