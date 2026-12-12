@@ -15,12 +15,34 @@ import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
-import type { HostPort, TerminalMove } from '../../src/host/port'
+import type { AttachmentHandle, HostPort, TerminalMove } from '../../src/host/port'
+import { MobileApp } from '../../src/mobile/MobileApp'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** The rights of a paired phone that may type, send prompts and add files. */
+const RIGHTS = ['session.view', 'files.upload', 'agent.prompt', 'terminal.input'] as const
+
+/** A file that the device kept for the session on a paired host: it is bound to the draft. */
+function handleOf(id: string): AttachmentHandle {
+  return {
+    transfer_id: id,
+    environment_id: 'env',
+    byte_len: '10',
+    content_digest: 'b'.repeat(64),
+    declared_media_type: 'application/pdf',
+    original_file_name: `${id}.pdf`,
+    presented_as_image: false,
+    session_id: null,
+    preview: null,
+    published_at_ms: '1',
+    expires_at_ms: '2',
+    submitted: false
+  }
+}
 
 /** A move native code refused, as the page's port rejects with it. */
 const REFUSED = { code: 'INVALID_ARGUMENT', message: 'That move was refused.', retry: 'never' }
@@ -51,13 +73,16 @@ type Person = ReturnType<typeof userEvent.setup>
 /**
  * Wraps a port so the page's calls are written down in the order they were made: the moves of its
  * terminal views, whose answers wait for the case once `gate.holding` is set, and the composer's
- * commands. A held move reaches the stand-in host only as the case answers it.
+ * commands. A held move reaches the stand-in host only as the case answers it. While `gate.holdsWrite`
+ * is set the write of the draft's text, which a prompt with a bound file makes before its command, waits for
+ * the case too, and is written down as 'write'.
  */
 function gated(port: HostPort) {
   const order: string[] = []
   const held: { readonly move: TerminalMove; readonly answer: () => void; readonly refuse: (failure: unknown) => void }[] =
     []
-  const gate = { holding: false }
+  const writes: { readonly release: () => void }[] = []
+  const gate = { holding: false, holdsWrite: false }
   const wrapped: HostPort = {
     ...port,
     openTerminalView: async (sessionId, grid, listener, opening, anchor) => {
@@ -86,6 +111,17 @@ function gated(port: HostPort) {
         }
       }
     },
+    draftSetText: (subject, sessionId, text, mark) => {
+      if (!gate.holdsWrite) return port.draftSetText(subject, sessionId, text, mark)
+      order.push('write')
+      return new Promise((resolve, reject) => {
+        writes.push({
+          release: () => {
+            port.draftSetText(subject, sessionId, text, mark).then(resolve, reject)
+          }
+        })
+      })
+    },
     composerSubmit: (params, opening, supersedes, mark) => {
       order.push('submit')
       return port.composerSubmit(params, opening, supersedes, mark)
@@ -103,7 +139,7 @@ function gated(port: HostPort) {
       return port.composerInterrupt(params, opening)
     }
   }
-  return { port: wrapped, order, held, gate }
+  return { port: wrapped, order, held, writes, gate }
 }
 
 /** Where the terminal's window stands when a case begins, and whether the tray is open. */
@@ -355,5 +391,81 @@ describe("what the phone's composer and Stop send from a window above the live s
       expect(order).toEqual(['submit'])
     })
     expect(held).toEqual([])
+  })
+})
+
+/**
+ * The session of a paired phone, on its terminal view, with a file bound to the draft and the window a page above the
+ * live screen. From then on every move of the view waits for the case, and so does the write of the draft's text.
+ */
+async function boundFileScene() {
+  const host = fakeHost()
+  host.controls.reachAsPhone({ rights: RIGHTS, organisation: true })
+  host.controls.pairedUploads.keep(SESSION_MAIN, handleOf('t-kept'))
+  const calls = gated(host.port)
+  const person = userEvent.setup({ applyAccept: false })
+  render(
+    <AppProvider port={calls.port} uploadPollMs={10}>
+      <MobileApp surface="ios" storage={null} />
+    </AppProvider>
+  )
+  await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
+  await person.click(await screen.findByRole('button', { name: /Session 1/ }))
+  await person.click(await screen.findByRole('tab', { name: 'Terminal' }, { timeout: 8000 }))
+  await screen.findAllByTestId('mobile-terminal-line', {}, { timeout: 8000 })
+  await waitFor(() => {
+    expect(screen.getAllByTestId('m-upload')).toHaveLength(1)
+  })
+  await person.click(await screen.findByRole('button', { name: 'More keys and options' }, { timeout: 1500 }))
+  await person.click(screen.getByRole('button', { name: 'Move the window up' }))
+  await waitFor(() => {
+    expect(screen.getByRole('button', { name: 'Back to the live screen' })).toBeInTheDocument()
+  })
+  await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+  calls.order.length = 0
+  calls.gate.holding = true
+  calls.gate.holdsWrite = true
+  return { person, ...calls }
+}
+
+describe('what a prompt with a bound file on a paired host sends from a window above the live screen (KR-REQ-13.12)', () => {
+  it('returns again before the prompt goes, where a drag put the window above while the draft was written', async () => {
+    const { person, order, held, writes } = await boundFileScene()
+    await written(person, 'read the file')
+    await person.click(screen.getByRole('button', { name: /^Send/ }))
+    // Moves are answered in the order they were made, one at a time, until the write of the draft's text is on its
+    // way and held: where the page makes its return first, that one is answered here, and where it writes first, none is.
+    let answered = 0
+    const answerNext = async () => {
+      if (held.length <= answered) return
+      const next = answered
+      answered += 1
+      await act(async () => {
+        held[next]?.answer()
+      })
+    }
+    for (let step = 0; step < 100 && writes.length === 0; step += 1) {
+      await answerNext()
+      await quiet()
+    }
+    expect(writes).toHaveLength(1)
+    // The person drags the window up again while the draft is being written.
+    const moved = held.length
+    await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+    await person.click(screen.getByRole('button', { name: 'Move the window up' }))
+    expect(held.length, 'a move of the window was made').toBe(moved + 1)
+    expect(held.at(-1)?.move).not.toHaveProperty('live')
+    await act(async () => {
+      writes[0]?.release()
+    })
+    for (let step = 0; step < 100 && !order.includes('submit'); step += 1) {
+      await answerNext()
+      await quiet()
+    }
+    expect(order).toContain('submit')
+    // The prompt goes with the window at the live screen: the last move before it is a return, made after the drag
+    // and answered, and the host is given nothing else between the two.
+    expect(held.at(-1)?.move).toEqual(expect.objectContaining({ live: true }))
+    expect(order.slice(-2)).toEqual(['answered', 'submit'])
   })
 })
