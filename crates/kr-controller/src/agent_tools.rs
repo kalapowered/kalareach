@@ -128,6 +128,8 @@ pub struct Installer {
     records: PathBuf,
     /// The command an agent runs to reach the tools.
     executable: String,
+    #[cfg(test)]
+    before_skill_write: Option<fn(&Path)>,
 }
 
 impl Installer {
@@ -138,6 +140,8 @@ impl Installer {
             home,
             records,
             executable,
+            #[cfg(test)]
+            before_skill_write: None,
         }
     }
 
@@ -247,6 +251,10 @@ impl Installer {
             };
             self.confirm_existing(params, &mut record, &operation)?;
             self.begin(params, &mut record, operation.clone())?;
+            #[cfg(test)]
+            if let Some(before) = self.before_skill_write {
+                before(&path);
+            }
             write_atomically(&path, contents.as_bytes(), READABLE)?;
             self.finish(params, &mut record, operation)?;
         }
@@ -3120,6 +3128,269 @@ mod tests {
             "somebody's own notes"
         );
         assert!(!tree.home().join(".claude.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_skill_link_stops_setup_before_dispatch() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        let root = installer.layout(&params).expect("layout").skills;
+        std::fs::create_dir_all(&root).expect("makes directory");
+        let skill = root.join("SKILL.md");
+        let target = tree.home().join("missing");
+        std::os::unix::fs::symlink(&target, &skill).expect("link");
+
+        assert!(
+            matches!(
+                installer.prepare(&params, Change::User(InstallIntent::Setup)),
+                Err(Declined::ByTheRequest(ControllerError::PermissionDenied { detail }))
+                    if detail.contains("SKILL.md")
+            ),
+            "setup accepted a dangling link"
+        );
+        assert!(installer.install(&params).is_err());
+        assert_eq!(std::fs::read_link(&skill).expect("link"), target);
+        assert!(!target.exists());
+        assert!(!root.join("TOOLS.md").exists());
+        assert!(!installer.record_path(&params).exists());
+    }
+
+    #[test]
+    fn a_directory_in_place_of_a_skill_file_stops_setup() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        let root = installer.layout(&params).expect("layout").skills;
+        std::fs::create_dir_all(root.join("manifest.json")).expect("makes directory");
+        assert!(
+            matches!(
+                installer.check(&params),
+                Err(ControllerError::PermissionDenied { detail }) if detail.contains("manifest.json")
+            ),
+            "expected a refusal that names the directory"
+        );
+        assert!(root.join("manifest.json").is_dir());
+        assert!(!root.join("SKILL.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_installed_bytes_is_never_owned() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.install(&params).expect("installs");
+        let skill = installer
+            .layout(&params)
+            .expect("layout")
+            .skills
+            .join("SKILL.md");
+        let target = tree.home().join("notes");
+        std::fs::rename(&skill, &target).expect("moves skill");
+        std::os::unix::fs::symlink(&target, &skill).expect("link");
+
+        assert!(installer.check(&params).is_err(), "accepted a live link");
+        let removed = installer.remove(&params).expect("removes");
+        assert!(
+            removed
+                .retained
+                .iter()
+                .any(|line| line.contains("SKILL.md"))
+        );
+        assert_eq!(std::fs::read_link(&skill).expect("link"), target);
+        assert_eq!(std::fs::read_to_string(&target).expect("target"), SKILL_MD);
+    }
+
+    #[test]
+    fn an_edit_after_the_write_note_survives_repair_and_removal() {
+        let tree = Tree::create();
+        let mut installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.install(&params).expect("installs");
+        let root = installer.layout(&params).expect("layout").skills;
+        std::fs::remove_file(root.join("manifest.json")).expect("removes manifest");
+        installer.before_skill_write = Some(|path| {
+            if path.ends_with("TOOLS.md") {
+                std::fs::write(path, "my tools").expect("writes");
+            }
+        });
+        let outcome = installer.install(&params);
+        let tools = root.join("TOOLS.md");
+        assert_eq!(
+            std::fs::read_to_string(&tools).expect("tools"),
+            "my tools",
+            "lost the edit"
+        );
+        assert!(matches!(
+            outcome,
+            Err(ControllerError::PermissionDenied { .. })
+        ));
+        assert!(tree.installer().install(&params).is_err());
+        installer.remove(&params).expect("removes");
+        assert_eq!(std::fs::read_to_string(&tools).expect("tools"), "my tools");
+    }
+
+    #[test]
+    fn a_file_created_after_the_write_note_is_not_adopted_on_retry() {
+        let tree = Tree::create();
+        let mut installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.before_skill_write = Some(|path| {
+            if path.ends_with("SKILL.md") {
+                std::fs::write(path, SKILL_MD).expect("writes");
+            }
+        });
+        assert!(installer.install(&params).is_err(), "replaced a new file");
+        let skill = installer
+            .layout(&params)
+            .expect("layout")
+            .skills
+            .join("SKILL.md");
+        let record = installer
+            .recorded(&params)
+            .expect("reads")
+            .expect("a record");
+        assert!(
+            record
+                .manifest
+                .operations
+                .iter()
+                .chain(&record.pending)
+                .all(|op| !names_path(op.path(), &skill)),
+            "the failed write left a claim"
+        );
+        assert!(
+            tree.installer().install(&params).is_err(),
+            "adopted the new file"
+        );
+        installer.remove(&params).expect("removes");
+        assert_eq!(std::fs::read_to_string(&skill).expect("skill"), SKILL_MD);
+    }
+
+    #[test]
+    fn a_missing_interrupted_file_that_appears_during_repair_stays_unclaimed() {
+        let tree = Tree::create();
+        let mut installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.install(&params).expect("installs");
+        let tools = installer
+            .layout(&params)
+            .expect("layout")
+            .skills
+            .join("TOOLS.md");
+        std::fs::remove_file(&tools).expect("removes tools");
+        let mut record = installer
+            .recorded(&params)
+            .expect("reads")
+            .expect("a record");
+        record.state = InstallationState::Installing;
+        record.pending.push(ChangeOperation::WriteFile {
+            path: display(&tools),
+            digest: digest_of(b"other tools"),
+            replaced_digest: Nullable::some(digest_of(TOOLS_MD.as_bytes())),
+        });
+        installer.write(&params, &record).expect("records");
+        installer.before_skill_write = Some(|path| {
+            if path.ends_with("SKILL.md") {
+                std::fs::write(path.with_file_name("TOOLS.md"), "other tools").expect("writes");
+            }
+        });
+        let result = installer.install(&params);
+        assert_eq!(
+            std::fs::read_to_string(&tools).expect("tools"),
+            "other tools",
+            "adopted a late file"
+        );
+        assert!(result.is_err());
+        assert!(tree.installer().install(&params).is_err());
+        installer.remove(&params).expect("removes");
+        assert_eq!(
+            std::fs::read_to_string(&tools).expect("tools"),
+            "other tools"
+        );
+    }
+
+    #[test]
+    fn an_earlier_skill_file_keeps_its_digest_and_private_mode_on_repair() {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.install(&params).expect("installs");
+        let skill = installer
+            .layout(&params)
+            .expect("layout")
+            .skills
+            .join("SKILL.md");
+        std::fs::write(&skill, "earlier version").expect("writes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&skill, std::fs::Permissions::from_mode(0o600))
+                .expect("writes");
+        }
+        let earlier = digest_of(b"earlier version");
+        let mut record = installer
+            .recorded(&params)
+            .expect("reads")
+            .expect("a record");
+        record.state = InstallationState::Installing;
+        record
+            .manifest
+            .operations
+            .retain(|op| !names_path(op.path(), &skill));
+        record.pending.push(ChangeOperation::WriteFile {
+            path: display(&skill),
+            digest: earlier,
+            replaced_digest: Nullable::null(),
+        });
+        installer.write(&params, &record).expect("records");
+        let repaired = installer.install(&params).expect("installs");
+        assert!(repaired.manifest.operations.iter().any(|op| matches!(
+            op, ChangeOperation::WriteFile { path, replaced_digest, .. }
+                if names_path(path, &skill) && replaced_digest.0 == Some(earlier)
+        )));
+        assert_eq!(std::fs::read_to_string(&skill).expect("skill"), SKILL_MD);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&skill)
+                    .expect("metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_skill_edit_while_the_rename_waits_survives_the_retry() {
+        use crate::catalogue::files::tests::{at_the_first_refusal, hold};
+
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.install(&params).expect("installs");
+        let root = installer.layout(&params).expect("layout").skills;
+        std::fs::remove_file(root.join("TOOLS.md")).expect("removes tools");
+        let skill = root.join("SKILL.md");
+        let edit = skill.clone();
+        let (refusals, guard) = at_the_first_refusal(hold(&skill), move |held| {
+            drop(held);
+            std::fs::write(edit, "my edit").expect("writes");
+        });
+        let outcome = installer.install(&params);
+        drop(guard);
+        assert_eq!(refusals.get(), 1);
+        assert!(matches!(
+            outcome,
+            Err(ControllerError::PermissionDenied { .. })
+        ));
+        assert_eq!(std::fs::read_to_string(skill).expect("skill"), "my edit");
     }
 
     #[cfg(unix)]
