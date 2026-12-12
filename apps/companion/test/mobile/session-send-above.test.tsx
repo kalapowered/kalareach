@@ -474,8 +474,13 @@ async function boundFileScene() {
   await person.click(await screen.findByRole('button', { name: /Session 1/ }))
   await person.click(await screen.findByRole('tab', { name: 'Terminal' }, { timeout: 8000 }))
   await screen.findAllByTestId('mobile-terminal-line', {}, { timeout: 8000 })
+  // In the terminal view the draft's files stand as cards only in the whole form of the composer. The short form, which
+  // this scene keeps, says that the file is on the draft by the count on the control that opens the whole form.
   await waitFor(() => {
-    expect(screen.getAllByTestId('m-upload')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Show all of the composer. 1 file on the draft' })).toHaveAttribute(
+      'data-files',
+      '1'
+    )
   })
   await person.click(await screen.findByRole('button', { name: 'More keys and options' }, { timeout: 1500 }))
   await person.click(screen.getByRole('button', { name: 'Move the window up' }))
