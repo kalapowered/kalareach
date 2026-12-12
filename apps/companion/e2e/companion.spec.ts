@@ -3785,6 +3785,19 @@ test.describe("the phone's room for its terminal", () => {
         await field.fill('keep going')
         await expect(send).toBeDisabled()
         await expect(field).toHaveAttribute('aria-describedby', (await reason.getAttribute('id')) ?? 'no reason')
+        await expect(page.locator('.m-stream .m-own-bubble > .visually-hidden').first()).toHaveText('You:')
+        await expect(page.locator('.m-stream .m-node[data-row="message"] > .visually-hidden').first()).toHaveText('Agent:')
+        await atRest(page, field, 'the filled field')
+        // Only the conversation can scroll through its messages. The page ends with the composer and its bottom padding.
+        const extra = await page.locator('.m-main').evaluate((main) => {
+          const foot = main.querySelector('.m-session > .m-composer')
+          if (foot === null) throw new Error('the session has no composer')
+          const bottom = foot.getBoundingClientRect().bottom - main.getBoundingClientRect().top + main.scrollTop
+          return main.scrollHeight - bottom - parseFloat(getComputedStyle(main).paddingBottom)
+        })
+        expect(extra, 'the page ends at the composer').toBeLessThanOrEqual(1)
+        await reachWithWheel(page, field, 'the field')
+        await reachWithWheel(page, send, 'Send')
         // Down to the composer, as a person scrolls: the wheel over the page, to its foot; the composer's own scroll
         // stays where it starts.
         await reachWithWheel(page, field, 'the field', true)

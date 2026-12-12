@@ -46,6 +46,13 @@
   overflow-wrap: anywhere;
 }
 
+/* Keep each speaker's hidden label inside its bubble. Otherwise its absolute
+   position can extend the page past the composer as the chat grows. */
+.m-node[data-row='message'],
+.m-own-bubble {
+  position: relative;
+}
+
 /* ---- The agent's words: a bubble on the leading side, with its tail at the bottom corner ------------- */
 
 .m-node[data-row='message'] {
