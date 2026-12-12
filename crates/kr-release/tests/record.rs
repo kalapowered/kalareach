@@ -481,8 +481,9 @@ fn a_cut_reads_the_index_and_targets_metadata_of_its_own_bundle_only() {
             std::fs::remove_file(&path).expect("a file");
             std::fs::create_dir(&path).expect("a folder in its place");
         }
-        let made = record::build(root, TARGET, &elsewhere(&fixture), false)
-            .unwrap_or_else(|refused| panic!("{channel}: {refused}"));
+        let made = record::build(root, TARGET, &elsewhere(&fixture), false);
+        assert!(made.is_ok(), "{channel}: {made:?}");
+        let made = made.expect("a record");
         assert_eq!(
             made["capabilities"][0]["qualification"][0]["subject"], subject,
             "{channel}"
