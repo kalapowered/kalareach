@@ -28,7 +28,7 @@ import { Announcer, AnnouncementScope, useAnnounced, useAnnouncedIn, useAnnounce
 import { frameOfElement } from './resting'
 import { BACK_LAYER, useBackItem } from './back-stack'
 import { failureMessage, type HostPort } from '../host/port'
-import { CLICK_WITHIN, SLOP } from '../markdown/link-target'
+import { CLICK_AWAY, CLICK_WITHIN, SLOP } from '../markdown/link-target'
 import { currentToastDock, offerToastDock, toastDwell, useToastDock } from './toast'
 import { applyMode, modeApplications, shownMode, type ColourMode } from '../theme-init'
 import {
@@ -525,6 +525,7 @@ export function Switch({
 interface ChoicePress<T extends string> {
   /** The primary pointer that pressed. The events of any other pointer change nothing. */
   readonly pointer: number
+  readonly pointerType: string
   /** The choice where the press began: the press chooses this one, whatever lies under the lift. */
   readonly choice: T
   /** That choice's element: a lift inside its box is on the choice. */
@@ -532,34 +533,34 @@ interface ChoicePress<T extends string> {
   /** Where the press began. */
   readonly x: number
   readonly y: number
-  /** When the pointer was lifted, on `performance.now()`'s clock; null until then. */
-  liftedAt: number | null
+  /** A mouse can move across the tab before release. Its click is near the lift. */
+  lift: { x: number; y: number; at: number; firstClick: boolean } | null
+}
+
+function matchesTabPointer(
+  held: ChoicePress<string>,
+  click: PointerEvent & { sourceCapabilities?: { firesTouchEvents: boolean } | null }
+): boolean {
+  if (click.pointerId === -1) return false
+  if (click.pointerType === 'mouse') {
+    // A mouse reuses its ID. A click elsewhere on the row can be a separate action.
+    const lift = held.lift
+    if (!lift || Math.hypot(click.clientX - lift.x, click.clientY - lift.y) > CLICK_AWAY) return false
+    // WebKit delivers a tap as a trusted mouse click with the mouse's ID. Chromium
+    // distinguishes a real mouse from a touch through sourceCapabilities.
+    if (held.pointerType === 'touch') return click.isTrusted && click.sourceCapabilities?.firesTouchEvents !== false
+  }
+  return click.pointerId === held.pointer &&
+    (!click.pointerType || !held.pointerType || click.pointerType === held.pointerType)
 }
 
 /**
- * A set of mutually exclusive choices: the session views of the phone, the desktop's view switch and the
- * tabs of the Plugins page.
+ * The session and plugin tabs choose on release. Capture keeps the press on its original tab
+ * when the keyboard moves the row. A release must still be near the start or inside that tab.
  *
- * A press begins on a choice with the primary pointer's main button and is one record with its owner:
- * the pointer and the choice where it began (the choice takes the pointer's capture). The events of
- * another pointer change nothing, and a cancel of that pointer (the platform took the gesture for a
- * scroll) or the loss of its capture ends the press, which chooses nothing then. The lift of that
- * pointer chooses the choice where the press began, never the one under the lift, where the lift is
- * within the slop of the press's point or inside that choice's own box: a row that moves between the
- * press and its lift (the keyboard going down, a scroll that rests) sends the lift and its click to
- * whatever is under the finger, and a mouse that moved and is released on its choice chooses it as a
- * click always did. The click that belongs to the press chooses nothing more, on whichever choice of
- * the row the engine sends it to, but only within `CLICK_WITHIN` of the lift: after that a click is its
- * own act. A click with `detail` 0 (the keyboard's Enter or Space, an assistive tool) always chooses.
- *
- * A record that has no lift ends at the next primary press anywhere in the page and at a lift of its
- * pointer that no tab hears (the capture failed and the lift fell off the row), so that a later release
- * of the same pointer number inside a tab is not taken for the press's lift. The first click anywhere
- * in the page after a lift ends the record too: where it lands on a tab it is the press's own click,
- * and where the engine sent it elsewhere it ends the record and nothing else, so that a click on a tab
- * after it is an act of its own. The bound of `CLICK_WITHIN` stays for a click that comes late: it is
- * an act of its own, and the record of a lift whose click never comes ends at the next click anywhere.
- * The document hears all of this only while a record stands.
+ * Ignore the click of that release even if the browser sends it late or to another tab. The
+ * next primary press anywhere starts a new gesture, even when a mouse reuses its pointer ID.
+ * A keyboard or assistive activation can arrive between the release and its click.
  */
 export function Segmented<T extends string>({
   value,
@@ -590,26 +591,33 @@ export function Segmented<T extends string>({
       standing.current = null
     }
   }, [])
-  // The one listener of the document, taken on with a record and off with it. It hears what no tab
-  // does. The next primary press anywhere ends a record that has no lift (it runs in the capture
-  // phase, before the tab that is pressed makes the new record), and so does a lift of the record's
-  // pointer that no tab heard (it runs after the tabs had their turn, and finds the record still
-  // without a lift). The first click anywhere after a lift ends the record, in the capture phase and
-  // before the tab that it reaches: where that click is the press's own (a pointer's, soon enough) the
-  // tab chooses nothing more, and where the engine sent it elsewhere nothing else happens.
+  // Capture the click before it reaches a tab. Listen for releases after the tabs, so a
+  // release off the row ends the press if the browser could not give the tab capture.
   const watch = (): void => {
     const heard = (event: MouseEvent): void => {
       const held = press.current
       if (held === null) return
+      const lift = held.lift
       if (event.type === 'click') {
-        if (held.liftedAt === null) return
+        if (lift === null) return
+        const first = lift.firstClick
+        lift.firstClick = false
+        if (event.detail <= 0) return
+        if (event instanceof PointerEvent && (event.pointerType || event.pointerId !== 0)) {
+          if (!matchesTabPointer(held, event)) return
+        } else if (!first || performance.now() - lift.at > CLICK_WITHIN) {
+          // Without an ID only the first click after the lift can belong to this press.
+          endRecord()
+          return
+        }
         endRecord()
-        if (event.detail > 0 && performance.now() - held.liftedAt <= CLICK_WITHIN) owed.current = event
+        owed.current = event
         return
       }
-      if (held.liftedAt !== null) return
       const pointer = event as PointerEvent
-      if (event.type === 'pointerdown' ? pointer.isPrimary : pointer.pointerId === held.pointer) endRecord()
+      if (event.type === 'pointerdown' ? pointer.isPrimary : lift === null && pointer.pointerId === held.pointer) {
+        endRecord()
+      }
     }
     document.addEventListener('pointerdown', heard, true)
     document.addEventListener('pointerup', heard)
@@ -624,7 +632,7 @@ export function Segmented<T extends string>({
   // record stays for the click that follows: the capture is let go of then, and that is no loss.
   const endPress = (pointer: number): void => {
     const held = press.current
-    if (held !== null && held.liftedAt === null && held.pointer === pointer) endRecord()
+    if (held !== null && held.lift === null && held.pointer === pointer) endRecord()
   }
   return (
     <div className="segmented" role="tablist" aria-label={label}>
@@ -642,11 +650,12 @@ export function Segmented<T extends string>({
             if (event.button !== 0) return
             press.current = {
               pointer: event.pointerId,
+              pointerType: event.pointerType,
               choice: option.value,
               element: event.currentTarget,
               x: event.clientX,
               y: event.clientY,
-              liftedAt: null
+              lift: null
             }
             watch()
             try {
@@ -658,8 +667,8 @@ export function Segmented<T extends string>({
           }}
           onPointerUp={(event) => {
             const held = press.current
-            if (held === null || held.liftedAt !== null || held.pointer !== event.pointerId) return
-            held.liftedAt = performance.now()
+            if (held === null || held.lift !== null || held.pointer !== event.pointerId) return
+            held.lift = { x: event.clientX, y: event.clientY, at: performance.now(), firstClick: true }
             const box = held.element.getBoundingClientRect()
             const inside =
               event.clientX >= box.left &&
@@ -700,9 +709,6 @@ export function Segmented<T extends string>({
             buttons?.[target]?.focus()
           }}
           onClick={(event) => {
-            // The document ended the record at the first click after a lift, and took that click as the
-            // press's own where it comes soon enough and is a pointer's (a click of the keyboard or of an
-            // assistive tool has no detail). That click chooses nothing more; every other click does.
             if (owed.current !== event.nativeEvent) onChange(option.value)
           }}
         >
