@@ -389,14 +389,6 @@ pub(crate) fn missing_ancestors(path: &Path) -> Vec<PathBuf> {
     missing
 }
 
-pub(crate) fn read_digest(path: &Path) -> Result<Option<Digest256>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(digest_of(&bytes))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(storage(error)),
-    }
-}
-
 pub(crate) fn digest_of(bytes: &[u8]) -> Digest256 {
     Digest256::from_bytes(kr_cbor::sha256(bytes))
 }

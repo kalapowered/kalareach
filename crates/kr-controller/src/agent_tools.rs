@@ -34,9 +34,9 @@ use kr_protocol::skill::{
 use serde_json::{Value, json};
 
 use crate::catalogue::files::{
-    PRIVATE, READABLE, create_directory_durably, create_private_directory_durably, digest_of,
-    display, guard_access_controls, hex, home_directory, missing_ancestors, read_digest, storage,
-    sync_directory, write_atomically,
+    PRIVATE, READABLE, WriteFailure, create_directory_durably, create_private_directory_durably,
+    digest_of, display, guard_access_controls, hex, home_directory, missing_ancestors, storage,
+    sync_directory, write_atomically, write_atomically_reporting,
 };
 use crate::catalogue::native_bridge::json;
 use crate::error::{ControllerError, Result};
@@ -174,7 +174,7 @@ impl Installer {
     /// name exists and was not written by this host.
     pub fn install(&self, params: &AgentToolsParams) -> Result<AgentToolsInstallResult> {
         let layout = self.layout(params)?;
-        self.check(params)?;
+        let documents = self.check_before_writing(&layout, self.recorded(params)?.as_ref())?;
         // A record an earlier build named differently is carried onto the name this one gives it,
         // here rather than in a read, so it happens once and under this mutation's own lock.
         self.migrate_records(params)?;
@@ -242,21 +242,8 @@ impl Installer {
             self.begin(params, &mut record, operation.clone())?;
             self.settle_directory(params, &mut record, &directory, operation)?;
         }
-        for (name, contents) in files() {
-            let path = root.join(name);
-            let operation = ChangeOperation::WriteFile {
-                path: display(&path),
-                digest: digest_of(contents.as_bytes()),
-                replaced_digest: Nullable(read_digest(&path)?),
-            };
-            self.confirm_existing(params, &mut record, &operation)?;
-            self.begin(params, &mut record, operation.clone())?;
-            #[cfg(test)]
-            if let Some(before) = self.before_skill_write {
-                before(&path);
-            }
-            write_atomically(&path, contents.as_bytes(), READABLE)?;
-            self.finish(params, &mut record, operation)?;
+        for document in documents {
+            self.write_skill(params, &mut record, document)?;
         }
         // A note about a directory this run did not create resolves to nothing: the directory is
         // either there, in which case something else made it and this host does not claim it, or
@@ -333,6 +320,70 @@ impl Installer {
         })
     }
 
+    fn write_skill(
+        &self,
+        params: &AgentToolsParams,
+        record: &mut InstallationRecord,
+        document: SkillWrite,
+    ) -> Result<()> {
+        let SkillWrite {
+            path,
+            contents,
+            before,
+        } = document;
+        let operation = ChangeOperation::WriteFile {
+            path: display(&path),
+            digest: digest_of(contents.as_bytes()),
+            replaced_digest: Nullable(before.digest()),
+        };
+        // Only the file seen at preflight can confirm an earlier note. A missing file ends
+        // the earlier claim, even if a new file later appears with the same bytes.
+        if before == SkillFile::Missing {
+            record
+                .manifest
+                .operations
+                .retain(|op| !same_target(op, &operation));
+        } else {
+            self.confirm_existing(params, record, &operation)?;
+        }
+        self.begin(params, record, operation.clone())?;
+        #[cfg(test)]
+        if let Some(before_write) = self.before_skill_write {
+            before_write(&path);
+        }
+        // The shared writer repeats this check before each rename, including a retry on Windows.
+        let changed = || {
+            if before != SkillFile::Missing
+                && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            {
+                guard_access_controls(&path, SKILL_ACCESS_REMEDY)?;
+            }
+            Ok(SkillFile::read(&path)? != before)
+        };
+        let error = match write_atomically_reporting(&path, contents.as_bytes(), READABLE, &changed)
+        {
+            Ok(true) => return self.finish(params, record, operation),
+            // The rename happened. Leave the note for recovery even if the flush failed.
+            Err(WriteFailure::Unsynced(error)) => return Err(error),
+            Err(WriteFailure::System(error)) => storage(error),
+            Err(WriteFailure::Checked(error)) => error,
+            Ok(false) => {
+                record
+                    .manifest
+                    .operations
+                    .retain(|op| !same_target(op, &operation));
+                ControllerError::PermissionDenied {
+                    detail: format!("{} changed during installation", display(&path)),
+                }
+            }
+        };
+        // No replacement happened. The next install must never use this attempt's note
+        // to claim a file that appeared while the write was pending.
+        record.pending.retain(|op| !same_target(op, &operation));
+        self.write(params, record)?;
+        Err(error)
+    }
+
     /// Records a directory this installation created, or forgets one it did not.
     ///
     /// A directory that was already there when the call ran belongs to whatever made it. Claiming
@@ -377,9 +428,11 @@ impl Installer {
             return Ok(());
         };
         let holds = match &noted {
-            ChangeOperation::WriteFile { path, digest, .. } => {
-                read_digest(Path::new(path))? == Some(*digest)
-            }
+            ChangeOperation::WriteFile { digest, .. } => matches!(
+                planned,
+                ChangeOperation::WriteFile { replaced_digest, .. }
+                    if replaced_digest.0 == Some(*digest)
+            ),
             ChangeOperation::AddConfigurationEntry {
                 path,
                 entry,
@@ -528,7 +581,7 @@ impl Installer {
                 files.push(InstalledFile {
                     path: path.clone(),
                     expected_digest: *digest,
-                    actual_digest: Nullable(read_digest(Path::new(path))?),
+                    actual_digest: Nullable(SkillFile::read(Path::new(path))?.digest()),
                 });
             }
         }
@@ -626,15 +679,14 @@ impl Installer {
             }
             match operation {
                 ChangeOperation::WriteFile { path, digest, .. } => {
-                    let present = read_digest(Path::new(path))?;
-                    match present {
-                        None => retained.push(format!("{path} is already gone")),
+                    match SkillFile::read(Path::new(path))? {
+                        SkillFile::Missing => retained.push(format!("{path} is already gone")),
                         // Somebody edited it after this host wrote it. That edit is theirs, and a
                         // removal that deleted it would be deleting their work.
-                        Some(found) if found != *digest => {
+                        found if found.digest() != Some(*digest) => {
                             retained.push(format!("{path} has changed since it was installed"));
                         }
-                        Some(_) => {
+                        _ => {
                             std::fs::remove_file(path).map_err(storage)?;
                             if let Some(parent) = Path::new(path).parent() {
                                 sync_directory(parent, NameKind::File)?;
@@ -720,12 +772,12 @@ impl Installer {
         for operation in &manifest.operations {
             match operation {
                 ChangeOperation::WriteFile { path, digest, .. } => {
-                    match read_digest(Path::new(path))? {
-                        None => drift.push(format!("{path} is missing")),
-                        Some(found) if found != *digest => {
+                    match SkillFile::read(Path::new(path))? {
+                        SkillFile::Missing => drift.push(format!("{path} is missing")),
+                        found if found.digest() != Some(*digest) => {
                             drift.push(format!("{path} has changed since it was installed"));
                         }
-                        Some(_) => {}
+                        _ => {}
                     }
                 }
                 // The hook elements are read together, from one read of their file, below.
@@ -945,6 +997,7 @@ impl Installer {
         let layout = self.layout(params)?;
         let recorded = self.recorded(params)?;
         self.check_before_writing(&layout, recorded.as_ref())
+            .map(|_| ())
     }
 
     /// What an installation that `recorded` describes would not do to the agent's tree, read
@@ -953,45 +1006,43 @@ impl Installer {
         &self,
         layout: &Layout,
         recorded: Option<&InstallationRecord>,
-    ) -> Result<()> {
-        let root = layout.skills.as_path();
-        for (name, _) in files() {
-            let path = root.join(name);
-            let Some(present) = read_digest(&path)? else {
-                continue;
-            };
-            // A file this host wrote, or one it was in the middle of writing when an installation
-            // stopped, holding exactly the content that record names. The in-flight note counts
-            // because the content is evidence for the note: this host was writing those bytes to
-            // that path, so what is there is its own unfinished work, and refusing here would
-            // leave an interrupted installation unrepairable. The content it names is not always
-            // the content this build would write — an interrupted installation of an earlier
-            // package version says so — and repairing then replaces this host's own file.
-            // Anything else at that path is somebody's own file, and an installation does not
-            // write over one.
-            let ours = recorded.is_some_and(|record| {
-                record
-                    .manifest
-                    .operations
-                    .iter()
-                    .chain(record.pending.iter())
-                    .any(|operation| {
-                        matches!(
-                            operation,
-                            ChangeOperation::WriteFile { path: recorded_path, digest, .. }
-                                if names_path(recorded_path, &path) && *digest == present
-                        )
-                    })
-            });
-            if !ours {
-                return Err(ControllerError::PermissionDenied {
-                    detail: format!(
-                        "{} is already there and this host did not write it; move it aside before \
-                         installing",
-                        display(&path)
-                    ),
+    ) -> Result<Vec<SkillWrite>> {
+        let mut documents = Vec::new();
+        for (name, contents) in files() {
+            let path = layout.skills.join(name);
+            let before = SkillFile::read(&path)?;
+            if before != SkillFile::Missing {
+                // An interrupted write can name the package of an earlier release.
+                let ours = recorded.is_some_and(|record| {
+                    record
+                        .manifest
+                        .operations
+                        .iter()
+                        .chain(&record.pending)
+                        .any(|op| {
+                            matches!(
+                                op,
+                                ChangeOperation::WriteFile { path: written, digest, .. }
+                                    if names_path(written, &path) && Some(*digest) == before.digest()
+                            )
+                        })
                 });
+                if !ours {
+                    return Err(ControllerError::PermissionDenied {
+                        detail: format!(
+                            "{} is already there and this host did not write it; move it aside before \
+                             installing",
+                            display(&path)
+                        ),
+                    });
+                }
+                guard_access_controls(&path, SKILL_ACCESS_REMEDY)?;
             }
+            documents.push(SkillWrite {
+                path,
+                contents,
+                before,
+            });
         }
         if let Some(configuration) = layout.configuration.as_ref() {
             self.guard_existing(&configuration.path, configuration.format)?;
@@ -999,11 +1050,9 @@ impl Installer {
             // container is something other than a table is refused here rather than after the
             // skill files have been written.
             self.check_container(configuration)?;
-            // The document's own protection, before anything is written. This host's own files
-            // carry no such risk: they are its records and the package it wrote.
             guard_access_controls(&configuration.path, CONFIGURATION_BY_HAND)?;
         }
-        Ok(())
+        Ok(documents)
     }
 
     /// Refuses a configuration document this installation could not finish writing.
@@ -2365,6 +2414,83 @@ fn names_path(recorded: &str, path: &Path) -> bool {
     Path::new(recorded) == path
 }
 
+const SKILL_ACCESS_REMEDY: &str = "move the file aside before installing";
+
+struct SkillWrite {
+    path: PathBuf,
+    contents: &'static str,
+    before: SkillFile,
+}
+
+#[derive(PartialEq, Eq)]
+enum SkillFile {
+    Missing,
+    Other,
+    Regular {
+        digest: Digest256,
+        identity: (u64, u64, u32),
+    },
+}
+
+impl SkillFile {
+    fn digest(&self) -> Option<Digest256> {
+        match self {
+            Self::Regular { digest, .. } => Some(*digest),
+            Self::Missing | Self::Other => None,
+        }
+    }
+
+    fn identity(metadata: &std::fs::Metadata) -> (u64, u64, u32) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            (metadata.dev(), metadata.ino(), metadata.mode())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            (
+                metadata.creation_time(),
+                metadata.last_write_time(),
+                metadata.file_attributes(),
+            )
+        }
+    }
+
+    // Only an absent directory entry counts as missing. Never follow a link to decide
+    // whether to write, recover or remove a skill document.
+    fn read(path: &Path) -> Result<Self> {
+        use std::io::ErrorKind;
+
+        let metadata = match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Ok(Self::Other),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::Missing),
+            Err(error) => return Err(storage(error)),
+        };
+        let identity = Self::identity(&metadata);
+        // Use the same read bound as the agent's settings. An oversized document
+        // stays in place, like any other file we cannot verify.
+        const DOCUMENT_LIMIT: u64 = 4 * 1024 * 1024;
+        let bytes = match kr_ipc::install::read_regular_file(path, DOCUMENT_LIMIT) {
+            Ok(bytes) => bytes,
+            Err(error) if matches!(error.kind(), ErrorKind::InvalidData | ErrorKind::NotFound) => {
+                return Ok(Self::Other);
+            }
+            Err(error) => return Err(storage(error)),
+        };
+        let digest = digest_of(&bytes);
+        match std::fs::symlink_metadata(path) {
+            Ok(now) if now.is_file() && Self::identity(&now) == identity => {
+                Ok(Self::Regular { digest, identity })
+            }
+            Ok(_) => Ok(Self::Other),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::Other),
+            Err(error) => Err(storage(error)),
+        }
+    }
+}
+
 /// The files an installation writes, in the order it writes them.
 fn files() -> [(&'static str, &'static str); 3] {
     [
@@ -3230,6 +3356,35 @@ mod tests {
         assert!(tree.installer().install(&params).is_err());
         installer.remove(&params).expect("removes");
         assert_eq!(std::fs::read_to_string(&tools).expect("tools"), "my tools");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_created_after_the_write_note_survives() {
+        let tree = Tree::create();
+        let mut installer = tree.installer();
+        let params = params(AgentTarget::ClaudeCode, InstallScope::User);
+        installer.before_skill_write = Some(|path| {
+            if path.ends_with("SKILL.md") {
+                std::os::unix::fs::symlink("missing", path).expect("link");
+            }
+        });
+        let skill = installer
+            .layout(&params)
+            .expect("layout")
+            .skills
+            .join("SKILL.md");
+        assert!(installer.install(&params).is_err(), "replaced the link");
+        assert_eq!(
+            std::fs::read_link(&skill).expect("link"),
+            Path::new("missing")
+        );
+        assert!(tree.installer().install(&params).is_err());
+        installer.remove(&params).expect("removes");
+        assert_eq!(
+            std::fs::read_link(&skill).expect("link"),
+            Path::new("missing")
+        );
     }
 
     #[test]
