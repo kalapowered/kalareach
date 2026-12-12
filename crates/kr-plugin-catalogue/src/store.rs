@@ -1867,6 +1867,40 @@ impl StagedPackage {
         Ok(destination)
     }
 
+    // Setup adds a new tree. It never repairs a live tree one file at a time.
+    pub(crate) fn publish_setup(self, authority: &dyn crate::Authority) -> CatalogueResult<()> {
+        flush_tree(&self.dir)?;
+        authority.prepare_setup()?;
+        let layout = self.store.layout()?;
+        let name = self.digest.to_string();
+        match layout.packages.dir.symlink_metadata(&name) {
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(CatalogueError::storage(
+                    &layout.packages.path.join(&name),
+                    &source,
+                ));
+            }
+            Ok(_) => {
+                return Err(CatalogueError::StorageUnavailable {
+                    detail: "the existing package needs repair".to_owned(),
+                });
+            }
+        }
+        let identity = Kept::open(&self.dir)?;
+        let Self {
+            dir,
+            mut entry,
+            digest,
+            ..
+        } = self;
+        let path = dir.path.clone();
+        drop(dir);
+        crate::committed(authority, &crate::Effect::Package(digest), |_| {
+            Self::rename_checked(&mut entry, &path, &layout.packages, &name, identity)
+        })
+    }
+
     /// Renames the staged directory into `packages` as `name`, and confirms that what arrived there
     /// is the directory that was staged and checked.
     ///
@@ -1883,11 +1917,21 @@ impl StagedPackage {
     fn move_into_place(self, packages: &Area, name: &str) -> CatalogueResult<()> {
         // Taken while the package is whole, so that a failure here drops it as a whole, its
         // directory's handle before the entry that removes the directory.
-        let (kept, staged) = Kept::open(&self.dir)?;
+        let checked = Kept::open(&self.dir)?;
         let Self { dir, mut entry, .. } = self;
-        let destination = packages.path.join(name);
-        let staged_path = dir.path.clone();
+        let path = dir.path.clone();
         drop(dir);
+        Self::rename_checked(&mut entry, &path, packages, name, checked)
+    }
+
+    fn rename_checked(
+        entry: &mut StagingEntry,
+        staged_path: &Path,
+        packages: &Area,
+        name: &str,
+        (kept, staged): (Kept, (u64, u64)),
+    ) -> CatalogueResult<()> {
+        let destination = packages.path.join(name);
         #[cfg(test)]
         rename_pause::run();
         // On Windows a scanner can hold a file in the staged directory for a moment, and the rename

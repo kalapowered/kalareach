@@ -630,9 +630,7 @@ impl Catalogue {
                 &checked.ledger,
             )?;
             pending.read(validate)?;
-            crate::committed(authority, &Effect::Package(digest), move |permit| {
-                staged.activate(permit)
-            })?;
+            staged.publish_setup(authority)?;
             match store.check_package(digest, limits)? {
                 PackageCheck::Complete(package) => crate::admit_kept(&store, *package, subject)?,
                 _ => return Err(changed()),
@@ -640,22 +638,10 @@ impl Catalogue {
         };
         drop(pending);
         authority.check()?;
-        crate::committing_checked(
-            &mut self.db,
-            &*self.broker,
-            change,
-            |records| {
-                validate(records)?;
-                // The in-memory package cannot prove that its files survived publication.
-                if !matches!(
-                    store.check_package(digest, self.limits.get().package)?,
-                    PackageCheck::Complete(_)
-                ) {
-                    return Err(changed());
-                }
-                Ok(())
-            },
-            |changes| {
+        let pending = self.db.begin()?;
+        pending.read(validate)?;
+        let view = pending.prepare(|changes| {
+            crate::finish_change(changes, &*self.broker, &mut change.settlement, |changes| {
                 if changes.admission_revision()? != plan.admission_revision.get()
                     || changes.setup_history(
                         params.environment_id,
@@ -681,7 +667,17 @@ impl Catalogue {
                 changes.install(&installation)?;
                 let view = crate::installation_view(source.root, changes, installation)?;
                 Ok((view.clone(), Transition::Installed(view)))
-            },
-        )
+            })
+        })?;
+        authority.prepare_setup()?;
+        if !matches!(
+            store.check_package(digest, limits)?,
+            PackageCheck::Complete(_)
+        ) {
+            return Err(changed());
+        }
+        crate::committed(authority, &Effect::Records, move |permit| {
+            pending.run(permit, |_| Ok(view))
+        })
     }
 }

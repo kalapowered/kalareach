@@ -3453,25 +3453,33 @@ fn committing_checked<T>(
     pending.read(check)?;
     committed(authority, &Effect::Records, move |permit| {
         pending.run(permit, |changes| {
-            let (value, transition) = apply(changes)?;
-            if transition.alters_admissions() {
-                changes.raise_admission_revision()?;
-            }
-            let live = broker.live_packages(changes.admission_revision()?);
-            if live.pending.is_empty() {
-                changes
-                    .forget_retired_except(&live.releases.iter().map(LiveRelease::key).collect())?;
-            }
-            // The tester origin the seed kept for an old root goes with the last installation and
-            // the last retired release of its key, and not before.
-            changes.forget_unused_tester_origins()?;
-            if let Some(settlement) = settlement.as_mut() {
-                let result = (settlement.render)(&transition)?;
-                changes.settle_applied(&settlement.key, &result, settlement.now_ms)?;
-            }
-            Ok(value)
+            finish_change(changes, broker, settlement, apply)
         })
     })
+}
+
+fn finish_change<T>(
+    changes: &Changes<'_>,
+    broker: &dyn BrokerBridge,
+    settlement: &mut Option<Settlement<'_>>,
+    apply: impl FnOnce(&Changes<'_>) -> CatalogueResult<(T, Transition)>,
+) -> CatalogueResult<T> {
+    let (value, transition) = apply(changes)?;
+    if transition.alters_admissions() {
+        changes.raise_admission_revision()?;
+    }
+    let live = broker.live_packages(changes.admission_revision()?);
+    if live.pending.is_empty() {
+        changes.forget_retired_except(&live.releases.iter().map(LiveRelease::key).collect())?;
+    }
+    // The tester origin the seed kept for an old root goes with the last installation and
+    // the last retired release of its key, and not before.
+    changes.forget_unused_tester_origins()?;
+    if let Some(settlement) = settlement.as_mut() {
+        let result = (settlement.render)(&transition)?;
+        changes.settle_applied(&settlement.key, &result, settlement.now_ms)?;
+    }
+    Ok(value)
 }
 
 /// Makes room for `length` more bytes, without touching a live-bound or pinned payload.

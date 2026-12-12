@@ -1962,7 +1962,7 @@ impl OwnerAuthority {
         confirmed: &ConfirmedAction,
         commit: impl FnOnce() -> T,
     ) -> Result<T> {
-        self.devices().transaction(|transaction| {
+        self.devices().try_setup(|transaction| {
             let record = DeviceDirectory::record_in(transaction, plan.params.device_id)
                 .map_err(ControllerError::registry)?
                 .transpose()?

@@ -1576,6 +1576,14 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                 "{busy:?}"
             );
             assert!(pending(true).await.pending[0].answered);
+            host.controller()
+                .catalogue()
+                .search_path()
+                .report_at(
+                    &[host.work().display().to_string()],
+                    std::time::Instant::now(),
+                )
+                .expect("unchanged report");
             let confirmed = send().await;
             assert!(confirmed.is_ok(), "{confirmed:?}");
             let first = confirmed.expect("checked");
@@ -1651,10 +1659,26 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
         return;
     }
     assert!(bundle.trust().tester().is_some());
-    for race in ["program", "report", "utc", "boot", "revoked"] {
+    for race in [
+        "program", "report", "replace", "earlier", "package", "utc", "boot", "window", "offline",
+        "revoked",
+    ] {
         tokio::time::timeout(Duration::from_secs(180), async {
             let keys = DeviceKeys::generate().expect("keys");
-            let host = Host::start(&keys).await;
+            let (time, clocks) = net_support::Moved::new();
+            let host = Host::start_on_clocks(&keys, clocks).await;
+            if race == "offline" {
+                host.controller()
+                    .update_policy(|policy| {
+                        policy.set_offline_validity(Some(
+                            kr_protocol::sharing::OfflineValidityPolicy {
+                                maximum_offline_ms: kr_protocol::scalars::DurationMs::new(30_000),
+                                last_synchronised_at_ms: Nullable::some(kr_ipc::now_ms()),
+                            },
+                        ));
+                    })
+                    .expect("offline policy");
+            }
             let seeded = host.controller().seed_catalogue(&bundle).await;
             assert!(seeded.failure.is_none(), "{}", seeded.report());
             let record = host.owner.as_ref().expect("owner");
@@ -1666,9 +1690,15 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
             .await;
             raw.claim();
             let bin = host.work().join("codex");
-            kr_ipc::testing::place_script(&bin, "#!/bin/sh\nexit 1\n");
+            let earlier = host.work().join("first");
+            std::fs::create_dir(&earlier).expect("first directory");
+            let marker = host.work().join("started");
+            kr_ipc::testing::place_script(&bin, "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n");
             let path = host.controller().catalogue().search_path();
-            let directories = [host.work().display().to_string()];
+            let directories = [
+                earlier.display().to_string(),
+                host.work().display().to_string(),
+            ];
             path.report_at(&directories, std::time::Instant::now())
                 .expect("path");
             let list: HostAgentProgramsListResult = typed(
@@ -1739,6 +1769,21 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                 .admission_revision()
                 .await
                 .expect("revision");
+            let catalogue = host.controller().catalogue().catalogue();
+            let before = catalogue
+                .lock()
+                .await
+                .installations()
+                .expect("installations");
+            let installed = before
+                .iter()
+                .find(|item| item.plugin_id == params.plugin_id)
+                .expect("seed");
+            let package = catalogue
+                .lock()
+                .await
+                .store_of(installed)
+                .package_dir(installed.package_digest);
             let owner = Arc::clone(host.controller().owner_authority());
             let directory = Arc::clone(host.controller().devices());
             let ran = Arc::new(AtomicBool::new(false));
@@ -1763,9 +1808,24 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                                 std::fs::rename(&bin, bin.with_extension("moved")).expect("move")
                             }
                             "report" => {
-                                path.report_at(&directories, std::time::Instant::now())
+                                path.report_at(&directories[1..], std::time::Instant::now())
                                     .expect("replace");
                             }
+                            "replace" => {
+                                std::fs::rename(&bin, bin.with_extension("moved")).expect("move");
+                                kr_ipc::testing::place_script(&bin, "#!/bin/sh\nexit 1\n");
+                            }
+                            "earlier" => kr_ipc::testing::place_script(
+                                &earlier.join("codex"),
+                                "#!/bin/sh\nexit 1\n",
+                            ),
+                            "package" => std::fs::rename(
+                                package.join("connector.json"),
+                                package.join("removed"),
+                            )
+                            .expect("move connector"),
+                            "offline" => time.advance(Duration::from_secs(31)),
+                            "window" => time.advance(Duration::from_secs(301)),
                             "utc" => owner.pass_the_wall(Duration::from_secs(600)),
                             "boot" => owner.pass(Duration::from_secs(600)),
                             _ => assert!(
@@ -1808,6 +1868,8 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
             }
             let expected = if race == "revoked" {
                 ErrorCode::OwnerConfirmationRequired
+            } else if race == "package" {
+                ErrorCode::InvalidArgument
             } else {
                 ErrorCode::PermissionDenied
             };
@@ -1829,6 +1891,12 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                 revision,
                 "{race}"
             );
+            assert_eq!(
+                catalogue.lock().await.installations().expect("current"),
+                before,
+                "{race}"
+            );
+            assert!(!marker.exists(), "{race}");
             drop(raw);
             host.stop().await;
         })
