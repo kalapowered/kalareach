@@ -1158,9 +1158,9 @@ root, which signs the two agent packages that a tester build carries. A build kn
 only when it is built with the feature `tester-trust`. Without the feature no tester key is compiled
 and the mark below is never written. With the feature the build compiles the tester root's key
 identifier. The tester bundle that the root signed is the only bundle such a build embeds and seeds
-from. A production build never trusts the tester root. An owner's own enrolment of a repository
-stays the owner's act: the host does not read an enrolment's name, kind or address to decide that it
-belongs to the tester catalogue.
+from. A production build never trusts the tester root automatically. An owner's own enrolment of a
+repository stays the owner's act: the host does not read an enrolment's name, kind or address to
+decide that it belongs to the tester catalogue.
 
 **The mark.** Where the build trusts the bundle's root as the tester root, the seed gives the
 record that names the enrolment it made the value `tester`, in the commit that enrols it, and raises
@@ -1245,13 +1245,14 @@ release.
 
 **The pin.** A tester package is held to the pin that the build makes from the entries of the tester
 bundle's signed index. Where the bundle's lock does not name exactly those entries, or the lock or
-the index names a package twice, the build knows no tester set. The check compares the package's identifier, version and manifest digest, then
-the complete build records of its index entry as an unordered set of typed values, before any filter
-by platform; a record that is absent refuses, and so does one the pin does not name. The seed, the
-install and admission each hold the package to it, and at admission a package that differs gets an
-empty cap and an end at the next boundary. After a cut that changes a package's version the seed
-leaves the old installation and the pin refuses it: the doctor says to install it again, which takes
-one confirmation. Nothing is replaced automatically.
+the index names a package twice, the build knows no tester set. The check compares the package's
+identifier, version and manifest digest, then the complete build records of its index entry as an
+unordered set of typed values, before any filter by platform. A record that is absent refuses, and
+so does one the pin does not name. The seed, the install and admission each hold the package to it,
+and at admission a package that differs gets an empty cap and an end at the next boundary. After a
+cut that changes a package's version the seed leaves the old installation and the pin refuses it:
+the doctor says to install it again, which takes one confirmation. Nothing is replaced
+automatically.
 
 **The change of root.** A build that carries a tester root that it permits replaces a marked
 enrolment whose root it does not permit (a cut with a new tester root, after a lost or copied key),
