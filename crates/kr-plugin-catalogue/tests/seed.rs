@@ -4270,3 +4270,120 @@ async fn setup_rechecks_history_without_an_admission_change() {
             .expect("stale")
     );
 }
+
+#[tokio::test]
+async fn restoring_only_the_catalogue_cannot_restore_an_offer() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(home.path(), agent_spec(1)).await;
+    let bundle = seed_bundle(&generation);
+    let open = || {
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(bundle.trust().clone());
+        catalogue
+    };
+    drop(open());
+    let mut catalogue = open();
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(suggestions(&catalogue).len(), 1);
+    drop(catalogue);
+    let file = home
+        .path()
+        .join("catalogue")
+        .join(kr_plugin_catalogue::db::DATABASE_FILE);
+    let snapshot = home.path().join("before.sqlite");
+    std::fs::copy(&file, &snapshot).expect("closed database");
+    let witness = kr_ipc::paths::allocation_path(home.path(), environment());
+    let before = std::fs::read(&witness).expect("checkpoint");
+    let mut catalogue = open();
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(suggestions(&catalogue).len(), 1);
+    assert_eq!(std::fs::read(&witness).expect("restart"), before);
+    catalogue
+        .set_enabled(environment(), &plugin(), false)
+        .await
+        .expect("disable");
+    let after = std::fs::read(&witness).expect("decision");
+    assert_ne!(after, before);
+    drop(catalogue);
+    std::fs::copy(snapshot, file).expect("restore only the database");
+    let mut restored = open();
+    restored.seed(&bundle, environment(), budgets()).await;
+    assert!(installed(&restored).expect("original snapshot").enabled);
+    assert!(suggestions(&restored).is_empty());
+    restored
+        .set_enabled(environment(), &plugin(), false)
+        .await
+        .expect("ordinary disable");
+    assert_eq!(std::fs::read(&witness).expect("no repair"), after);
+}
+
+#[tokio::test]
+async fn discovery_requires_the_current_witness_and_intact_format_without_writing() {
+    let scratch = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(scratch.path(), agent_spec(1)).await;
+    let bundle = seed_bundle_trusting(&generation, support::tester_trust_of(&generation));
+    for damage in [
+        "missing",
+        "partial",
+        "interrupted",
+        "identity",
+        "trigger",
+        "version",
+        "checkpoint",
+    ] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(bundle.trust().clone());
+        catalogue.seed(&bundle, environment(), budgets()).await;
+        let revision = catalogue.admission_revision().expect("revision");
+        let view = catalogue
+            .discovery(environment(), Some(revision))
+            .expect("discovery");
+        assert_eq!(view.candidates.len(), 1);
+        let writer = old_connection(home.path());
+        let witness = kr_ipc::paths::allocation_path(home.path(), environment());
+        match damage {
+            "missing" => std::fs::remove_file(&witness).expect("lose witness"),
+            "partial" => kr_ipc::paths::write_owner_only_file(&witness, b"1 ").expect("truncate"),
+            "interrupted" => kr_ipc::paths::write_owner_only_file(
+                &witness,
+                format!("1 {} {}\n", environment(), kr_ipc::new_uuid()).as_bytes(),
+            )
+            .expect("advance before commit"),
+            "identity" => kr_ipc::paths::write_owner_only_file(
+                &home.path().join("environment-id"),
+                format!("{}\n", kr_ipc::new_uuid()).as_bytes(),
+            )
+            .expect("replace identity"),
+            "trigger" => writer
+                .execute_batch("DROP TRIGGER setup_delete")
+                .expect("lose trigger"),
+            "version" => writer
+                .execute_batch("PRAGMA user_version=3")
+                .expect("old writer"),
+            "checkpoint" => writer
+                .execute_batch("DELETE FROM settings WHERE name='setup:checkpoint'")
+                .expect("lose checkpoint"),
+            _ => unreachable!(),
+        }
+        let version = || {
+            writer
+                .pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+                .expect("version")
+        };
+        let old = version();
+        assert!(
+            !catalogue
+                .discovery_current(environment(), &view.evidence)
+                .expect("check"),
+            "{damage}"
+        );
+        assert!(suggestions(&catalogue).is_empty(), "{damage}");
+        assert_eq!(version(), old, "discovery must not reconcile {damage}");
+        catalogue
+            .set_enabled(environment(), &plugin(), false)
+            .await
+            .expect("disable");
+        assert!(!installed(&catalogue).expect("installed").enabled);
+    }
+}

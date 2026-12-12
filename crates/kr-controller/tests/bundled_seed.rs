@@ -257,6 +257,11 @@ async fn only_the_first_controller_can_start_package_history() {
     );
     let directory = host.environment().state_dir().join("catalogue");
     let file = directory.join(kr_plugin_catalogue::db::DATABASE_FILE);
+    // The CLI has allocated the identity. Stop after the controller opens the store,
+    // before the first trusted seed.
+    let unseeded = Daemon::start(&program, &host, false);
+    assert!(answers(&host).await.1.plugins.is_empty());
+    drop(unseeded);
     for _ in 0..2 {
         let daemon = Daemon::start(&program, &host, true);
         let (_, plugins) = answers(&host).await;
@@ -278,6 +283,31 @@ async fn only_the_first_controller_can_start_package_history() {
         assert_eq!(usize::try_from(count), Ok(plugins.plugins.len()));
         drop(db);
         drop(daemon);
+        let catalogue = kr_plugin_catalogue::Catalogue::open_environment(
+            &directory,
+            std::sync::Arc::new(kr_plugin_catalogue::UnboundBroker),
+            std::sync::Arc::new(
+                kr_plugin_catalogue::transport::RepositoryTransport::local_only("offline"),
+            ),
+            host.environment_id(),
+            host.paths().state_root(),
+        )
+        .expect("reopen");
+        let installations = catalogue.installations().expect("packages");
+        assert_eq!(installations.len(), plugins.plugins.len());
+        for installation in installations {
+            assert_eq!(
+                catalogue
+                    .setup_history(
+                        host.environment_id(),
+                        &installation.plugin_id,
+                        &installation.enrolment,
+                        installation.package_digest
+                    )
+                    .expect("proof"),
+                Some(kr_plugin_catalogue::db::SetupHistory::UntouchedSeed)
+            );
+        }
     }
     std::fs::rename(&directory, host.root().join("previous-catalogue"))
         .expect("save the first catalogue");
