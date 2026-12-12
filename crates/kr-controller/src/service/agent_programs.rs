@@ -391,6 +391,7 @@ mod tests {
                 detail: "disabled".to_owned(),
                 tester_not_trusted: false,
                 tester_repository_removed: false,
+                index_unread: false,
             });
         assert!(matches!(
             admission_of(&snapshot, &plugin_id, held),

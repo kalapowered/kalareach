@@ -542,6 +542,37 @@ pub(crate) fn unpinned(
     })
 }
 
+/// Why the build's pin does not hold a release of an enrolment this build honours, decided from the
+/// release's identity alone: its package, its version and its manifest digest. It is for a release
+/// whose index cannot be read, so that no entry shows what the pin compares besides.
+///
+/// `None` where the pin holds the identity, and so where only the build's records cannot be shown
+/// ([`PinRefusal::BuildAbsent`]): that release is the pinned one, and is held back with its index,
+/// not ended.
+///
+/// # Errors
+///
+/// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+pub(crate) fn unpinned_by_identity(
+    trust: &SeedTrust,
+    records: &Records<'_>,
+    key: &EnrolmentKey,
+    plugin_id: &PluginId,
+    version: &PackageVersion,
+    package_digest: PayloadDigest,
+) -> CatalogueResult<Option<PinRefusal>> {
+    Ok(unpinned(
+        trust,
+        records,
+        key,
+        plugin_id,
+        version,
+        package_digest,
+        None,
+    )?
+    .filter(|refusal| !matches!(refusal, PinRefusal::BuildAbsent { .. })))
+}
+
 /// Refuses an install of a release of the tester catalogue that is not the one the build's pin
 /// holds. An enrolment that is not the tester catalogue's, and a build with no tester set (which
 /// leaves such a release out at admission), are not held to a pin here.

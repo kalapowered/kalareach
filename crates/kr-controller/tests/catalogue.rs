@@ -3456,7 +3456,10 @@ async fn synchronised(host: &Host) -> String {
 /// release is revoked, and a catalogue list reads the enrolments. An index document or a record
 /// this host cannot read used to read as "no generation", which turned a disk fault into a
 /// confident answer built from fallbacks. It is refused instead, under the code that sends
-/// somebody to the disk.
+/// somebody to the disk. The one exception is the plugin list's answer for an index document that
+/// cannot be read: it lists the installation as not whole and says why, since every other
+/// installation is still known. A record that cannot be read is refused in the list as in every
+/// other answer.
 #[tokio::test]
 async fn a_record_this_host_cannot_read_is_a_storage_failure_in_every_answer() {
     let host = host();
@@ -3496,23 +3499,35 @@ async fn a_record_this_host_cannot_read_is_a_storage_failure_in_every_answer() {
         "{capabilities:?}"
     );
 
-    let plugins = refusal(
-        host.module
-            .read_frame(
-                ActorIngress::LocalIpc,
-                &request(
-                    Method::PluginList,
-                    &wire::PluginListParams {
-                        environment_id: host.environment_id,
-                    },
-                ),
-                None,
-            )
-            .await,
+    // The list answers where only an index cannot be read: the installation is listed as not
+    // whole, in words that name the cause, and the answer does not fail.
+    let listed: wire::PluginListResult = ok(host
+        .module
+        .read_frame(
+            ActorIngress::LocalIpc,
+            &request(
+                Method::PluginList,
+                &wire::PluginListParams {
+                    environment_id: host.environment_id,
+                },
+            ),
+            None,
+        )
+        .await);
+    assert!(
+        matches!(
+            &listed.plugins[0].admission,
+            Nullable(Some(wire::PluginAdmission::LeftOut {
+                reason: wire::PluginLeftOutReason::Incomplete,
+                detail,
+            })) if detail.contains("cannot be read")
+        ),
+        "{:?}",
+        listed.plugins[0].admission
     );
-    assert_eq!(plugins.code, ErrorCode::StorageUnavailable, "{plugins:?}");
 
-    // An enrolment record this build cannot read is refused the same way.
+    // An enrolment record this build cannot read is refused, and the list is refused with it: a
+    // record that cannot be read is no index that cannot be read.
     let database = host
         ._temp
         .environment()
@@ -3545,6 +3560,21 @@ async fn a_record_this_host_cannot_read_is_a_storage_failure_in_every_answer() {
         ErrorCode::StorageUnavailable,
         "{catalogues:?}"
     );
+    let plugins = refusal(
+        host.module
+            .read_frame(
+                ActorIngress::LocalIpc,
+                &request(
+                    Method::PluginList,
+                    &wire::PluginListParams {
+                        environment_id: host.environment_id,
+                    },
+                ),
+                None,
+            )
+            .await,
+    );
+    assert_eq!(plugins.code, ErrorCode::StorageUnavailable, "{plugins:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4095,13 +4125,67 @@ mod native_bridges {
     }
 
     fn host_with(site: &Site, temp: kr_ipc::testing::TempHost) -> Host {
+        host_with_broker(site, temp, Arc::new(kr_plugin_catalogue::UnboundBroker))
+    }
+
+    /// A broker that reports the releases a case names as held by a live binding, and no worker as
+    /// still to answer. A daemon's bridge reports what its workers hold; this host has no worker,
+    /// and a release that no broker reports is forgotten when an installation leaves it.
+    #[cfg(unix)]
+    #[derive(Debug, Default)]
+    struct HoldingBroker {
+        held: std::sync::Mutex<Vec<kr_plugin_catalogue::LiveRelease>>,
+    }
+
+    #[cfg(unix)]
+    impl HoldingBroker {
+        /// Reports exactly these releases as live from now on.
+        fn hold(&self, releases: Vec<kr_plugin_catalogue::LiveRelease>) {
+            *self.held.lock().expect("the held releases") = releases;
+        }
+    }
+
+    #[cfg(unix)]
+    impl kr_plugin_catalogue::BrokerBridge for HoldingBroker {
+        fn live_evidence(
+            &self,
+            _request: &kr_plugin_catalogue::broker::EvidenceRequest,
+        ) -> Option<kr_plugin_sdk::capability::CapabilityEvidence> {
+            None
+        }
+
+        fn admit_proxy(
+            &self,
+            request: &kr_plugin_catalogue::broker::ProxyRequest,
+        ) -> kr_plugin_catalogue::CatalogueResult<kr_plugin_catalogue::broker::ProxyAdmission>
+        {
+            kr_plugin_catalogue::BrokerBridge::admit_proxy(
+                &kr_plugin_catalogue::UnboundBroker,
+                request,
+            )
+        }
+
+        fn live_packages(&self, _revision: u64) -> kr_plugin_catalogue::LivePackages {
+            kr_plugin_catalogue::LivePackages {
+                releases: self.held.lock().expect("the held releases").clone(),
+                pending: Vec::new(),
+            }
+        }
+    }
+
+    /// [`host`], over the broker given.
+    fn host_with_broker(
+        site: &Site,
+        temp: kr_ipc::testing::TempHost,
+        broker: Arc<dyn kr_plugin_catalogue::BrokerBridge>,
+    ) -> Host {
         let environment = temp.environment();
         let environment_id = temp.environment_id();
         let module = CatalogueModule::open_with(
             &environment,
             &kr_controller::config::Outbound::Direct,
             site.bridges(&environment),
-            Arc::new(kr_plugin_catalogue::UnboundBroker),
+            broker,
             kr_protocol::hostinfo::configuration::EnrolmentBudgets::default(),
             None,
             None,
@@ -6303,7 +6387,21 @@ mod native_bridges {
     /// environment is a build with no tester set.
     #[cfg(unix)]
     async fn tester_seeded(site: &Site, home: &Path) -> Host {
-        let host = host(site);
+        tester_seeded_signed_by(site, home, Arc::new(kr_plugin_catalogue::UnboundBroker))
+            .await
+            .0
+    }
+
+    /// What [`tester_seeded`] makes, over the broker given, with the keys that signed the
+    /// generation's root: a later root that those keys signed over is the same lineage, which
+    /// another repository may hold the package's publisher under.
+    #[cfg(unix)]
+    async fn tester_seeded_signed_by(
+        site: &Site,
+        home: &Path,
+        broker: Arc<dyn kr_plugin_catalogue::BrokerBridge>,
+    ) -> (Host, generations::KeySet) {
+        let host = host_with_broker(site, kr_ipc::testing::TempHost::create(), broker);
         let generation = built_again(&host, home, None, 1, None).await;
         let trust = generations::tester_trust_pinning_the_published(&generation);
         // The wait for the catalogue's lock is bounded: a holder that never lets go fails the case.
@@ -6328,7 +6426,7 @@ mod native_bridges {
             "{}",
             outcome.report()
         );
-        host
+        (host, generation.keys())
     }
 
     /// The doctor says, once, that a build does not trust the tester catalogue it reads: in the
@@ -6351,6 +6449,10 @@ mod native_bridges {
         assert_eq!(honoured.len(), 1, "{honoured:?}");
         assert!(!honoured[0].tester_not_trusted, "{honoured:?}");
         assert!(!honoured[0].detail.contains(said), "{honoured:?}");
+        assert!(
+            honoured[0].tester && !honoured[0].index_unread,
+            "the repository the seed made under the tester root is the tester catalogue: {honoured:?}"
+        );
 
         restarted(&mut host, &site);
         let evidence = host
@@ -6360,6 +6462,7 @@ mod native_bridges {
             .expect("readable");
         assert_eq!(evidence.len(), 1, "{evidence:?}");
         assert!(evidence[0].tester_not_trusted, "{evidence:?}");
+        assert!(evidence[0].tester, "{evidence:?}");
         assert!(evidence[0].degraded, "it is a warning: {evidence:?}");
         assert_eq!(evidence[0].detail.matches(said).count(), 1, "{evidence:?}");
         // The package's own line says it too, for `plugin.list`; the doctor leaves that one out.
@@ -6375,6 +6478,103 @@ mod native_bridges {
             .collect();
         assert_eq!(left_out.len(), 1, "{left_out:?}");
         assert!(left_out[0].tester_not_trusted && left_out[0].detail.contains(said));
+    }
+
+    /// What the doctor advises for the catalogue's state now: the repositories' evidence as the
+    /// controller reads it from the catalogue, with the repositories whose index the computation
+    /// could not read named as its round names them, put through the check that makes the advice.
+    #[cfg(unix)]
+    async fn the_doctors_remedy(host: &Host) -> String {
+        use kr_protocol::hostinfo::configuration::EnrolmentBudgets;
+
+        let later = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut repositories = host.module.evidence_within(later).await.expect("readable");
+        let snapshot = host
+            .module
+            .snapshot_within(&[], later)
+            .await
+            .expect("computed");
+        for unread in &snapshot.unread {
+            let name = unread.repository.to_string();
+            for repository in repositories
+                .iter_mut()
+                .filter(|repository| repository.name == name)
+            {
+                repository.index_unread = true;
+            }
+        }
+        assert!(
+            repositories
+                .iter()
+                .any(|repository| repository.index_unread),
+            "the computation could not read an index: {repositories:?}"
+        );
+        let evidence = kr_controller::catalogue::evidence::Evidence {
+            repositories,
+            warnings: vec!["a catalogue whose index cannot be read".to_owned()],
+        };
+        kr_controller::config::catalogue::check(Some(&evidence), EnrolmentBudgets::default())
+            .remedy()
+            .expect("a degraded check advises")
+            .to_owned()
+    }
+
+    /// The doctor promises an update of the host only for an unreadable index that an update
+    /// repairs: the tester catalogue the seed made, which nothing pins, is repaired by a newer build
+    /// that carries a newer catalogue; once the owner pins it to the generation in use, a newer
+    /// build leaves it as it is, and the advice says that neither this build nor an update repairs
+    /// it. The case builds the evidence by its own hand, in the form the rounds give it, from
+    /// the real catalogue's repositories; it does not go through the controller's own reader of
+    /// that evidence.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_doctor_promises_no_update_for_the_unreadable_index_of_a_pinned_tester_catalogue() {
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let official = kr_plugin_catalogue::RepositoryId::new("official").expect("an identifier");
+        let kept = kept_indexes(&host);
+        assert!(!kept.is_empty(), "the catalogue's store holds an index");
+        let promise = "an update of this host to a newer build";
+
+        // The control: nothing pins the catalogue, so an update repairs it and the advice says so.
+        spoil_documents(&kept);
+        let advice = the_doctors_remedy(&host).await;
+        assert!(
+            advice.contains(promise),
+            "the control: an update repairs an unpinned tester catalogue: {advice}"
+        );
+
+        // The owner pins the generation in use, and the same index cannot be read.
+        put_indexes_back(&kept);
+        {
+            let mut catalogue = host.module.catalogue().lock().await;
+            let in_use = catalogue
+                .repository_views()
+                .expect("readable")
+                .into_iter()
+                .find(|view| view.enrolment.id == official)
+                .and_then(|view| view.active)
+                .expect("the seed activated a generation");
+            catalogue
+                .pin(
+                    &official,
+                    Some(kr_protocol::ids::RepositoryGeneration::new(
+                        in_use.generation,
+                    )),
+                )
+                .expect("the owner pinned it");
+        }
+        spoil_documents(&kept);
+        let advice = the_doctors_remedy(&host).await;
+        assert!(
+            !advice.contains(promise),
+            "a newer build leaves a pinned catalogue as it is, so no update is promised: {advice}"
+        );
+        assert!(
+            advice.contains("neither this build nor an update of this host repairs it"),
+            "{advice}"
+        );
     }
 
     /// A daemon that starts again as a build with no tester set raises the admission revision
@@ -6596,6 +6796,1192 @@ mod native_bridges {
             }
         }
         spoiled
+    }
+
+    /// A person's disable that is made while the index of the release's catalogue cannot be read
+    /// still reaches a worker that holds a binding of it: the snapshot made from the records
+    /// alone gives the release the empty cap and the end, the worker, here the worker's own broker
+    /// and admissions in this process, applies it, and the binding ends at the boundary. The
+    /// control: before the disable the binding is live, not ending, and its cap is not empty.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_disable_made_while_an_index_cannot_be_read_ends_the_binding_a_worker_holds() {
+        use kr_protocol::admission::{FrameId, LiveRelease};
+        use kr_protocol::broker::IntegrationMode;
+        use kr_protocol::ids::{
+            ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
+        };
+        use kr_protocol::scalars::{U64, Uuid};
+        use kr_worker::broker::Broker;
+        use kr_worker::broker::binder::MatchedExecutable;
+        use kr_worker::broker::catalogue::Admissions;
+        use kr_worker::broker::connectors::ConnectorSources;
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let environment_id = host.environment_id;
+        let broker = Broker::open(
+            None,
+            SessionId::new(Uuid::from_bytes([1; 16])),
+            kr_worker::persistence::JournalHealth::shared(),
+        )
+        .expect("the worker's broker opens");
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        let hand_over = |snapshot: &kr_controller::catalogue::admissions::Snapshot, round: u64| {
+            let frame = FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(snapshot.revision),
+                round: U64::new(round),
+            };
+            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let prepared = admissions
+                .prepare(&parts)
+                .expect("a frame newer than the one held");
+            admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
+            frame
+        };
+
+        let before = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let frame = hand_over(&before, 1);
+        let package = before
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+        let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
+        broker
+            .register_instance(instance, IntegrationMode::NativeBridge, None, None)
+            .expect("the instance is registered");
+        broker
+            .bind(
+                binding,
+                instance,
+                package.package_digest,
+                frame,
+                MatchedExecutable {
+                    path: "/usr/local/bin/claude".to_owned(),
+                    digest: Digest256::from_bytes([3; 32]),
+                },
+                kr_ipc::now_ms(),
+            )
+            .expect("the package binds");
+        let held = broker
+            .binding_record(binding)
+            .expect("the control: the binding is live");
+        assert!(!held.ending, "the control: it is not ending: {held:?}");
+        let state = admissions
+            .releases()
+            .into_iter()
+            .find(|state| state.package_digest == package.package_digest)
+            .expect("the worker holds a state for the release");
+        assert!(!state.grant_cap.is_empty(), "the control: {state:?}");
+
+        // The index is damaged, a computation for another set of live releases takes the whole
+        // snapshot out of the cache, and the person disables the package.
+        assert!(spoil_every_index(&host) > 0, "the store holds an index");
+        let another = LiveRelease {
+            plugin_id: package.plugin_id.clone(),
+            publisher_id: package.publisher_id.clone(),
+            version: package.version.clone(),
+            package_digest: Digest256::from_bytes([9; 32]),
+            origin: package.origin.clone(),
+        };
+        let held_back = host
+            .module
+            .snapshot_within(std::slice::from_ref(&another), later())
+            .await
+            .expect("computed");
+        assert!(held_back.is_partial(), "{held_back:?}");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound")
+        .set_enabled(environment_id, &claude_code(), false)
+        .await
+        .expect("disabled");
+
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(after.is_partial(), "{after:?}");
+        assert!(after.packages.is_empty(), "{:?}", after.packages);
+        hand_over(&after, 2);
+        let held_state = admissions
+            .releases()
+            .into_iter()
+            .find(|state| state.package_digest == package.package_digest);
+        assert!(
+            held_state.is_some(),
+            "the end reaches the worker as a state for the release: {:?}",
+            admissions.releases()
+        );
+        let state = held_state.expect("asserted above");
+        assert!(state.grant_cap.is_empty(), "{state:?}");
+        assert!(!state.revocation.is_present(), "{state:?}");
+        assert!(
+            broker.binding_record(binding).is_none(),
+            "the binding ended at the boundary"
+        );
+        assert!(
+            broker.live_bindings().is_empty(),
+            "no binding of the release is live"
+        );
+    }
+
+    /// What every index document of the store holds, to put it back.
+    #[cfg(unix)]
+    fn kept_indexes(host: &Host) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let repositories = host
+            ._temp
+            .environment()
+            .state_dir()
+            .join("catalogue")
+            .join("repositories");
+        let mut kept = Vec::new();
+        for repository in std::fs::read_dir(&repositories).expect("the repositories directory") {
+            let index = repository.expect("an entry").path().join("index");
+            let Ok(documents) = std::fs::read_dir(&index) else {
+                continue;
+            };
+            for document in documents {
+                let path = document.expect("an entry").path();
+                let bytes = std::fs::read(&path).expect("readable");
+                kept.push((path, bytes));
+            }
+        }
+        kept
+    }
+
+    /// Overwrites the documents that [`kept_indexes`] returned, as a store whose files were
+    /// damaged: the other repositories' documents are left as they are.
+    #[cfg(unix)]
+    fn spoil_documents(kept: &[(std::path::PathBuf, Vec<u8>)]) {
+        for (path, _) in kept {
+            // A document may be kept read-only: it is replaced, not written through.
+            std::fs::remove_file(path).expect("removable");
+            std::fs::write(path, b"not an index").expect("writable");
+        }
+    }
+
+    /// Puts the documents back as a repair of the files does: no record changes.
+    #[cfg(unix)]
+    fn put_indexes_back(kept: &[(std::path::PathBuf, Vec<u8>)]) {
+        for (path, bytes) in kept {
+            let _ = std::fs::remove_file(path);
+            std::fs::write(path, bytes).expect("writable");
+        }
+    }
+
+    /// The refusal that a response frame carries, or `None` where the frame answers: a case that
+    /// expects a refusal asserts on this, so that a frame that answers fails the case's own
+    /// assertion and not a helper's.
+    #[cfg(unix)]
+    fn refusal_if_any(frame: ControlFrame) -> Option<kr_protocol::error::ProtocolError> {
+        match frame {
+            ControlFrame::Response(response) => match response.outcome {
+                Outcome::Error(error) => Some(error),
+                Outcome::Ok(_) => None,
+            },
+            other => panic!("not a response: {other:?}"),
+        }
+    }
+
+    /// A person's withdrawal of a capability that is made while the index of the installation's
+    /// catalogue cannot be read is refused, with words that name the cause and say that a disable
+    /// works now, and the installation's record does not change: the withdrawal would commit and
+    /// reach no binding, because no state is sent for the release while its index cannot be read.
+    /// A disable in the same state commits (its end reaching a worker is the case before this
+    /// one), and once the index reads again and the package is enabled the withdrawal commits, a
+    /// whole frame carries it, and the worker's binding record no longer holds the grant. The
+    /// control: before the withdrawal the binding holds it. A widening is not tried here: a package
+    /// that asks for a native bridge gets none through `plugin.grant`, whatever the index says.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_grant_change_made_while_an_index_cannot_be_read_is_refused_and_a_disable_is_not() {
+        use kr_protocol::admission::FrameId;
+        use kr_protocol::broker::{BrokerGrant, IntegrationMode};
+        use kr_protocol::ids::{
+            ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
+        };
+        use kr_protocol::scalars::{U64, Uuid};
+        use kr_worker::broker::Broker;
+        use kr_worker::broker::binder::MatchedExecutable;
+        use kr_worker::broker::catalogue::Admissions;
+        use kr_worker::broker::connectors::ConnectorSources;
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let environment_id = host.environment_id;
+        let broker = Broker::open(
+            None,
+            SessionId::new(Uuid::from_bytes([1; 16])),
+            kr_worker::persistence::JournalHealth::shared(),
+        )
+        .expect("the worker's broker opens");
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        let hand_over = |snapshot: &kr_controller::catalogue::admissions::Snapshot, round: u64| {
+            let frame = FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(snapshot.revision),
+                round: U64::new(round),
+            };
+            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let prepared = admissions
+                .prepare(&parts)
+                .expect("a frame newer than the one held");
+            admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
+            frame
+        };
+        let grant_call = |grant: Vec<String>| {
+            let plan = PluginGrantPlan {
+                environment_id,
+                plugin_id: claude_code(),
+                version: "0.3.0".to_owned(),
+                package_digest: digest.clone(),
+                grant: grant.iter().cloned().collect(),
+            };
+            let params = wire::PluginGrantParams {
+                environment_id,
+                plugin_id: claude_code(),
+                package_digest: digest.clone(),
+                grant,
+                owner_confirmation: host.ceremony.approve(
+                    SensitiveAction::GrantExecutableCapability,
+                    plan.action_digest().expect("a digest"),
+                ),
+            };
+            let host = &host;
+            async move {
+                host.module
+                    .write_frame_admitted(
+                        &mutation(Method::PluginGrant, environment_id, &params),
+                        Method::PluginGrant,
+                        Some(host.confirmations()),
+                    )
+                    .await
+            }
+        };
+        let revision = || async {
+            host.module
+                .catalogue()
+                .lock()
+                .await
+                .admission_revision()
+                .expect("the revision reads")
+        };
+        let installation = || async {
+            host.module
+                .catalogue()
+                .lock()
+                .await
+                .installation(environment_id, &claude_code())
+                .expect("the installation's record reads")
+                .expect("the package is installed")
+        };
+        let narrower: Vec<String> = GRANT
+            .iter()
+            .filter(|name| **name != "upstream.action")
+            .map(|name| (*name).to_owned())
+            .collect();
+
+        let before = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let frame = hand_over(&before, 1);
+        let package = before
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+        let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
+        broker
+            .register_instance(instance, IntegrationMode::NativeBridge, None, None)
+            .expect("the instance is registered");
+        broker
+            .bind(
+                binding,
+                instance,
+                package.package_digest,
+                frame,
+                MatchedExecutable {
+                    path: "/usr/local/bin/claude".to_owned(),
+                    digest: Digest256::from_bytes([3; 32]),
+                },
+                kr_ipc::now_ms(),
+            )
+            .expect("the package binds");
+        let held = broker
+            .binding_record(binding)
+            .expect("the control: the binding is live");
+        assert!(
+            held.grants.holds(BrokerGrant::UpstreamAction),
+            "the control: the binding holds the grant that is withdrawn below: {held:?}"
+        );
+
+        // The index cannot be read: the withdrawal is refused, and the installation's record does
+        // not change. The admission revision is not the measure: it rises after any change that
+        // names a package, whether or not it committed, so that the native bridges follow what the
+        // installation now wants.
+        let kept = kept_indexes(&host);
+        assert!(spoil_every_index(&host) > 0, "the store holds an index");
+        let installed_before = installation().await;
+        let refused = refusal_if_any(grant_call(narrower.clone()).await);
+        assert!(
+            refused.is_some(),
+            "the withdrawal was refused, and not answered"
+        );
+        let error = refused.expect("a refusal");
+        assert_eq!(error.code, ErrorCode::StorageUnavailable, "{error:?}");
+        for words in [
+            "was not changed",
+            "cannot be read now",
+            "disabling the package",
+        ] {
+            assert!(
+                error.message.contains(words),
+                "the refusal says '{words}': {}",
+                error.message
+            );
+        }
+        assert_eq!(
+            installation().await,
+            installed_before,
+            "the refused withdrawal changed no installation record"
+        );
+
+        // A disable in the same state commits.
+        let revision_before = revision().await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound")
+        .set_enabled(environment_id, &claude_code(), false)
+        .await
+        .expect("disabled");
+        assert!(
+            revision().await > revision_before,
+            "the disable moved the revision"
+        );
+
+        // The index reads again: the package is enabled, the withdrawal commits, a whole frame
+        // carries it, and the worker's binding record no longer holds the grant.
+        put_indexes_back(&kept);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound")
+        .set_enabled(environment_id, &claude_code(), true)
+        .await
+        .expect("enabled");
+        let _: wire::PluginGrantResult = ok(grant_call(narrower).await);
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(!after.is_partial(), "{after:?}");
+        hand_over(&after, 2);
+        let narrowed = broker
+            .binding_record(binding)
+            .expect("the binding is still live");
+        assert!(
+            !narrowed.grants.holds(BrokerGrant::UpstreamAction),
+            "the withdrawal reached the worker's binding: {narrowed:?}"
+        );
+        assert!(
+            narrowed.grants.holds(BrokerGrant::ApprovalInterpreter),
+            "what was not withdrawn is kept: {narrowed:?}"
+        );
+    }
+
+    /// The Claude Code package of the generation, at another manifest digest: one label that its
+    /// manifest offers is worded otherwise, so that two catalogues can publish the same package
+    /// name and version as two different releases.
+    #[cfg(unix)]
+    fn another_release_of_the_package(directory: &Path) {
+        copy_tree(
+            &generation().join("targets/packages/kalareach/claude-code/0.3.0"),
+            directory,
+        );
+        let path = directory.join("plugin.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("a manifest"))
+                .expect("a readable manifest");
+        let answer = manifest["actions"]
+            .as_array_mut()
+            .expect("the package declares actions")
+            .iter_mut()
+            .find(|action| action["id"] == "approval.answer")
+            .expect("the package answers a tool approval");
+        answer["parameters"]["parameters"][0]["kind"]["choices"] = serde_json::json!([
+            {"id": "allow", "label": "Approve in the other release"},
+            {"id": "deny", "label": "Decline in the other release"}
+        ]);
+        let mut text = serde_json::to_string_pretty(&manifest).expect("serialisable");
+        text.push('\n');
+        std::fs::write(&path, text).expect("writable");
+    }
+
+    /// A package that moved from one catalogue to another while a worker still holds the first
+    /// catalogue's release: a withdrawal through the second catalogue narrows the cap that the
+    /// first catalogue's release keeps, and no state reaches that release while the first
+    /// catalogue's index cannot be read. The withdrawal is refused then, with words that name that
+    /// catalogue, and nothing changes. Once the index reads again the withdrawal commits, a whole
+    /// frame carries it, and the worker's binding record on the first catalogue's release no
+    /// longer holds the grant. The control: before the withdrawal the binding holds it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_withdrawal_waits_for_the_index_of_the_catalogue_a_package_moved_away_from() {
+        use kr_protocol::admission::{FrameId, LiveRelease};
+        use kr_protocol::broker::{BrokerGrant, IntegrationMode};
+        use kr_protocol::ids::{
+            ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
+        };
+        use kr_protocol::scalars::{U64, Uuid};
+        use kr_worker::broker::Broker;
+        use kr_worker::broker::binder::MatchedExecutable;
+        use kr_worker::broker::catalogue::Admissions;
+        use kr_worker::broker::connectors::ConnectorSources;
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        // The host's bridge would report the release a worker holds; this host has no worker, so
+        // its broker is told which release is held once the package is installed.
+        let holding = Arc::new(HoldingBroker::default());
+        let (host, official_keys) =
+            tester_seeded_signed_by(&site, home.path(), holding.clone()).await;
+        let official_digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult =
+            ok(install_from(&host, "official", &official_digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let environment_id = host.environment_id;
+        {
+            let first = host
+                .module
+                .catalogue()
+                .lock()
+                .await
+                .installation(environment_id, &claude_code())
+                .expect("the installation's record reads")
+                .expect("the package is installed");
+            holding.hold(vec![kr_plugin_catalogue::LiveRelease {
+                plugin_id: first.plugin_id.clone(),
+                publisher_id: first.publisher_id.clone(),
+                version: first.version.clone(),
+                package_digest: first.package_digest,
+                origin: kr_plugin_catalogue::ReleaseOrigin::of(&first),
+            }]);
+        }
+        // Only the first catalogue is enrolled so far: these are its documents.
+        let official_documents = kept_indexes(&host);
+        assert!(
+            !official_documents.is_empty(),
+            "the first catalogue's store holds an index"
+        );
+
+        let broker = Broker::open(
+            None,
+            SessionId::new(Uuid::from_bytes([1; 16])),
+            kr_worker::persistence::JournalHealth::shared(),
+        )
+        .expect("the worker's broker opens");
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        let hand_over = |snapshot: &kr_controller::catalogue::admissions::Snapshot, round: u64| {
+            let frame = FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(snapshot.revision),
+                round: U64::new(round),
+            };
+            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let prepared = admissions
+                .prepare(&parts)
+                .expect("a frame newer than the one held");
+            admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
+            frame
+        };
+        let before = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let frame = hand_over(&before, 1);
+        let package = before
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+        let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
+        broker
+            .register_instance(instance, IntegrationMode::NativeBridge, None, None)
+            .expect("the instance is registered");
+        broker
+            .bind(
+                binding,
+                instance,
+                package.package_digest,
+                frame,
+                MatchedExecutable {
+                    path: "/usr/local/bin/claude".to_owned(),
+                    digest: Digest256::from_bytes([3; 32]),
+                },
+                kr_ipc::now_ms(),
+            )
+            .expect("the package binds");
+        let held = broker
+            .binding_record(binding)
+            .expect("the control: the binding is live");
+        assert!(
+            held.grants.holds(BrokerGrant::UpstreamAction),
+            "the control: the binding holds the grant that is withdrawn below: {held:?}"
+        );
+        // What the worker reports of that binding from now on.
+        let left_behind = LiveRelease {
+            plugin_id: package.plugin_id.clone(),
+            publisher_id: package.publisher_id.clone(),
+            version: package.version.clone(),
+            package_digest: package.package_digest,
+            origin: package.origin.clone(),
+        };
+
+        // The package moves to a second catalogue, which a later root of the first one's keys
+        // signs (one lineage), at another release of the same name and version.
+        let other_package = home.path().join("claude-code-0.3.0-other");
+        another_release_of_the_package(&other_package);
+        let other = generations::Generation::build(
+            &home.path().join("generation-other"),
+            generations::GenerationSpec {
+                generation: 1,
+                package: Some(other_package),
+                root_version: 2,
+                previous_keys: Some(official_keys),
+                ..generations::GenerationSpec::default()
+            },
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&host.working);
+        copy_tree(&other.directory(), &host.working);
+        enrolled_and_synchronised(&host).await;
+        let digest = other.manifest_digest().to_string();
+        assert_ne!(
+            digest, official_digest,
+            "the second catalogue's release is another one"
+        );
+        let _: wire::PluginInstallResult = ok(install_release(
+            &host,
+            "development",
+            &claude_code(),
+            &release_statement(),
+            &digest,
+            true,
+        )
+        .await);
+        let installation = || async {
+            host.module
+                .catalogue()
+                .lock()
+                .await
+                .installation(environment_id, &claude_code())
+                .expect("the installation's record reads")
+                .expect("the package is installed")
+        };
+        let installed_before = installation().await;
+        assert_eq!(
+            installed_before.repository.as_str(),
+            "development",
+            "the package moved"
+        );
+        assert!(
+            installed_before.enabled,
+            "the move kept the package enabled: {installed_before:?}"
+        );
+
+        // The first catalogue's index cannot be read. The release the worker holds is held back,
+        // and the withdrawal through the second catalogue is refused for it.
+        spoil_documents(&official_documents);
+        let held_back = host
+            .module
+            .snapshot_within(std::slice::from_ref(&left_behind), later())
+            .await
+            .expect("computed");
+        assert!(held_back.is_partial(), "{held_back:?}");
+        let narrower: Vec<String> = GRANT
+            .iter()
+            .filter(|name| **name != "upstream.action")
+            .map(|name| (*name).to_owned())
+            .collect();
+        let grant_call = || {
+            let plan = PluginGrantPlan {
+                environment_id,
+                plugin_id: claude_code(),
+                version: "0.3.0".to_owned(),
+                package_digest: digest.clone(),
+                grant: narrower.iter().cloned().collect(),
+            };
+            let params = wire::PluginGrantParams {
+                environment_id,
+                plugin_id: claude_code(),
+                package_digest: digest.clone(),
+                grant: narrower.clone(),
+                owner_confirmation: host.ceremony.approve(
+                    SensitiveAction::GrantExecutableCapability,
+                    plan.action_digest().expect("a digest"),
+                ),
+            };
+            let host = &host;
+            async move {
+                host.module
+                    .write_frame_admitted(
+                        &mutation(Method::PluginGrant, environment_id, &params),
+                        Method::PluginGrant,
+                        Some(host.confirmations()),
+                    )
+                    .await
+            }
+        };
+        let refused = refusal_if_any(grant_call().await);
+        assert!(
+            refused.is_some(),
+            "the withdrawal was refused, and not answered"
+        );
+        let error = refused.expect("a refusal");
+        assert_eq!(error.code, ErrorCode::StorageUnavailable, "{error:?}");
+        for words in [
+            "was not changed",
+            "the catalogue official",
+            "an earlier release",
+            "cannot be read now",
+            "disabling the package",
+        ] {
+            assert!(
+                error.message.contains(words),
+                "the refusal says '{words}': {}",
+                error.message
+            );
+        }
+        assert_eq!(
+            installation().await,
+            installed_before,
+            "the refused withdrawal changed no installation record"
+        );
+
+        // The index reads again: the withdrawal commits, a whole frame carries it, and the
+        // binding on the first catalogue's release holds the narrower grant.
+        put_indexes_back(&official_documents);
+        let _: wire::PluginGrantResult = ok(grant_call().await);
+        let after = host
+            .module
+            .snapshot_within(std::slice::from_ref(&left_behind), later())
+            .await
+            .expect("computed");
+        assert!(!after.is_partial(), "{after:?}");
+        hand_over(&after, 2);
+        let narrowed = broker
+            .binding_record(binding)
+            .expect("the binding is still live");
+        assert_eq!(
+            narrowed.package_digest, package.package_digest,
+            "the binding is the one on the first catalogue's release"
+        );
+        assert!(
+            !narrowed.grants.holds(BrokerGrant::UpstreamAction),
+            "the withdrawal reached the binding on the release the package left: {narrowed:?}"
+        );
+        assert!(
+            narrowed.grants.holds(BrokerGrant::ApprovalInterpreter),
+            "what was not withdrawn is kept: {narrowed:?}"
+        );
+    }
+
+    /// A binding that its repository's revocation has refused, on a release whose index then cannot
+    /// be read, still ends when a person disables the package. The state the host makes from its
+    /// own records carries the empty cap and the end and no revocation; the worker, here the
+    /// worker's own broker and admissions in this process, reads the absent revocation as cleared
+    /// and applies the end in the same step. No rich work is served after that state: the binding
+    /// is gone and nothing binds the release again. The control: after the revocation the binding
+    /// is held, refused and not ending. The binding here has no open work, so it closes at the
+    /// boundary and no refusal on a binding that is still held with open work is asserted. The
+    /// worker's notices are printed: the one after the end says that the revocation was cleared,
+    /// which is the limit the documents name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_revoked_binding_that_gets_the_end_while_an_index_cannot_be_read_ends_and_nothing_binds_the_release_again()
+     {
+        use kr_protocol::admission::{AdmissionRevocation, FrameId, LiveRelease, RevocationPolicy};
+        use kr_protocol::attention::AdapterTransition;
+        use kr_protocol::broker::IntegrationMode;
+        use kr_protocol::ids::{
+            ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
+        };
+        use kr_protocol::scalars::{U64, Uuid};
+        use kr_worker::broker::Broker;
+        use kr_worker::broker::binder::MatchedExecutable;
+        use kr_worker::broker::catalogue::Admissions;
+        use kr_worker::broker::connectors::ConnectorSources;
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let environment_id = host.environment_id;
+        let broker = Broker::open(
+            None,
+            SessionId::new(Uuid::from_bytes([1; 16])),
+            kr_worker::persistence::JournalHealth::shared(),
+        )
+        .expect("the worker's broker opens");
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        let hand_over = |snapshot: &kr_controller::catalogue::admissions::Snapshot, round: u64| {
+            let frame = FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(snapshot.revision),
+                round: U64::new(round),
+            };
+            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let prepared = admissions
+                .prepare(&parts)
+                .expect("a frame newer than the one held");
+            admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
+            frame
+        };
+        let executable = || MatchedExecutable {
+            path: "/usr/local/bin/claude".to_owned(),
+            digest: Digest256::from_bytes([3; 32]),
+        };
+
+        let before = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let frame = hand_over(&before, 1);
+        let package = before
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+        let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
+        broker
+            .register_instance(instance, IntegrationMode::NativeBridge, None, None)
+            .expect("the instance is registered");
+        broker
+            .bind(
+                binding,
+                instance,
+                package.package_digest,
+                frame,
+                executable(),
+                kr_ipc::now_ms(),
+            )
+            .expect("the package binds");
+
+        // The repository revokes the release, under the policy that refuses a binding's rich work.
+        let mut revoked = before.clone();
+        revoked.policy = RevocationPolicy::DisableAtNextAdmission;
+        let mut stated = 0;
+        for state in &mut revoked.releases {
+            if state.package_digest == package.package_digest {
+                state.revocation = Nullable::some(AdmissionRevocation {
+                    reason: "vulnerable".to_owned(),
+                    revoked_at: kr_ipc::now_ms(),
+                    statement: "Replaced by a later release".to_owned(),
+                });
+                stated += 1;
+            }
+        }
+        assert_eq!(stated, 1, "the release has one state");
+        hand_over(&revoked, 2);
+        let refused = broker
+            .binding_record(binding)
+            .expect("the control: the revoked binding is held");
+        assert!(
+            refused.rich_disabled.is_some() && refused.revocation_disabled && !refused.ending,
+            "the control: refused by the revocation, and not ending: {refused:?}"
+        );
+        let noticed = broker.take_notices();
+        assert!(
+            noticed
+                .iter()
+                .any(|notice| matches!(notice.transition, AdapterTransition::Revoked)),
+            "the control: the worker noticed the revocation: {noticed:?}"
+        );
+
+        // The index is damaged, a computation for another set of live releases takes the whole
+        // snapshot out of the cache, and the person disables the package.
+        assert!(spoil_every_index(&host) > 0, "the store holds an index");
+        let another = LiveRelease {
+            plugin_id: package.plugin_id.clone(),
+            publisher_id: package.publisher_id.clone(),
+            version: package.version.clone(),
+            package_digest: Digest256::from_bytes([9; 32]),
+            origin: package.origin.clone(),
+        };
+        let held_back = host
+            .module
+            .snapshot_within(std::slice::from_ref(&another), later())
+            .await
+            .expect("computed");
+        assert!(held_back.is_partial(), "{held_back:?}");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound")
+        .set_enabled(environment_id, &claude_code(), false)
+        .await
+        .expect("disabled");
+
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(after.is_partial(), "{after:?}");
+        assert!(after.packages.is_empty(), "{:?}", after.packages);
+        let ended = hand_over(&after, 3);
+        let state = admissions
+            .releases()
+            .into_iter()
+            .find(|state| state.package_digest == package.package_digest)
+            .expect("the worker holds a state for the release");
+        assert!(state.grant_cap.is_empty(), "{state:?}");
+        assert!(!state.revocation.is_present(), "{state:?}");
+        assert!(
+            broker.binding_record(binding).is_none(),
+            "the binding ended at the boundary and serves no rich work"
+        );
+        assert!(
+            broker.live_bindings().is_empty(),
+            "no binding of the release is live"
+        );
+        let again = broker
+            .bind(
+                BrokerBindingId::new(Uuid::from_bytes([103; 16])),
+                instance,
+                package.package_digest,
+                ended,
+                executable(),
+                kr_ipc::now_ms(),
+            )
+            .expect_err("nothing binds the release again");
+        assert!(
+            format!("{again:?}").contains("do not admit"),
+            "refused because the package is no longer admitted: {again:?}"
+        );
+        for notice in broker.take_notices() {
+            println!(
+                "the worker's notice after the end: {:?} {}: {}",
+                notice.transition, notice.plugin_id, notice.text
+            );
+        }
+    }
+
+    /// `plugin.list`, answered with `view` as what the workers reported and the admissions in
+    /// force.
+    #[cfg(unix)]
+    async fn listed_with(
+        host: &Host,
+        view: &kr_controller::catalogue::bridge::LiveView,
+    ) -> wire::PluginListResult {
+        ok(host
+            .module
+            .read_frame(
+                ActorIngress::LocalIpc,
+                &request(
+                    Method::PluginList,
+                    &wire::PluginListParams {
+                        environment_id: host.environment_id,
+                    },
+                ),
+                Some(view),
+            )
+            .await)
+    }
+
+    /// What `plugin.list` says of a release that a worker reports live and no installation
+    /// describes, while the index of its catalogue cannot be read. A release that the host's own
+    /// records do not end is listed with no state: not revoked, and not ending, though the
+    /// worker's report says it is ending, which is the limit the documents name. Once the person
+    /// disables the package the records end the release, and the list says it is ending and
+    /// the installation is disabled.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plugin_list_says_only_what_the_records_decide_of_a_live_release_whose_index_cannot_be_read()
+     {
+        use kr_controller::catalogue::bridge::{LiveView, key_of};
+        use kr_protocol::admission::LiveRelease;
+
+        let site = Site::new();
+        let host = host(&site);
+        let digest = synchronised(&host).await;
+        let _: wire::PluginInstallResult = installed_and_enabled(&host, &digest).await;
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let whole = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let package = whole
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        // An older release of the installed package, which a worker still holds and reports as
+        // ending: no installation describes it.
+        let older = LiveRelease {
+            plugin_id: package.plugin_id.clone(),
+            publisher_id: package.publisher_id.clone(),
+            version: package.version.clone(),
+            package_digest: Digest256::from_bytes([9; 32]),
+            origin: package.origin.clone(),
+        };
+        let reported = LiveView {
+            live: BTreeMap::from([(key_of(&older), (older.clone(), true))]),
+            ..LiveView::default()
+        };
+        assert!(
+            listed_with(&host, &reported).await.live_releases[0].ending,
+            "the control: with the index readable the release is listed as ending"
+        );
+
+        assert!(spoil_every_index(&host) > 0, "the store holds an index");
+        let listed = listed_with(&host, &reported).await;
+        println!("what the list prints while the index cannot be read: {listed:#?}");
+        assert_eq!(listed.live_releases.len(), 1, "{listed:?}");
+        let release = &listed.live_releases[0];
+        assert!(!release.ending, "no state: not ending: {release:?}");
+        assert!(!release.revoked, "no state: not revoked: {release:?}");
+        assert!(
+            matches!(
+                &listed.plugins[0].admission,
+                Nullable(Some(wire::PluginAdmission::LeftOut {
+                    reason: wire::PluginLeftOutReason::Incomplete,
+                    ..
+                }))
+            ),
+            "the installation is listed as not whole: {:?}",
+            listed.plugins[0].admission
+        );
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound")
+        .set_enabled(host.environment_id, &claude_code(), false)
+        .await
+        .expect("disabled");
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let reported = LiveView {
+            admissions: Some(after),
+            ..reported
+        };
+        let listed = listed_with(&host, &reported).await;
+        println!("what the list prints once the package is disabled: {listed:#?}");
+        let release = &listed.live_releases[0];
+        assert!(release.ending, "the records end it: {release:?}");
+        assert!(!release.revoked, "{release:?}");
+        assert!(
+            matches!(
+                &listed.plugins[0].admission,
+                Nullable(Some(wire::PluginAdmission::LeftOut {
+                    reason: wire::PluginLeftOutReason::Disabled,
+                    ..
+                }))
+            ),
+            "the installation is listed as disabled: {:?}",
+            listed.plugins[0].admission
+        );
+    }
+
+    /// A snapshot that holds a release back, computed for another set of live releases, removes
+    /// the whole one the cache holds: the same releases asked again meet the index as it is, and
+    /// are not given the set from before the index could not be read, whose packages and states
+    /// would reach a worker as if the index were whole. The control: before the index is damaged
+    /// the same releases asked again are given the cached snapshot, and nothing is computed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_snapshot_that_holds_a_release_back_removes_the_whole_one_the_cache_holds() {
+        use kr_protocol::admission::LiveRelease;
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+
+        let whole = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(!whole.is_partial(), "the index is whole: {whole:?}");
+        let package = whole
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        let again = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert_eq!(again, whole, "the control: the cached snapshot is given");
+        assert_eq!(
+            host.module.policies_carried().len(),
+            1,
+            "the control: the second request computed nothing"
+        );
+
+        assert!(spoil_every_index(&host) > 0, "the store holds an index");
+        let another = LiveRelease {
+            plugin_id: package.plugin_id.clone(),
+            publisher_id: package.publisher_id.clone(),
+            version: package.version.clone(),
+            package_digest: Digest256::from_bytes([9; 32]),
+            origin: package.origin.clone(),
+        };
+        let partial = host
+            .module
+            .snapshot_within(std::slice::from_ref(&another), later())
+            .await
+            .expect("computed");
+        assert!(
+            partial.is_partial(),
+            "the index cannot be read: {partial:?}"
+        );
+        assert_eq!(host.module.policies_carried().len(), 2);
+
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(
+            after.is_partial(),
+            "the whole snapshot from before the index was damaged is not given: {after:?}"
+        );
+        assert_eq!(
+            host.module.policies_carried().len(),
+            3,
+            "the same releases were computed again"
+        );
+    }
+
+    /// A whole snapshot whose computation began before a partial one ended writes nothing to the
+    /// cache and is not given: it says what the index held before it could not be read. The first
+    /// computation stops at its package checks, the index is damaged, a second computation holds
+    /// the release back, and the first one then finishes: its whole result is dropped and the
+    /// call computes again, so what it gives holds the release back too; the same releases asked
+    /// after that meet the index as it is. A wait here ends when the other side signals, and is
+    /// bounded at a minute.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_whole_snapshot_that_began_before_a_partial_one_writes_nothing_to_the_cache() {
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let (entered, entering) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let entered = std::sync::Mutex::new(entered);
+        let released = std::sync::Mutex::new(released);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        host.module.at_testing_point(move |point| {
+            if point == TestingPoint::PackageChecks
+                && first.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                let _ = entered
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .send(());
+                let _ = released
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .recv_timeout(std::time::Duration::from_secs(60));
+            }
+        });
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let deadline = later();
+        let meanwhile = async {
+            tokio::task::spawn_blocking(move || {
+                entering.recv_timeout(std::time::Duration::from_secs(60))
+            })
+            .await
+            .expect("the wait ended")
+            .expect("the first snapshot is checking its packages");
+            assert!(spoil_every_index(&host) > 0, "the store holds an index");
+            let partial = host
+                .module
+                .snapshot_within(&[], deadline)
+                .await
+                .expect("computed");
+            drop(release);
+            partial
+        };
+        let (older, partial) = tokio::join!(host.module.snapshot_within(&[], deadline), meanwhile);
+        let older = older.expect("computed");
+        assert!(
+            older.is_partial(),
+            "the whole result it made before the index was damaged is not given, and it meets the \
+             index as it is: {older:?}"
+        );
+        assert!(partial.is_partial(), "{partial:?}");
+
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(
+            after.is_partial(),
+            "the older snapshot wrote nothing to the cache: {after:?}"
+        );
     }
 
     /// A worker that outlives the daemon holds a binding made under the standing of the build

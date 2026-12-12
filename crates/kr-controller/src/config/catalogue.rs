@@ -50,6 +50,18 @@ pub struct RepositoryEvidence {
     /// True when this repository is one the seed made that this build does not honour, so that
     /// its detail says so once and its packages' own lines do not say it again.
     pub tester_not_trusted: bool,
+    /// True when the current index of this repository could not be read at the last computation of
+    /// the admissions, so that none of its packages is admitted until it reads again.
+    pub index_unread: bool,
+    /// True when this repository is the tester catalogue that this build carries: a repository
+    /// sync of it is refused, and a start of this build rewrites its index only for a newer
+    /// generation, so that only a build that carries a newer catalogue repairs it.
+    pub tester: bool,
+    /// True when a start of a newer build replaces this repository's generation: the seed manages
+    /// it and nothing pins it. An enrolment the owner made is not the seed's, even where its root
+    /// names a key of the tester set, and a pin makes the seed skip a newer bundle: for either, an
+    /// update of the host repairs nothing.
+    pub seed_updates: bool,
 }
 
 /// What a synchronised catalogue tells this host about itself.
@@ -187,13 +199,94 @@ pub fn check(source: Option<&dyn CatalogueEvidence>, budgets: EnrolmentBudgets) 
             DoctorStatus::Ok
         },
         detail,
-        degraded.then_some(
-            "A repository that cannot reach its budget keeps its last good generation, an \
-             installation this host cannot admit is used by no new binding, and a package a \
-             worker refused is not used in that session. Synchronise again, raise the budget or \
-             the package limit in this host's configuration, or install the package again.",
-        ),
+        degraded.then_some(advice(&repositories)),
     )
+}
+
+/// What the host does while a repository is degraded, which every advice begins with.
+macro_rules! host_keeps {
+    () => {
+        "A repository that cannot reach its budget keeps its last good generation, an \
+         installation this host cannot admit is used by no new binding, and a package a worker \
+         refused is not used in that session."
+    };
+}
+
+/// What a person can do about a degraded catalogue.
+///
+/// Where the current index of a repository cannot be read, installing the package again cannot
+/// help, since an install reads the index, and the advice names what does repair it: a repository
+/// sync of a repository that the owner enrolled or the shipped one writes the same generation's
+/// index document again while the repository is reachable. The tester catalogue refuses a
+/// repository sync and its seed rewrites an index document only for a newer generation, so nothing
+/// of this build repairs it, and the advice says so. An update of the host repairs it only where the
+/// seed manages the catalogue and nothing pins it: an enrolment the owner made whose root names a
+/// key of the tester set, and a pinned one, are left as they are by a newer build, and the advice
+/// does not promise the update for them. It never names a command that cannot work for the
+/// repository it speaks of.
+fn advice(repositories: &[RepositoryEvidence]) -> &'static str {
+    let unread = |tester: bool| {
+        repositories
+            .iter()
+            .any(|repository| repository.index_unread && repository.tester == tester)
+    };
+    // Whether an update repairs every tester catalogue whose index cannot be read; none where there
+    // is no such catalogue.
+    let updated = unread(true).then(|| {
+        repositories
+            .iter()
+            .filter(|repository| repository.index_unread && repository.tester)
+            .all(|repository| repository.seed_updates)
+    });
+    match (unread(false), updated) {
+        (false, None) => concat!(
+            host_keeps!(),
+            " Synchronise again, raise the budget or the package limit in this host's \
+             configuration, or install the package again."
+        ),
+        (true, None) => concat!(
+            host_keeps!(),
+            " A catalogue whose index cannot be read is left out of the admissions until it reads \
+             again. Run `kr plugin repo sync <catalogue>` to write its index again; it needs the \
+             repository to be reachable. Installing a package again reads the same index and does \
+             not repair it. For another cause, raise the budget or the package limit in this \
+             host's configuration."
+        ),
+        (false, Some(true)) => concat!(
+            host_keeps!(),
+            " The index of the tester catalogue that this build carries cannot be read, and this \
+             build cannot repair it: an update of this host to a newer build repairs it where that \
+             build carries a newer catalogue. For another cause, raise the budget or the package \
+             limit in this host's configuration."
+        ),
+        (false, Some(false)) => concat!(
+            host_keeps!(),
+            " The index of a tester catalogue cannot be read, and neither this build nor an \
+             update of this host repairs it: the seed does not manage that catalogue, or it is \
+             pinned to a generation, and a newer build leaves it as it is. For another cause, \
+             raise the budget or the package limit in this host's configuration."
+        ),
+        (true, Some(false)) => concat!(
+            host_keeps!(),
+            " A catalogue whose index cannot be read is left out of the admissions until it reads \
+             again. For a catalogue that you enrolled, or the shipped one, run `kr plugin repo \
+             sync <catalogue>` to write its index again; it needs the repository to be reachable, \
+             and installing a package again reads the same index and does not repair it. Neither \
+             this build nor an update of this host repairs the index of a tester catalogue that \
+             the seed does not manage or that is pinned to a generation. For another cause, raise \
+             the budget or the package limit in this host's configuration."
+        ),
+        (true, Some(true)) => concat!(
+            host_keeps!(),
+            " A catalogue whose index cannot be read is left out of the admissions until it reads \
+             again. For a catalogue that you enrolled, or the shipped one, run `kr plugin repo \
+             sync <catalogue>` to write its index again; it needs the repository to be reachable, \
+             and installing a package again reads the same index and does not repair it. This \
+             build cannot repair the index of the tester catalogue: an update of this host to a \
+             newer build repairs it where that build carries a newer catalogue. For another \
+             cause, raise the budget or the package limit in this host's configuration."
+        ),
+    }
 }
 
 /// The capability records a registered catalogue contributes to the shared evidence.

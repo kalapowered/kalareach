@@ -60,6 +60,19 @@ mod generations;
 /// none of these is timed by the product itself.
 const PATIENCE: Duration = Duration::from_secs(40);
 
+/// How long a case may hold the daemon's own pass inside its computation before the pass's bound
+/// (five seconds, which the product sets and a case cannot lengthen) may have ended that
+/// computation. A case that holds it longer fails with its own words and does not run the
+/// sequence it names.
+const HOLD_WITHIN_PASS_BOUND: Duration = Duration::from_secs(3);
+
+/// How long after a pass began a case may let go of a computation it holds inside that pass. The
+/// pass's bound runs from the pass's own start, and a hold begins after whatever the computation
+/// did before it, so a case that holds a computation measures from the pass's start: half a
+/// second short of the five seconds that the product sets, which is what the release needs to
+/// reach the computation before its bound may end it.
+const PASS_BOUND_FROM_ITS_START: Duration = Duration::from_millis(4500);
+
 /// The variable that makes a placed copy of this binary a program a person starts in a session:
 /// it sleeps for as many seconds as it names.
 const STAND_IN: &str = "KR_BINDING_STAND_IN";
@@ -179,6 +192,9 @@ struct Hosted {
     launched: Arc<Mutex<Vec<Launched>>>,
     /// The example package's installed release.
     example: LiveRelease,
+    /// The second catalogue's package's installed release, where this daemon holds a second
+    /// catalogue.
+    second: Option<LiveRelease>,
     _repository: tempfile::TempDir,
     /// Last, so it goes last: it ends every worker the daemon started.
     tree: teardown::Tree,
@@ -193,6 +209,16 @@ impl Hosted {
     /// and enabled from it. Where `workers` is false there is no worker program, for a test that
     /// starts no session.
     async fn start_from(source: &Path, workers: bool) -> Self {
+        Self::start_with(source, workers, false).await
+    }
+
+    /// [`Self::start`] with a second catalogue enrolled, whose package is installed and enabled
+    /// too: the example package's and the second's come through two enrolments.
+    async fn start_with_second() -> Self {
+        Self::start_with(&fixture(), true, true).await
+    }
+
+    async fn start_with(source: &Path, workers: bool, second: bool) -> Self {
         let tree = teardown::Tree::create();
         let worker = tree.root().join("kr-worker");
         if workers {
@@ -206,7 +232,12 @@ impl Hosted {
         let repository = tempfile::tempdir().expect("a directory on the internal disk");
         let published = repository.path().join("development");
         copy_tree(source, &published);
-        let example = install_the_example(&tree, &published).await;
+        let example = install_from(&tree, "development", &published, &plugin()).await;
+        let second = if second {
+            Some(install_the_second(&tree, repository.path()).await)
+        } else {
+            None
+        };
         let environment = tree.environment();
         let mut hosted = Self {
             controller: None,
@@ -216,6 +247,7 @@ impl Hosted {
             worker,
             launched: Arc::default(),
             example,
+            second,
             _repository: repository,
             tree,
         };
@@ -433,6 +465,11 @@ impl Hosted {
 
     /// The example package as `plugin.list` reports it now.
     async fn summary(&self) -> wire::PluginSummary {
+        self.summary_of(&plugin()).await
+    }
+
+    /// `plugin` as `plugin.list` reports it now.
+    async fn summary_of(&self, plugin: &PluginId) -> wire::PluginSummary {
         let listed: wire::PluginListResult = self
             .client()
             .await
@@ -450,8 +487,8 @@ impl Hosted {
         listed
             .plugins
             .into_iter()
-            .find(|summary| summary.plugin_id == plugin())
-            .expect("the example package is installed")
+            .find(|summary| summary.plugin_id == *plugin)
+            .expect("the package is installed")
     }
 
     /// The example package's live bindings as `plugin.list` counts them now: known only when every
@@ -479,9 +516,14 @@ impl Hosted {
     /// Asks `plugin.list` until it counts `wanted` live bindings, or until the patience runs out,
     /// and returns the last count.
     async fn counted_as(&self, wanted: u64) -> Nullable<U64> {
+        self.counted_for(&plugin(), wanted).await
+    }
+
+    /// [`Self::counted_as`] for `plugin`.
+    async fn counted_for(&self, plugin: &PluginId, wanted: u64) -> Nullable<U64> {
         let deadline = tokio::time::Instant::now() + PATIENCE;
         loop {
-            let counted = self.counted().await;
+            let counted = self.summary_of(plugin).await.live_bindings;
             if counted == Nullable::some(U64::new(wanted))
                 || tokio::time::Instant::now() >= deadline
             {
@@ -776,10 +818,16 @@ impl Hosted {
     }
 }
 
-/// Enrols the published development catalogue, synchronises it, and installs and enables its
-/// example package, as the owner acting directly, before any daemon opens the catalogue, and
-/// returns the release installed, as a worker reports a binding of it.
-async fn install_the_example(tree: &teardown::Tree, published: &Path) -> LiveRelease {
+/// Enrols the catalogue published at `published` under the identifier `repository`, synchronises
+/// it, and installs and enables its package `plugin`, as the owner acting directly, before any
+/// daemon opens the catalogue, and returns the release installed, as a worker reports a binding
+/// of it.
+async fn install_from(
+    tree: &teardown::Tree,
+    repository: &str,
+    published: &Path,
+    plugin: &PluginId,
+) -> LiveRelease {
     let environment = tree.environment();
     let mut catalogue = Catalogue::open(
         &environment.state_dir().join("catalogue"),
@@ -788,7 +836,7 @@ async fn install_the_example(tree: &teardown::Tree, published: &Path) -> LiveRel
         )),
     )
     .expect("an openable catalogue");
-    let id = RepositoryId::new("development").expect("an identifier");
+    let id = RepositoryId::new(repository).expect("an identifier");
     catalogue
         .enrol(
             Enrolment::new(
@@ -809,14 +857,14 @@ async fn install_the_example(tree: &teardown::Tree, published: &Path) -> LiveRel
     let digest = catalogue
         .index(&id)
         .expect("activated")
-        .find(&plugin(), &version)
-        .expect("the example package")
+        .find(plugin, &version)
+        .expect("the catalogue's package")
         .manifest_digest;
     catalogue
         .install(
             &id,
             tree.environment_id(),
-            &plugin(),
+            plugin,
             &version,
             digest,
             InstallationGrant::none(),
@@ -824,15 +872,15 @@ async fn install_the_example(tree: &teardown::Tree, published: &Path) -> LiveRel
         .await
         .expect("installed");
     catalogue
-        .set_enabled(tree.environment_id(), &plugin(), true)
+        .set_enabled(tree.environment_id(), plugin, true)
         .await
         .expect("enabled");
     let installation = catalogue
         .installations()
         .expect("readable")
         .into_iter()
-        .find(|installation| installation.plugin_id == plugin())
-        .expect("the example package is installed");
+        .find(|installation| installation.plugin_id == *plugin)
+        .expect("the package is installed");
     LiveRelease {
         plugin_id: installation.plugin_id,
         publisher_id: PublisherId::new(installation.publisher_id.as_str()).expect("a publisher"),
@@ -845,6 +893,63 @@ async fn install_the_example(tree: &teardown::Tree, published: &Path) -> LiveRel
             enrolment_key: installation.enrolment.as_str().to_owned(),
         },
     }
+}
+
+/// The publisher of the package the second catalogue publishes. It is not the example package's
+/// publisher: a repository whose root differs cannot list a publisher that another holds.
+const SECOND_PUBLISHER: &str = "example-vendor";
+
+/// The name of the package the second catalogue publishes.
+const SECOND_NAME: &str = "example-second";
+
+/// The package the second catalogue publishes.
+fn second_plugin() -> PluginId {
+    PluginId::new(format!("{SECOND_PUBLISHER}/{SECOND_NAME}")).expect("an identifier")
+}
+
+/// The program the second package recognises, as the example package recognises `example-agent`.
+const SECOND_PROGRAM: &str = "second-agent";
+
+/// Publishes a second catalogue, signed with keys of its own, under `home`: one package, the
+/// example package with a publisher and a name of its own that recognises [`SECOND_PROGRAM`].
+/// Enrols it as `second` and installs and enables the package, as [`install_from`] does, and
+/// returns its release.
+async fn install_the_second(tree: &teardown::Tree, home: &Path) -> LiveRelease {
+    use kr_plugin_sdk::ids::{PluginName, PublisherId as PackagePublisher};
+    use kr_plugin_sdk::matching::DistributionMatch;
+
+    let presentation = kr_plugin_sdk::example::example_presentation_json();
+    let mut manifest = kr_plugin_sdk::example::example_manifest_for(presentation.as_bytes());
+    manifest.publisher_id = PackagePublisher::new(SECOND_PUBLISHER).expect("a publisher");
+    manifest.plugin_name = PluginName::new(SECOND_NAME).expect("a plugin name");
+    let rule = manifest
+        .match_rules
+        .first_mut()
+        .expect("the example recognises its program");
+    rule.id = PluginName::new(SECOND_PROGRAM).expect("a rule id");
+    rule.executable.file_stem = SECOND_PROGRAM.to_owned();
+    rule.distribution = Nullable(Some(DistributionMatch::Npm {
+        package: format!("@kalareach/{SECOND_PROGRAM}"),
+    }));
+    let package = home.join("second-package");
+    std::fs::create_dir_all(&package).expect("a package directory");
+    let mut json = serde_json::to_string_pretty(&manifest).expect("a serialisable manifest");
+    json.push('\n');
+    std::fs::write(package.join(kr_plugin_sdk::package::MANIFEST_FILE), json).expect("a manifest");
+    std::fs::write(
+        package.join(kr_plugin_sdk::package::PRESENTATION_FILE),
+        presentation,
+    )
+    .expect("a presentation");
+    let generation = generations::Generation::build(
+        &home.join("second"),
+        generations::GenerationSpec {
+            package: Some(package),
+            ..generations::GenerationSpec::default()
+        },
+    )
+    .await;
+    install_from(tree, "second", &generation.directory(), &second_plugin()).await
 }
 
 /// Sends `signal` to a worker the daemon started, after checking that the process is still that
@@ -1644,6 +1749,738 @@ async fn plugin_list_says_why_the_admissions_leave_an_installation_out() {
     assert!(
         detail.contains(plugin().as_str()) && detail.contains("README.md"),
         "{detail}"
+    );
+}
+
+/// Every document of every catalogue index in the store of `environment`, with its bytes.
+fn index_documents(environment: &kr_ipc::paths::EnvironmentPaths) -> Vec<(PathBuf, Vec<u8>)> {
+    let repositories = environment.state_dir().join("catalogue/repositories");
+    let mut documents = Vec::new();
+    for repository in std::fs::read_dir(&repositories).expect("the repositories directory") {
+        let index = repository.expect("an entry").path().join("index");
+        let Ok(entries) = std::fs::read_dir(&index) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.expect("an entry").path();
+            let bytes = std::fs::read(&path).expect("a readable document");
+            documents.push((path, bytes));
+        }
+    }
+    documents
+}
+
+/// Replaces each document with bytes that are no index. A document may be kept read-only: it is
+/// replaced, not written through.
+fn damage(documents: &[(PathBuf, Vec<u8>)]) {
+    for (path, _) in documents {
+        std::fs::remove_file(path).expect("removable");
+        std::fs::write(path, b"not an index").expect("writable");
+    }
+}
+
+/// Puts each document back as it was.
+fn repair(documents: &[(PathBuf, Vec<u8>)]) {
+    for (path, bytes) in documents {
+        std::fs::remove_file(path).expect("removable");
+        std::fs::write(path, bytes).expect("writable");
+    }
+}
+
+/// The documents among `documents` that belong to the catalogue enrolled under `enrolment_key`.
+fn documents_of(documents: &[(PathBuf, Vec<u8>)], enrolment_key: &str) -> Vec<(PathBuf, Vec<u8>)> {
+    documents
+        .iter()
+        .filter(|(path, _)| {
+            path.components()
+                .any(|part| part.as_os_str() == enrolment_key)
+        })
+        .cloned()
+        .collect()
+}
+
+/// While the index of a catalogue cannot be read, the doctor carries one note for it however
+/// many times it is asked, and no line of its own for each installation held back; the first
+/// snapshot made from a readable index takes the note away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_doctor_says_once_that_a_catalogue_index_cannot_be_read() {
+    let mut hosted = Hosted::start_from(&fixture(), false).await;
+    let documents = index_documents(&hosted.tree.environment());
+    assert!(!documents.is_empty(), "the store holds an index");
+    // The index is read when the admissions are next computed, which a daemon that starts again
+    // does before it has any snapshot to serve.
+    hosted.restart_after(|_| damage(&documents)).await;
+    let said = |warnings: &[String]| {
+        (
+            warnings
+                .iter()
+                .filter(|warning| warning.contains("whose index cannot be read"))
+                .count(),
+            warnings
+                .iter()
+                .filter(|warning| warning.contains(plugin().as_str()))
+                .count(),
+        )
+    };
+    for ask in 1..=3 {
+        let warnings = hosted.controller().catalogue_warnings().await;
+        assert_eq!(
+            said(&warnings),
+            (1, 0),
+            "ask {ask}: one note for the catalogue, none for the package: {warnings:?}"
+        );
+    }
+    // The check the doctor prints advises the repair that works for this catalogue, which an
+    // install does not: the install reads the index.
+    let check = hosted.controller().catalogue_check().await;
+    let advice = check.remedy().expect("a check that warns advises");
+    assert!(
+        advice.contains("`kr plugin repo sync <catalogue>`")
+            && !advice.contains("install the package again"),
+        "the advice names what repairs an index that cannot be read: {advice}"
+    );
+
+    repair(&documents);
+    let warnings = hosted.controller().catalogue_warnings().await;
+    assert_eq!(
+        said(&warnings),
+        (0, 0),
+        "a readable index takes the note away: {warnings:?}"
+    );
+}
+
+/// `plugin.list` answers while the index of an installation's catalogue cannot be read: the
+/// installation is listed as not whole, in words that name the cause, and with no revocation;
+/// once the index reads again it is listed as admitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn plugin_list_lists_an_installation_whose_catalogue_index_cannot_be_read_as_not_whole() {
+    let mut hosted = Hosted::start_from(&fixture(), false).await;
+    let documents = index_documents(&hosted.tree.environment());
+    assert!(!documents.is_empty(), "the store holds an index");
+    // The index is read when the admissions are next computed, which a daemon that starts again
+    // does before it has any snapshot to serve.
+    hosted.restart_after(|_| damage(&documents)).await;
+
+    let summary = hosted.summary().await;
+    let (reason, detail) = left_out(&summary);
+    assert_eq!(reason, wire::PluginLeftOutReason::Incomplete);
+    assert!(
+        detail.contains(plugin().as_str()) && detail.contains("cannot be read"),
+        "{detail}"
+    );
+    assert!(!summary.revoked, "no state: {summary:?}");
+
+    repair(&documents);
+    assert_eq!(
+        hosted.summary().await.admission,
+        Nullable::some(wire::PluginAdmission::Admitted)
+    );
+}
+
+/// Waits until `done` holds; the patience running out is a failure that says what was waited for.
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !done() {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Asks for `count` passes of the cadence one after the other, and waits for each to run to its
+/// end: a request made while a pass runs may be covered by that pass, so the end of a pass is what
+/// is counted.
+async fn passes(hosted: &Hosted, count: usize) {
+    let controller = hosted.controller();
+    for _ in 0..count {
+        let before = controller.passes_done();
+        controller.ask_for_admissions_pass();
+        until("a pass of the cadence runs to its end", || {
+            controller.passes_done() > before
+        })
+        .await;
+    }
+}
+
+/// While the index of a catalogue cannot be read, the host sends each worker the set it can decide
+/// and keeps asking it, a pass after a pass, with no new revision; the set is computed once for a
+/// pass and not once for each worker; and once the index reads again the whole set is sent and the
+/// asking stops. The control: with every index readable a pass sends no frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_host_whose_index_cannot_be_read_asks_each_worker_until_the_whole_set_is_sent() {
+    use kr_protocol::hostinfo::configuration::{Change, ConfiguredEnrolmentBudgets};
+    let hosted = Hosted::start().await;
+    let members = [
+        hosted.session().await.session.session_id,
+        hosted.session().await.session.session_id,
+    ];
+    assert!(hosted.counted_once_known().await.is_present());
+    let controller = Arc::clone(hosted.controller());
+    let frames = || controller.frames_sent();
+    let ended = || {
+        members
+            .iter()
+            .all(|member| !controller.admission_round_out(*member))
+    };
+
+    passes(&hosted, 2).await;
+    let quiet = frames();
+    passes(&hosted, 1).await;
+    assert_eq!(
+        frames(),
+        quiet,
+        "the control: nothing is owed, nothing is sent"
+    );
+
+    // The index is damaged. A computation for another set of live releases holds a release back
+    // and takes the whole snapshot out of the cache, so the next computation meets the index as it
+    // is; then the revision rises, and a pass owes both members a round.
+    let documents = index_documents(&hosted.tree.environment());
+    damage(&documents);
+    let other = LiveRelease {
+        package_digest: kr_protocol::scalars::Digest256::from_bytes([9; 32]),
+        ..hosted.example.clone()
+    };
+    let held = controller
+        .catalogue()
+        .snapshot_within(
+            std::slice::from_ref(&other),
+            tokio::time::Instant::now() + PATIENCE,
+        )
+        .await
+        .expect("computed");
+    assert!(held.is_partial(), "{held:?}");
+    let computed = controller.catalogue().policies_carried().len();
+    let passes_before = controller.passes_done();
+    controller
+        .apply_configuration(&Change::Enrolment(ConfiguredEnrolmentBudgets {
+            package_bytes: Nullable::some(1),
+            ..ConfiguredEnrolmentBudgets::default()
+        }))
+        .await
+        .expect("the owner's limit");
+    until(
+        "a pass runs to its end once the limit moved the revision",
+        || controller.passes_done() > passes_before,
+    )
+    .await;
+    until("each member is sent the partial set", || {
+        frames() >= quiet + 2 && ended()
+    })
+    .await;
+    let computed_since = controller.catalogue().policies_carried().len() - computed;
+    let passes_run = usize::try_from(controller.passes_done() - passes_before).expect("a count");
+    assert!(
+        computed_since <= passes_run,
+        "{computed_since} computations for {passes_run} passes of two members"
+    );
+
+    // The fault lasts and nothing moves: each member is asked again at the next pass.
+    let before = frames();
+    controller.ask_for_admissions_pass();
+    until("each member is asked again", || {
+        frames() >= before + 2 && ended()
+    })
+    .await;
+
+    // A list refresh of the two members computes the admissions once, for both rounds and for its
+    // own answer.
+    let computed_before = controller.catalogue().policies_carried().len();
+    let _ = hosted.summary().await;
+    let computed_by_the_refresh = controller.catalogue().policies_carried().len() - computed_before;
+    assert!(
+        computed_by_the_refresh <= 1,
+        "{computed_by_the_refresh} computations for a refresh of two members"
+    );
+    until("no round is out", ended).await;
+
+    // The index reads again, with no new revision: the whole set is sent, and then nothing is owed.
+    repair(&documents);
+    passes(&hosted, 3).await;
+    until("no round is out", ended).await;
+    let settled = frames();
+    passes(&hosted, 2).await;
+    assert_eq!(frames(), settled, "the whole set was sent and answered");
+    assert_eq!(
+        hosted.counted_once_known().await,
+        Nullable::some(U64::new(0))
+    );
+    assert!(hosted.pending().await.is_empty());
+}
+
+/// A whole result that a computation made before an index became unreadable is carried by no frame
+/// sent after a partial one: it would clear what the host owes the worker, and the host would stop
+/// asking while the index still cannot be read. The computation of a pass stops at its package
+/// checks, the index is damaged, a list refresh computes a partial result and sends its frame, and
+/// the first computation is then let go: no frame that carries the whole set is sent, the worker
+/// is still owed one and is asked at the next pass; once the index reads again one whole frame is
+/// sent and nothing is owed. Every wait has its own bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_whole_result_that_began_before_a_partial_one_is_carried_by_no_frame_after_it() {
+    use kr_controller::catalogue::TestingPoint;
+    use kr_protocol::hostinfo::configuration::{Change, ConfiguredEnrolmentBudgets};
+    let hosted = Hosted::start().await;
+    let member = hosted.session().await.session.session_id;
+    assert!(hosted.counted_once_known().await.is_present());
+    let controller = Arc::clone(hosted.controller());
+    let frames = || controller.frames_sent();
+    let whole_frames = || controller.whole_frames_sent();
+    let ended = || !controller.admission_round_out(member);
+    passes(&hosted, 2).await;
+
+    // The first computation to reach its package checks, which is the pass that the limit's new
+    // revision asks for, holds there until the test lets it go.
+    let (entered, entering) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
+    let first = std::sync::atomic::AtomicBool::new(true);
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::PackageChecks
+            && first.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            let _ = entered.lock().expect("the channel").send(());
+            let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+        }
+    });
+    let passes_before = controller.passes_done();
+    let limit = {
+        let controller = Arc::clone(&controller);
+        tokio::spawn(async move {
+            controller
+                .apply_configuration(&Change::Enrolment(ConfiguredEnrolmentBudgets {
+                    package_bytes: Nullable::some(1),
+                    ..ConfiguredEnrolmentBudgets::default()
+                }))
+                .await
+                .map(|_| ())
+        })
+    };
+    tokio::task::spawn_blocking(move || entering.recv_timeout(PATIENCE))
+        .await
+        .expect("the wait ends")
+        .expect("the pass's computation is checking its packages");
+    let held_since = std::time::Instant::now();
+
+    // The index is damaged and a list refresh computes a partial result and sends its frame.
+    let documents = index_documents(&hosted.tree.environment());
+    damage(&documents);
+    let (whole_before, frames_before) = (whole_frames(), frames());
+    let listed = hosted.summary().await;
+    let (reason, _) = left_out(&listed);
+    assert_eq!(
+        reason,
+        wire::PluginLeftOutReason::Incomplete,
+        "the refresh met the index as it is"
+    );
+    assert!(frames() > frames_before, "the refresh sent its frame");
+    assert_eq!(
+        whole_frames(),
+        whole_before,
+        "the refresh's frame is partial"
+    );
+
+    // The first computation is let go: what it made before the damage is carried by no frame.
+    assert!(
+        held_since.elapsed() < HOLD_WITHIN_PASS_BOUND,
+        "the pass was held for {:?}, so its own bound may have ended its computation before it \
+         was let go and the case did not run the sequence it names",
+        held_since.elapsed()
+    );
+    drop(release);
+    until("the pass runs to its end", || {
+        controller.passes_done() > passes_before
+    })
+    .await;
+    until("no round is out", ended).await;
+    assert_eq!(
+        whole_frames(),
+        whole_before,
+        "no frame that carries the whole set was sent after the partial one while the index cannot be read"
+    );
+    let before = frames();
+    passes(&hosted, 1).await;
+    assert!(
+        frames() > before,
+        "the worker is still owed the whole set: the next pass asks it again"
+    );
+    until("no round is out", ended).await;
+
+    // The index reads again, with no new revision: one whole frame is sent, and then nothing is
+    // owed.
+    repair(&documents);
+    passes(&hosted, 3).await;
+    until("no round is out", ended).await;
+    assert_eq!(
+        whole_frames(),
+        whole_before + 1,
+        "one whole frame is sent once the index reads again"
+    );
+    let settled = frames();
+    passes(&hosted, 2).await;
+    assert_eq!(frames(), settled, "the whole frame cleared what was owed");
+    let _ = tokio::time::timeout(PATIENCE, limit)
+        .await
+        .expect("the limit's change ends");
+}
+
+/// A whole result whose computation ended, and was recorded, before an index became unreadable can
+/// still be carried by a frame taken after a partial one: the computation's end checks that no
+/// partial result was recorded since it began, and the frame is taken later. That frame is sent,
+/// and it does not end what the worker is owed: the next pass asks again, and once the index reads
+/// again one whole frame of a later computation ends the need. The computation of a pass is held
+/// after it was recorded, the index is damaged, a computation for another set of live releases
+/// takes the recorded result out of the cache, and a list refresh sends its partial frame; the
+/// first computation is then let go. Every wait has its own bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_worker_is_owed() {
+    use kr_controller::catalogue::TestingPoint;
+    use kr_protocol::hostinfo::configuration::{Change, ConfiguredEnrolmentBudgets};
+    let hosted = Hosted::start().await;
+    let member = hosted.session().await.session.session_id;
+    assert!(hosted.counted_once_known().await.is_present());
+    let controller = Arc::clone(hosted.controller());
+    let frames = || controller.frames_sent();
+    let whole_frames = || controller.whole_frames_sent();
+    let ended = || !controller.admission_round_out(member);
+    passes(&hosted, 2).await;
+
+    // The first computation to be recorded, which is the pass that the limit's new revision asks
+    // for, holds there until the test lets it go: its result is whole and is in the cache.
+    let (entered, entering) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
+    let first = std::sync::atomic::AtomicBool::new(true);
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::Recorded && first.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            let _ = entered.lock().expect("the channel").send(());
+            let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+        }
+    });
+    let passes_before = controller.passes_done();
+    let pass_began = std::time::Instant::now();
+    let limit = {
+        let controller = Arc::clone(&controller);
+        tokio::spawn(async move {
+            controller
+                .apply_configuration(&Change::Enrolment(ConfiguredEnrolmentBudgets {
+                    package_bytes: Nullable::some(1),
+                    ..ConfiguredEnrolmentBudgets::default()
+                }))
+                .await
+                .map(|_| ())
+        })
+    };
+    tokio::task::spawn_blocking(move || entering.recv_timeout(PATIENCE))
+        .await
+        .expect("the wait ends")
+        .expect("the pass's computation was recorded");
+
+    // The index is damaged. A computation for another set of live releases holds a release back
+    // and takes the recorded whole result out of the cache; a list refresh then meets the index as
+    // it is and sends its partial frame.
+    let documents = index_documents(&hosted.tree.environment());
+    damage(&documents);
+    let other = LiveRelease {
+        package_digest: kr_protocol::scalars::Digest256::from_bytes([9; 32]),
+        ..hosted.example.clone()
+    };
+    let partial = controller
+        .catalogue()
+        .snapshot_within(
+            std::slice::from_ref(&other),
+            tokio::time::Instant::now() + PATIENCE,
+        )
+        .await
+        .expect("computed");
+    assert!(partial.is_partial(), "{partial:?}");
+    let (whole_before, frames_before) = (whole_frames(), frames());
+    let listed = hosted.summary().await;
+    let (reason, _) = left_out(&listed);
+    assert_eq!(
+        reason,
+        wire::PluginLeftOutReason::Incomplete,
+        "the refresh met the index as it is"
+    );
+    assert!(frames() > frames_before, "the refresh sent its frame");
+    assert_eq!(
+        whole_frames(),
+        whole_before,
+        "the refresh's frame is partial"
+    );
+
+    // The first computation is let go: its whole result was recorded before the damage, and the
+    // frame it makes is taken after the partial one. The frame is sent; the worker is still owed.
+    assert!(
+        pass_began.elapsed() < PASS_BOUND_FROM_ITS_START,
+        "the pass began {:?} ago, so its own bound may have ended its computation before it was \
+         let go and the case did not run the sequence it names",
+        pass_began.elapsed()
+    );
+    drop(release);
+    until("the pass runs to its end", || {
+        controller.passes_done() > passes_before
+    })
+    .await;
+    until("no round is out", ended).await;
+    assert_eq!(
+        whole_frames(),
+        whole_before + 1,
+        "the held computation's whole result was carried by a frame taken after the partial one"
+    );
+    let before = frames();
+    passes(&hosted, 1).await;
+    assert!(
+        frames() > before,
+        "the worker is still owed the whole set: the next pass asks it again"
+    );
+    until("no round is out", ended).await;
+
+    // The index reads again, with no new revision: one whole frame of a later computation is sent,
+    // and then nothing is owed.
+    repair(&documents);
+    passes(&hosted, 3).await;
+    until("no round is out", ended).await;
+    assert_eq!(
+        whole_frames(),
+        whole_before + 2,
+        "one more whole frame is sent once the index reads again"
+    );
+    let settled = frames();
+    passes(&hosted, 2).await;
+    assert_eq!(frames(), settled, "the whole frame cleared what was owed");
+    let _ = tokio::time::timeout(PATIENCE, limit)
+        .await
+        .expect("the limit's change ends");
+}
+
+/// A refresh whose one computation of the admissions fails starts no round from it: a round that
+/// finds no snapshot given computes one of its own, so each worker would cost a computation after
+/// the shared attempt. The first computation is held past the bound of the read, two workers are
+/// recorded, and the computations that reach their package checks are counted: one, the shared
+/// attempt, and none after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refresh_whose_shared_computation_fails_computes_nothing_for_each_worker() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start().await;
+    let members = [
+        hosted.session().await.session.session_id,
+        hosted.session().await.session.session_id,
+    ];
+    assert!(hosted.counted_once_known().await.is_present());
+    let controller = Arc::clone(hosted.controller());
+    let ended = || {
+        members
+            .iter()
+            .all(|member| !controller.admission_round_out(*member))
+    };
+    passes(&hosted, 2).await;
+    until("no round is out", ended).await;
+
+    // A computation for another set of live releases takes the whole result out of the cache,
+    // which holds one result for one set, so the refresh below has to compute its own.
+    let other = LiveRelease {
+        package_digest: kr_protocol::scalars::Digest256::from_bytes([9; 32]),
+        ..hosted.example.clone()
+    };
+    let elsewhere = controller
+        .catalogue()
+        .snapshot_within(
+            std::slice::from_ref(&other),
+            tokio::time::Instant::now() + PATIENCE,
+        )
+        .await
+        .expect("computed");
+    assert!(!elsewhere.is_partial(), "{elsewhere:?}");
+
+    // Each computation that reaches its package checks from now on is counted; the first is held
+    // there until the test lets it go, which is past the bound of the read that asked for it.
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let counted = Arc::clone(&reached);
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::PackageChecks
+            && counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        {
+            let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+        }
+    });
+
+    let _ = hosted.summary().await;
+    assert!(
+        reached.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "the control: the refresh's computation reached its package checks and was held there"
+    );
+    // The rounds that a refresh leaves to finish on their own begin at once, and a computation
+    // for each would reach its package checks within a moment.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(
+        reached.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one computation for the refresh and none for each worker after it"
+    );
+    drop(release);
+    until("no round is out", ended).await;
+}
+
+/// Waits until the file `running` holds the process identifier of a stand-in program that has
+/// started, and returns it.
+async fn started_as(running: &Path) -> u32 {
+    let mut pid = None;
+    until("the program the line started runs", || {
+        pid = std::fs::read_to_string(running)
+            .ok()
+            .and_then(|said| said.trim().parse::<u32>().ok());
+        pid.is_some()
+    })
+    .await;
+    pid.expect("the wait ended on a process identifier")
+}
+
+/// With two catalogues enrolled and the index of one of them unreadable, a worker that is new gets
+/// the readable catalogue's package and binds a program it recognises; the unreadable catalogue's
+/// package is held back, and a program that only it recognises is not adopted. The host asks the
+/// new worker again at each pass while the fault lasts, with no new revision; once the index reads
+/// again the whole set is sent, the program that was running is adopted and bound, and nothing is
+/// owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_worker_started_while_one_index_cannot_be_read_binds_the_readable_catalogues_package() {
+    let mut hosted = Hosted::start_with_second().await;
+    let second = hosted.second.clone().expect("a second catalogue");
+    let documents = documents_of(
+        &index_documents(&hosted.tree.environment()),
+        &second.origin.enrolment_key,
+    );
+    assert!(!documents.is_empty(), "the second catalogue holds an index");
+    // The index is read when the admissions are next computed, which a daemon that starts again
+    // does before it has any snapshot to serve.
+    hosted.restart_after(|_| damage(&documents)).await;
+
+    let controller = Arc::clone(hosted.controller());
+    let created = hosted.session().await;
+    let member = created.session.session_id;
+    let frames = || controller.frames_sent();
+    let ended = || !controller.admission_round_out(member);
+
+    // Both programs run in the terminal's foreground, which is what a worker adopts from: a
+    // pipeline holds them in one process group.
+    let example_program = hosted.tree.root().join("example-agent");
+    let second_program = hosted.tree.root().join(SECOND_PROGRAM);
+    let args = ["--exact", "the_stand_in_program", "--test-threads", "1"];
+    for program in [&example_program, &second_program] {
+        kr_ipc::testing::place_and_start_once(
+            &std::env::current_exe().expect("this test's own binary"),
+            program,
+            &args,
+        );
+    }
+    let example_running = hosted.tree.root().join("example-running");
+    let second_running = hosted.tree.root().join("second-running");
+    let line = |running: &Path, program: &Path| {
+        format!(
+            "{STAND_IN}=120 {STAND_IN_RUNNING}='{}' '{}' --exact the_stand_in_program \
+             --test-threads 1",
+            running.display(),
+            program.display()
+        )
+    };
+    let _typing = hosted
+        .type_into(
+            &created,
+            &format!(
+                "{} | {}\n",
+                line(&second_running, &second_program),
+                line(&example_running, &example_program)
+            ),
+        )
+        .await;
+    started_as(&example_running).await;
+    started_as(&second_running).await;
+
+    // While the fault lasts the host sends the new worker the set it can decide at each pass, so
+    // frames are sent: a pass ends by its own signal, and the count is read once both have ended.
+    let sent_before = frames();
+    passes(&hosted, 2).await;
+    let sent_after = frames();
+    assert!(
+        sent_after > sent_before,
+        "the new worker is sent a round at a pass while one index cannot be read: \
+         {sent_before} frames before two passes, {sent_after} after"
+    );
+
+    // Asks the worker again until it reports a release of the readable catalogue, for as long as
+    // the patience lasts; what it reports is then read once more, as the claim.
+    let readable_reported = || {
+        controller
+            .reported_releases()
+            .iter()
+            .any(|(release, _)| release.origin.enrolment_key == hosted.example.origin.enrolment_key)
+    };
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !readable_reported() && tokio::time::Instant::now() < deadline {
+        let _ = hosted.counted().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(
+        readable_reported(),
+        "the readable catalogue's package binds in the new worker: {:?}",
+        controller.reported_releases()
+    );
+    assert_eq!(
+        hosted.counted_as(1).await,
+        Nullable::some(U64::new(1)),
+        "and it is counted as one live binding"
+    );
+    assert_eq!(
+        hosted.summary_of(&second_plugin()).await.live_bindings,
+        Nullable::some(U64::new(0)),
+        "the held back package binds nothing: its program is not adopted"
+    );
+    let (reason, _) = left_out(&hosted.summary_of(&second_plugin()).await);
+    assert_eq!(reason, wire::PluginLeftOutReason::Incomplete);
+    let reported = controller.reported_releases();
+    assert!(
+        reported
+            .iter()
+            .any(|(release, _)| release.origin.enrolment_key == hosted.example.origin.enrolment_key),
+        "the worker reports the readable catalogue's release: {reported:?}"
+    );
+    assert!(
+        reported
+            .iter()
+            .all(|(release, _)| release.origin.enrolment_key != second.origin.enrolment_key),
+        "the worker reports no release of the unreadable catalogue: {reported:?}"
+    );
+
+    // The fault lasts and nothing moves: the new worker is asked again at the next pass.
+    let before = frames();
+    passes(&hosted, 1).await;
+    until("the new worker is asked again", || {
+        frames() > before && ended()
+    })
+    .await;
+
+    // The index reads again, with no new revision: the whole set is sent, and then nothing is owed.
+    repair(&documents);
+    passes(&hosted, 3).await;
+    until("no round is out", ended).await;
+    let settled = frames();
+    passes(&hosted, 2).await;
+    assert_eq!(frames(), settled, "the whole set was sent and answered");
+    assert!(hosted.pending().await.is_empty());
+    assert_eq!(
+        hosted.counted_for(&second_plugin(), 1).await,
+        Nullable::some(U64::new(1)),
+        "the program that was running is bound once the package is sent"
+    );
+    assert_eq!(
+        hosted.counted_for(&plugin(), 1).await,
+        Nullable::some(U64::new(1)),
+        "and the readable catalogue's binding stays"
+    );
+    assert_eq!(
+        hosted.summary_of(&second_plugin()).await.admission,
+        Nullable::some(wire::PluginAdmission::Admitted)
     );
 }
 
