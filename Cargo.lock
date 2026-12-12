@@ -1316,6 +1316,7 @@ dependencies = [
  "kr-keys",
  "kr-loopback",
  "kr-pairing",
+ "kr-plugin-catalogue",
  "kr-protocol",
  "kr-service-stand-in",
  "kr-shell-integration",

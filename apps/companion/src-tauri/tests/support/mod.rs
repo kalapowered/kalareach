@@ -1058,6 +1058,10 @@ impl Companion {
                 companion_tauri::commands::app_leave,
                 companion_tauri::commands::owner_confirmations,
                 companion_tauri::commands::owner_confirmation_review,
+                companion_tauri::commands::setup_list,
+                companion_tauri::commands::setup_ask,
+                companion_tauri::commands::setup_cancel,
+                companion_tauri::commands::setup_finish,
                 companion_tauri::commands::revocation_view,
                 companion_tauri::commands::revocation_revoke,
                 companion_tauri::commands::hosts_use,
@@ -1498,6 +1502,10 @@ pub struct Phone {
 
 /// A phone that has paired with nothing.
 pub fn unpaired_phone(host: &Host) -> Phone {
+    phone_with_ceremony(host, Arc::new(NoOwner))
+}
+
+pub fn phone_with_ceremony(host: &Host, ceremony: Arc<dyn Ceremony>) -> Phone {
     let data = tempfile::tempdir().expect("a directory");
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
     let room: Arc<dyn CandidateRoom> = Arc::new(host.room.clone());
@@ -1505,7 +1513,7 @@ pub fn unpaired_phone(host: &Host) -> Phone {
     let companion = Companion::start(
         data.path(),
         parts(Arc::clone(&secrets), Arc::clone(&room)),
-        Arc::new(NoOwner),
+        ceremony,
         Arc::clone(&paste) as Arc<dyn companion_tauri::pairing::IntakePlatform>,
     );
     Phone {

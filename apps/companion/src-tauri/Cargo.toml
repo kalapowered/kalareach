@@ -143,6 +143,7 @@ iroh.workspace = true
 # The events a host's attention store is given, so a suite can fill an inbox the phone reads.
 kr-attention.workspace = true
 kr-controller = { workspace = true, features = ["testing"] }
+kr-plugin-catalogue.workspace = true
 # The description host's test catalogue and the conditions it reads, which the setup card's suite
 # places under the in-process daemon.
 kr-describe = { workspace = true, features = ["testing"] }
