@@ -4635,6 +4635,11 @@ impl Journal {
                 ],
             )
             .map_err(|error| faulted(&self.health, error))?;
+        // This journal belongs to one session. A new generation can span a private interval
+        // even if the worker next hears that retention has resumed.
+        transaction
+            .execute("DELETE FROM session_application", [])
+            .map_err(|error| faulted(&self.health, error))?;
         crate::input_domain::assert_not_held("a journal commit");
         transaction
             .commit()
@@ -5255,7 +5260,10 @@ impl Journal {
         let encoded: Option<Vec<u8>> = self
             .connection
             .query_row(
-                "SELECT application FROM session_application WHERE session_id = ?1",
+                // A stored name does not distinguish a live image from an older writer's
+                // command. Recover it only with an affirmative, non-private record.
+                "SELECT application FROM session_application WHERE session_id = ?1
+                   AND EXISTS (SELECT 1 FROM privacy WHERE id = 1 AND enabled = 0)",
                 params![session_id.get().as_bytes().as_slice()],
                 |row| row.get(0),
             )

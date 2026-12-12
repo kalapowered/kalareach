@@ -32,7 +32,7 @@
 //!   copy of the same stage in the place of a newer one, because two answers of one stage are not
 //!   ordered by anything the answer carries.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use kr_protocol::scalars::Nullable;
@@ -55,9 +55,37 @@ pub(crate) const TAKE_STEP: Duration = Duration::from_millis(10);
 pub struct PublishedSummary {
     /// Held for no longer than a clone or a replacement takes, never across a call that waits.
     latest: Mutex<Option<SessionSummary>>,
+    names: Mutex<Names>,
+}
+
+#[derive(Debug, Default)]
+struct Names {
+    generation: crate::privacy::PrivacyGeneration,
+    producers: Vec<Weak<crate::application::Producer>>,
 }
 
 impl PublishedSummary {
+    pub(crate) fn follow_names(&self, producer: &Arc<crate::application::Producer>) {
+        let mut names = self
+            .names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        producer.forget_name(names.generation);
+        names.producers.retain(|held| held.strong_count() != 0);
+        names.producers.push(Arc::downgrade(producer));
+    }
+
+    pub(crate) fn forget_names(&self, generation: crate::privacy::PrivacyGeneration) {
+        let mut names = self
+            .names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        names.generation = generation;
+        for producer in names.producers.iter().filter_map(Weak::upgrade) {
+            producer.forget_name(generation);
+        }
+    }
+
     /// Replaces the published summary.
     pub(crate) fn set(&self, summary: SessionSummary) {
         *self

@@ -238,10 +238,17 @@ enum Wake {
 }
 
 /// The facts the producer joins, each written by the task that reads it.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Held {
     evidence: Evidence,
     holder: Holder,
+    generation: crate::privacy::PrivacyGeneration,
+    // The program must agree across two looks in one generation. Its arguments and
+    // the command they matched must be forgotten with the name.
+    #[cfg(unix)]
+    previous: Option<(i32, Option<String>)>,
+    #[cfg(unix)]
+    ran: Option<(Ran, bool)>,
     /// The place, among the readings of the agents' records, of the one that `evidence.signal`
     /// holds.
     signal_order: u64,
@@ -274,7 +281,7 @@ impl Producer {
         let helpers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         #[cfg(feature = "testing")]
         let counted = Counted::new(&helpers);
-        Arc::new_cyclic(|this: &Weak<Self>| {
+        let producer = Arc::new_cyclic(|this: &Weak<Self>| {
             let producer = Weak::clone(this);
             std::thread::Builder::new()
                 .name("kr-application-publisher".to_owned())
@@ -308,15 +315,49 @@ impl Producer {
                 #[cfg(feature = "testing")]
                 helpers,
             }
-        })
+        });
+        if let Some(runtime) = producer.runtime.upgrade() {
+            runtime.published().follow_names(&producer);
+        }
+        producer
     }
 
-    /// Returns what the producer publishes, and wakes the receiver at each change.
-    ///
-    /// A change is visible in the session's summary before the receiver sees it.
-    #[must_use]
-    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<Application> {
-        self.published.subscribe()
+    /// Waits for a matching publication. No caller can hold the watch lock while
+    /// acquiring the session, which can itself clear the watch during a privacy change.
+    pub async fn wait_for(&self, mut matches: impl FnMut(&Application) -> bool) -> Application {
+        let mut changes = self.published.subscribe();
+        loop {
+            let current = changes.borrow_and_update().clone();
+            if matches(&current) && !changes.has_changed().unwrap_or(false) {
+                return current;
+            }
+            drop(current);
+            // This producer owns the sender for the duration of the wait.
+            let _ = changes.changed().await;
+        }
+    }
+
+    fn facts(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn forget_name(&self, generation: crate::privacy::PrivacyGeneration) {
+        let mut held = self.facts();
+        held.generation = generation;
+        if let Holder::Program(name) = &mut held.holder {
+            *name = None;
+        }
+        #[cfg(unix)]
+        {
+            held.previous = None;
+            held.ran = None;
+        }
+        let current = describe(held.evidence, &held.holder);
+        if *self.published.borrow() != current {
+            self.published.send_replace(current);
+        }
     }
 
     /// Returns what the producer has published.
@@ -397,7 +438,8 @@ impl Producer {
         })
     }
 
-    /// Takes what holds the terminal now.
+    /// Takes what holds the terminal now, for this host's own tests.
+    #[cfg(feature = "testing")]
     pub fn observe_holder(&self, holder: Holder) {
         self.join(|held| {
             let changed = held.holder != holder;
@@ -408,20 +450,13 @@ impl Producer {
 
     /// Whether the last read of the question ledger found a question open.
     fn question_open(&self) -> bool {
-        self.held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .evidence
-            .question_open
+        self.facts().evidence.question_open
     }
 
     /// Joins one fact to the others and records what they come to, and says whether the fact
     /// changed anything. Nothing here waits for the session.
     fn join(&self, fact: impl FnOnce(&mut Held) -> bool) -> bool {
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held = self.facts();
         let changed = fact(&mut held);
         if changed {
             self.record(&held);
@@ -462,7 +497,7 @@ impl Producer {
         let Some(runtime) = self.runtime.upgrade() else {
             return;
         };
-        let application = {
+        let (application, generation) = {
             let mut session = runtime.session();
             #[cfg(feature = "testing")]
             self.after_the_take.stand();
@@ -471,22 +506,24 @@ impl Producer {
                 // had. What was held waits for a session that is.
                 return;
             }
-            let application = {
-                let held = self
-                    .held
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                describe(held.evidence, &held.holder)
+            let (application, generation) = {
+                let held = self.facts();
+                (describe(held.evidence, &held.holder), held.generation)
             };
             if *self.published.borrow() == application {
                 return;
             }
             session.set_application(application.name.clone());
-            application
+            (application, generation)
         };
         #[cfg(feature = "testing")]
         self.before_the_send.stand();
-        self.published.send_replace(application);
+        // A privacy transition can occur after the session write. Keep the generation
+        // check and the send under the same lock as the transition's invalidation.
+        let held = self.facts();
+        if held.generation == generation {
+            self.published.send_replace(application);
+        }
     }
 
     /// Stops the question ledger's reader after it has read the ledger and before it records what
@@ -766,13 +803,6 @@ fn read_the_ledger_apart(
 #[cfg(unix)]
 pub struct Following {
     producer: Arc<Producer>,
-    /// The group and the name the previous look found, while a program held the terminal.
-    previous: Option<(i32, Option<String>)>,
-    /// Whether the leader of the group the previous look found runs the command the shell
-    /// answered for. A process can replace what it runs without becoming another process or
-    /// another image, as a script does when it execs its own interpreter on another script, so a
-    /// reading serves the looks that find the same leader, image, arguments and command.
-    ran: Option<(Ran, bool)>,
     /// The agents whose records end when their program no longer holds the terminal.
     agents: Arc<crate::signals::Agents>,
 }
@@ -793,12 +823,7 @@ impl Following {
     /// Follows what holds `producer`'s session's terminal.
     #[must_use]
     pub const fn new(producer: Arc<Producer>, agents: Arc<crate::signals::Agents>) -> Self {
-        Self {
-            producer,
-            previous: None,
-            ran: None,
-            agents,
-        }
+        Self { producer, agents }
     }
 
     /// Ends the agents' records whose program does not hold the terminal at this look, without a
@@ -829,21 +854,43 @@ impl Following {
     pub fn look(&mut self, foreground: Option<&crate::broker::adoption::Foreground>) {
         self.sweep_signals(foreground);
         let Some(foreground) = foreground else {
-            self.previous = None;
-            // What a program that has gone ran with, its arguments among them, is not kept.
-            self.ran = None;
-            self.producer.observe_holder(Holder::Shell);
+            self.producer.join(|held| {
+                held.previous = None;
+                held.ran = None;
+                let changed = held.holder != Holder::Shell;
+                held.holder = Holder::Shell;
+                changed
+            });
             return;
         };
-        let name = program_of(foreground, &mut self.ran);
-        let settled = self
-            .previous
-            .as_ref()
-            .is_some_and(|(group, earlier)| *group == foreground.group && *earlier == name);
-        self.previous = Some((foreground.group, name.clone()));
-        if settled {
-            self.producer.observe_holder(Holder::Program(name));
-        }
+        // Looking at the process and reading its script can wait on the file system.
+        // Take the cache out briefly and put it back only in its original generation.
+        let mut ran = {
+            let mut held = self.producer.facts();
+            if held.generation != foreground.generation {
+                return;
+            }
+            held.ran.take()
+        };
+        let name = program_of(foreground, &mut ran);
+        self.producer.join(|held| {
+            if held.generation != foreground.generation {
+                return false;
+            }
+            held.ran = ran;
+            let settled = held
+                .previous
+                .as_ref()
+                .is_some_and(|(group, earlier)| *group == foreground.group && *earlier == name);
+            held.previous = Some((foreground.group, name.clone()));
+            if !settled {
+                return false;
+            }
+            let holder = Holder::Program(name);
+            let changed = held.holder != holder;
+            held.holder = holder;
+            changed
+        });
     }
 }
 
@@ -1118,6 +1165,7 @@ mod tests {
             group: i32::try_from(leader.0.id()).expect("a process group"),
             root_shell: kr_ipc::identity::current_process_start_identity().expect("this process"),
             answered: vec![("/nowhere/typed".to_owned(), None)],
+            generation: crate::privacy::PrivacyGeneration::INITIAL,
             private,
         };
 

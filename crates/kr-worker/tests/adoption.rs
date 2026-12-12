@@ -496,6 +496,7 @@ impl Setup {
             group: i32::try_from(started.child.id()).expect("a process identifier"),
             root_shell: kr_ipc::identity::current_process_start_identity().expect("this process"),
             answered,
+            generation: kr_worker::privacy::PrivacyGeneration::INITIAL,
             private: false,
         }
     }
@@ -2744,6 +2745,7 @@ async fn kr_req_12_24_an_adopted_agent_instance_stays_in_its_own_session_and_end
         group: i32::try_from(said).expect("a process identifier"),
         root_shell: wrapper.process.clone(),
         answered: Vec::new(),
+        generation: kr_worker::privacy::PrivacyGeneration::INITIAL,
         private: false,
     };
     let told_b = b.adopt(&b_terminal);
@@ -3361,14 +3363,12 @@ fn job_shell(
 
 /// Waits until what the producer publishes satisfies `held`, and returns it.
 async fn application_where(
-    published: &mut tokio::sync::watch::Receiver<kr_worker::application::Application>,
+    producer: &kr_worker::application::Producer,
     held: impl FnMut(&kr_worker::application::Application) -> bool,
 ) -> kr_worker::application::Application {
-    tokio::time::timeout(LIVENESS, published.wait_for(held))
+    tokio::time::timeout(LIVENESS, producer.wait_for(held))
         .await
         .expect("the application becomes what was expected")
-        .expect("the producer is still there")
-        .clone()
 }
 
 /// The program the root shell runs from a typed line is the session's application
@@ -3388,7 +3388,6 @@ async fn the_program_holding_the_terminal_is_the_application_until_the_prompt_re
     );
     let mut typing = Typing::start(&setup.host, shell);
     let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
-    let mut published = producer.subscribe();
     let adoptions = Arc::new(setup.adoptions.following(Arc::clone(&producer), agents()));
     let watching = tokio::spawn(kr_worker::broker::adoption::watch(
         Arc::clone(&adoptions),
@@ -3412,7 +3411,7 @@ async fn the_program_holding_the_terminal_is_the_application_until_the_prompt_re
         .await,
         "a program holding the terminal has no state of its own"
     );
-    let program = application_where(&mut published, |held| held.name.is_some()).await;
+    let program = application_where(&producer, |held| held.name.is_some()).await;
     assert_eq!(program.name.as_deref(), Some("claude"));
     assert_eq!(program.state, None);
     assert_eq!(
@@ -3431,7 +3430,7 @@ async fn the_program_holding_the_terminal_is_the_application_until_the_prompt_re
         rustix::process::Pid::from_raw(pid).expect("a process"),
         rustix::process::Signal::TERM,
     );
-    let back = application_where(&mut published, |held| held.name.is_none()).await;
+    let back = application_where(&producer, |held| held.name.is_none()).await;
     assert_eq!(back.state, Some(ApplicationState::ShellReady));
     assert_eq!(
         typing.runtime.session().summary().application,
@@ -3467,7 +3466,6 @@ async fn a_wrapper_that_execs_the_program_names_the_program_after_the_exec() {
     );
     let mut typing = Typing::start(&setup.host, shell);
     let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
-    let mut published = producer.subscribe();
     let adoptions = Arc::new(setup.adoptions.following(Arc::clone(&producer), agents()));
     let watching = tokio::spawn(kr_worker::broker::adoption::watch(
         Arc::clone(&adoptions),
@@ -3475,7 +3473,7 @@ async fn a_wrapper_that_execs_the_program_names_the_program_after_the_exec() {
     ));
 
     typing.type_in(b"\n");
-    let wrapper = application_where(&mut published, |held| held.name.is_some()).await;
+    let wrapper = application_where(&producer, |held| held.name.is_some()).await;
     assert_ne!(
         wrapper.name.as_deref(),
         Some("claude"),
@@ -3483,10 +3481,7 @@ async fn a_wrapper_that_execs_the_program_names_the_program_after_the_exec() {
     );
 
     std::fs::write(&go, b"").expect("lets the wrapper exec");
-    let program = application_where(&mut published, |held| {
-        held.name.as_deref() == Some("claude")
-    })
-    .await;
+    let program = application_where(&producer, |held| held.name.as_deref() == Some("claude")).await;
     assert_eq!(program.state, None);
 
     let _ = adoptions.close();
@@ -3650,6 +3645,13 @@ async fn privacy_forgets_a_script_while_it_still_holds_the_terminal() {
     look_until_name(&mut following, &producer, &original, |name| {
         name == "assistant"
     });
+    let cleared = application_where(&producer, |current| current.name.is_none());
+    tokio::pin!(cleared);
+    tokio::select! {
+        biased;
+        _ = &mut cleared => panic!("the program has a name"),
+        () = std::future::ready(()) => {}
+    }
     for generation in 1..=3 {
         {
             let mut session = typing.runtime.session();
@@ -3667,6 +3669,9 @@ async fn privacy_forgets_a_script_while_it_still_holds_the_terminal() {
             let held = typing.runtime.published().answer(typing.runtime.input());
             assert_eq!(held.summary.application, None, "old name in held summary");
             assert_eq!(producer.application().name, None);
+        }
+        if generation == 1 {
+            assert_eq!(cleared.as_mut().await.name, None);
         }
         // A delayed look still holds the exact answer, group and process from before the change.
         following.look(Some(&original));
@@ -3690,6 +3695,41 @@ async fn privacy_forgets_a_script_while_it_still_holds_the_terminal() {
             Some(image.as_str())
         );
     }
+    typing
+        .runtime
+        .session()
+        .disable_privacy(PrivacyGeneration::new(4))
+        .expect("off again");
+    let resumed = typing
+        .runtime
+        .session()
+        .command_records_resumed_at()
+        .expect("resumed");
+    assert!(within(LIVENESS, || kr_ipc::now_ms() > resumed).await);
+    the_shell_runs(&typing, 2, &script);
+    let fresh = the_sessions_foreground(&typing, &started);
+    assert_eq!(original.answered, fresh.answered);
+    assert!(!fresh.private);
+    following.look(Some(&original));
+    following.look(Some(&fresh));
+    producer.settle();
+    assert_eq!(producer.application().name, None);
+    following.look(Some(&fresh));
+    producer.settle();
+    assert_eq!(producer.application().name.as_deref(), Some("assistant"));
+    // The worker missed the notice that enabled privacy at generation five.
+    typing
+        .runtime
+        .session()
+        .disable_privacy(PrivacyGeneration::new(6))
+        .expect("new generation");
+    let resumed = the_sessions_foreground(&typing, &started);
+    assert!(resumed.answered.is_empty());
+    following.look(Some(&fresh));
+    following.look(Some(&fresh));
+    producer.settle();
+    assert_eq!(producer.application().name, None);
+    assert_eq!(look_until_named(&mut following, &producer, &resumed), image);
     started.end();
     typing.close().await;
 }
@@ -3809,7 +3849,10 @@ async fn a_script_started_under_privacy_mode_is_named_by_its_image() {
     let image = look_until_named(
         &mut following,
         &producer,
-        &Setup::foreground(&started, Vec::new()),
+        &Foreground {
+            answered: Vec::new(),
+            ..private.clone()
+        },
     );
     // The shell holds the terminal between the two readings, so no earlier name stands in the
     // second.
