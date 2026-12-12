@@ -1176,9 +1176,8 @@ pub fn start_mailbox<R: tauri::Runtime>(
     Ok(())
 }
 
-/// Tells the page the pairing view on [`pairing::PAIRING_EVENT`]. This is the one place that sends
-/// it: the device builds the view, records what it says is known, and the event goes out before the
-/// device lets go of that record, so the last event the page got is the view the record names.
+/// The lock orders local calls to emit. It cannot guarantee delivery or order
+/// across IPC. A fresh read can recover the current view.
 fn publish_the_pairing_view<R: tauri::Runtime>(app: &tauri::AppHandle<R>, device: &device::Device) {
     use tauri::Emitter as _;
 

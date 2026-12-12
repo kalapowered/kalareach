@@ -150,6 +150,13 @@ pub struct PairingView {
     pub in_use_settled: bool,
 }
 
+/// Only a successful local send can suppress another send of the same view.
+#[derive(Debug)]
+struct Publication {
+    view: PairingView,
+    sent: bool,
+}
+
 /// The two members of the pairing view that say whether a read told what it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Known {
@@ -439,11 +446,8 @@ pub struct Device {
     /// none, that a read of the file and the list said together, and a read that failed says that
     /// nothing is known. Until the first settle, it is unknown, which is not none.
     in_use: Mutex<InUse>,
-    /// The two 'known' members of the pairing view that the page was last sent, none before the
-    /// first. [`Self::publish_view`] is the only writer: it builds the view, writes them and sends the
-    /// view under this lock. The settle step and the read command compare what they find with them,
-    /// and tell the page where they differ.
-    shown: Mutex<Option<Known>>,
+    /// The last attempt to emit a view, including the result of the local call.
+    shown: Mutex<Option<Publication>>,
     #[cfg(feature = "testing")]
     publication_waits: std::sync::atomic::AtomicUsize,
     #[cfg(feature = "testing")]
@@ -1153,12 +1157,7 @@ impl Device {
         )
     }
 
-    /// Publishes the pairing view: builds it, writes its two 'known' members as what the page was
-    /// last sent, and hands it to `send`, all before the lock that keeps those members is let go.
-    /// Two publications therefore send in the order they built in, and the members kept are those of
-    /// the view sent last. This is the one writer of them, and `send` must not wait: it tells the
-    /// page and returns.
-    pub fn publish_view(&self, send: impl FnOnce(PairingView) -> bool) {
+    fn publication_guard(&self) -> MutexGuard<'_, Option<Publication>> {
         #[cfg(feature = "testing")]
         if matches!(
             self.shown.try_lock(),
@@ -1167,39 +1166,46 @@ impl Device {
             self.publication_waits
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
-        let mut shown = lock(&self.shown);
-        let view = self.view();
-        *shown = Some(Known {
-            hosts: view.hosts_known,
-            in_use: view.in_use_known,
-        });
-        let _ = send(view);
+        lock(&self.shown)
     }
 
-    /// The view as the answer to a read. The answer is not recorded: only a publication is, so a
-    /// reader cannot move the record away from what the page was sent. Where the answer differs
-    /// from the record in a 'known' member, the page may hold a view that this one outdates, so the
-    /// change hook is called and the publication that follows sends the page a view.
+    /// Serialises the build, comparison and local send. The callback returns whether
+    /// the emit succeeded. IPC can still lose events or deliver them out of order.
+    pub fn publish_view(&self, send: impl FnOnce(PairingView) -> bool) {
+        let mut shown = self.publication_guard();
+        let view = self.view();
+        if shown
+            .as_ref()
+            .is_some_and(|last| last.sent && last.view == view)
+        {
+            return;
+        }
+        let sent = send(view.clone());
+        *shown = Some(Publication { view, sent });
+    }
+
+    /// A fresh read answers directly. If the latest local send failed or differs,
+    /// the change hook requests publication and wakes the take-up decision.
     #[must_use]
     pub fn read_view(&self) -> PairingView {
         let view = self.view();
-        let known = Known {
-            hosts: view.hosts_known,
-            in_use: view.in_use_known,
-        };
-        let shown = *lock(&self.shown);
-        if shown != Some(known) {
+        let current = lock(&self.shown)
+            .as_ref()
+            .is_some_and(|last| last.sent && last.view == view);
+        if !current {
             (self.changed)();
         }
         view
     }
 
-    /// The two 'known' members that the page was last sent, as the hosts' and then the choice's;
-    /// none before the first publication.
+    /// The known flags of the latest attempt, if the local emit succeeded.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn published_known(&self) -> Option<(bool, bool)> {
-        (*lock(&self.shown)).map(|known| (known.hosts, known.in_use))
+        lock(&self.shown)
+            .as_ref()
+            .filter(|last| last.sent)
+            .map(|last| (last.view.hosts_known, last.view.in_use_known))
     }
 
     /// The paired host the page named by `reference`: none when the list was read and holds no
@@ -1324,16 +1330,18 @@ impl Device {
         before
     }
 
-    /// Tells the page where the two 'known' members that a settle step read differ from those the
-    /// page was last sent, or where it was sent none. A choice file whose own words stand leaves
-    /// the memory as it is while the list is read again, or can no longer be, so
-    /// [`Self::publish`] tells nothing then.
+    /// Compare with the last attempt here. The hook wakes another settle, so
+    /// retrying a failed emit here would keep waking this decision indefinitely.
+    /// Fresh reads and publications can retry the send.
     fn tell_a_change_of_what_is_known(&self, memory: &InUse, hosts_known: bool) {
         let known = Known {
             hosts: hosts_known,
             in_use: !matches!(memory, InUse::Unknown(_)),
         };
-        let shown = *lock(&self.shown);
+        let shown = lock(&self.shown).as_ref().map(|last| Known {
+            hosts: last.view.hosts_known,
+            in_use: last.view.in_use_known,
+        });
         if shown != Some(known) {
             (self.changed)();
         }

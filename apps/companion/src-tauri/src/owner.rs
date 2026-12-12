@@ -60,8 +60,8 @@ pub struct OwnerView {
     pub ceremony: CeremonyKind,
     /// The requests, oldest first.
     pub requests: Vec<RequestView>,
-    /// False until a cycle has read the list of paired hosts and ended its visits, and again where a
-    /// cycle could not read it: `requests` then says nothing of what the hosts wait for.
+    /// False until the watcher finishes a cycle for the latest set of owner pairings,
+    /// or when it cannot read the list. Keep showing any requests already known.
     pub hosts_known: bool,
 }
 
@@ -148,8 +148,7 @@ pub struct Owner {
     /// The ceremony the page was last told of, so a ceremony the phone starts to offer (or stops
     /// offering) reaches the page at the next visit, not only when a request comes or goes.
     told: Mutex<CeremonyKind>,
-    /// Whether the last cycle read the list of paired hosts and ended its visits and its prune. A
-    /// cycle that could not read the list clears it at once. No cycle has run at the start.
+    /// Whether the watcher finished the visits and prune for the current membership.
     hosts_read: AtomicBool,
     /// Whether a review is under way. The person answers one request at a time: what they do at
     /// the platform's prompt belongs to the request that prompt names, and a second review that
@@ -217,9 +216,10 @@ impl Owner {
         let owner = Arc::downgrade(self);
         let every = self.rates.visit_every;
         tauri::async_runtime::spawn(async move {
+            let mut visited = BTreeSet::new();
             loop {
                 match owner.upgrade() {
-                    Some(owner) => owner.cycle().await,
+                    Some(owner) => owner.cycle(&mut visited).await,
                     None => return,
                 }
                 tokio::time::sleep(every).await;
@@ -300,26 +300,23 @@ impl Owner {
     }
 
     /// Asks every owned host once what it wants confirmed, one after another.
-    async fn cycle(&self) {
+    async fn cycle(&self, visited: &mut BTreeSet<PairingId>) {
         // The mark comes before the list: a review that refreshes a host while this cycle visits can
         // make the schedule of a pairing that this list does not hold, and the prune below must
         // leave that schedule alone. A mark taken after the list, or after the visits, would not.
         let mark = self.acquirer.mark();
         let read = self.device.read_owner_hosts();
-        // A read that failed visits nothing, so the page is told at once that no list was read. A
-        // read that worked is told only after the visits and the prune below: until then the
-        // requests are not all in, and a page told that the list was read could show that none waits.
-        if read.is_err() && self.hosts_read.swap(false, Ordering::AcqRel) {
+        let owned = read.as_deref().unwrap_or_default();
+        let current: BTreeSet<PairingId> = owned.iter().map(PairingId::of).collect();
+        // An empty inbox for the previous pairings says nothing about a new pairing.
+        let incomplete = read.is_err() || current != *visited;
+        if incomplete && self.hosts_read.swap(false, Ordering::AcqRel) {
             (self.changed)();
         }
-        // A list that cannot be read gives no host to visit. It says nothing about the pairings, so
-        // it prunes nothing: not the schedules, the sessions, nor the requests that wait.
-        let owned = read.as_deref().unwrap_or_default();
         for host in owned {
             self.refresh(host).await;
         }
         let owns = |host: &DeviceId| owned.iter().any(|owned| owned.host_device_id == *host);
-        let current: BTreeSet<PairingId> = owned.iter().map(PairingId::of).collect();
         if read.is_ok() {
             self.acquirer.prune(&current, mark);
             self.sessions.retain_current(&current);
@@ -331,6 +328,7 @@ impl Owner {
         let before = lock(&self.entries).len();
         if read.is_ok() {
             lock(&self.entries).retain(|entry| owns(&entry.host));
+            *visited = current;
         }
         let kind = self.ceremony.kind();
         let ceremony_changed = std::mem::replace(&mut *lock(&self.told), kind) != kind;
