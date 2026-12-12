@@ -1376,8 +1376,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "Binding::gate",
                 kinds: &[SightKind::Request],
-                now: "e1bf702cb44368cc63f6e81cc9b58f3281782cd7c5851e78e77301effc787a91",
-                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
+                now: "0c4e4f4fac789916cece0ab71b2e2591baaa7bf818a867f01bf8450170128783",
+                why: "Reads the method of an existing frame. Owner confirmation and plugin setup require a current lease even after presentation. This check neither builds a request nor changes its target.",
             },
             Account {
                 krate: "companion_tauri",
