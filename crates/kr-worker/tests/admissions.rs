@@ -362,7 +362,7 @@ async fn the_current_hello_decides_which_release_states_the_worker_can_read() {
         .parts(host.environment_id, frame(1, 7, 1), Recipient::Launch)
         .expect("launch");
     assert_eq!(launch[0].packages, partial.packages);
-    assert_eq!(launch[0].releases, [known.clone()]);
+    assert_eq!(launch[0].releases.as_slice(), std::slice::from_ref(&known));
 
     let mut link = daemon(&host, 1).await;
     let recipient = Recipient::for_link(&link);
@@ -467,7 +467,10 @@ async fn a_conflicting_or_stale_snapshot_cannot_replace_an_unknown_revocation() 
             .await
             .expect("report");
         assert_eq!(reply[0].frame, held);
-        assert_eq!(admissions.releases(), [unknown.clone()]);
+        assert_eq!(
+            admissions.releases().as_slice(),
+            std::slice::from_ref(&unknown)
+        );
         assert!(admissions.admitted(package.package_digest).is_none());
     }
     let mut mixed = snapshot(&host, frame(1, 6, 1), 2, Vec::new());
