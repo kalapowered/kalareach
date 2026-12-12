@@ -1263,19 +1263,24 @@ fit in, so `kr doctor` and a support bundle print the reference and can print no
 
 ## The bundled generation
 
-A fresh host has no repository and may have no network, so a signed catalogue generation travels
-with it: the metadata, the index and the nine packages the synchronisation script lists. The bytes
-are in `bundled-plugins/`, and `bundled-plugins.lock` beside them names every file with its digest
-and exact length, the highest trust root, and the repository, commit and generation the copy came
-from. The plugin runtime reference describes the layout and how the copy is made.
+The controller has a signed catalogue generation for offline operation on a fresh host. By
+default, it contains metadata, an index and nine packages in `bundled-plugins/`. The tester
+controller embeds only `bundled-plugins-tester/`, which contains the Claude Code and Codex
+packages. Each bundle has a lock file (`bundled-plugins.lock` or `bundled-plugins-tester.lock`),
+which records each file’s digest and length, the highest trust root in the bundle, and the source
+repository, commit, and catalogue generation.
+The plugin runtime reference describes the layout and how the copy is made.
 
 The host compiles the bundle in and checks every byte against the lock when it reads the bundle in,
 before anything is parsed. A bundle whose files do not all match its lock is refused whole.
 
-At every start the daemon seeds the catalogue from the bundle, before it binds its local endpoints.
-A build trusts the bundle's root only if the root's key identifiers are ones it commits: a shipped
-build commits no production root, so it refuses the bundle, and a build with debug assertions also
-trusts the development lineage and seeds only when it is started with `--seed`. Where the root is
+Each time it starts, a release controller attempts to seed its catalogue before it binds to any
+local endpoints. A build trusts the bundle's root only if the root's key identifiers are ones it
+commits. A tester controller trusts the “tester” root. Because it contains no production catalogue
+root keys, a production controller refuses to accept the “default” bundle, and explains why. A
+controller compiled with debug assertions enabled also trusts the development keys, but only
+attempts to seed when started with the `--seed` option.
+Where the root is
 trusted, the seed enrols the official repository against it, activates the bundled generation
 without the network, and installs each bundled package once, enabled and with an empty grant. A
 later start finishes what an earlier one did not reach and takes a newer bundled generation after an
