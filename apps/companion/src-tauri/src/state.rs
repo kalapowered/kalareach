@@ -355,8 +355,10 @@ impl AppState {
     /// have been in the middle of reaching the host, and its result is dropped because its choice
     /// is no longer the current one.
     ///
-    /// Answers what `forget` answered once it removed the host: an answer that says the removal is
-    /// not proved durable still ends the connection, since the records no longer list the host.
+    /// Answers what `forget` answered once it removed the host. An answer that says the removal is
+    /// not proved durable still ends the connection and runs the clean-up, as the removal ran, and
+    /// sets no `reason`: the settle step's read says what stands, and the answer tells the person.
+    /// The `reason` is set only where the removal is proved.
     ///
     /// The settle step ends the act whatever `forget` answered: where `forget` failed, what the
     /// file and the records then say decides which choice stands, and the answer says that the act
@@ -368,8 +370,10 @@ impl AppState {
         forget: impl FnOnce() -> std::result::Result<Option<CommandError>, ForgetFailure>,
     ) -> Settled<Option<CommandError>, ForgetFailure> {
         let _gate = self.lock_choice_gate();
-        let act = forget().inspect(|_| {
-            let forgotten = self.contact.forget(host, reason);
+        let act = forget().inspect(|unproved| {
+            let forgotten = self
+                .contact
+                .forget(host, unproved.is_none().then_some(reason));
             if forgotten.value {
                 self.paired_links.close_all();
             }

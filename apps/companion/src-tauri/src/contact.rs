@@ -1314,8 +1314,9 @@ impl ContactOwner {
     /// A host this device no longer holds a record of. The fence moves whether or not a record
     /// exists. When the host was in use its connection and choice end, and none is in use. The
     /// answer is whether it was. The take-up's sentence goes whether or not the host was in use: the
-    /// next decision says again what is still true.
-    pub fn forget(&self, host: DeviceId, reason: &str) -> Applied<bool> {
+    /// next decision says again what is still true. A host that was in use takes `reason` as the
+    /// standing words, or none where `reason` is none.
+    pub fn forget(&self, host: DeviceId, reason: Option<&str>) -> Applied<bool> {
         self.commit(|state, disposal| {
             state.fence += 1;
             state.takeup = None;
@@ -1327,7 +1328,7 @@ impl ContactOwner {
             if was_in_use {
                 state.end_choice(disposal);
                 state.in_use = None;
-                state.set_reason(Some(reason.to_owned()), Cause::Own);
+                state.set_reason(reason.map(str::to_owned), Cause::Own);
             }
             was_in_use
         })
@@ -2896,7 +2897,7 @@ pub mod tests {
         owner.say_takeup(Some(SAID));
         assert_eq!(owner.snapshot().reason.as_deref(), Some(SAID));
 
-        drop(owner.forget(host(1), "forgotten"));
+        drop(owner.forget(host(1), Some("forgotten")));
         assert_eq!(
             owner.snapshot().reason,
             standing,
@@ -3148,7 +3149,7 @@ pub mod tests {
         assert_eq!(owner.snapshot().inbox_epoch, 0);
         let choice = owner.choose(&paired(1, 2), "reaching").value;
         assert!(owner.snapshot().inbox_epoch > 0);
-        assert!(owner.forget(host(1), "forgotten").value);
+        assert!(owner.forget(host(1), Some("forgotten")).value);
         assert_eq!(owner.snapshot().inbox_epoch, 0);
         assert_ne!(choice, 0);
     }
@@ -3343,8 +3344,8 @@ pub mod tests {
         let choice = owner.choose(&paired(1, 2), "reaching").value;
         assert_eq!(choice, 1);
         drop(owner.choose(&paired(5, 6), "another"));
-        assert!(owner.forget(host(5), "forgotten").value);
-        assert!(!owner.forget(host(1), "forgotten").value);
+        assert!(owner.forget(host(5), Some("forgotten")).value);
+        assert!(!owner.forget(host(1), Some("forgotten")).value);
         for published in &owner.since(0).states {
             assert!(
                 !matches!(published.contact, HostContact::OutOfContact { .. })
@@ -3379,7 +3380,7 @@ pub mod tests {
     async fn forget_advances_the_fence_with_no_record() {
         let owner = ContactOwner::new();
         let before = owner.fence();
-        let forgotten = owner.forget(host(7), "forgotten");
+        let forgotten = owner.forget(host(7), Some("forgotten"));
         assert!(!forgotten.value);
         assert_eq!(owner.fence(), before + 1);
         assert_eq!(forgotten.revision, 0, "nothing the page sees changed");
@@ -3390,7 +3391,7 @@ pub mod tests {
         let owner = ContactOwner::new();
         drop(owner.choose(&paired(1, 2), "reaching"));
         let held = owner.snapshot().inbox_epoch;
-        assert!(owner.forget(host(1), "forgotten").value);
+        assert!(owner.forget(host(1), Some("forgotten")).value);
         drop(owner.choose(&paired(1, 3), "paired again"));
         assert!(owner.snapshot().inbox_epoch > held);
     }
@@ -3530,7 +3531,7 @@ pub mod tests {
         drop(owner.reached(choice, None, held));
         drop(owner.lease_stopped(choice, &session, Outcome::Lost, Cause::Answered, "the stop"));
         assert_eq!(owner.lock().cause, Cause::Answered, "a stop of the lease");
-        drop(owner.forget(host(1), "forgotten"));
+        drop(owner.forget(host(1), Some("forgotten")));
         assert_eq!(owner.lock().cause, Cause::Own, "a forget");
     }
 
@@ -4118,7 +4119,7 @@ pub mod tests {
         let owner = ContactOwner::new();
         let (_, marked_at) = marked(&owner, &paired(1, 2));
         assert_eq!(owner.snapshot().still_reaching, Some(Reaching::Paired));
-        assert!(owner.forget(host(1), "forgotten").value);
+        assert!(owner.forget(host(1), Some("forgotten")).value);
         assert_eq!(
             told_after(&owner, marked_at),
             [(None, false, Some("forgotten".to_owned()))]
@@ -4523,7 +4524,7 @@ pub mod tests {
             owner.plant_adoption(connection(12).0.session().events());
             drop(owner.install(connection(13).0));
             drop(owner.set_task(1, tauri::async_runtime::spawn(async {})));
-            drop(owner.forget(host(1), "forgotten"));
+            drop(owner.forget(host(1), Some("forgotten")));
         });
         assert_eq!(counted, 0, "E2");
 
@@ -4872,7 +4873,7 @@ pub mod tests {
         let a = paired(5, 6);
         // Another generation: the host was forgotten and paired again.
         let old = begun(&owner, &a);
-        drop(owner.forget(host(5), "forgotten"));
+        drop(owner.forget(host(5), Some("forgotten")));
         let new = begun(&owner, &a);
         let (found, connection) = inbox_over(10);
         let committed = owner.commit_visit(&old, found);
@@ -4933,7 +4934,7 @@ pub mod tests {
         // The fence moved.
         let ticket = mismatch(&owner);
         let fence = owner.fence();
-        drop(owner.forget(host(9), "another host"));
+        drop(owner.forget(host(9), Some("another host")));
         assert!(matches!(
             owner.replace(&ticket, &again, fence).value,
             Admit::Stale
@@ -4957,7 +4958,7 @@ pub mod tests {
         drop(owner.choose(&paired(9, 10), "another"));
         // The generation: the host was forgotten and paired again.
         let ticket = mismatch(&owner);
-        drop(owner.forget(host(5), "forgotten"));
+        drop(owner.forget(host(5), Some("forgotten")));
         let _ = begun(&owner, &a);
         assert!(matches!(
             owner.replace(&ticket, &again, owner.fence()).value,
@@ -4978,7 +4979,7 @@ pub mod tests {
         let owner = ContactOwner::new();
         let fence = owner.fence();
         let revision = owner.revision();
-        drop(owner.forget(host(9), "a host with no record"));
+        drop(owner.forget(host(9), Some("a host with no record")));
         assert!(
             owner.fence() > fence,
             "a forget moves the fence with no record"
@@ -5027,7 +5028,7 @@ pub mod tests {
         assert!(rows(&owner, 5)[0].read.is_some());
         // The record is another generation.
         let second = rows(&owner, 5).remove(0);
-        drop(owner.forget(host(5), "forgotten"));
+        drop(owner.forget(host(5), Some("forgotten")));
         read_of(&owner, &a, 12);
         assert!(
             !owner
@@ -5075,7 +5076,7 @@ pub mod tests {
         assert!(!owner.remove_record(&seen).value);
         // The generation: the host was forgotten and paired again.
         let seen = listed(&owner);
-        drop(owner.forget(host(5), "forgotten"));
+        drop(owner.forget(host(5), Some("forgotten")));
         read_of(&owner, &a, 11);
         assert!(!owner.remove_record(&seen).value);
         // Unchanged and one of the others: the record goes, with its read and connection, and its
@@ -5171,7 +5172,7 @@ pub mod tests {
             drop(owner.remove_record(&listed));
             // A rejected commit gives the connection back.
             let ticket = begun(&owner, &a);
-            drop(owner.forget(host(5), "forgotten"));
+            drop(owner.forget(host(5), Some("forgotten")));
             let (found, _) = inbox_over(16);
             drop(owner.commit_visit(&ticket, found));
         });
