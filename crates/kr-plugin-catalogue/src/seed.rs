@@ -887,6 +887,22 @@ fn key_set_digest(keys: &[String]) -> String {
 }
 
 impl Catalogue {
+    /// Reads the history for one exact release without granting authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the catalogue cannot be read.
+    pub fn setup_history(
+        &self,
+        environment: EnvironmentId,
+        plugin: &PluginId,
+        key: &EnrolmentKey,
+        digest: PayloadDigest,
+    ) -> CatalogueResult<Option<crate::db::SetupHistory>> {
+        self.db
+            .read(|records| records.setup_history(environment, plugin, key, digest))
+    }
+
     /// Seeds this catalogue from `bundle`, in `environment_id`, enrolling with `budgets`.
     ///
     /// Always keeps the bundle for the payloads it carries: a payload an accepted generation pins
@@ -989,7 +1005,7 @@ impl Catalogue {
                 outcome.choices.push(format!("did not seed: {reason}"));
                 return Ok(());
             }
-            let enrolled = self.enrol_seed(bundle, budgets, outcome)?;
+            let enrolled = self.enrol_seed(environment_id, bundle, budgets, outcome)?;
             #[cfg(any(test, feature = "testing"))]
             self.stop_if(SeedPoint::AfterEnrolment)?;
             enrolled
@@ -1243,6 +1259,7 @@ impl Catalogue {
     /// seed did.
     fn enrol_seed(
         &mut self,
+        environment_id: EnvironmentId,
         bundle: &SeedBundle,
         budgets: RepositoryBudgets,
         outcome: &mut SeedOutcome,
@@ -1301,6 +1318,7 @@ impl Catalogue {
             &*self.broker,
             &mut Change::new(&SeedAuthority),
             |changes| {
+                changes.start_history(environment_id, &key, bundle.packages())?;
                 changes.enrol(&key, &enrolment)?;
                 if tester {
                     // The first mark raises the catalogue's format in this same commit, so a
@@ -1433,7 +1451,7 @@ impl Catalogue {
                     installation.package_digest,
                     &crate::admission::ReleaseOrigin::of(&installation),
                 )?;
-                changes.install(&installation)?;
+                changes.install_seed(&installation)?;
                 changes.put_setting(&record, "installed")?;
                 let view = crate::installation_view(&root, changes, installation)?;
                 Ok((Seeded::Installed, Transition::Installed(view)))

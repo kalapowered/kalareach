@@ -1164,8 +1164,9 @@ decide that it belongs to the tester catalogue.
 
 **The mark.** Where the build trusts the bundle's root as the tester root, the seed gives the
 record that names the enrolment it made the value `tester`, in the commit that enrols it, and raises
-the catalogue's stored format from 2 to 3 in the same transaction. Every other enrolment keeps today's
-value, and a store with no mark stays at format 2. The code that reads the mark is in every build. A release from before the
+the catalogue's stored format from 2 to 3 in the same transaction if it still uses format 2.
+A new catalogue that records package history at enrolment uses format 4 with or without a tester
+mark. A change to an installation cancels its proof of origin. The code that reads the mark is in every build. A release from before the
 mark refuses a catalogue at format 3 with the catalogue's own refusal and changes nothing in it; the
 person's sessions and pairings stay. A catalogue at format 3 has no way back to a release that cannot
 read format 3, only an update to a later one; a release that has the mark's code reads it. The record stays when its enrolment is removed, so what came

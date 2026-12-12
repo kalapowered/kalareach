@@ -54,16 +54,13 @@ pub const DATABASE_FILE: &str = "catalogue.sqlite3";
 /// It covers the tables and every value the catalogue keeps in them. A change to either raises it,
 /// and the stored-format lock (`stored-formats.lock`) fails until it has been raised.
 ///
-/// A database rises to it in one place only: the commit that writes the first tester mark, which
-/// is [`MARKED_SCHEMA_VERSION`]. Every other database stays at [`UNMARKED_SCHEMA_VERSION`], so a
-/// release from before the mark opens all of them and refuses the one that holds a mark.
-pub const SCHEMA_VERSION: i64 = MARKED_SCHEMA_VERSION;
+/// Only the first seed of a new catalogue can record package history.
+pub const SCHEMA_VERSION: i64 = 4;
 
-/// The format of a database that holds no tester mark, which opening it stamps where it records
-/// an older one.
+/// The base format before a tester mark or package history.
 pub const UNMARKED_SCHEMA_VERSION: i64 = 2;
 
-/// The format of a database that holds a tester mark: a value a release from before it does not
+/// The first format that holds a tester mark: a value a release from before it does not
 /// read, so that release does not open the database.
 pub const MARKED_SCHEMA_VERSION: i64 = 3;
 
@@ -236,7 +233,7 @@ impl Db {
             ),
         )
         .map_err(|source| failed(&path, &source))?;
-        let db = Self { connection, path };
+        let mut db = Self { connection, path };
         db.connection
             .busy_timeout(BUSY_TIMEOUT)
             .map_err(|source| db.failure(&source))?;
@@ -246,10 +243,17 @@ impl Db {
         db.connection
             .pragma_update(None, "synchronous", "FULL")
             .map_err(|source| db.failure(&source))?;
-        let recorded: i64 = db
-            .connection
-            .pragma_query_value(None, "user_version", |row| row.get(0))
+        db.connection
+            .pragma_update(None, "foreign_keys", true)
             .map_err(|source| db.failure(&source))?;
+        let tx = db
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|source| failed(&db.path, &source))?;
+        let error = |source| failed(&db.path, &source);
+        let recorded: i64 = tx
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(error)?;
         if !(OLDEST_SCHEMA_VERSION..=newest).contains(&recorded) {
             return Err(CatalogueError::StorageUnavailable {
                 detail: format!(
@@ -259,16 +263,35 @@ impl Db {
                 ),
             });
         }
-        db.connection
-            .execute_batch(SCHEMA)
-            .map_err(|source| db.failure(&source))?;
-        // Opening moves a database forward to the format it holds no mark in, and never back: a
-        // database that holds a mark stays as the commit that wrote the mark left it.
+        let fresh = newest == SCHEMA_VERSION
+            && recorded == 0
+            && tx
+                .query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_schema)",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(error)?;
+        tx.execute_batch(SCHEMA).map_err(error)?;
         if recorded < UNMARKED_SCHEMA_VERSION {
-            db.connection
-                .pragma_update(None, "user_version", UNMARKED_SCHEMA_VERSION)
-                .map_err(|source| db.failure(&source))?;
+            tx.pragma_update(None, "user_version", UNMARKED_SCHEMA_VERSION)
+                .map_err(error)?;
         }
+        // Only the creator can attest to an empty history. A local enrolment consumes the
+        // witness. A commit from any other connection changes data_version.
+        tx.execute_batch("CREATE TEMP TABLE creation (revision INTEGER)")
+            .map_err(error)?;
+        if fresh {
+            tx.execute_batch(
+                "INSERT INTO creation SELECT data_version FROM pragma_data_version;
+                CREATE TEMP TRIGGER prior_install AFTER INSERT ON main.installations
+                BEGIN DELETE FROM creation; END;
+                CREATE TEMP TRIGGER prior_enrolment AFTER INSERT ON main.enrolments
+                BEGIN DELETE FROM creation; END;",
+            )
+            .map_err(error)?;
+        }
+        tx.commit().map_err(error)?;
         Ok(db)
     }
 
@@ -509,7 +532,49 @@ CREATE TABLE IF NOT EXISTS receipts (
     updated_at_ms   INTEGER NOT NULL,
     PRIMARY KEY (actor, action)
 );
-PRAGMA foreign_keys = ON;
+";
+
+/// The package history that the host can prove for one release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupHistory {
+    /// The bundle named it when the catalogue was created. No installation followed.
+    NeverInstalled,
+    /// The seed installed it and no writer has since touched it.
+    UntouchedSeed,
+}
+
+// Persistent triggers also run on connections that predate the first seed.
+const HISTORY: &str = "
+CREATE TABLE setup_history (
+    environment_id TEXT NOT NULL,
+    plugin_id TEXT NOT NULL,
+    enrolment_key TEXT NOT NULL,
+    package_digest TEXT NOT NULL,
+    seeded INTEGER NOT NULL,
+    PRIMARY KEY (environment_id, plugin_id)
+) STRICT;
+CREATE TRIGGER setup_insert AFTER INSERT ON installations BEGIN
+    DELETE FROM setup_history WHERE environment_id = NEW.environment_id AND plugin_id = NEW.plugin_id;
+END;
+CREATE TRIGGER setup_update AFTER UPDATE ON installations BEGIN
+    DELETE FROM setup_history WHERE (environment_id = OLD.environment_id AND plugin_id = OLD.plugin_id)
+        OR (environment_id = NEW.environment_id AND plugin_id = NEW.plugin_id);
+END;
+CREATE TRIGGER setup_delete AFTER DELETE ON installations BEGIN
+    DELETE FROM setup_history WHERE environment_id = OLD.environment_id AND plugin_id = OLD.plugin_id;
+END;
+CREATE TRIGGER setup_enrolment AFTER DELETE ON enrolments BEGIN
+    DELETE FROM setup_history WHERE enrolment_key = OLD.enrolment_key;
+END;
+CREATE TRIGGER setup_replacement BEFORE INSERT ON enrolments BEGIN
+    DELETE FROM setup_history WHERE enrolment_key IN
+        (SELECT enrolment_key FROM enrolments WHERE enrolment_key = NEW.enrolment_key
+         OR repository_id = NEW.repository_id);
+END;
+CREATE TRIGGER setup_change AFTER UPDATE OF enrolment_key, repository_id, pinned_generation,
+    kind, metadata_url, targets_url, ceiling, budgets, root ON enrolments BEGIN
+    DELETE FROM setup_history WHERE enrolment_key = OLD.enrolment_key;
+END;
 ";
 
 /// A release an installation left, with the most a binding still holding it may use.
@@ -841,6 +906,50 @@ impl Records<'_> {
             .map_err(|source| self.failure(&source))
     }
 
+    /// Reads evidence only. The caller still checks trust, admission and owner authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the catalogue format cannot be read.
+    pub fn setup_history(
+        &self,
+        environment: EnvironmentId,
+        plugin: &PluginId,
+        key: &EnrolmentKey,
+        digest: PayloadDigest,
+    ) -> CatalogueResult<Option<SetupHistory>> {
+        if self.format()? != SCHEMA_VERSION {
+            return Ok(None);
+        }
+        // A damaged or missing history record must never stand in for a new installation.
+        let state = self.transaction.query_row(
+            "SELECT h.seeded FROM setup_history AS h
+             JOIN enrolments AS e ON e.enrolment_key = h.enrolment_key
+             LEFT JOIN installations AS i USING (environment_id, plugin_id)
+             WHERE h.environment_id = ?1 AND h.plugin_id = ?2 AND h.enrolment_key = ?3
+             AND h.package_digest = ?4 AND e.pinned_generation IS NULL
+             AND ((h.seeded = 0 AND i.plugin_id IS NULL) OR
+                  (h.seeded = 1 AND i.enrolment_key = ?3 AND i.package_digest = ?4
+                   AND i.repository_id = e.repository_id AND i.enabled = 1 AND i.pinned = 0
+                   AND i.granted = '[]'))
+             AND (SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name IN
+                 ('setup_insert','setup_update','setup_delete','setup_enrolment',
+                  'setup_replacement','setup_change')) = 6",
+            params![
+                environment.to_string(),
+                plugin.as_str(),
+                key.as_str(),
+                digest.to_string()
+            ],
+            |row| row.get::<_, i64>(0),
+        );
+        Ok(match state {
+            Ok(0) => Some(SetupHistory::NeverInstalled),
+            Ok(1) => Some(SetupHistory::UntouchedSeed),
+            _ => None,
+        })
+    }
+
     /// Returns the format the database records.
     ///
     /// # Errors
@@ -1013,6 +1122,60 @@ impl Changes<'_> {
             .transaction
             .execute(sql, parameters)
             .map_err(|source| self.0.failure(&source))
+    }
+
+    pub(crate) fn start_history(
+        &self,
+        environment: EnvironmentId,
+        key: &EnrolmentKey,
+        packages: &[kr_plugin_sdk::bundle::BundledPackage],
+    ) -> CatalogueResult<()> {
+        let witnessed: bool = self.transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM temp.creation, pragma_data_version WHERE revision = data_version)",
+            [], |row| row.get(0),
+        ).map_err(|source| self.failure(&source))?;
+        if !witnessed || packages.is_empty() {
+            return Ok(());
+        }
+        self.transaction
+            .execute_batch(HISTORY)
+            .map_err(|source| self.failure(&source))?;
+        for package in packages {
+            self.execute(
+                "INSERT INTO setup_history VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT DO NOTHING",
+                params![
+                    environment.to_string(),
+                    package.plugin_id.as_str(),
+                    key.as_str(),
+                    package.manifest.digest.to_string()
+                ],
+            )?;
+        }
+        self.transaction
+            .pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(|source| self.failure(&source))
+    }
+
+    pub(crate) fn install_seed(&self, installation: &Installation) -> CatalogueResult<()> {
+        let prior = self.setup_history(
+            installation.environment_id,
+            &installation.plugin_id,
+            &installation.enrolment,
+            installation.package_digest,
+        )?;
+        self.install(installation)?;
+        if prior == Some(SetupHistory::NeverInstalled) {
+            self.execute(
+                "INSERT INTO setup_history VALUES (?1, ?2, ?3, ?4, 1)",
+                params![
+                    installation.environment_id.to_string(),
+                    installation.plugin_id.as_str(),
+                    installation.enrolment.as_str(),
+                    installation.package_digest.to_string()
+                ],
+            )?;
+        }
+        Ok(())
     }
 
     /// Records a new enrolment.
@@ -1487,15 +1650,16 @@ impl Changes<'_> {
         Ok(())
     }
 
-    /// Writes the seed's record of an enrolment under the tester root, and raises the database's
-    /// format to [`MARKED_SCHEMA_VERSION`] in the same transaction: the mark and the format that a
-    /// release from before the mark refuses commit together or not at all.
+    /// Writes the tester mark without lowering a newer format.
     ///
     /// # Errors
     ///
     /// Returns [`CatalogueError::StorageUnavailable`] when it cannot be written.
     pub fn put_tester_mark(&self, name: &str) -> CatalogueResult<()> {
         self.put_setting(name, crate::tester::MARK)?;
+        if self.format()? >= MARKED_SCHEMA_VERSION {
+            return Ok(());
+        }
         self.0
             .transaction
             .execute_batch(&format!("PRAGMA user_version = {MARKED_SCHEMA_VERSION}"))

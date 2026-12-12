@@ -2095,6 +2095,7 @@ async fn the_seed_writes_the_mark_only_for_a_tester_root() {
     let home = tempfile::tempdir().expect("a temporary directory");
     let generation = adapter(home.path()).await;
     let bundle = seed_bundle_trusting(&generation, support::tester_trust_of(&generation));
+    drop(offline(home.path())); // An existing store predates package history.
     let mut catalogue = offline(home.path());
     assert_eq!(
         recorded_format(home.path()),
@@ -2142,6 +2143,7 @@ async fn the_seed_writes_the_mark_only_for_a_tester_root() {
 
     // And the development lineage, as every store has been seeded until now.
     let development = tempfile::tempdir().expect("a temporary directory");
+    drop(offline(development.path())); // An existing store predates package history.
     let mut seeded = offline(development.path());
     let outcome = seeded
         .seed(&seed_bundle(&generation), environment(), budgets())
@@ -2173,6 +2175,7 @@ async fn a_release_from_before_the_mark_refuses_a_marked_store_and_changes_nothi
     let generation = adapter(scratch.path()).await;
 
     let plain = tempfile::tempdir().expect("a temporary directory");
+    drop(offline(plain.path())); // An existing store predates package history.
     let mut unmarked = offline(plain.path());
     let outcome = unmarked
         .seed(&seed_bundle(&generation), environment(), budgets())
@@ -2185,6 +2188,7 @@ async fn a_release_from_before_the_mark_refuses_a_marked_store_and_changes_nothi
     );
 
     let marked = tempfile::tempdir().expect("a temporary directory");
+    drop(offline(marked.path())); // An existing store predates package history.
     let mut catalogue = offline(marked.path());
     let bundle = seed_bundle_trusting(&generation, support::tester_trust_of(&generation));
     let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
