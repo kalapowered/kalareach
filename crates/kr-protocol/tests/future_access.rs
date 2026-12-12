@@ -114,10 +114,31 @@ fn no_method_discovers_searches_or_routes_between_agent_sessions() {
         "agent.history",
         "session.search",
     ];
+    // A name that holds a family word for another reason. The search path that a person's own
+    // terminal reports to the host is a list of directories and nothing a session holds; the method
+    // belongs to the host and the person at it, and no caller authority of an agent reaches it.
+    const NAMED_FOR_ANOTHER_THING: &[&str] = &["host.search_path.report"];
     for entry in REGISTRY {
+        let named_for_another_thing = NAMED_FOR_ANOTHER_THING.contains(&entry.name);
+        if named_for_another_thing {
+            assert_eq!(
+                entry.group,
+                MethodGroup::HostAndEnvironment,
+                "{} is a method of the host",
+                entry.name
+            );
+            assert!(
+                entry
+                    .required_rights
+                    .iter()
+                    .all(|required| required.authority != RequiredAuthority::LocalCallerToken),
+                "{} is reachable under an agent's caller authority",
+                entry.name
+            );
+        }
         for family in OUTSIDE_V1 {
             assert!(
-                !entry.name.contains(family),
+                named_for_another_thing || !entry.name.contains(family),
                 "{} looks like an agent capability section 19 keeps out of version 1",
                 entry.name
             );
