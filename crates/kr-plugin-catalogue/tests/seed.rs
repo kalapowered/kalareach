@@ -3713,19 +3713,58 @@ async fn setup_history_follows_only_the_first_seed_commit() {
 
 #[tokio::test]
 async fn setup_history_requires_creation_without_a_gap() {
+    enum Gap {
+        Legacy,
+        Cleared,
+        Restored,
+    }
+
     let scratch = tempfile::tempdir().expect("a directory");
     let generation = adapter(scratch.path()).await;
     let bundle = seed_bundle(&generation);
-    for existing in [true, false] {
+    for gap in [Gap::Legacy, Gap::Cleared, Gap::Restored] {
         let home = tempfile::tempdir().expect("a directory");
+        let existing = matches!(gap, Gap::Legacy);
         if existing {
             legacy(home.path());
         }
         let mut catalogue = offline(home.path());
-        if !existing {
-            old_connection(home.path())
+        match gap {
+            Gap::Legacy => {}
+            Gap::Cleared => old_connection(home.path())
                 .execute_batch("INSERT INTO settings VALUES ('old','1'); DELETE FROM settings")
-                .expect("another commit");
+                .expect("clear the settings"),
+            Gap::Restored => {
+                // Only the other connection's commit distinguishes this store from a fresh one.
+                let observer = old_connection(home.path());
+                let version = || {
+                    observer
+                        .pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+                        .expect("version")
+                };
+                let settings = || {
+                    observer
+                        .prepare("SELECT name, value FROM settings ORDER BY name")
+                        .expect("settings")
+                        .query_map([], |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        })
+                        .expect("query")
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .expect("read settings")
+                };
+                let before = settings();
+                assert!(before.contains(&("setup:pending".to_owned(), environment().to_string())));
+                assert!(has_checkpoint(home.path()));
+                let original = version();
+                old_connection(home.path())
+                    .execute_batch(
+                        "INSERT INTO settings VALUES ('old','1'); DELETE FROM settings WHERE name='old'",
+                    )
+                    .expect("restore the original settings");
+                assert_ne!(version(), original);
+                assert_eq!(settings(), before);
+            }
         }
         let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
         assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
