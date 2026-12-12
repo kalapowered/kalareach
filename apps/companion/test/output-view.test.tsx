@@ -1382,6 +1382,201 @@ describe('an older page and the live end, at a window that is full (KR-REQ-13.15
   })
 })
 
+describe('a pane that cannot scroll, away from the live end (KR-REQ-13.15)', () => {
+  const PAGE = 4096
+  /** The pages of the full window of ten pages: the page at the end and the seven before it. */
+  const WINDOW = ['8192', '12288', '16384', '20480', '24576', '28672', '32768', '36864']
+
+  /** A page of exactly `PAGE` bytes: `count` rows of eight bytes that begin with `label` (four characters), then repaints. */
+  const pageWith = (label: string, count: number): string => {
+    const rows = Array.from({ length: count }, (_, row) => `${label}${String(row).padStart(2, '0')}\r\n`).join('')
+    return `${rows}${repaints((PAGE - rows.length) / 4)}`
+  }
+
+  /** Ten pages that hold repaints and no text, except the pages named, which hold rows. */
+  const scene = (rows: Readonly<Record<number, readonly [string, number]>>): string =>
+    Array.from({ length: 10 }, (_, index) => {
+      const own = rows[index]
+      return own === undefined ? repaints(PAGE / 4) : pageWith(own[0], own[1])
+    }).join('')
+
+  /** Opens the scene in a pane `view` pixels high, and waits until the fill has ended on a full window of eight pages. */
+  async function openWindow(
+    host: ReturnType<typeof scripted>,
+    rows: Readonly<Record<number, readonly [string, number]>>,
+    view: number
+  ): Promise<HTMLElement> {
+    resized.length = 0
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    laidOut(view)
+    host.controls.records.appendOutput(SESSION_BUILD, scene(rows))
+    openFilling(host.port, 8 * PAGE)
+    await waitFor(
+      () => {
+        expect(held()).toHaveLength(8)
+      },
+      { timeout: 4000 }
+    )
+    await turn()
+    expect(held()).toEqual(WINDOW)
+    // The probe, the page at the end and the seven older pages that the room allowed.
+    expect(host.asked).toHaveLength(9)
+    return screen.getByTestId('output-scroll')
+  }
+
+  /** The pane gets `view` pixels high, and its size observer says so. */
+  function resizeTo(view: number): void {
+    laidOut(view)
+    act(() => {
+      for (const each of resized) each()
+    })
+  }
+
+  /** A person scrolls the pane to `top`, in the text as it is laid out. */
+  function personAt(element: HTMLElement, top: number): void {
+    act(() => {
+      element.scrollTop = top
+      fireEvent.scroll(element)
+    })
+  }
+
+  it('reads the newer pages by itself where a person’s read left a text that fits, and follows at the end', async () => {
+    const host = scripted()
+    const element = await openWindow(host, { 9: ['row ', 12] }, 400)
+    // The pane gets shorter: the text of twelve rows is over it by a little, and the window follows.
+    resizeTo(200)
+    expect(element.scrollHeight).toBeGreaterThan(element.clientHeight)
+    // The person scrolls up ten pixels. The page before the window holds no rows, and the newest page,
+    // which holds them all, goes to make room for it.
+    personAt(element, element.scrollHeight - element.clientHeight - 10)
+    // The text fits the pane now, so no scroll event can bring the person back: the pane reads the page
+    // that went, by itself, and follows again.
+    await waitFor(
+      () => {
+        expect(host.asked).toHaveLength(11)
+      },
+      { timeout: 4000 }
+    )
+    await waitFor(
+      () => {
+        expect(held()).toEqual(WINDOW)
+      },
+      { timeout: 4000 }
+    )
+    expect(host.asked[9]?.from_cursor).toBe('4096')
+    expect(host.asked[10]?.from_cursor).toBe('36864')
+    expect(element).toHaveAttribute('data-following', 'true')
+    expect(element.scrollTop).toBe(element.scrollHeight)
+    await pause()
+    expect(host.asked).toHaveLength(11)
+  })
+
+  it('reads on to the end, one page at a time, and follows where the pane grows around a reader who had scrolled up', async () => {
+    const host = scripted()
+    const element = await openWindow(host, { 3: ['old ', 12], 9: ['row ', 12] }, 700)
+    resizeTo(200)
+    // The person scrolls up twice, near the top of a text that is over the pane: each time the newest page
+    // goes to make room for the older one, and the text that stays still overflows.
+    personAt(element, 50)
+    await waitFor(
+      () => {
+        expect(held()[0]).toBe('4096')
+      },
+      { timeout: 4000 }
+    )
+    personAt(element, 40)
+    await waitFor(
+      () => {
+        expect(held()[0]).toBe('0')
+      },
+      { timeout: 4000 }
+    )
+    await turn()
+    expect(held()).toEqual(['0', '4096', ...WINDOW.slice(0, 6)])
+    expect(element).toHaveAttribute('data-following', 'false')
+    expect(host.asked).toHaveLength(11)
+    // The pane grows until the whole text fits it: the pages that went are read in turn, to the end.
+    resizeTo(700)
+    await waitFor(
+      () => {
+        expect(held()).toEqual(WINDOW)
+      },
+      { timeout: 4000 }
+    )
+    expect(host.asked).toHaveLength(13)
+    expect(host.asked[11]?.from_cursor).toBe('32768')
+    expect(host.asked[12]?.from_cursor).toBe('36864')
+    expect(element).toHaveAttribute('data-following', 'true')
+  })
+
+  it('leaves a reader who scrolled up in a text that still overflows where they are', async () => {
+    const host = holding(11)
+    const element = await openWindow(host, { 3: ['old ', 12], 9: ['row ', 12] }, 700)
+    resizeTo(200)
+    personAt(element, 50)
+    await waitFor(
+      () => {
+        expect(held()[0]).toBe('4096')
+      },
+      { timeout: 4000 }
+    )
+    // The second read of the person is held, and answered when the case says.
+    personAt(element, 40)
+    await waitFor(
+      () => {
+        expect(host.asked).toHaveLength(11)
+      },
+      { timeout: 4000 }
+    )
+    act(() => {
+      host.release()
+    })
+    await act(async () => {
+      await host.answered()
+    })
+    await waitFor(
+      () => {
+        expect(held()[0]).toBe('0')
+      },
+      { timeout: 4000 }
+    )
+    await turn()
+    // The text is over the pane still, so the reader has a place to be away from the live end. A change
+    // of the pane's size is where the pane looks, and it finds the text over it again.
+    resizeTo(250)
+    expect(element.scrollHeight).toBeGreaterThan(element.clientHeight)
+    await pause()
+    expect(host.asked).toHaveLength(11)
+    expect(held()).toEqual(['0', '4096', ...WINDOW.slice(0, 6)])
+    expect(element).toHaveAttribute('data-following', 'false')
+  })
+
+  it('repeats a failed read of the pane as the pane’s own, which follows at the end', async () => {
+    const host = scripted((call, _params, real, controls) => {
+      if (call === 11) controls.setConnected(false)
+      return real()
+    })
+    const element = await openWindow(host, { 9: ['row ', 12] }, 400)
+    resizeTo(200)
+    personAt(element, element.scrollHeight - element.clientHeight - 10)
+    // The read of the pane that brings the newest page back fails.
+    expect(await screen.findByText("This session's output could not be read", {}, { timeout: 4000 })).toBeInTheDocument()
+    expect(host.asked).toHaveLength(11)
+    host.controls.setConnected(true)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }))
+    // The same read is made again, as the pane's: the pages that went stand again, and the pane follows.
+    await waitFor(
+      () => {
+        expect(held()).toEqual(WINDOW)
+      },
+      { timeout: 4000 }
+    )
+    expect(host.asked).toHaveLength(12)
+    expect(host.asked[11]?.from_cursor).toBe('36864')
+    expect(element).toHaveAttribute('data-following', 'true')
+  })
+})
+
 describe('the first line of the text the pane draws (KR-REQ-13.15)', () => {
   it('shows the first line of a window that begins at the oldest byte the host keeps', async () => {
     // No height, so that nothing is read for the view and the draw is the opening's alone. The host's
