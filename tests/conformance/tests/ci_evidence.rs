@@ -2384,6 +2384,91 @@ fn the_rust_job_keeps_the_steps_the_deploy_window_reads_and_tests_a_list_of_pack
     );
 }
 
+/// The `rust` job's step that checks the tester bundle reads the plugins repository only after it has
+/// refused three things, each with a sentence of its own and an end of the step: a lock whose commit
+/// is not 40 lower-case hexadecimal digits, a lock whose repository is not the one the step fetches,
+/// and a checkout whose commit is not the lock's. The check of the committed generated files that
+/// names no list of roots comes before the fetch, and the check with the list comes last.
+#[test]
+fn the_rust_jobs_tester_step_refuses_a_lock_that_does_not_name_what_it_fetches() {
+    let workflow = landing_workflow();
+    let text = job(&workflow, "rust");
+    let name = "The tester bundle matches its lock and the list of tester roots";
+    let steps = steps_called(&text, name);
+    assert_eq!(
+        steps.len(),
+        1,
+        "the rust job has not one step called {name}"
+    );
+    let lines = run_lines(&steps[0]);
+    let at = |needle: &str| lines.iter().position(|line| line.contains(needle));
+    let refuses_with_a_sentence = |from: usize| {
+        let after = &lines[from + 1..(from + 4).min(lines.len())];
+        after
+            .iter()
+            .any(|line| line.starts_with("echo ") && line.ends_with(">&2"))
+            && after.iter().any(|line| line == "exit 1")
+    };
+
+    let without_list = lines.iter().position(|line| {
+        line.contains("sync-bundled-plugins.sh --verify --flavour tester")
+            && !line.contains("--tester-roots")
+    });
+    let fetch = at("fetch ");
+    let commit = at("=~ ^[0-9a-f]{40}$");
+    let repository = at("\"$locked_repository\" != \"$repository\"");
+    let checkout = at("checkout --quiet FETCH_HEAD");
+    let compared = at("\"$checked_out\" != \"$commit\"");
+    let with_list = lines.iter().position(|line| {
+        line.contains("sync-bundled-plugins.sh --verify --flavour tester")
+            && line.contains("--tester-roots")
+    });
+    assert!(
+        [
+            without_list,
+            commit,
+            repository,
+            fetch,
+            checkout,
+            compared,
+            with_list
+        ]
+        .iter()
+        .all(Option::is_some),
+        "the step lacks the check with no list, a refusal, the fetch, the checkout or the check with the list"
+    );
+    let (without_list, commit, repository, fetch, checkout, compared, with_list) = (
+        without_list.unwrap_or_default(),
+        commit.unwrap_or_default(),
+        repository.unwrap_or_default(),
+        fetch.unwrap_or_default(),
+        checkout.unwrap_or_default(),
+        compared.unwrap_or_default(),
+        with_list.unwrap_or_default(),
+    );
+    assert!(
+        without_list < commit
+            && commit < repository
+            && repository < fetch
+            && fetch < checkout
+            && checkout < compared
+            && compared < with_list,
+        "the step does not run the check with no list, the two refusals before the fetch, the fetch, the checkout, the comparison of the checkout and the check with the list, in this order"
+    );
+    assert!(
+        refuses_with_a_sentence(commit),
+        "a lock whose commit is not 40 lower-case hexadecimal digits does not end the step with a sentence"
+    );
+    assert!(
+        refuses_with_a_sentence(repository),
+        "a lock whose repository is not the one the step fetches does not end the step with a sentence"
+    );
+    assert!(
+        refuses_with_a_sentence(compared),
+        "a checkout whose commit is not the lock's does not end the step with a sentence"
+    );
+}
+
 /// Each Linux job builds, before its Test step, each program that its suites start and that its own
 /// Test step does not build, by the form that gives the programs the features of the whole
 /// workspace (`--workspace --examples`, each program named by `--bin`, so that one a missing
