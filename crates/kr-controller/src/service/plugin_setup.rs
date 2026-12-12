@@ -136,3 +136,42 @@ async fn only_the_initiating_live_owner_can_answer_and_spend_setup() {
     assert!(owner.under_setup_owner(&plan, &confirmed, || ()).is_err());
     assert!(owner.setup_pairing(&plan.params, &caller.actor_id).is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_admission_ends_with_the_original_authority_bounds() {
+    use super::the_fence_at_every_effect::{admitted, carried};
+    use crate::catalogue::DaemonAdmission;
+    use crate::grants::policy::{BoundCell, BoundIdentity, HeldBound};
+    use kr_plugin_catalogue::Authority;
+    use std::sync::Arc;
+    use std::time::Duration;
+    let (_home, controller) = tokio::time::timeout(Duration::from_secs(30), daemon())
+        .await
+        .expect("daemon");
+    let (connection, _) = tokio::time::timeout(Duration::from_secs(30), admitted(&controller))
+        .await
+        .expect("registered");
+    let mut admission =
+        DaemonAdmission::new(Arc::clone(&controller), carried(&controller, connection));
+    let now = controller.continuous_now();
+    let utc = controller.settled_utc_now();
+    let id = BoundIdentity::Lease(Digest256::from_bytes([9; 32]));
+    let end = now.checked_add(Duration::from_secs(30));
+    let live = BoundCell::new(id, end, Some(utc + 30_000), false);
+    let held = HeldBound::load(&live);
+    admission.setup = Some((1, vec![held.clone()]));
+    admission.check().expect("live lease");
+    for expired in [
+        BoundCell::new(id, Some(now), None, false),
+        BoundCell::new(id, None, Some(utc), false),
+        BoundCell::new(id, None, None, true),
+    ] {
+        admission.setup = Some((1, vec![held.clone(), HeldBound::load(&expired)]));
+        assert!(admission.check().is_err());
+    }
+    admission.setup = Some((1, vec![held]));
+    live.publish(id, end, Some(utc + 60_000), false, false);
+    assert!(admission.check().is_err());
+    admission.setup = Some((1, vec![HeldBound::load(&live)]));
+    admission.check().expect("fresh decision");
+}
