@@ -2792,13 +2792,31 @@ async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
                 .expect("count"),
             0
         );
-        drop(
-            kr_plugin_catalogue::db::Db::open_as_an_older_release(
-                database.parent().expect("a directory"),
-                if mode == "setup" { 4 } else { 2 },
-            )
-            .expect("the old writer understands the decision"),
-        );
+        let root = database.parent().expect("a directory");
+        if mode == "setup" {
+            let refusal = kr_plugin_catalogue::db::Db::open_as_an_older_release(root, 3);
+            assert!(
+                matches!(refusal, Err(ref error) if error.to_string().contains("records format 4")),
+                "a format 3 reader must refuse setup history: {refusal:?}"
+            );
+            drop(
+                kr_plugin_catalogue::Catalogue::open_environment(
+                    root,
+                    Arc::new(kr_plugin_catalogue::UnboundBroker),
+                    Arc::new(
+                        kr_plugin_catalogue::transport::RepositoryTransport::local_only("offline"),
+                    ),
+                    host.environment_id,
+                    host._temp.paths().state_root(),
+                )
+                .expect("environment-aware reopen"),
+            );
+        } else {
+            drop(
+                kr_plugin_catalogue::db::Db::open_as_an_older_release(root, 2)
+                    .expect("the old writer understands the decision"),
+            );
+        }
         assert_eq!(setting(), "left");
         assert_eq!(
             db.execute("DELETE FROM settings WHERE name = ?1", [&name])

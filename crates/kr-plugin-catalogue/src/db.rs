@@ -290,7 +290,17 @@ impl Db {
                 .map_err(error)?;
         }
         if newest == SCHEMA_VERSION {
-            history::reconcile(&tx, db.allocation.as_ref()).map_err(error)?;
+            history::reconcile(&tx, db.allocation.as_ref()).map_err(|source| {
+                if db.allocation.is_none() && matches!(source, rusqlite::Error::InvalidQuery) {
+                    CatalogueError::StorageUnavailable {
+                        detail:
+                            "this catalogue requires its environment identity and state directory"
+                                .to_owned(),
+                    }
+                } else {
+                    error(source)
+                }
+            })?;
             history::prepare(&tx, db.allocation.as_ref(), fresh).map_err(error)?;
         }
         tx.commit().map_err(error)?;

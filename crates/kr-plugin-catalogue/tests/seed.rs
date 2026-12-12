@@ -3898,7 +3898,11 @@ async fn setup_history_never_returns_after_removal_even_if_the_marker_is_lost() 
     catalogue.seed(&bundle, environment(), budgets()).await;
     assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
     drop(catalogue);
-    assert!(Catalogue::open(&home.path().join("catalogue"), local()).is_err());
+    let result = Catalogue::open(&home.path().join("catalogue"), local());
+    assert!(
+        matches!(result, Err(ref error) if error.to_string().contains("environment identity")),
+        "{result:?}"
+    );
     let mut shared = offline(home.path());
     shared.uninstall(environment(), &plugin()).expect("remove");
     drop(shared);
