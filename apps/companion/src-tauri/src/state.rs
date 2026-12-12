@@ -291,10 +291,17 @@ impl AppState {
     /// when the memory no longer names the pairing that it named before the step, whether or not
     /// a choice stood for it.
     ///
+    /// Where what the step read differs from what the device remembered before it, the words that
+    /// the take-up stored are taken away: they said what an earlier read made of the choice. A
+    /// decision writes its own words after its step.
+    ///
     /// The answer is what the step read, or none where no device is open.
     pub fn settle_under_the_gate(&self) -> Option<Settle> {
         let device = self.device.get()?;
         let settled = device.settle(self.contact.holding());
+        if settled.seen != settled.before {
+            self.contact.say_takeup(None);
+        }
         // The selection changes before the links' generation advances, and nothing awaits.
         let ended = settled.ends.then(|| {
             self.contact
