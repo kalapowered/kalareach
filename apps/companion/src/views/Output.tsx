@@ -9,8 +9,11 @@
  * next older page by itself, until the text fills the view, the window has no room for another page
  * or it has made eight requests. It never lets the live end go to make room: a read of an
  * older page that would is made only as the act of a person who scrolled a text that overflows the
- * pane. Where those reads ended and the text still does not fill the pane, the pane shows what it
- * has; the terminal's own view reads earlier rows. Where the host no longer keeps output, the view
+ * pane. A pane whose text does not overflow it has nothing to scroll, so no scroll event can bring a
+ * reader back, and where its window is away from the live end the view reads the next newer page by
+ * itself, one read at a time, until the text overflows the pane or the window reaches the end, and at
+ * the end it follows again. Where the fill's reads ended and the text still does not fill the pane,
+ * the pane shows what it has; the terminal's own view reads earlier rows. Where the host no longer keeps output, the view
  * says so in the host's terms rather than showing a shorter history as if it were all there was.
  *
  * A live session's output is read from its own worker and an ended one's from the host's archive,
@@ -110,7 +113,7 @@ type OlderBy = Fill | 'person'
 /** A read as it was made, so that the one that failed is made again as it was: `Try again` runs it. */
 type Again =
   | { readonly read: 'opening' }
-  | { readonly read: 'newer' }
+  | { readonly read: 'newer'; readonly toEnd: boolean }
   | { readonly read: 'older'; readonly by: OlderBy }
 
 /** How close to the foot of the text the view must stand to be at it. */
@@ -205,6 +208,9 @@ export function RetainedOutput({
     begun: false,
     under: undefined
   })
+  // Whether a read that brings a pane that cannot scroll back to the live end failed: the one stop of
+  // those reads, which `Try again` undoes by making that read again.
+  const catchUp = useRef({ failed: false })
   // The read that failed last, as it was made, for `Try again`.
   const lastFailed = useRef<Again>({ read: 'opening' })
   // The opening and its state as the view has them now, for a read that began under an older render.
@@ -446,6 +452,65 @@ export function RetainedOutput({
   )
 
   /**
+   * Reads the page after the window's last, or from where the output ended when it holds none. The
+   * view reads it `toEnd` for a pane that cannot scroll: the window follows again where it reaches
+   * the end, as a reader who scrolled down to it would.
+   */
+  const readNewer = useCallback(
+    (toEnd = false) =>
+      run(async () => {
+        const window = now()
+        const from = window.pages.at(-1)?.next ?? window.end
+        if (from === null) return
+        let answer: HistoryPageResult
+        try {
+          answer = await page(from, BigInt(pageBytes))
+        } catch (error) {
+          if (toEnd) catchUp.current.failed = true
+          throw error
+        }
+        if (!current()) return
+        const before = now()
+        keep.current = before.following ? null : keepPlace(scroller.current, before)
+        change((held) => {
+          const next = withNewer(
+            held,
+            pageOf(answer),
+            {
+              oldest: answer.oldest_retained_cursor,
+              end: answer.next_cursor,
+              gap: answer.gap
+            },
+            windowBytes
+          )
+          return toEnd && atEnd(next) ? placed(next, true, null) : next
+        })
+        // An answer that changes nothing leaves no place to put back.
+        if (now() === before) keep.current = null
+      }, { read: 'newer', toEnd }),
+    [run, page, change, now, current, pageBytes, windowBytes]
+  )
+
+  /**
+   * Whether the pane is away from the live end with a text that does not overflow it, so that nothing
+   * can be scrolled and no scroll event can bring the reader back: the window does not follow, and the
+   * pane has a height. It holds the stops of the reads that fill a short view that apply to it: a
+   * closed view, and an opening that changed, was replaced or is not open.
+   */
+  const stranded = useCallback((): boolean => {
+    const element = scroller.current
+    if (waiting || element === null || element.clientHeight === 0 || overflows(element)) return false
+    const window = now()
+    if (window.following || window.pages.length === 0) return false
+    const fill = filling.current
+    if (!fill.begun) {
+      fill.begun = true
+      fill.under = token
+    }
+    return fill.under === token && token === latest.current.token && !latest.current.waiting && current()
+  }, [waiting, token, current, now])
+
+  /**
    * Whether a read that fills a short view should start now: the view has a height and its text
    * does not overflow it, there is an older page to read that the window has room for, and no stop
    * has been met. A view with no height is not on show, and nothing is read for it.
@@ -478,43 +543,22 @@ export function RetainedOutput({
     return true
   }, [waiting, token, current, now, pageBytes, windowBytes])
 
-  /** Reads the next older page when the view has room for text above what it holds. */
+  /**
+   * Reads the next older page when the view has room for text above what it holds. Where the pane
+   * cannot scroll and its window is away from the live end, it reads the next newer page instead, as
+   * the view's own read, one read at a time; where the window is at its end already, it follows.
+   */
   const fillShortView = useCallback(async () => {
     // A read on its way may be the one that fills the view: it is waited for, and then the view is looked at.
     while (reading.current !== null && reading.current.under === token) await reading.current.done
     if (wantsOlder()) await readOlder(filling.current)
-  }, [token, wantsOlder, readOlder])
+    else if (stranded()) {
+      if (atEnd(now())) change((window) => placed(window, true, null))
+      else if (!catchUp.current.failed) await readNewer(true)
+    }
+  }, [token, wantsOlder, stranded, readOlder, readNewer, change, now])
   // The fill check as the latest render has it, for the observer of the view's size.
   const refill = useRef(fillShortView)
-
-  /** Reads the page after the window's last, or from where the output ended when it holds none. */
-  const readNewer = useCallback(
-    () =>
-      run(async () => {
-        const window = now()
-        const from = window.pages.at(-1)?.next ?? window.end
-        if (from === null) return
-        const answer = await page(from, BigInt(pageBytes))
-        if (!current()) return
-        const before = now()
-        keep.current = before.following ? null : keepPlace(scroller.current, before)
-        change((held) =>
-          withNewer(
-            held,
-            pageOf(answer),
-            {
-              oldest: answer.oldest_retained_cursor,
-              end: answer.next_cursor,
-              gap: answer.gap
-            },
-            windowBytes
-          )
-        )
-        // An answer that changes nothing leaves no place to put back.
-        if (now() === before) keep.current = null
-      }, { read: 'newer' }),
-    [run, page, change, now, current, pageBytes, windowBytes]
-  )
 
   // Opening: at the live end the first time, and where the reader left it on a return.
   useEffect(() => {
@@ -638,7 +682,10 @@ export function RetainedOutput({
   const tryAgain = () => {
     const read = lastFailed.current
     if (read.read === 'opening') void openAtEnd()
-    else if (read.read === 'newer') void readNewer()
+    else if (read.read === 'newer') {
+      catchUp.current.failed = false
+      void readNewer(read.toEnd)
+    }
     else if (read.by === 'person' || read.by.over) void readOlder('person')
     else {
       read.by.failed = false
