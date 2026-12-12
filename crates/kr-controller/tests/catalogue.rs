@@ -5851,6 +5851,101 @@ mod native_bridges {
         assert!(left_out[0].tester_not_trusted && left_out[0].detail.contains(said));
     }
 
+    /// What the doctor advises for the catalogue's state now: the repositories' evidence as the
+    /// controller reads it from the catalogue, with the repositories whose index the computation
+    /// could not read named as its round names them, put through the check that makes the advice.
+    #[cfg(unix)]
+    async fn the_doctors_remedy(host: &Host) -> String {
+        use kr_protocol::hostinfo::configuration::EnrolmentBudgets;
+
+        let later = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut repositories = host.module.evidence_within(later).await.expect("readable");
+        let snapshot = host
+            .module
+            .snapshot_within(&[], later)
+            .await
+            .expect("computed");
+        for unread in &snapshot.unread {
+            let name = unread.repository.to_string();
+            for repository in repositories
+                .iter_mut()
+                .filter(|repository| repository.name == name)
+            {
+                repository.index_unread = true;
+            }
+        }
+        assert!(
+            repositories
+                .iter()
+                .any(|repository| repository.index_unread),
+            "the computation could not read an index: {repositories:?}"
+        );
+        let evidence = kr_controller::catalogue::evidence::Evidence {
+            repositories,
+            warnings: vec!["a catalogue whose index cannot be read".to_owned()],
+        };
+        kr_controller::config::catalogue::check(Some(&evidence), EnrolmentBudgets::default())
+            .remedy()
+            .expect("a degraded check advises")
+            .to_owned()
+    }
+
+    /// The doctor promises an update of the host only for an unreadable index that an update
+    /// repairs: the tester catalogue the seed made, which nothing pins, is repaired by a newer build
+    /// that carries a newer catalogue; once the owner pins it to the generation in use, a newer
+    /// build leaves it as it is, and the advice says that neither this build nor an update repairs
+    /// it. The words come from the real catalogue, through the evidence the controller reads.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_doctor_promises_no_update_for_the_unreadable_index_of_a_pinned_tester_catalogue() {
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let official = kr_plugin_catalogue::RepositoryId::new("official").expect("an identifier");
+        let kept = kept_indexes(&host);
+        assert!(!kept.is_empty(), "the catalogue's store holds an index");
+        let promise = "an update of this host to a newer build";
+
+        // The control: nothing pins the catalogue, so an update repairs it and the advice says so.
+        spoil_documents(&kept);
+        let advice = the_doctors_remedy(&host).await;
+        assert!(
+            advice.contains(promise),
+            "the control: an update repairs an unpinned tester catalogue: {advice}"
+        );
+
+        // The owner pins the generation in use, and the same index cannot be read.
+        put_indexes_back(&kept);
+        {
+            let mut catalogue = host.module.catalogue().lock().await;
+            let in_use = catalogue
+                .repository_views()
+                .expect("readable")
+                .into_iter()
+                .find(|view| view.enrolment.id == official)
+                .and_then(|view| view.active)
+                .expect("the seed activated a generation");
+            catalogue
+                .pin(
+                    &official,
+                    Some(kr_protocol::ids::RepositoryGeneration::new(
+                        in_use.generation,
+                    )),
+                )
+                .expect("the owner pinned it");
+        }
+        spoil_documents(&kept);
+        let advice = the_doctors_remedy(&host).await;
+        assert!(
+            !advice.contains(promise),
+            "a newer build leaves a pinned catalogue as it is, so no update is promised: {advice}"
+        );
+        assert!(
+            advice.contains("neither this build nor an update of this host repairs it"),
+            "{advice}"
+        );
+    }
+
     /// A daemon that starts again as a build with no tester set raises the admission revision
     /// before it serves anything, and the admissions it then computes give the release that a
     /// worker's binding would hold an empty cap and an end at the next boundary, and no new
