@@ -7,6 +7,10 @@
  * New token names carry a fallback so that this file works with the tokens as they are.
  */
 
+.first-run-frame {
+  display: contents;
+}
+
 .first-run-page {
   box-sizing: border-box;
   min-block-size: 100dvh;
@@ -290,6 +294,46 @@ input.first-run-code,
   max-height: min(12rem, max(80px, calc(var(--visible-height, 100dvh) * 0.49 - var(--toast-controls) - 24px)));
 }
 
+/* A rejected service address stays in its own scroll area below the message. */
+.first-run-frame:has(.first-run-service):has(> .toast:not([data-with-action])) {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-start: var(--pan, 0px);
+  block-size: var(--visible-height, 100dvh);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.first-run-page:has(.first-run-service):has(~ .toast:not([data-with-action])) {
+  position: static;
+  grid-row: 2;
+  block-size: auto;
+  padding-block-start: 6px;
+}
+
+.first-run-page:has(~ .toast) .first-run-service input {
+  min-block-size: max(var(--target), 1.6rem);
+}
+
+.first-run-page:has(.first-run-service) ~ .toast:not([data-with-action]) {
+  position: relative;
+  top: auto;
+  grid-row: 1;
+  margin-top: max(4px, env(safe-area-inset-top, 0px));
+  max-width: calc(100vw - 32px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  flex-wrap: nowrap;
+  transition-property: opacity;
+}
+
+.first-run-page:has(.first-run-service) ~ .toast:not([data-with-action]) .toast-main {
+  min-width: 0;
+}
+
+.first-run-page:has(.first-run-service) ~ .toast:not([data-with-action]) .toast-text {
+  max-height: clamp(var(--target), calc(var(--visible-height, 100dvh) * 0.4 - 24px), 12rem);
+}
+
 .first-run-problem {
   margin: 0;
   display: flex;
@@ -367,7 +411,7 @@ input.first-run-code,
 
 @media (prefers-contrast: more) {
   .first-run-value,
-  .first-run-code {
+  input.first-run-code {
     border: 2px solid currentColor;
   }
 

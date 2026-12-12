@@ -106,13 +106,13 @@ export function FirstRun({
   // The first launch draws the notices that the application draws elsewhere: a stop's words, a
   // failure of a read or a scan.
   return (
-    <>
+    <div className="first-run-frame">
       {asking ? (
         <NotifyScreen host={host} onDone={answered} />
       ) : (
         <PairingFlow device="phone" drawn={<PairScreens surface={surface} onPaired={paired} />} />
       )}
       <Toast message={toast} onDismiss={dismissToast} />
-    </>
+    </div>
   )
 }

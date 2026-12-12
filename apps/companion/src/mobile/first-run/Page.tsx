@@ -78,7 +78,10 @@ export function Page({
       height = formPage.clientHeight
       const field = formPage.querySelector('input:focus')
       if (!field) return
-      if (turned || (shrank && field.getBoundingClientRect().bottom > formPage.getBoundingClientRect().bottom)) {
+      const input = field.getBoundingClientRect()
+      const bounds = formPage.getBoundingClientRect()
+      const behindNotice = input.top < bounds.top && field.closest('.first-run-service') && formPage.nextElementSibling?.matches('.toast')
+      if (turned || (shrank && (input.bottom > bounds.bottom || behindNotice))) {
         field.scrollIntoView({ block: 'nearest' })
       }
     })

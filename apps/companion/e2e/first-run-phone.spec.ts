@@ -7,7 +7,7 @@
 import { expect, test, type Locator, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
-import { expectKeyboardDown, keyboard } from './keyboard'
+import { androidWindow, expectKeyboardDown, keyboard } from './keyboard'
 import { brokenAddress, brokenWords, overrunning } from './layout'
 import type { AccountView, ListedComputer, MachinesView } from '../src/model/account'
 
@@ -322,6 +322,9 @@ for (const surface of ['ios', 'android'] as const) {
           const pair = page.getByTestId('pair')
           const back = page.getByTestId('enter-back')
           await expect(field).toBeFocused()
+          if (small && await page.evaluate(() => matchMedia('(prefers-contrast: more)').matches)) {
+            await expect(field).toHaveCSS('border-top-width', '2px')
+          }
           await field.fill('123')
           await expect(pair).toBeDisabled()
           await keyboard(page, inset)
@@ -399,6 +402,8 @@ for (const surface of ['ios', 'android'] as const) {
         await expect(notice).toContainText('That is not a service this device can use.')
         await expect(field).toBeFocused()
         await aboveKeyboard(notice, false)
+        await aboveKeyboard(field, false)
+        await aboveKeyboard(notice.getByRole('button', { name: 'Dismiss' }), false)
         await picture(page, `service-error-${label}`)
         await expect(current).toHaveText('reach.kala.to')
         await notice.getByRole('button', { name: 'Dismiss' }).click()
@@ -736,6 +741,47 @@ for (const surface of ['ios', 'android'] as const) {
   }
 }
 
+test('Android keyboard resize keeps the service error clear of the address and Dismiss', async ({ page }) => {
+  await withSystemTextScale(page, LARGEST)
+  await page.setViewportSize(NARROWEST)
+  await page.goto('/harness.html?surface=android&first_run=1&scan=both')
+  await expect(page.getByRole('heading', { name: 'Pair your computer' })).toBeVisible()
+  await page.evaluate(() => {
+    window.krTestHost?.setPairing({
+      state: {
+        state: 'ended',
+        failure: { kind: 'service_not_pairing', tries_left: null },
+        mode: 'code',
+        service: 'reach.kala.to'
+      }
+    })
+  })
+  await page.getByTestId('failure-action').click()
+  const field = page.getByTestId('service-input')
+  await field.fill('invalid')
+  await androidWindow(page, 260, true)
+  await aboveKeyboard(field, true)
+  await field.press('Enter')
+  const notice = page.locator('.toast')
+  const dismiss = notice.getByRole('button', { name: 'Dismiss' })
+  await expect(notice).toContainText('That is not a service this device can use.')
+  await expect(field).toBeFocused()
+  await expect.poll(() => field.evaluate((input) => {
+    const message = document.querySelector('.toast')
+    return message !== null && message.getBoundingClientRect().bottom <= input.getBoundingClientRect().top
+  }), { message: 'Android service error clears the address' }).toBe(true)
+  await aboveKeyboard(field, false)
+  await aboveKeyboard(notice, false)
+  await aboveKeyboard(dismiss, false)
+  await picture(page, 'android-resized-error')
+  await dismiss.click()
+  await expect(notice).toHaveCount(0)
+  await androidWindow(page, 568, false)
+  await expect(field).toHaveValue('invalid')
+  await expect(page.getByTestId('service-current')).toHaveText('reach.kala.to')
+  expect(await page.evaluate(() => window.krTestHost?.requestedOrigins)).toEqual(['invalid'])
+})
+
 test('Android resizes the whole WebView once and Back stays reachable at the largest text size', async ({ page }) => {
   await withSystemTextScale(page, LARGEST)
   await page.setViewportSize(NARROWEST)
@@ -745,13 +791,15 @@ test('Android resizes the whole WebView once and Back stays reachable at the lar
   await expect(field).toBeFocused()
   await field.fill('123')
   // Native padding shrinks the layout and visual viewports together.
-  await page.setViewportSize({ width: 320, height: 300 })
+  await androidWindow(page, 300, true)
   const form = page.getByRole('main')
   await expect.poll(async () => (await form.boundingBox())?.height).toBe(300)
   await aboveKeyboard(field, false)
   await expect(field).toBeFocused()
   await expect(field).toHaveValue('123')
   await picture(page, 'android-resized-field')
+  await aboveKeyboard(page.getByTestId('pair'), true)
+  await aboveKeyboard(page.getByTestId('paste-invitation'), true)
   const back = page.getByTestId('enter-back')
   await wheelToBack(page, back)
   await expect(field).toBeFocused()
@@ -765,7 +813,7 @@ test('Android resizes the whole WebView once and Back stays reachable at the lar
   await aboveKeyboard(back, false)
   await picture(page, 'android-resized-back')
   await back.click()
-  await page.setViewportSize(NARROWEST)
+  await androidWindow(page, 568, false)
   await expect(page.getByRole('heading', { name: 'Pair your computer' })).toBeInViewport()
   expect(await page.evaluate(() => window.krTestHost?.startedCodes)).toEqual([])
 })
