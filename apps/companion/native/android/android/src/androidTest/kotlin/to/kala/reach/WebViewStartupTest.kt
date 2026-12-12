@@ -3,17 +3,23 @@ package to.kala.reach
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.webkit.WebView
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import to.kala.reach.companion.mobile.NotificationRoute
 import to.kala.reach.companion.mobile.WebViewProvider
+import to.kala.reach.platform.rememberAttention
+import to.kala.reach.platform.requestsAttention
+import to.kala.reach.platform.takeAttention
 
 @RunWith(AndroidJUnit4::class)
 class WebViewStartupTest {
@@ -84,6 +90,80 @@ class WebViewStartupTest {
             assertNull(restart.extras)
             assertNull(restart.data)
             assertNull(restart.clipData)
+        }
+    }
+
+    private fun withWindow(check: (KeyboardInsetsActivity) -> Unit) {
+        ActivityScenario.launch(KeyboardInsetsActivity::class.java).use { scenario ->
+            scenario.onActivity { host ->
+                val original = host.intent
+                try {
+                    check(host)
+                } finally {
+                    host.intent = original
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aLiveBrowserResultNeitherSuppliesNorReplacesATap() {
+        withWindow { host ->
+            host.intent = freshLaunch(host, true)
+            host.rememberAttention(host.intent)
+            assertEquals(NotificationRoute.ATTENTION, host.intent.takeAttention())
+            assertNull(host.intent.takeAttention())
+
+            val callback = Intent(Intent.ACTION_VIEW, Uri.parse("https://reach.kala.to/app/oauth/callback"))
+                .putExtra(NotificationRoute.EXTRA, NotificationRoute.ATTENTION)
+            host.rememberAttention(callback)
+            assertNull(host.intent.takeAttention())
+
+            val tap = freshLaunch(host, true)
+            host.rememberAttention(tap)
+            host.rememberAttention(callback)
+            assertEquals(Intent.ACTION_VIEW, callback.action)
+            assertEquals("/app/oauth/callback", callback.data?.path)
+            assertEquals(NotificationRoute.ATTENTION, host.intent.takeAttention())
+            host.rememberAttention(tap)
+            assertNull(host.intent.takeAttention())
+        }
+    }
+
+    @Test
+    fun eachWindowRestoresOnlyPendingAttentionAndItsOwnState() {
+        withWindow { host ->
+            val stale = Intent(Intent.ACTION_VIEW, Uri.parse("https://reach.kala.to/app/oauth/callback"))
+                .putExtra("ignored", true)
+            val plain = Bundle().apply { putInt("window", 1) }
+            assertSame(plain, plain.mainState())
+            assertFalse(plain.pendingAttention(freshLaunch(host, true)))
+            host.intent = stale
+            host.restoreMainLaunch(null)
+            assertSame(stale, host.intent)
+
+            for (pending in listOf(true, false)) {
+                val update = Bundle().apply { putBoolean(UPDATE_STATE, pending) }
+                assertNull(update.mainState())
+                host.intent = stale
+                host.restoreMainLaunch(update)
+                assertNull(host.intent.data)
+                assertFalse(host.intent.hasExtra("ignored"))
+                assertEquals(pending, host.intent.requestsAttention())
+
+                val main = Bundle().apply { saveMainRoute(host.intent) }
+                assertSame(main, main.mainState())
+                assertEquals(pending, main.pendingAttention(freshLaunch(host, !pending)))
+                host.intent = stale
+                host.restoreMainLaunch(main)
+                assertNull(host.intent.data)
+                assertEquals(if (pending) NotificationRoute.ATTENTION else null, host.intent.takeAttention())
+
+                val consumed = Bundle().apply { saveMainRoute(host.intent) }
+                host.intent = freshLaunch(host, true)
+                host.restoreMainLaunch(consumed)
+                assertNull(host.intent.takeAttention())
+            }
         }
     }
 }

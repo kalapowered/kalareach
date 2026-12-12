@@ -47,7 +47,6 @@ import to.kala.reach.companion.mobile.CallRefused
 import to.kala.reach.companion.mobile.CallWire
 import to.kala.reach.companion.mobile.CurrentTokenHolder
 import to.kala.reach.companion.mobile.KeyFilings
-import to.kala.reach.companion.mobile.NotificationRoute
 import to.kala.reach.companion.mobile.OwnerAuthenticators
 import to.kala.reach.companion.mobile.PreviewKeySet
 import to.kala.reach.companion.mobile.PushStores
@@ -146,12 +145,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     private val queued = ArrayDeque<JSObject>()
 
     override fun load(webView: WebView) {
-        // The screen a tap on a notification opened the application on, if it did: kept until the
-        // application asks, which is once.
-        activity.intent?.getStringExtra(NotificationRoute.EXTRA)?.let {
-            route = it
-            activity.intent.removeExtra(NotificationRoute.EXTRA)
-        }
+        PluginManager.activity?.let { current -> current.rememberAttention(current.intent) }
         // Without its start the verifier refuses every certificate, so an HTTPS request fails and
         // says so; everything that needs no request keeps working, rather than the application
         // failing to start. The log says which happened.
@@ -310,8 +304,6 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     // (which the receiver reads without the application running), the limited key store, and the
     // screen a tap on a notification opened the application on.
 
-    private var route: String? = null
-
     private val noBackup: File
         get() = activity.noBackupFilesDir
 
@@ -432,8 +424,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     /** The screen a tap on a notification opened the application on, once. */
     @Command
     fun pushRoute(invoke: Invoke) {
-        val taken = route
-        route = null
+        val taken = PluginManager.activity?.intent?.takeAttention()
         invoke.resolve(JSObject().put("route", taken ?: JSONObject.NULL))
     }
 
@@ -720,10 +711,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     override fun onNewIntent(intent: Intent) {
-        intent.getStringExtra(NotificationRoute.EXTRA)?.let {
-            route = it
-            intent.removeExtra(NotificationRoute.EXTRA)
-        }
+        PluginManager.activity?.rememberAttention(intent)
         val data = intent.data ?: return
         if (intent.action != Intent.ACTION_VIEW || data.scheme != "https" ||
             data.host != CALLBACK_HOST || data.path != CALLBACK_PATH

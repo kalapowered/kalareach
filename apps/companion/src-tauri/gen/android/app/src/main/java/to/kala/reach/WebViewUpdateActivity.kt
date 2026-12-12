@@ -17,16 +17,17 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import to.kala.reach.companion.mobile.NotificationRoute
 import to.kala.reach.companion.mobile.WebViewProvider
+import to.kala.reach.platform.requestsAttention
 
 // The factory can choose a different class after a provider update or a process restart.
 internal const val UPDATE_STATE = "to.kala.reach.webview.update"
+internal const val MAIN_ATTENTION = "to.kala.reach.webview.returned"
 
-internal fun Intent.requestsAttention(): Boolean = try {
-  action == Intent.ACTION_MAIN && data == null &&
-    getStringExtra(NotificationRoute.EXTRA) == NotificationRoute.ATTENTION
-} catch (_: RuntimeException) {
-  false
-}
+internal fun Bundle?.mainState(): Bundle? = this?.takeUnless { it.containsKey(UPDATE_STATE) }
+
+internal fun Bundle?.pendingAttention(launch: Intent): Boolean =
+  if (this == null) launch.requestsAttention()
+  else getBoolean(if (containsKey(UPDATE_STATE)) UPDATE_STATE else MAIN_ATTENTION)
 
 internal fun freshLaunch(context: Context, attention: Boolean): Intent =
   Intent(context, MainActivity::class.java).apply {
@@ -48,7 +49,7 @@ class WebViewUpdateActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     // Never restore a Tauri window into this native screen.
     super.onCreate(null)
-    attention = savedInstanceState?.getBoolean(UPDATE_STATE) ?: intent.requestsAttention()
+    attention = savedInstanceState.pendingAttention(intent)
     setIntent(freshLaunch(this, attention))
     showUpdate(currentProvider())
   }
