@@ -123,7 +123,7 @@ as `notifications/claude/channel/permission` with the same `params.request_id` a
 ## Terminal commands
 
 The `terminal_commands` field was added to the connector table in SDK 0.1.14. List only slash
-commands you tested on the qualified build. Give each a `name` and a `summary`. The web page will
+commands you tested on the qualified build. Give each a `name` and a `summary`. The page will
 add the `/` to the beginning of your command, so you must omit it here. Each command name must be
 between 1 and 64 printable ASCII characters (no spaces, slashes, or dollar signs), and must differ
 from all other slash commands by at least one byte. Each command summary can be up to 1000 Unicode
