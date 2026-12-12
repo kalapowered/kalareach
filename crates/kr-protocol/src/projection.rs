@@ -580,11 +580,11 @@ pub struct ProjectionSnapshot {
     pub hyperlink: Nullable<ProjectedHyperlink>,
     /// The canonical palette and its provenance.
     pub palette: PaletteState,
-    /// The oldest row still retained anywhere. For a client that is not drawn the rows above the
-    /// live screen, this is the live screen's top row.
+    /// The oldest row that the buffer that is showing still holds. For a client that is not drawn
+    /// the rows above the live screen, this is the live screen's top row.
     pub oldest_retained_row: U64,
-    /// Whether rows below `oldest_retained_row` have been evicted. For such a client it is always
-    /// false.
+    /// Whether rows below `oldest_retained_row` have been evicted. For a client that is not drawn
+    /// the rows above the live screen, it is always false.
     pub evicted: bool,
     /// Whether the session has had to shorten content to stay inside a resident-state bound.
     ///
@@ -607,11 +607,11 @@ pub struct ProjectionRowPage {
     pub buffer: ProjectedBuffer,
     /// The rows, in stable-identifier order.
     pub rows: Vec<ProjectedRow>,
-    /// The oldest row still retained anywhere. For a client that is not drawn the rows above the
-    /// live screen, this is the live screen's top row.
+    /// The oldest row that this page's buffer still holds. For a client that is not drawn the rows
+    /// above the live screen, this is the live screen's top row.
     pub oldest_retained_row: U64,
-    /// Whether rows below `oldest_retained_row` have been evicted. For such a client it is always
-    /// false.
+    /// Whether rows below `oldest_retained_row` have been evicted. For a client that is not drawn
+    /// the rows above the live screen, it is always false.
     pub evicted: bool,
     /// Whether more pages of this snapshot follow.
     ///
@@ -667,11 +667,11 @@ pub struct ProjectionDelta {
     pub dimensions: Nullable<Dimensions>,
     /// The saved cursors, when one was saved or restored.
     pub saved_cursors: Nullable<Vec<SavedCursorState>>,
-    /// The oldest row still retained anywhere. For a client that is not drawn the rows above the
-    /// live screen, this is the live screen's top row.
+    /// The oldest row that the buffer that is showing still holds. For a client that is not drawn
+    /// the rows above the live screen, this is the live screen's top row.
     pub oldest_retained_row: U64,
-    /// Whether rows below `oldest_retained_row` have been evicted. For such a client it is always
-    /// false.
+    /// Whether rows below `oldest_retained_row` have been evicted. For a client that is not drawn
+    /// the rows above the live screen, it is always false.
     pub evicted: bool,
     /// Whether the session has had to shorten content to stay inside a resident-state bound.
     pub degraded: bool,

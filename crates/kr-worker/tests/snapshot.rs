@@ -2024,7 +2024,7 @@ async fn the_viewport_names_the_first_row_of_the_page_and_a_scroll_moves_it() {
     );
     assert!(
         header.oldest_retained_row.get() <= first_visible,
-        "the snapshot states the oldest row still retained anywhere"
+        "the snapshot states the oldest row that the buffer that is showing still holds"
     );
 }
 
