@@ -6,6 +6,7 @@ import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 
 import type { PairingModel } from '../../pairing/PairingFlow'
 import { STOP_LATE_WORDS } from '../../pairing/words'
+import { useKeyboardInset } from '../useLifecycle'
 import './first-run.css'
 
 /** The line that says what a stop is doing, which the controls that wait on a stop point at. */
@@ -54,6 +55,8 @@ export function Page({
   readonly settled?: boolean
   readonly onKeyDown?: (event: KeyboardEvent) => void
 }): ReactNode {
+  useKeyboardInset()
+  const page = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     // A new screen starts at its top: the screen before it may have been scrolled.
@@ -61,8 +64,37 @@ export function Page({
     root.scrollTop = 0
     if (focusHeading) heading.current?.focus({ preventScroll: true })
   }, [focusHeading])
+  useEffect(() => {
+    const formPage = page.current
+    if (!formPage?.querySelector('input') || typeof ResizeObserver === 'undefined') return
+    // Focus can precede the keyboard. Keep a field in view as the keyboard rises,
+    // but leave the page where the person scrolled to the actions below the field.
+    let width = 0
+    let height = 0
+    let notice: Element | null = null
+    const observer = new ResizeObserver(() => {
+      const turned = width !== formPage.clientWidth
+      const shrank = height > formPage.clientHeight
+      width = formPage.clientWidth
+      height = formPage.clientHeight
+      const next = formPage.nextElementSibling
+      const arrived = next !== notice && next?.matches('.toast')
+      notice = next
+      const field = formPage.querySelector('input:focus')
+      if (!field) return
+      const input = field.getBoundingClientRect()
+      const bounds = formPage.getBoundingClientRect()
+      const behindNotice = arrived && input.top < bounds.top && field.closest('.first-run-service')
+      if (turned || (shrank && (input.bottom > bounds.bottom || behindNotice))) {
+        field.scrollIntoView({ block: 'nearest' })
+      }
+    })
+    observer.observe(formPage)
+    return () => { observer.disconnect() }
+  }, [])
   return (
     <main
+      ref={page}
       className="first-run-page"
       data-center={center}
       data-quiet={quiet}

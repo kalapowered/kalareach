@@ -18,6 +18,8 @@ use kr_client::shown::Shown;
 use kr_shell_integration::contract::qualification::ShellKind;
 use kr_shell_integration::host::startup::HomeLayout;
 
+use super::course::Go;
+
 /// The line that opens the block.
 pub const BEGIN: &str = "# >>> kalareach: kr on the search path >>>";
 /// The line that closes the block.
@@ -264,7 +266,7 @@ pub fn holds(bytes: &[u8], profile: &Profile, directory: &Path) -> Result<Held, 
         _ => {
             return Err(shown!(
                 "{} has a mark of setup's block that stands alone, twice or out of order, so setup \
-                 writes nothing there: take the marked lines out by hand, then run setup again",
+                 writes nothing there: take the marked lines out by hand",
                 Shown::root(&profile.file)
             ));
         }
@@ -278,8 +280,7 @@ pub fn holds(bytes: &[u8], profile: &Profile, directory: &Path) -> Result<Held, 
     if find_block(&without_carriage_returns(bytes), &block).len() == 1 {
         return Ok(Held::Another(shown!(
             "{} holds setup's block for {}, but the line ends of the block were changed: set the \
-             line ends of the block's lines back to a line feed alone, or take the block out, then \
-             run setup again",
+             line ends of the block's lines back to a line feed alone, or take the block out",
             Shown::root(&profile.file),
             Shown::root(directory)
         )));
@@ -301,7 +302,7 @@ pub fn holds(bytes: &[u8], profile: &Profile, directory: &Path) -> Result<Held, 
     Ok(Held::Another(match other {
         Some(other) => shown!(
             "{} holds setup's block for {}, not for {}: change the line between its marks to `{}`, \
-             or take the block out, then run setup again",
+             or take the block out",
             Shown::root(&profile.file),
             Shown::root(Path::new(other)),
             Shown::root(directory),
@@ -309,7 +310,7 @@ pub fn holds(bytes: &[u8], profile: &Profile, directory: &Path) -> Result<Held, 
         ),
         None => shown!(
             "{} holds lines between setup's marks that are not setup's block for {}: change the \
-             line between the marks to `{}`, or take the block out, then run setup again",
+             line between the marks to `{}`, or take the block out",
             Shown::root(&profile.file),
             Shown::root(directory),
             to_write
@@ -620,6 +621,12 @@ pub fn held(profile: &Profile, home: &Path, directory: &Path) -> Result<Held, Sh
     }
 }
 
+/// Why no block is written where [`block`] is none.
+#[must_use]
+pub fn unholdable() -> Shown {
+    Shown::said("the directory of kr has a character that a profile line cannot hold safely")
+}
+
 /// Appends the block that puts `directory` on the search path to the profile, once.
 ///
 /// The profile has to be a regular file inside `home` by its real path, and so does every
@@ -631,11 +638,9 @@ pub fn held(profile: &Profile, home: &Path, directory: &Path) -> Result<Held, Sh
 /// Says why the block was not written. A write that failed half way is cut back to what the file
 /// was, unless another program wrote to the file meanwhile: then the file is left and the words
 /// say that it may hold a partial block.
-pub fn add(profile: &Profile, home: &Path, directory: &Path) -> Result<Added, Shown> {
+pub fn add(profile: &Profile, home: &Path, directory: &Path, _go: Go) -> Result<Added, Shown> {
     let Some(block) = block(profile.syntax, directory) else {
-        return Err(Shown::said(
-            "the directory of kr has a character that a profile line cannot hold safely",
-        ));
+        return Err(unholdable());
     };
     let Some(mut file) = open(profile, home, Open::Append)? else {
         return Err(not_regular(profile));
@@ -736,7 +741,7 @@ fn lock(profile: &Profile, file: &File) -> Result<(), Shown> {
         }
     }
     Err(shown!(
-        "{} is in use by another run of setup: wait for it, then run setup again",
+        "{} is in use by another run of setup: wait for it",
         Shown::root(&profile.file)
     ))
 }

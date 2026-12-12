@@ -19,8 +19,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kr_cli::setup::{OPENING_PROMPT, OPENING_STOPPED};
 use kr_ipc::client::LocalClient;
 use kr_ipc::endpoint::Listener;
+use kr_ipc::testing::started_environment::{StartedEnvironment, USER_MANAGER_VARIABLES};
 use kr_ipc::verify::WorkerIdentity;
 use kr_protocol::confirmation::{OwnerConfirmationPendingParams, OwnerConfirmationPendingResult};
 use kr_protocol::hello::PROTOCOL_VERSION;
@@ -45,6 +47,13 @@ use support::kr;
 
 /// How long a wait for something to happen is given. It fails when the thing never happens.
 const LIVENESS_DEADLINE: Duration = Duration::from_secs(120);
+
+/// The steps of `kr setup` that a case skips to leave the pairing alone: the run's one prompt is
+/// then the opening's, and no other step reads or changes anything of the machine.
+const SETUP_STEPS_BUT_THE_PAIRING: [&str; 12] = [
+    "check", "path", "shell", "startup", "network", "start", "login", "boot", "linger", "power",
+    "agents", "account",
+];
 
 /// Returns an executable the workspace builds beside this test, when it has been built.
 fn beside_this_test(name: &str) -> Option<PathBuf> {
@@ -97,7 +106,12 @@ impl Host {
         std::fs::create_dir_all(&bin).expect("a directory for the executable");
         let controller = copy_into(&controller, &bin, "kr-controller");
         let log = std::fs::File::create(temp.root().join("daemon.log")).expect("the daemon's log");
-        let child = std::process::Command::new(&controller)
+        let mut command = std::process::Command::new(&controller);
+        // The daemon is given a home and a search path inside the tree, not the person's. It keeps
+        // the variables of the user's service manager, which it chooses its supervisor by.
+        StartedEnvironment::within(temp.root())
+            .apply_keeping(&mut command, &USER_MANAGER_VARIABLES);
+        let child = command
             .current_dir(temp.root())
             .arg("--runtime-dir")
             .arg(temp.root().join("r"))
@@ -186,6 +200,23 @@ impl Host {
             .expect("runs kr")
     }
 
+    /// Proves on the host that no invitation is open. The host offers one invitation at a time and
+    /// refuses a second as already on offer, so a first-owner invitation that it issues now shows
+    /// that nothing was open before; the invitation is withdrawn again.
+    fn no_invitation_is_open(&self, because: &str) {
+        let terminal = self.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
+        let (succeeded, printed) = terminal.finish();
+        assert!(
+            succeeded && !printed.contains("already offering"),
+            "an invitation was open on the host ({because}): {printed}"
+        );
+        let cancelled = self.kr_json(&["pair", "cancel", &invitation_in(&printed), "--json"]);
+        assert_eq!(
+            cancelled["status"]["consumed"]["reason"], "cancelled",
+            "{cancelled}"
+        );
+    }
+
     /// Runs `kr` on plain pipes and reads what it printed as JSON.
     fn kr_json(&self, arguments: &[&str]) -> Value {
         let output = self.kr(arguments);
@@ -200,7 +231,76 @@ impl Host {
 
     /// Runs `kr` on a pseudo-terminal of its own, which is its controlling terminal.
     fn on_terminal(&self, arguments: &[&str], extra: &[(&str, &str)]) -> OnTerminal {
-        self.program_on_terminal(&kr(), arguments, extra)
+        self.program_on_terminal(&kr(), arguments, extra, &[])
+    }
+
+    /// Runs the `kr setup` of a copy of this host's `kr` on a pseudo-terminal of its own, with every
+    /// step skipped but the pairing, so that the run's one prompt is the opening's. `queued` is
+    /// written to the terminal before the program starts, as keys that were pressed before it ran.
+    /// `input_from` is the slave of another terminal that the program gets as its standard input.
+    ///
+    /// The copy stands in a folder of its own with the two programs a host needs beside it, so that
+    /// it runs as the `kr` of an installation, and its home is a folder of this host's.
+    fn setup_on_terminal(&self, queued: &[u8], input_from: Option<&Path>) -> OnTerminal {
+        let (installed, home, arguments) = self.setup_copy();
+        match input_from {
+            None => {
+                self.program_on_terminal(&installed, &arguments, &[("HOME", home.as_str())], queued)
+            }
+            Some(other) => {
+                // The shell opens the other terminal as standard input and runs `kr` in its place:
+                // the first terminal stays the controlling terminal and the program's output.
+                let mut run = vec![
+                    "-c",
+                    "tty=$1; shift; exec \"$@\" < \"$tty\"",
+                    "sh",
+                    other.to_str().expect("a path"),
+                    installed.to_str().expect("a path"),
+                ];
+                run.extend_from_slice(&arguments);
+                self.program_on_terminal(
+                    Path::new("/bin/sh"),
+                    &run,
+                    &[("HOME", home.as_str())],
+                    queued,
+                )
+            }
+        }
+    }
+
+    /// Runs the `kr setup` of a copy of this host's `kr`, as [`Self::setup_on_terminal`] does, with a
+    /// pipe as its standard input: the pseudo-terminal stays its controlling terminal and its output.
+    fn setup_on_terminal_with_piped_input(&self) -> OnTerminal {
+        let (installed, home, arguments) = self.setup_copy();
+        // The shell runs `kr` as the end of a pipeline, so that its standard input is the pipe that
+        // the first command of the pipeline writes to, and not a terminal.
+        let mut run = vec![
+            "-c",
+            "true | \"$@\"",
+            "sh",
+            installed.to_str().expect("a path"),
+        ];
+        run.extend_from_slice(&arguments);
+        self.program_on_terminal(Path::new("/bin/sh"), &run, &[("HOME", home.as_str())], &[])
+    }
+
+    /// The copy of this host's `kr` that a setup run starts, the home folder that it uses, and the
+    /// arguments of a run that skips every step but the pairing.
+    fn setup_copy(&self) -> (PathBuf, String, Vec<&'static str>) {
+        let bin = self.temp.root().join("setup-bin");
+        std::fs::create_dir_all(&bin).expect("a folder for the copy");
+        let installed = copy_into(&kr(), &bin, "kr");
+        for beside in ["kr-controller", "kr-worker"] {
+            std::fs::write(bin.join(beside), b"").expect("a program that stands beside kr");
+        }
+        let home = self.temp.root().join("home");
+        std::fs::create_dir_all(&home).expect("a home folder");
+        let mut arguments = vec!["setup"];
+        for step in SETUP_STEPS_BUT_THE_PAIRING {
+            arguments.extend(["--skip", step]);
+        }
+        let home = home.to_str().expect("a path").to_owned();
+        (installed, home, arguments)
     }
 
     /// Runs `kr` on a pseudo-terminal of its own, below `depth` shells that each wait for the one
@@ -221,14 +321,17 @@ impl Host {
             kr.to_str().expect("a path"),
         ];
         nested.extend_from_slice(arguments);
-        self.program_on_terminal(Path::new("/bin/sh"), &nested, &[])
+        self.program_on_terminal(Path::new("/bin/sh"), &nested, &[], &[])
     }
 
+    /// Runs `program` on a pseudo-terminal of its own. `queued` is typed on the terminal before the
+    /// program starts: it stands in the terminal's input queue until something reads or discards it.
     fn program_on_terminal(
         &self,
         program: &Path,
         arguments: &[&str],
         extra: &[(&str, &str)],
+        queued: &[u8],
     ) -> OnTerminal {
         let pty = native_pty_system()
             .openpty(PtySize {
@@ -238,6 +341,11 @@ impl Host {
                 pixel_height: 0,
             })
             .expect("opens a terminal");
+        let mut writer = pty.master.take_writer().expect("a writer");
+        if !queued.is_empty() {
+            writer.write_all(queued).expect("queues the keys");
+            writer.flush().expect("flushes the keys");
+        }
         let mut command = CommandBuilder::new(program);
         command.args(arguments);
         command.env_clear();
@@ -252,7 +360,6 @@ impl Host {
         let child = pty.slave.spawn_command(command).expect("starts kr");
         drop(pty.slave);
         let output = TerminalOutput::collect(pty.master.try_clone_reader().expect("a reader"));
-        let writer = pty.master.take_writer().expect("a writer");
         OnTerminal {
             child,
             output,
@@ -452,6 +559,30 @@ impl Drop for OnTerminal {
 const REAP_WITHIN: Duration = Duration::from_secs(5);
 
 impl OnTerminal {
+    /// Types `keys` on the terminal.
+    fn type_keys(&mut self, keys: &[u8]) {
+        self.writer.write_all(keys).expect("types on the terminal");
+        self.writer.flush().expect("flushes the keys");
+    }
+
+    /// Waits for the command to end for at most `bound`, and returns its exit code and what it
+    /// printed, or nothing where it still runs: a case that expects the end says so in its own
+    /// words.
+    fn ends_within(&mut self, bound: Duration) -> Option<(u32, String)> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().expect("the command's state") {
+                // Whatever the command wrote before it ended is read before the reader is judged.
+                std::thread::sleep(Duration::from_millis(200));
+                return Some((status.exit_code(), self.output.text()));
+            }
+            if started.elapsed() >= bound {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Waits for the command to end, and returns whether it succeeded and what it printed.
     fn finish(self) -> (bool, String) {
         let (code, printed) = self.finish_with_code();
@@ -560,12 +691,13 @@ fn copy_into(source: &Path, directory: &Path, name: &str) -> PathBuf {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_first_owner_invitation_is_confirmed_at_the_terminal() {
     let host = Host::start().await;
-    let mut terminal = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
-    terminal
-        .output
-        .expect("Type pair to issue the invitation", "kr asks the person");
-    terminal.writer.write_all(b"pair\r").expect("typed");
-    terminal.writer.flush().expect("flushed");
+    let terminal = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
+    // No word is asked: the invitation is issued at once, with the first owner's sentence above
+    // its code.
+    terminal.output.expect(
+        "The device that you approve becomes its owner",
+        "kr says what the device becomes",
+    );
     terminal
         .output
         .expect("kr pair confirm ", "kr issues the invitation");
@@ -621,6 +753,7 @@ async fn the_first_owner_is_not_confirmed_without_a_terminal() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    host.no_invitation_is_open("no terminal");
 }
 
 /// KR-REQ-10.53: a terminal inside a KalaReach session is not where the first owner is
@@ -636,10 +769,7 @@ async fn the_first_owner_is_not_confirmed_inside_a_session() {
         let (succeeded, printed) = terminal.finish();
         assert!(!succeeded, "{printed}");
         assert!(printed.contains(&format!("{variable} is set")), "{printed}");
-        assert!(
-            !printed.contains("Type pair"),
-            "nothing was asked: {printed}"
-        );
+        host.no_invitation_is_open(&format!("{variable} is set"));
     }
 }
 
@@ -653,10 +783,16 @@ async fn the_first_owner_is_not_confirmed_where_membership_is_unknown() {
     let (succeeded, printed) = terminal.finish();
     assert!(!succeeded, "{printed}");
     assert!(printed.contains("cannot be established"), "{printed}");
-    assert!(
-        !printed.contains("Type pair"),
-        "nothing was asked: {printed}"
-    );
+    // The descriptor that nobody can read is taken away again, so that a first-owner invitation
+    // can be asked of the host: what it shows is that the refused run issued none.
+    std::fs::remove_file(
+        host.temp
+            .environment()
+            .descriptors_dir()
+            .join("00000000-0000-4000-8000-000000000002.kr"),
+    )
+    .expect("takes the unreadable descriptor away");
+    host.no_invitation_is_open("the descriptor could not be read");
 }
 
 /// KR-REQ-10.53: an environment whose identity cannot be read may hold sessions nobody can ask
@@ -680,10 +816,17 @@ async fn the_first_owner_is_not_confirmed_where_an_environment_cannot_be_read() 
     let (succeeded, printed) = terminal.finish();
     assert!(!succeeded, "{printed}");
     assert!(printed.contains("cannot be identified"), "{printed}");
-    assert!(
-        !printed.contains("Type pair"),
-        "nothing was asked: {printed}"
-    );
+    // The environment without an identity is taken away again, so that a first-owner invitation
+    // can be asked of the host: what it shows is that the refused run issued none.
+    std::fs::remove_dir(
+        host.temp
+            .paths()
+            .state_root()
+            .join("environments")
+            .join("unidentified"),
+    )
+    .expect("takes the environment without an identity away");
+    host.no_invitation_is_open("the environment could not be identified");
 }
 
 /// KR-REQ-10.53: with a session live, a terminal outside it is still where the first owner is
@@ -693,12 +836,13 @@ async fn the_first_owner_is_not_confirmed_where_an_environment_cannot_be_read() 
 async fn the_first_owner_is_confirmed_outside_a_live_session() {
     let host = Host::start().await;
     let _session = host.session("exec cat");
-    let mut terminal = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
-    terminal
-        .output
-        .expect("Type pair to issue the invitation", "kr asks the person");
-    terminal.writer.write_all(b"pair\r").expect("typed");
-    terminal.writer.flush().expect("flushed");
+    let terminal = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
+    // No word is asked: the invitation is issued at once, with the first owner's sentence above
+    // its code.
+    terminal.output.expect(
+        "The device that you approve becomes its owner",
+        "kr says what the device becomes",
+    );
     let (succeeded, printed) = terminal.finish();
     assert!(succeeded, "kr pair invite: {printed}\n{}", host.log());
     assert!(printed.contains("kr pair confirm "), "{printed}");
@@ -728,7 +872,7 @@ async fn the_first_owner_is_not_confirmed_by_a_session_that_hides_its_variables(
         "{shown}"
     );
     assert!(!shown.contains("kr ended 0"), "{shown}");
-    assert!(!shown.contains("Type pair"), "nothing was asked: {shown}");
+    host.no_invitation_is_open("the run inside the session was refused");
 }
 
 /// KR-REQ-10.53: where a live session's worker cannot establish whether `kr` is one of its own, the
@@ -743,10 +887,7 @@ async fn the_first_owner_is_not_confirmed_where_a_worker_cannot_establish_member
     assert!(!succeeded, "{printed}");
     assert!(printed.contains("cannot be established"), "{printed}");
     assert!(printed.contains("could not be established"), "{printed}");
-    assert!(
-        !printed.contains("Type pair"),
-        "nothing was asked: {printed}"
-    );
+    host.no_invitation_is_open("the worker could not establish membership");
 }
 
 /// A host with no owner pairs its first owner before anything else: an invitation for a guest is
@@ -772,6 +913,7 @@ async fn the_guided_pairing_is_not_started_without_a_terminal() {
     let output = host.kr(&["pair", "--direct"]);
     let said = String::from_utf8_lossy(&output.stderr);
     assert_eq!(host.pending_confirmations().await, 0, "{said}");
+    host.no_invitation_is_open("no terminal");
     assert_eq!(output.status.code(), Some(6), "{said}");
     for subcommand in ["kr pair invite", "kr pair status", "kr pair confirm"] {
         assert!(said.contains(subcommand), "{subcommand} is named: {said}");
@@ -791,6 +933,7 @@ async fn the_guided_pairing_has_no_json_form() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(host.pending_confirmations().await, 0);
+    host.no_invitation_is_open("--json");
 }
 
 /// The guided pairing is not started inside a KalaReach session: with `KR_SESSION` or
@@ -810,10 +953,7 @@ async fn the_guided_pairing_is_not_started_inside_a_session() {
             0,
             "nothing reached the host: {printed}"
         );
-        assert!(
-            !printed.contains("Type pair"),
-            "nothing was asked: {printed}"
-        );
+        host.no_invitation_is_open(&format!("{variable} is set"));
         assert_eq!(code, 8, "{printed}");
         assert!(printed.contains(&format!("{variable} is set")), "{printed}");
     }
@@ -825,12 +965,13 @@ async fn the_guided_pairing_is_not_started_inside_a_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_guided_pairing_issues_the_owner_invitation_and_ends_cancelled_when_it_is_withdrawn() {
     let host = Host::start().await;
-    let mut terminal = host.on_terminal(&["pair", "--direct"], &[]);
-    terminal
-        .output
-        .expect("Type pair to issue the invitation", "kr asks the person");
-    terminal.writer.write_all(b"pair\r").expect("typed");
-    terminal.writer.flush().expect("flushed");
+    let terminal = host.on_terminal(&["pair", "--direct"], &[]);
+    // No word is asked: the invitation is issued at once, with the first owner's sentence above
+    // its code.
+    terminal.output.expect(
+        "The device that you approve becomes its owner",
+        "kr says what the device becomes",
+    );
     terminal.output.expect(
         "Scan this QR code with the new device",
         "kr issues the invitation",
@@ -877,12 +1018,11 @@ async fn the_guided_pairing_issues_the_owner_invitation_and_ends_cancelled_when_
     );
 
     // The invitation the subcommand issues is the same one: what the host holds of it is the same.
-    let mut plain = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
-    plain
-        .output
-        .expect("Type pair to issue the invitation", "kr asks the person");
-    plain.writer.write_all(b"pair\r").expect("typed");
-    plain.writer.flush().expect("flushed");
+    let plain = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
+    plain.output.expect(
+        "The device that you approve becomes its owner",
+        "kr says what the device becomes",
+    );
     plain
         .output
         .expect("kr pair confirm ", "kr issues the invitation");
@@ -915,12 +1055,11 @@ fn invitation_in(printed: &str) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     let host = Host::start().await;
-    let mut first = host.on_terminal(&["pair", "--direct"], &[]);
-    first
-        .output
-        .expect("Type pair to issue the invitation", "kr asks the person");
-    first.writer.write_all(b"pair\r").expect("typed");
-    first.writer.flush().expect("flushed");
+    let first = host.on_terminal(&["pair", "--direct"], &[]);
+    first.output.expect(
+        "The device that you approve becomes its owner",
+        "kr says what the device becomes",
+    );
     first.output.expect(
         "Scan this QR code with the new device",
         "kr issues the invitation",
@@ -942,9 +1081,7 @@ async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     let _ = second.writer.write_all(b"y\r");
     let _ = second.writer.flush();
     let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(60)
-        && matches!(second.child.try_wait(), Ok(None))
-        && !second.output.text().contains("Type pair")
+    while started.elapsed() < Duration::from_secs(60) && matches!(second.child.try_wait(), Ok(None))
     {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -976,10 +1113,6 @@ async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     );
     let (code, printed) = second.finish_with_code();
     assert_eq!(code, 8, "{printed}");
-    assert!(
-        !printed.contains("Type pair"),
-        "nothing was asked: {printed}"
-    );
 
     let cancelled = host.kr_json(&["pair", "cancel", &invitation, "--json"]);
     assert_eq!(
@@ -1112,4 +1245,161 @@ async fn answer_the_first_request_late(
     }
     // Every later request is read and none is answered, until the caller lets go of the connection.
     while reader.read_message::<ControlFrame>().await.is_ok() {}
+}
+
+/// What `kr setup` says where the person stops at its opening, and the opening's prompt, which it
+/// shows last before it waits for the person: both are the product's own constants.
+const NOTHING_CHANGED: &str = OPENING_STOPPED;
+
+/// The key that ends the input of a terminal, and the key that interrupts its program.
+const END_OF_INPUT: u8 = 0x04;
+const INTERRUPT: u8 = 0x03;
+
+/// How long a case gives `kr setup` to end after the key that stops it: far longer than the end
+/// takes, and far shorter than the pairing that a run which went on would wait in.
+const SETUP_STOPS_WITHIN: Duration = Duration::from_secs(20);
+
+/// An Enter that was typed before `kr setup` started is not the answer to its opening: the prompt
+/// throws away what stood in the terminal's queue. The end of the input that follows the prompt
+/// ends the run with nothing changed, and the host holds no invitation: the pairing never started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_enter_typed_before_setup_started_is_not_the_answer_to_its_opening() {
+    let host = Host::start().await;
+    let mut terminal = host.setup_on_terminal(b"\n", None);
+    terminal
+        .output
+        .expect(OPENING_PROMPT, "setup asks at its opening");
+    terminal.type_keys(&[END_OF_INPUT]);
+    let Some((code, printed)) = terminal.ends_within(SETUP_STOPS_WITHIN) else {
+        panic!(
+            "the queued Enter answered the opening, and setup went on: {}",
+            terminal.output.text()
+        );
+    };
+    assert_eq!(code, 0, "setup ended with a failure: {printed}");
+    assert!(printed.contains(NOTHING_CHANGED), "{printed}");
+    host.no_invitation_is_open("a queued Enter does not answer the opening");
+}
+
+/// Another terminal given as standard input cannot supply the Enter that answers the opening: the
+/// program reads its controlling terminal. The Enter typed on the other terminal changes nothing,
+/// and the end of the input typed on the controlling terminal ends the run with nothing changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_terminal_as_standard_input_cannot_answer_the_opening_of_setup() {
+    let host = Host::start().await;
+    let other = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("opens another terminal");
+    let name = other
+        .master
+        .tty_name()
+        .expect("the other terminal has a name");
+    let mut typed_there = other.master.take_writer().expect("a writer");
+    let mut terminal = host.setup_on_terminal(&[], Some(&name));
+    terminal
+        .output
+        .expect(OPENING_PROMPT, "setup asks at its opening");
+    typed_there
+        .write_all(b"\n")
+        .expect("types an Enter on the other terminal");
+    typed_there.flush().expect("flushes the Enter");
+    terminal.type_keys(&[END_OF_INPUT]);
+    let Some((code, printed)) = terminal.ends_within(SETUP_STOPS_WITHIN) else {
+        panic!(
+            "the Enter on the other terminal answered the opening, and setup went on: {}",
+            terminal.output.text()
+        );
+    };
+    assert_eq!(code, 0, "setup ended with a failure: {printed}");
+    assert!(
+        printed.contains(NOTHING_CHANGED),
+        "the Enter on the other terminal answered the opening: {printed}"
+    );
+    host.no_invitation_is_open("another terminal's Enter does not answer the opening");
+    // The other terminal stays open to the end: its slave end is held by this case.
+    drop(other);
+}
+
+/// An interrupt at the opening ends the run with a failure status, and the host holds no
+/// invitation: the pairing never started. The record is not looked at here, because every step but
+/// the pairing is skipped and nothing in this run could write one; that a stop at the opening
+/// writes no record is the case of `tests/setup.rs` whose steps have work to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupt_at_the_opening_of_setup_ends_the_run_and_starts_no_pairing() {
+    let host = Host::start().await;
+    let mut terminal = host.setup_on_terminal(&[], None);
+    terminal
+        .output
+        .expect(OPENING_PROMPT, "setup asks at its opening");
+    terminal.type_keys(&[INTERRUPT]);
+    let Some((code, printed)) = terminal.ends_within(SETUP_STOPS_WITHIN) else {
+        panic!("an interrupt did not end setup: {}", terminal.output.text());
+    };
+    assert_ne!(code, 0, "an interrupt is not an answer: {printed}");
+    host.no_invitation_is_open("an interrupt does not answer the opening");
+}
+
+/// The line that `kr setup` says just before it starts the pairing.
+const PAIRING_STARTS: &str = "Get the app on your phone";
+
+/// The words of the refusal that the guided pairing gives where its standard input or output is no
+/// terminal.
+const NO_TERMINAL_REFUSAL: &str = "kr pair guides the whole pairing at a terminal";
+
+/// How long a case gives the pairing that setup started to end on its own before it stops it.
+const PAIRING_SETTLES: Duration = Duration::from_secs(15);
+
+/// The words that setup says where the pairing's program could not be started.
+const PAIRING_NOT_STARTED: &str = "could not start `kr pair`";
+
+/// A run of `kr setup` whose standard input is a pipe and that has a controlling terminal accepts
+/// the opening's Enter from that terminal, and the pairing that it starts reads the same terminal:
+/// the pairing is not refused for a standard input that is no terminal. This host selects no
+/// rendezvous service, so the pairing that setup asks for ends at the host's refusal or waits for a
+/// device; either way it got past the terminal check, which a refusal for the standard input would
+/// not, and either way the program wrote words of its own after setup's line: an error of its own
+/// (`kr: `) or the invitation it made. A program that never started writes neither, and setup says
+/// that it could not start it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pairing_that_setup_starts_reads_the_controlling_terminal_when_standard_input_is_a_pipe()
+ {
+    let host = Host::start().await;
+    let mut terminal = host.setup_on_terminal_with_piped_input();
+    terminal
+        .output
+        .expect(OPENING_PROMPT, "setup asks at its opening");
+    terminal.type_keys(b"\n");
+    terminal
+        .output
+        .expect(PAIRING_STARTS, "setup goes on to the pairing");
+    let ended = terminal.ends_within(PAIRING_SETTLES).or_else(|| {
+        terminal.type_keys(&[INTERRUPT]);
+        terminal.ends_within(SETUP_STOPS_WITHIN)
+    });
+    let Some((_, printed)) = ended else {
+        panic!(
+            "setup did not end after the interrupt: {}",
+            terminal.output.text()
+        );
+    };
+    assert!(
+        !printed.contains(NO_TERMINAL_REFUSAL),
+        "the pairing refused the standard input of a run that has a controlling terminal: {printed}"
+    );
+    let after = printed
+        .split_once(PAIRING_STARTS)
+        .map_or("", |(_, after)| after);
+    assert!(
+        !after.contains(PAIRING_NOT_STARTED),
+        "the pairing's program could not be started: {printed}"
+    );
+    assert!(
+        after.contains("kr: ") || after.contains("Invitation "),
+        "the pairing's program wrote no words of its own, so it may never have started: {printed}"
+    );
 }

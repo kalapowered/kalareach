@@ -211,14 +211,28 @@ pub enum Command {
         "/blob/main/docs/host/remove.md"
     ))]
     Host(HostArguments),
-    /// Set this host up after its first install: one guided run that checks the system, puts `kr`
-    /// on the search path, sets up the shell, chooses how the host starts, joins the network,
-    /// starts the host's daemon, offers to have the host start by itself when you sign in or when
-    /// the system starts (and on Linux to turn lingering on for that), offers to keep a laptop
-    /// awake, and offers to connect the agents it finds. Each of those offers has its own question,
-    /// and its answer is no unless you say yes. Each step can be skipped, and a second run says
-    /// what is already done. `--json` is a form of output, not a dry run: it needs `--yes`, then
-    /// does the steps whose default answer is yes and prints one document.
+    /// Set this host up after its first install: in a terminal it lists what it will do, waits for
+    /// your Enter, then runs every step with no question (the path, the shell, the start of the
+    /// host, its start when you sign in or when the system starts, staying awake on mains power,
+    /// the agents it finds), signs this computer in (it waits until you are signed in, up to ten
+    /// minutes) and pairs your phone where no device is paired yet. Each step can be skipped, and
+    /// a second run changes nothing that is done. `--json` is a form of output, not a dry run: it
+    /// needs `--yes`, then does the steps and prints one document.
+    #[command(after_help = "\
+Each step has its own command, to run it by hand later:
+  path     add the folder of `kr` to PATH in your shell's startup file
+  shell    kr shell install
+  startup  kr host startup --set standalone
+  network  kr host network --join
+  start    kr host restart
+  login    kr host login-item install
+  boot     kr host startup --set service --boot
+  linger   kr host linger --enable
+  power    kr host power --set mains_only
+  agents   kr skill install --agent claude-code --scope user (and --agent codex)
+  account  kr account sign-in
+  pair     kr pair
+Setup adds no terminal profile: `kr host terminal-profile install` does.")]
     Setup(SetupArguments),
     /// Set up the managed shell integration, or report what it is.
     Shell(ShellArguments),
@@ -1812,15 +1826,15 @@ pub enum HostCommand {
 #[derive(Args)]
 pub struct SetupArguments {
     /// Skip one step: `check`, `path`, `shell`, `startup`, `network`, `login`, `start`, `boot`,
-    /// `linger`, `power`, `agents`, `terminal`, `account` or `pair`. May be given more than once.
+    /// `linger`, `power`, `agents`, `account` or `pair`. May be given more than once.
     #[arg(long = "skip", value_name = "STEP")]
     pub skip: Vec<String>,
-    /// Ask nothing: take the default answer to every question, and stop before the step that needs
-    /// a person at the keyboard. A yes covers the path, the shell, the standalone start, the
-    /// network, the start of the daemon now and the agents. It never covers the login item, the
-    /// boot start, lingering, the stay-awake setting or the terminal profiles: each of those needs
-    /// its own yes. The global `--json` needs it: `--json` alone is refused, and `--json --yes`
-    /// does the steps and prints one document.
+    /// Show no opening and ask nothing, and stop before the sign-in and the pairing, which need a
+    /// person at the keyboard. It runs the path, the shell, the standalone start, the network, the
+    /// start of the daemon now and the agents. The login item, the boot start, lingering and the
+    /// stay-awake setting stay off: a run at a terminal takes them. The terminal profile is no step
+    /// of setup: `kr host terminal-profile install` adds it. The global `--json` needs it:
+    /// `--json` alone is refused, and `--json --yes` does the steps and prints one document.
     #[arg(long)]
     pub yes: bool,
 }

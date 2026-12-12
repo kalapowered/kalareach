@@ -559,6 +559,21 @@ async fn a_value_typed_wrong_four_times_denies_the_device() {
     );
 }
 
+/// A value typed wrong once is refused: it is asked for again, the device is not denied, and the
+/// right value at the second typing pairs it.
+#[tokio::test]
+async fn a_value_typed_wrong_once_is_refused_and_asked_for_again_without_a_denial() {
+    let mut host = recorded(
+        vec![Standing::Waiting(Vec::new()), Standing::Waiting(Vec::new())],
+        vec![true],
+    );
+    host.typed.extend([Typed::Wrong, Typed::Right]);
+    let ended = drive(&mut host).await;
+    assert_eq!(host.denials(), 0, "{:?}", host.calls);
+    assert_eq!(host.confirms().len(), 2, "{:?}", host.calls);
+    assert_eq!(exit_of(&ended), None, "{:?}", host.calls);
+}
+
 /// A value that the host did not take while the device still waits (the two minutes of a value ran
 /// out while it was typed) is asked for again, with words that name the cause, inside the same
 /// limit of typings. The device is not withdrawn, and the host is read on a new connection.

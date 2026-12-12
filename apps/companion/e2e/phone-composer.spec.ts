@@ -16,7 +16,8 @@ import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
-import { expectCaretInView, expectKeyboardDown, keyboard } from './keyboard'
+import { LARGEST, withSystemTextScale } from './phone-sizes'
+import { androidWindow, bringAboveKeyboard, expectCaretInView, expectKeyboardDown, keyboard } from './keyboard'
 import { overrunning } from './layout'
 
 // A control that is not there fails its case at once, at the line that asks for it.
@@ -781,6 +782,14 @@ for (const screen of [
       if (typed) await expectFoundAbove(page, more, NARROW_KEYBOARD, 'the control beside Send')
       await expectFoundAbove(page, attach, NARROW_KEYBOARD, 'the attach opener')
       await expectCaretInView(field, NARROW_KEYBOARD)
+      // Nothing is lost for good: each opener is brought whole into view by the page's scroll.
+      const openers: Array<[string, Locator]> = [['the attach opener', attach]]
+      if (typed) openers.push(['the opener of the sheet of Send', more])
+      for (const [name, opener] of openers) {
+        const seen = await bringAboveKeyboard(opener, NARROW_KEYBOARD)
+        expect(seen.lacking, `what of ${name} a person does not see after the scroll`).toBeLessThanOrEqual(SHORT_OF_VIEW)
+        expect(seen.found, `a hit test at the centre of ${name} finds it`).toBe(true)
+      }
     })
   }
 }
@@ -2884,3 +2893,53 @@ for (const [phone, size, percent] of LINE_ROOMS) {
     await page.screenshot({ path: shot(`stop-room-${String(phone.width)}x${String(phone.height)}-${percent.replace('%', '')}`) })
   })
 }
+
+for (const scale of [1, LARGEST]) {
+  test(`Android keyboard resize keeps a long draft accessible at scale ${String(scale)}`, async ({ page }) => {
+    await withSystemTextScale(page, scale)
+    await openSession(page, PHONES[3])
+    const field = page.getByLabel('Message this session')
+    const tabs = page.locator('.m-tabbar')
+    const mark = page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })
+    const draft = Array.from({ length: 20 }, (_, i) => String(i)).join('\n')
+    await field.fill(draft)
+    await expect(field).toBeFocused()
+    await expect(tabs).toBeVisible()
+    await expect(mark).toHaveCount(0)
+    await androidWindow(page, 380, true)
+    await expect(mark, 'Android draft expansion').toBeVisible()
+    await expect(tabs).toHaveCSS('clip-path', 'inset(50%)')
+    await expectCaretInView(field, 0)
+    await expectInView(page, [mark], 0)
+    await androidWindow(page, 640, false)
+    await expect(field).toBeFocused()
+    await expect(mark).toHaveCount(0)
+    await expect(tabs).toHaveCSS('clip-path', 'none')
+    await androidWindow(page, 380, true)
+    await mark.click()
+    await expect(field).not.toBeFocused()
+    await androidWindow(page, 640, false)
+    await expect(field).toHaveValue(draft)
+    await expect(tabs).toBeVisible()
+  })
+}
+
+test('Android keyboard resize lets Tab reach the clipped navigation without closing the keyboard', async ({ page }) => {
+  await openSession(page, PHONES[3])
+  await page.getByLabel('Message this session').focus()
+  await androidWindow(page, 380, true)
+  const tabs = page.getByRole('navigation', { name: 'Sections' })
+  await expect(tabs.getByRole('button'), 'Android tabs stay accessible').toHaveCount(3)
+  await expect(tabs).toHaveCSS('clip-path', 'inset(50%)')
+  const first = tabs.getByRole('button').first()
+  for (let stop = 0; stop < 20; stop++) {
+    await page.keyboard.press('Tab')
+    if (await first.evaluate((button) => button === document.activeElement)) break
+  }
+  await expect(first).toBeFocused()
+  await expect(tabs).toHaveCSS('clip-path', 'none')
+  await expect(first).toBeInViewport({ ratio: 0.99 })
+  await expect(page.locator('html')).toHaveAttribute('data-native-ime', '')
+  await page.keyboard.press('Shift+Tab')
+  await expect(tabs).toHaveCSS('clip-path', 'inset(50%)')
+})

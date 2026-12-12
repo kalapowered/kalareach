@@ -479,11 +479,18 @@ const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 22] = [
     ),
     (
         "crates/kr-cli/tests/pair.rs",
-        &[(
-            "Host::start",
-            1,
-            "the held daemon, or the script that hands over to it, placed under the installed name; nothing starts the plain build",
-        )],
+        &[
+            (
+                "Host::setup_copy",
+                1,
+                "an empty file placed under the installed name, so that setup finds the programs that stand beside it; nothing starts the plain build",
+            ),
+            (
+                "Host::start",
+                1,
+                "the held daemon, or the script that hands over to it, placed under the installed name; nothing starts the plain build",
+            ),
+        ],
     ),
     (
         "crates/kr-cli/tests/retained_surface/compiler.rs",

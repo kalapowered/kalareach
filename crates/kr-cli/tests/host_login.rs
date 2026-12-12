@@ -47,7 +47,12 @@ verb="$1"
 shift
 case "$verb" in
   show)
-    case "$*" in *--property=Version*) echo 255; exit 0 ;; esac
+    # The presence of this file makes the manager give no answer to the question whether it runs:
+    # the command waits on the named pipe, and the caller's bound ends it.
+    case "$*" in *--property=Version*)
+      if [ -f "@UNANSWERED@" ]; then read -r _ < "@GATE@"; fi
+      echo 255; exit 0 ;;
+    esac
     unit="$1"
     file="@UNITS@/$unit"
     if [ ! -f "$file" ]; then echo "LoadState=not-found"; exit 0; fi
@@ -67,6 +72,8 @@ case "$verb" in
     exit 0 ;;
   daemon-reload) exit 0 ;;
   is-enabled)
+    # The presence of this file makes the manager give no answer at all: it prints no state.
+    if [ -f "@UNASKED@" ]; then echo "Failed to connect to the user manager" >&2; exit 1; fi
     # The presence of this file makes the manager say that nothing is enabled, whatever an enable
     # call did.
     if [ -f "@NOTENABLED@" ]; then echo disabled; exit 1; fi
@@ -165,7 +172,9 @@ impl World {
                 .replace("@LOGIND@", &world.logind.display().to_string())
                 .replace("@HALF@", &world.half.display().to_string())
                 .replace("@GATE@", &world.gate().display().to_string())
-                .replace("@NOTENABLED@", &world.not_enabled().display().to_string());
+                .replace("@NOTENABLED@", &world.not_enabled().display().to_string())
+                .replace("@UNASKED@", &world.unasked().display().to_string())
+                .replace("@UNANSWERED@", &world.unanswered().display().to_string());
             let file = world.tools.join(name);
             fs::write(&file, text).expect("a stand-in");
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("a mode");
@@ -295,9 +304,15 @@ impl World {
                 Some(status) => break status,
                 None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
                 None => {
-                    // This case's own child, not collected yet.
+                    // This case's own child, not collected yet. It is ended and then looked at for
+                    // five seconds at most, and never waited for without an end.
                     let _ = child.kill();
-                    let _ = child.wait();
+                    let ended = Instant::now() + Duration::from_secs(5);
+                    while child.try_wait().is_ok_and(|status| status.is_none())
+                        && Instant::now() < ended
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
                     panic!("a command of the case did not end within its bound");
                 }
             }
@@ -350,7 +365,8 @@ impl World {
         self.host.environment().secrets_dir()
     }
 
-    /// The named pipe that a program started by the stand-in `loginctl` waits on, where it is there.
+    /// The named pipe that a program started by the stand-in `loginctl` waits on, and that the
+    /// stand-in `systemctl` waits on where the manager gives no answer, where it is there.
     fn gate(&self) -> PathBuf {
         self.host.root().join("gate")
     }
@@ -358,6 +374,19 @@ impl World {
     /// The file whose presence makes the stand-in manager say that no unit is enabled.
     fn not_enabled(&self) -> PathBuf {
         self.host.root().join("enable-has-no-effect")
+    }
+
+    /// The file whose presence makes the stand-in manager give no answer to `is-enabled`.
+    fn unasked(&self) -> PathBuf {
+        self.host.root().join("manager-gives-no-answer")
+    }
+
+    /// The file whose presence makes the stand-in manager give no answer to the question whether
+    /// it runs.
+    fn unanswered(&self) -> PathBuf {
+        self.host
+            .root()
+            .join("manager-does-not-answer-the-question")
     }
 
     fn marker(&self) -> PathBuf {
@@ -1093,6 +1122,193 @@ fn the_inspection_reports_what_the_manager_says_of_the_enable_not_what_the_recor
         world.called("systemctl is-enabled") >= 2,
         "{:?}",
         world.calls()
+    );
+}
+
+#[test]
+fn a_boot_unit_whose_key_record_cannot_be_read_is_never_flagged_as_moved() {
+    let world = World::new();
+    {
+        let _closed = Switch::take("kalareach-host-login-case");
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the first start's selection");
+        assert_eq!(opened.kind, StoreKind::FileFallback);
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    let compact = |text: &str| text.replace([' ', '\n'], "");
+    // The record of where the keys are holds a name that is none of the stores' now: it cannot be
+    // read, and that says nothing of a move.
+    fs::write(world.secrets().join(".store-kind"), "damaged\n").expect("a damaged record");
+    let after = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&after.said);
+    assert!(
+        said.contains("\"keys\":\"unreadable\""),
+        "the record cannot be read: {}",
+        after.said
+    );
+    assert!(
+        said.contains("\"boot_keys_moved\":false"),
+        "a record that could not be read is not a move: {}",
+        after.said
+    );
+}
+
+#[test]
+fn a_manager_that_was_asked_and_gave_no_answer_in_time_is_null_with_the_reason_and_never_false() {
+    let world = World::new();
+    // The directory branch: a first start that finds no keyring chooses the directory, as the
+    // library's own selection does, with the stand-in keyring closed for the length of the call.
+    {
+        let _closed = Switch::take("kalareach-host-login-case");
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the first start's selection");
+        assert_eq!(opened.kind, StoreKind::FileFallback);
+    }
+    let compact = |text: &str| text.replace([' ', '\n'], "");
+    // The manager answers: the member is true, and no reason stands beside it.
+    let answered = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&answered.said);
+    assert!(said.contains("\"manager\":true"), "{}", answered.said);
+    assert!(
+        said.contains("\"manager_unread\":null"),
+        "{}",
+        answered.said
+    );
+    // The tool is asked and does not answer within its bound: null, with the reason beside it. The
+    // stand-in waits on the named pipe, which the case lets go of when it ends.
+    let mut make = Command::new("/usr/bin/mkfifo");
+    make.arg(world.gate());
+    let made = world.bounded(make);
+    assert!(made.success, "a named pipe is made: {}", made.said);
+    let _release = Release(world.gate());
+    fs::write(world.unanswered(), "").expect("the marker");
+    let silent = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&silent.said);
+    assert!(
+        said.contains("\"manager\":null"),
+        "a tool that gave no answer is not \"no manager\": {}",
+        silent.said
+    );
+    assert!(
+        said.contains("\"manager_unread\":\"") && said.contains("didnotanswerwithin"),
+        "the reason stands beside the null: {}",
+        silent.said
+    );
+    // The keyring branch, which no machine's own first start is needed for: the boot choice is not
+    // offered, the tool is not asked, and the member is null with no reason beside it.
+    fs::remove_dir_all(world.secrets()).expect("the secrets folder goes");
+    {
+        let switch = Switch::take("kalareach-host-login-case");
+        let _open = switch.opens();
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the later selection");
+        assert_eq!(opened.kind, StoreKind::Platform);
+    }
+    let asked = world.calls();
+    let keyring = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&keyring.said);
+    assert!(
+        said.contains("\"keys\":\"keyring\"") && said.contains("\"offered\":false"),
+        "a keyring host is not offered the boot choice: {}",
+        keyring.said
+    );
+    assert!(
+        said.contains("\"manager\":null") && said.contains("\"manager_unread\":null"),
+        "a tool that was not asked has no answer and no reason: {}",
+        keyring.said
+    );
+    assert_eq!(
+        world.calls(),
+        asked,
+        "no service manager tool is run where the choice is not offered"
+    );
+}
+
+#[test]
+fn a_manager_tool_that_cannot_be_started_for_another_reason_than_not_found_is_null_with_the_reason()
+{
+    let world = World::new();
+    {
+        let _closed = Switch::take("kalareach-host-login-case");
+        let opened = open_store(
+            "kalareach-host-login-case",
+            &world.secrets(),
+            KeyOwner::Host,
+        )
+        .expect("the first start's selection");
+        assert_eq!(opened.kind, StoreKind::FileFallback);
+    }
+    let compact = |text: &str| text.replace([' ', '\n'], "");
+    // The tool is there and its file has no right to run: that is no 'program is not installed'.
+    fs::set_permissions(
+        world.tools.join("systemctl"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .expect("a mode");
+    let json = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&json.said);
+    assert!(
+        said.contains("\"manager\":null"),
+        "a tool that could not be started is not \"no manager\": {}",
+        json.said
+    );
+    assert!(
+        said.contains("\"manager_unread\":\"") && said.contains("couldnotberun"),
+        "the reason stands beside the null: {}",
+        json.said
+    );
+}
+
+#[test]
+fn the_inspection_of_a_manager_that_gives_no_answer_says_null_with_the_reason_and_never_false() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if !chose_the_directory(&world) {
+        return;
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    fs::write(world.unasked(), "").expect("the marker");
+    let compact = |text: &str| text.replace([' ', '\n'], "");
+    let json = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&json.said);
+    assert!(
+        said.contains("\"boot_enabled\":null"),
+        "a manager that did not answer is not \"not enabled\": {}",
+        json.said
+    );
+    assert!(
+        !said.contains("\"boot_enabled_unread\":null")
+            && said.contains("\"boot_enabled_unread\":\""),
+        "the reason stands beside the member: {}",
+        json.said
+    );
+    let told = world.kr(&["host", "startup"], &[]);
+    assert!(
+        told.said
+            .contains("could not read whether the host starts at boot"),
+        "the plain words say that it could not read: {}",
+        told.said
+    );
+    // The manager answers again: the member is a plain boolean, and the reason is null.
+    fs::remove_file(world.unasked()).expect("the marker goes");
+    let again = compact(&world.kr(&["host", "startup", "--json"], &[]).said);
+    assert!(
+        again.contains("\"boot_enabled\":true") && again.contains("\"boot_enabled_unread\":null"),
+        "{again}"
     );
 }
 

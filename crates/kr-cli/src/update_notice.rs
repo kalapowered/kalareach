@@ -16,6 +16,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kr_client::shown;
@@ -233,6 +234,9 @@ struct Facts {
     /// Whether the command says what it did itself, or is one that a program calls: the update, and
     /// the call that an agent's hook makes.
     own_words: bool,
+    /// Whether the command is a setup run that took no step: it changed nothing, and the notice
+    /// neither reads nor writes after it. Making the host's environment is a write.
+    after_idle_setup: bool,
     /// What the variable that stops the daily read holds.
     variable: Option<OsString>,
     /// The clock: the seconds since 1970 at the moment it is asked. The time that a reservation
@@ -256,13 +260,16 @@ impl Facts {
     /// What this process is.
     fn of_this_process() -> Self {
         let arguments: Vec<_> = std::env::args_os().skip(1).take(2).collect();
-        Self::from_parts(
-            &arguments,
-            std::env::var_os(CHECK_VARIABLE),
-            (crate::output::is_terminal(), crate::report::is_terminal()),
-            crate::output::is_claimed(),
-            Arc::new(wall_clock),
-        )
+        Self {
+            after_idle_setup: is_idle_setup(&arguments, SETUP_TOOK_A_STEP.load(Ordering::Relaxed)),
+            ..Self::from_parts(
+                &arguments,
+                std::env::var_os(CHECK_VARIABLE),
+                (crate::output::is_terminal(), crate::report::is_terminal()),
+                crate::output::is_claimed(),
+                Arc::new(wall_clock),
+            )
+        }
     }
 
     /// What a run is, from what a process says of itself: its first two arguments, the variable,
@@ -283,6 +290,7 @@ impl Facts {
             at_a_terminal: output_is_terminal && report_is_terminal,
             claimed,
             own_words: command("host", "update") || command("agent", "hook"),
+            after_idle_setup: false,
             variable,
             clock,
             settings: Arc::new(System),
@@ -294,8 +302,23 @@ impl Facts {
         !self.at_a_terminal
             || self.claimed
             || self.own_words
+            || self.after_idle_setup
             || variable_stops(self.variable.as_ref())
     }
+}
+
+/// Whether a setup run took a step. Only `kr setup` sets it, once its run took one.
+static SETUP_TOOK_A_STEP: AtomicBool = AtomicBool::new(false);
+
+/// Says that this process's setup run took a step, so the notice may follow it.
+pub fn setup_took_a_step() {
+    SETUP_TOOK_A_STEP.store(true, Ordering::Relaxed);
+}
+
+/// Whether the command that `arguments` start is `kr setup` and its run took no step: a stop at the
+/// Enter, a refusal, a course with nothing to do, or a line that was not accepted.
+fn is_idle_setup(arguments: &[OsString], took_a_step: bool) -> bool {
+    !took_a_step && arguments.first().is_some_and(|word| word == "setup")
 }
 
 /// Prints the notice, when there is one to print. Called once, after the command has ended.
@@ -573,6 +596,7 @@ mod tests {
             at_a_terminal: true,
             claimed: false,
             own_words: false,
+            after_idle_setup: false,
             variable: None,
             clock: Arc::new(move || now),
             settings: Arc::new(Direct),
@@ -659,6 +683,49 @@ mod tests {
         );
         assert_eq!(standin.requests(), vec!["/tester/latest.json".to_owned()]);
         assert_eq!(second.len(), 1, "a newer release is out: one line");
+    }
+
+    /// A setup run that took no step is followed by nothing of the notice: where the person was told
+    /// already, it still reads nothing, writes no record and makes no environment. The run that took
+    /// a step is followed, and reads.
+    #[test]
+    fn nothing_follows_a_setup_run_that_took_no_step() {
+        let setup = [OsString::from("setup")];
+        let standin = Standin::start();
+        let places = served(&standin, 5);
+        let (_temp, paths) = host(|_| {});
+        told(&paths);
+
+        let idle = Facts {
+            after_idle_setup: is_idle_setup(&setup, false),
+            ..at_a_terminal(1_000)
+        };
+        let lines = after(&paths, &places, &idle, Instant::now(), &|| standing(1));
+        assert_eq!(lines.len(), 0);
+        assert!(standin.requests().is_empty(), "{:?}", standin.requests());
+        assert!(
+            last_read(&paths).is_none(),
+            "no record of a read was written"
+        );
+
+        let stepped = Facts {
+            after_idle_setup: is_idle_setup(&setup, true),
+            ..at_a_terminal(1_001)
+        };
+        let lines = after(&paths, &places, &stepped, Instant::now(), &|| standing(1));
+        assert_eq!(standin.requests(), vec!["/tester/latest.json".to_owned()]);
+        assert_eq!(lines.len(), 1, "a newer release is out: one line");
+    }
+
+    /// Only `kr setup` is held to the rule: any other command, and a line with no words, is not an
+    /// idle setup run.
+    #[test]
+    fn only_a_setup_command_can_be_an_idle_setup_run() {
+        let words = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(is_idle_setup(&words(&["setup", "--yes"]), false));
+        assert!(!is_idle_setup(&words(&["setup", "--yes"]), true));
+        assert!(!is_idle_setup(&words(&["host", "setup"]), false));
+        assert!(!is_idle_setup(&words(&[]), false));
     }
 
     /// KR-REQ-26.09: the configuration value `off` and the variable each stop the daily read, and so

@@ -28,7 +28,7 @@ curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 1 --max-t
 
 On unsupported systems, the script will print an explanation and will not download anything. It will check the downloaded archive against two different digests and then install KalaReach for the current user. If it detects a running terminal, it will run `kr setup`. Otherwise, it tells you to run `kr setup` in a terminal.
 
-`kr setup` will guide you through the initial setup process. It will tell you in a single line what it’s about to do and will not do anything unless you say yes. It will not run as root. It will ask you if you want to do the following things in the listed order:
+Running `kr setup` is intended to be nearly unattended. First, it will not run as root. Then, in a terminal, it prints a short list of what it can do and asks once: press Enter to go on, or Ctrl-C to stop. The list runs no command of `kr` and reads no record of this computer, so nothing that a step finds later can make it false. A run with `--yes`, or one that takes no step, shows no list. That one Enter is the yes for every line of the list. Keys that you typed while the installer ran do not count. Only an empty line goes on. After that it asks nothing of its own: the one value that it waits for is the one that your phone shows when you pair. Each step then looks at its own work when it runs. It skips what is done already, and what the record shows as set up before and off now. For each operation it performs, it prints a short line, or nothing if the work is done already (the start choice and the network join print nothing). A step that could not read its state says so and changes nothing. The agents step is "partly done" where this run connected one agent and another agent could not be read or did not finish. The agent that was connected stays connected. It does the following things in the listed order:
 
 1. The system check: it reads the system, the program store and whether Git is installed. On a Mac
    without Git it names `xcode-select --install`.
@@ -38,23 +38,27 @@ On unsupported systems, the script will print an explanation and will not downlo
 5. The network: it joins the KalaReach service, which gives your computer its relay and discovery
    settings.
 6. The start of the daemon, with no session.
-7. Start at login, on macOS and on a Linux desktop. The default is no.
-8. On Linux, start at boot. The default is no.
-9. On Linux, the lingering setting that boot needs. The default is no.
-10. On a computer with a battery, keeping the computer awake while an agent works. The default is
-    no.
-11. Claude Code and Codex, when it finds them on the search path: it connects each one. The default
-    is yes.
-12. A terminal profile for each supported terminal program that is installed. The default is no.
-13. Do you want to sign this computer in to a KalaReach account? To use the relay server, you must
-    sign in. To sign in, your computer will either open your web browser or print a web address for
-    you to open. Then you'll type in your email address on the website, and then the code you
-    receive in an email. You can choose not to sign in, but then your phone will only be able to
-    connect to your computer when they're both on the same network. The default is yes.
-14. Pairing your phone: it tells you how to get the application, waits for Enter, then runs
-    `kr pair`.
+7. Start at login, on macOS and on a Linux desktop.
+8. On Linux, start at boot.
+9. On Linux, the lingering setting that boot needs.
+10. On every computer, keeping the computer awake while an agent works, on mains power only (the
+    list says so for a computer with a battery). A power value that you set yourself stays.
+11. Claude Code and Codex, when it finds them on the search path: it connects each one. The list
+    says that this adds KalaReach's hooks to their settings.
+12. Signing this computer in to a KalaReach account. To use the relay server, you need to sign in.
+    In order to do so, the program will either open a web browser on your computer or print a web
+    address for you to open in a browser. (In a remote shell, which setup knows only by
+    `SSH_CONNECTION` or `SSH_TTY`, or on a computer with no display, it prints the address that the
+    sign-in command gives.) In your browser, enter your email address and then the code that you
+    receive in the email you get. The setup will then wait until you've signed in, the sign-in ends
+    or cannot be read, or ten minutes pass; it does not wait for a sign-in that is open with no
+    address. A sign-in that still waits for the browser after the ten minutes is named, with
+    `kr account show`, in the last lines of the run. You can choose to skip it, but then your
+    phone will only be able to connect to your computer if they're on the same network.
+13. Pairing your phone, only where no device is paired yet: it tells you how to get the
+    application, then runs `kr pair` at once.
 
-In all questions, pressing enter will accept the default answer. Pass `--yes` to `kr setup` to accept all default answers without asking. It will not ask any questions. It exits before signing in and pairing, since those steps require user interaction. Pass `--skip <step>` to `kr setup` to skip any of the steps listed above. If a step fails, `kr setup` will still complete but will indicate failure upon exit. You can run it again at any time and it will indicate which steps have already been done. For each step it was not able to complete, it will give you the command to run to do that step yourself. [Setup](docs/host/setup.md) describes each step.
+Pass `--yes` to `kr setup` to run it with no opening or question. It leaves out the four steps that start by themselves or change power (start at login, start at boot, lingering and the awake choice), and it stops before signing in and pairing, since those steps require you at the keyboard. To skip some of these steps, pass `--skip <step>` to `kr setup` where `<step>` is any step from above. If a step fails, `kr setup` will still finish, but will report as having failed. An agent install that fails does the same beside an agent that connected. The path, the shell, the login item, the boot start, lingering and the power step are not done again where the record shows a previous run did them and they are off now. The path has no command: its line names the directory to put first on your search path. You can run it again at any time: a step that is already done says nothing, and a run in which every step finds its work done changes nothing. The run ends with `Not done yet. Run:` and the commands of the steps that are not finished, once each. It says that KalaReach is ready only where no step is unfinished and the record could be kept. A path that you must put on your search path yourself does not count as unfinished. [Setup](docs/host/setup.md) describes each step.
 
 ### Install from a release archive
 
@@ -90,11 +94,11 @@ Add that directory to your `PATH`, open a new terminal and run `kr setup`.
 Install the KalaReach application for iOS or Android on your phone. The tester page has the links:
 `https://reach.kala.to/tester`. Setup prints the same address for this step.
 
-Run `kr pair` in a terminal, outside every KalaReach session. Setup runs it for you as its last
-step. One run does the whole pairing:
+To perform pairing from a terminal, run `kr pair` outside of a KalaReach session. Pairing is automatically performed as the last step of the setup process if there is not already a paired device. Where setup cannot read which devices are paired, it starts no pairing. A paired phone whose access has ended does not count as paired: setup starts no pairing and says to run `kr pair`. Where no running host is known, setup says `it needs a running host` and starts no pairing. The setup process will start pairing after the sign-in process is no longer open. The sign-in process counts as no longer open in three cases: you are signed in, it was closed without signing in, or setup could not tell where it stands. In the last case setup stops waiting, and the sign-in itself stays as it is. If the sign-in is still open after ten minutes, or is open with no address that setup can give, setup stops waiting and starts the pairing. One run does the whole pairing:
 
 1. It issues an invitation for an owner device and shows a code and a QR code. An invitation lasts
-   five minutes. On a computer with no owner yet, it first asks you to type `pair`.
+   five minutes. On a computer with no owner yet, the line above the code says that the device you
+   approve becomes its owner, with full control until you revoke it.
 2. It waits for your phone. The first launch of the application is pairing: enter the code or read
    the QR code.
 3. It will indicate the name of the device that responded. On a computer with no owner yet, it will ask you for the verification value. Type the value that your phone shows, at the terminal. The value will expire after two minutes. If you make a mistake, it will ask again. If you get it wrong too many times, it will end the invitation and deny the device.
@@ -115,8 +119,8 @@ next `kr pair` finds it. `kr pair cancel <invitation>` withdraws an invitation a
 
 Type `kr` in a terminal. It makes a session and attaches the terminal to it. (`kr new` does the same thing and takes the options.) The session will appear under the computer running it in Sessions on your phone. `kr list` lists your sessions. You can leave the session in that terminal with `kr detach` and come back with `kr attach`. To end a session and all its processes, run `kr close`.
 
-If you chose a terminal profile in setup, a window that you open through the profile makes a
-session in the same way.
+If you added a terminal profile with `kr host terminal-profile install`, a window that you open
+through the profile makes a session in the same way.
 
 ## Agents
 
@@ -129,7 +133,8 @@ If a terminal is attached to the session, KalaReach will wait 20 seconds before 
 
 Waiting agents are listed under "Needs you" on your phone, with KalaReach's description of why it needs you (eg "Claude Code needs you") and "Open terminal". The notification on a locked screen is one of six fixed sentences, and its preview is sealed to your phone. For a permission prompt, the phone opens the session's terminal, and you answer the agent's own prompt there. Allow and Deny buttons on the phone are not in this build. An agent in a KalaReach session can also ask you a question, and you answer it on your phone or in the terminal.
 
-A laptop sleeps while an agent works unless you choose otherwise. Setup asks. `kr host power`
+A laptop sleeps while an agent works unless you choose otherwise. Setup keeps it awake on mains
+power only, where you have chosen nothing. `kr host power`
 shows the choice and `kr host power --set mains_only` or `--set battery_too` changes it.
 
 ## Update

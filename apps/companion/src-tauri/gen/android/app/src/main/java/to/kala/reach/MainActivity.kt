@@ -1,20 +1,52 @@
 package to.kala.reach
 
-import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
-import androidx.core.graphics.Insets
+import androidx.activity.viewModels
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.ViewModel
+import app.tauri.AppPlugin
 import to.kala.reach.companion.mobile.CallBridgeHolder
 import to.kala.reach.companion.mobile.CurrentTokenHolder
 import to.kala.reach.companion.push.FirebaseCurrentToken
 import to.kala.reach.companion.voice.PeerHook
 import to.kala.reach.companion.voice.VoiceCallBridge
 
+private const val AFTER_UPDATE = "to.kala.reach.webview.returned"
+
+// A replacement activity inherits this flag. A new process starts with its own Tauri setup.
+internal class BackRegistration : ViewModel() {
+  var bound = false
+}
+
 class MainActivity : TauriActivity() {
+  private val backRegistration by viewModels<BackRegistration>()
+  private var afterUpdate = false
+  private var page: WebView? = null
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    // Tauri installs AppPlugin once per process, but its Back callback belongs to the
+    // original activity. Replace that plugin before the new page registers its listener.
+    // Tauri attaches the WebView in onWebViewCreated after this hook.
+    if (page == null && backRegistration.bound) {
+      getPluginManager().load(null, "app", AppPlugin(this), "null")
+    }
+    backRegistration.bound = true
+    page = webView
+    ViewCompat.requestApplyInsets(findViewById(android.R.id.content))
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
+    val restored = savedInstanceState?.takeUnless { it.containsKey(UPDATE_STATE) }
+    // Android may supply the original task intent again on a later recreation.
+    if (savedInstanceState != null && (restored == null || restored.containsKey(AFTER_UPDATE))) {
+      afterUpdate = true
+      val pending = savedInstanceState.getBoolean(if (restored == null) UPDATE_STATE else AFTER_UPDATE)
+      setIntent(freshLaunch(this, pending))
+    }
     enableEdgeToEdge()
     // Before the platform plugin loads, which finds the voice call through this. It holds the
     // application's context and no activity, so a call outlives the activity that started it, and
@@ -28,23 +60,19 @@ class MainActivity : TauriActivity() {
     // A start with no saved state is a new one, and no file chooser is open yet, so a photo left in
     // the camera's folder was read by an earlier page or abandoned. It is emptied before the web
     // view exists, so a chooser cannot make a file while this runs.
-    if (savedInstanceState == null) removeCameraPhotos()
-    super.onCreate(savedInstanceState)
-    // The web view draws behind the system bars and the display cutout, and how much of that a
-    // page hears about depends on the web view's version: an older one reports no inset for the
-    // navigation bar, so the gesture handle or the navigation buttons sit over the tab bar, and one
-    // that ends short of the window's edge stops reporting the cutout. The content is padded by
-    // them instead, so the page ends where they begin whatever the web view is, and they are not
-    // reported again to a page that would pad for them a second time. The keyboard is not one of
-    // them and is left as it was.
-    ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { content, insets ->
-      val edges = WindowInsetsCompat.Type.statusBars() or
-        WindowInsetsCompat.Type.navigationBars() or
-        WindowInsetsCompat.Type.displayCutout()
-      val bars = insets.getInsets(edges)
-      content.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-      withoutBars(insets)
-    }
+    if (restored == null) removeCameraPhotos()
+    super.onCreate(restored)
+    installKeyboardInsets(findViewById(android.R.id.content)) { page }
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    // PlatformPlugin removes the route from this intent as soon as it reads it.
+    if (afterUpdate) outState.putBoolean(AFTER_UPDATE, intent.requestsAttention())
+  }
+
+  override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+    super.onRestoreInstanceState(if (savedInstanceState.containsKey(UPDATE_STATE)) Bundle() else savedInstanceState)
   }
 
   /**
@@ -55,32 +83,5 @@ class MainActivity : TauriActivity() {
   private fun removeCameraPhotos() {
     val folder = getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: return
     folder.listFiles()?.forEach { photo -> if (photo.isFile) photo.delete() }
-  }
-
-  /** The window's insets with the bars and the cutout taken out, and the keyboard left in. */
-  @Suppress("DEPRECATION")
-  private fun withoutBars(insets: WindowInsetsCompat): WindowInsetsCompat {
-    val remaining = WindowInsetsCompat.Builder(insets)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      remaining
-        .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.NONE)
-        .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.NONE)
-        .setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.NONE)
-    } else {
-      keepOnlyTheKeyboard(remaining, insets)
-    }
-    // Consumes the cutout the platform reports on its own, which setting an inset does not.
-    return remaining.build().consumeDisplayCutout()
-  }
-
-  // Before Android 11 the bars and the keyboard share one rectangle, the window's system insets,
-  // and setting a bar's inset rewrites that rectangle from the bars alone, so the keyboard would
-  // be taken out with them. It is set whole instead, to what the keyboard alone takes.
-  @Suppress("DEPRECATION")
-  private fun keepOnlyTheKeyboard(remaining: WindowInsetsCompat.Builder, insets: WindowInsetsCompat) {
-    val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
-    remaining
-      .setSystemWindowInsets(Insets.of(0, 0, 0, keyboard.bottom))
-      .setStableInsets(Insets.NONE)
   }
 }

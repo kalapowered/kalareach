@@ -728,10 +728,9 @@ fn the_readme_lists_setup_steps_as_the_plan_runs_them() {
         Step::Login => "Start at login",
         Step::Boot => "On Linux, start at boot",
         Step::Linger => "On Linux, the lingering setting",
-        Step::Power => "On a computer with a battery",
+        Step::Power => "On every computer, keeping the computer awake",
         Step::Agents => "Claude Code and Codex",
-        Step::Terminal => "A terminal profile",
-        Step::Account => "Do you want to sign this computer in",
+        Step::Account => "Signing this computer in",
         Step::Pair => "Pairing your phone",
     };
     let readme = std::fs::read_to_string(repository().join("README.md")).expect("the README");

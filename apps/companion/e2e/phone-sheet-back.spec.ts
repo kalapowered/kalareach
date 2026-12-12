@@ -37,6 +37,25 @@ function leaves(page: Page): Promise<number | undefined> {
   return page.evaluate(() => window.krTestHost?.appLeft.count)
 }
 
+test('each Android first launch handles Back once after a page replacement', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/harness.html?surface=android&first_run=1&scan=both')
+  const enter = page.getByRole('button', { name: 'Enter code' })
+  const field = page.getByTestId('code-input')
+  for (let load = 0; load < 3; load++) {
+    if (load > 0) await page.reload()
+    await enter.click()
+    await expect(field).toBeFocused()
+    await pressBack(page)
+    await expect(enter, 'Back closes the code page').toBeVisible()
+    await expect(field).toHaveCount(0)
+    expect(await leaves(page), 'The page consumes one Back').toBe(0)
+    await pressBack(page)
+    expect(await leaves(page), 'One Back at the root backgrounds the app once').toBe(1)
+    expect(await page.evaluate(() => window.krTestHost?.startedCodes)).toEqual([])
+  }
+})
+
 /** Waits until the sheet has stopped moving: its top has not changed for five frames. */
 async function settled(page: Page): Promise<void> {
   await page.evaluate(

@@ -1,16 +1,17 @@
 //! The step that starts the host's daemon, and what setup reads of the machine to choose which
-//! questions to ask about starting by itself and about sleep.
+//! steps the course takes and which words the opening says.
 //!
-//! The facts of [`Machine`] choose which questions show and which words say. No refusal and no
-//! safety check rests on one of them: the commands that make a start refuse root and a keyring
-//! host themselves.
+//! The facts of [`Machine`] choose which of those steps the course takes and which words say. No
+//! refusal and no safety check rests on one of them: the commands that make a start refuse root and
+//! a keyring host themselves.
 
 use std::path::Path;
 
 use kr_client::shown::Shown;
 
-use super::plan::{Outcome, Plan, Step};
-use super::steps::{Call, Environment, Host, Surface, goes_ahead};
+use super::course::Go;
+use super::plan::{Outcome, Words};
+use super::steps::{Call, Environment, Host, Surface, run_action};
 
 /// What setup reads of the machine and the way the person is connected to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +35,8 @@ impl Machine {
         let session_type = std::env::var("XDG_SESSION_TYPE").ok();
         Self {
             battery: battery_present(),
+            // Named limit: the display variables are read as they stand, and a remote shell can set
+            // them, so a session reached over SSH can read as a desktop.
             desktop: cfg!(target_os = "macos")
                 || desktop_named(
                     set("DISPLAY"),
@@ -78,12 +81,21 @@ fn battery_present() -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        pmset_batt().is_some_and(|text| text.contains("InternalBattery"))
+        battery_from(pmset_batt().as_deref())
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         false
     }
+}
+
+/// Whether a Mac counts as a computer with a battery, from what `pmset -g batt` printed, or from no
+/// text where the probe failed (it could not start, did not end in time or ended with a failure). A
+/// probe that failed counts as a battery: the opening's line then says 'mains power only', which is
+/// true on every computer.
+#[must_use]
+pub fn battery_from(probe: Option<&str>) -> bool {
+    probe.is_none_or(|text| text.contains("InternalBattery"))
 }
 
 /// What `pmset -g batt` prints, read within five seconds. It is the one place setup starts an
@@ -115,9 +127,17 @@ fn pmset_batt() -> Option<String> {
                 std::thread::sleep(Duration::from_millis(10));
             }
             Ok(None) | Err(_) => {
-                // This process's own child, not collected yet.
+                // This process's own child, not collected yet. It is ended and then looked at for
+                // a short time more, never waited for without an end: a probe that does not end is
+                // left, and the computer is taken to have a battery. Named limit: the short look
+                // after the bound is a grace that the bound does not count.
                 let _ = child.kill();
-                let _ = child.wait();
+                let ended = Instant::now() + Duration::from_secs(1);
+                while child.try_wait().is_ok_and(|status| status.is_none())
+                    && Instant::now() < ended
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 return None;
             }
         }
@@ -127,32 +147,38 @@ fn pmset_batt() -> Option<String> {
     })
 }
 
+/// Whether a daemon answers. The read makes the host's identity where none is recorded, so with no
+/// identity, where no daemon has run, nothing is read. The identity is read here, at the step's own
+/// time.
+fn daemon_answers(surface: &dyn Surface) -> bool {
+    !matches!(surface.identity(), Environment::Absent) && surface.invoke(&Call::PowerShow).ok
+}
+
 /// Starts the host's daemon with no session, where none answers yet.
-pub(super) fn start_daemon(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
-    // The read makes the host's identity where none is recorded, before the question below: with
-    // no identity no daemon has run, so nothing is read.
-    if !matches!(host.environment, Environment::Absent) && surface.invoke(&Call::PowerShow).ok {
-        surface.say(&Shown::said("   the host's daemon already answers"));
+pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Go) -> Outcome {
+    if daemon_answers(surface) {
         return Outcome::AlreadyDone;
     }
+    // A host that does not answer is the state that this step acts on: it starts the host, and its
+    // own result says what happened.
     if host.macos && host.machine.remote {
         surface.say(&Shown::said(
-            "   You are connected over SSH. On a Mac the host's keys are in the login keychain, \
-             which a remote shell cannot use, so the daemon's start may fail at its first key. If \
-             it does, run `kr setup` again in Terminal on the Mac itself.",
+            "Over SSH, the login keychain may be unavailable. If the start fails, run \
+             `kr setup` in Terminal on the Mac.",
         ));
     }
-    let question = Shown::said("   Start the host's daemon now?");
-    if !goes_ahead(Step::Start, plan, surface, &question) {
-        return Outcome::Declined;
-    }
-    if surface.invoke(&Call::Restart).ok {
+    // A restart that fails shows what it printed, on both streams, before the step's own words.
+    if run_action(surface, &Call::Restart, go).ok {
         Outcome::Done
     } else {
-        Outcome::Failed(Shown::said(
-            "`kr host restart` did not finish, so setup does not know whether a daemon runs now; \
-             run `kr host restart` yourself to see why, and `kr host power` to see whether a \
-             daemon answers",
+        // The first command is the restart that ran: only the second is an act still to do.
+        Outcome::Failed(Words::naming(
+            kr_client::shown!(
+                "`{}` did not finish. Setup cannot tell whether KalaReach runs. Run `{}` to see why.",
+                Call::Restart.retry(),
+                Call::Restart.retry()
+            ),
+            [Call::Restart.retry()],
         ))
     }
 }

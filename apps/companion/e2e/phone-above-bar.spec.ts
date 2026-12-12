@@ -11,10 +11,11 @@
  * against the screen.
  */
 
-import type { Locator } from '@playwright/test'
+import type { CDPSession, Locator } from '@playwright/test'
 
 import { expect, test, type Page } from './page-errors'
 
+import { androidWindow } from './keyboard'
 import { screenshotPath } from './evidence'
 import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
@@ -395,3 +396,80 @@ for (const surface of SURFACES) {
     })
   }
 }
+
+/** Swipe inside a 320 by 300 window. The finger stops before release to avoid a fling. */
+async function scrollSession(page: Page, touch: CDPSession | null, distance: number): Promise<void> {
+  const x = 44
+  const y = distance > 0 ? 270 : 82
+  if (touch) {
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    for (let step = 1; step <= 5; step++) {
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchMove', touchPoints: [{ x, y: y - distance * step / 5 }]
+      })
+    }
+    await page.waitForTimeout(140)
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  } else {
+    await page.mouse.move(x, y)
+    await page.mouse.wheel(0, distance)
+  }
+  await page.waitForTimeout(70)
+}
+
+/** Read the unassisted hit point. A locator click can scroll even a clipped sheet. */
+async function reachSessionAction(page: Page, touch: CDPSession | null, action: Locator) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const point = await action.evaluate((button) => {
+      const box = button.getBoundingClientRect()
+      const grip = button.closest('.sheet')?.querySelector('.sheet-grip')
+      if (!grip) throw new Error('missing grip')
+      const top = grip.getBoundingClientRect().bottom
+      const x = box.left + box.width / 2
+      const y = box.top + box.height / 2
+      const clear = box.top >= top - 0.5 && box.bottom <= innerHeight + 0.5 &&
+        box.left >= 0 && box.right <= innerWidth && button.contains(document.elementFromPoint(x, y))
+      return { x, y, clear, by: y - (top + innerHeight) / 2 }
+    })
+    if (point.clear) return point
+    const distance = Math.sign(point.by) * Math.min(174, Math.abs(point.by) + 10)
+    await scrollSession(page, touch, distance)
+  }
+  throw new Error(`Cannot scroll to ${action.toString()} in a short session sheet`)
+}
+
+test.describe('short session sheets', () => {
+  test.use({ hasTouch: true })
+
+  for (const scene of SCENES.filter(({ name }) => name === 'new-session' || name === 'close-question')) {
+    test(`Android keyboard resize keeps ${scene.name} controls accessible at the largest text size`, async ({ page, browserName }) => {
+      await begin(page, 'android', { screen: SCREENS[1], text: TEXTS[1], inset: 0 }, scene.query)
+      await scene.open(page)
+      await atRest(page)
+      await androidWindow(page, 300, true)
+      const sheet = page.locator(OPEN)
+      const touch = browserName === 'chromium' ? await page.context().newCDPSession(page) : null
+      const action = scene.name === 'new-session' ? 'Start' : 'Close session'
+      const control = sheet.getByRole('button', { name: action, exact: true })
+      try {
+        const before = await sheet.evaluate((node) => node.scrollTop)
+        await scrollSession(page, touch, before > 60 ? -160 : 160)
+        await expect.poll(() => sheet.evaluate((node) => node.scrollTop), {
+          message: 'A gesture scrolls the short session sheet'
+        }).not.toBe(before)
+        await reachSessionAction(page, touch, control)
+        if (scene.name === 'close-question') {
+          await reachSessionAction(page, touch, sheet.getByRole('button', { name: 'Cancel', exact: true }))
+        }
+      } finally {
+        await touch?.detach()
+      }
+      await expect(page.locator('.m-tabbar')).toHaveCSS('clip-path', 'inset(50%)')
+      await control.click({ trial: true })
+      await expect(control).toBeInViewport({ ratio: 0.99 })
+      await androidWindow(page, 568, false)
+      await expect(page.locator('.m-tabbar')).toHaveCSS('clip-path', 'none')
+      await control.click({ trial: true })
+    })
+  }
+})

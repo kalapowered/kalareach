@@ -194,11 +194,6 @@ const KEPT: &[Row] = &[
         removal: NO_WORKER_REMOVAL,
     },
     Row {
-        file: "crates/kr-cli/tests/pair.rs",
-        reason: NO_WORKER,
-        removal: NO_WORKER_REMOVAL,
-    },
-    Row {
         file: "crates/kr-controller/tests/agent_tools.rs",
         reason: NO_WORKER,
         removal: NO_WORKER_REMOVAL,

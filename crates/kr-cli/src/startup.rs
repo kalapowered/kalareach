@@ -513,13 +513,15 @@ fn changed_under(
 /// derived itself and says whole, as its failures do.
 fn describe(chosen: &Chosen, inspection: Option<&service_manager::Inspection>) -> Shown {
     let left_over = |text: Shown| match inspection {
-        Some(inspection) if inspection.recorded && inspection.boot_enabled => shown!(
-            "{}\na service definition kr wrote is still installed and enabled, so the user's \
-             service manager still starts the daemon when it starts, though this choice does not \
-             use it: {}; kr host startup --clear removes it and takes the enable back",
-            text,
-            inspection.describe()
-        ),
+        Some(inspection) if inspection.recorded && matches!(inspection.boot_enabled, Ok(true)) => {
+            shown!(
+                "{}\na service definition kr wrote is still installed and enabled, so the user's \
+                 service manager still starts the daemon when it starts, though this choice does \
+                 not use it: {}; kr host startup --clear removes it and takes the enable back",
+                text,
+                inspection.describe()
+            )
+        }
         Some(inspection) if inspection.recorded => shown!(
             "{}\na service definition kr wrote is still installed, and this choice does not use \
              it: {}; kr host startup --clear removes it",

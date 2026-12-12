@@ -1,11 +1,14 @@
 //! The steps of `kr setup` and the seam they work through.
 //!
-//! A step reads what is already done, says in one line what it is about to do, asks where it
-//! changes something, and does it through the [`Surface`]: the one place that talks to the person
-//! and runs this program's own commands. A later part adds a step by adding a [`Step`], a [`Call`]
+//! A step reads what is already done and does what is left through the [`Surface`]: the one place
+//! that talks to the person and runs this program's own commands. The run asks once, before the
+//! first step (`opening`); no step asks. A later part adds a step by adding a [`Step`], a [`Call`]
 //! for each command it runs and an arm of `run_step`; nothing here changes shape.
 
+use std::fmt;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use kr_client::services::account::{ACCOUNT_ORIGIN, RELAY_LEASE_SCOPE};
 use kr_client::shown;
@@ -13,13 +16,16 @@ use kr_client::shown::Shown;
 use kr_protocol::hostinfo::configuration::{ControllerStartup, DocumentState};
 use kr_shell_integration::host::startup::HomeLayout;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{DeserializeOwned, MapAccess, Visitor};
 
-use super::plan::{Outcome, Plan, Record, Step};
+use super::course::{Course, Go};
+use super::plan::{Outcome, Plan, Record, Step, Words};
 use super::start::Machine;
 use super::{login, path, start};
 use crate::account::no_display_sentence;
 use crate::error::CliError;
+use crate::service_manager::State;
 use crate::update_notice;
 
 /// An agent that setup offers to connect.
@@ -63,37 +69,6 @@ impl Agent {
     }
 }
 
-/// The identifier of a terminal program, as `kr host terminal-profile status` names it, after a
-/// check of its characters.
-#[derive(Clone, PartialEq, Eq)]
-pub struct TerminalId(String);
-
-kr_client::debug_as_name!(TerminalId);
-
-impl TerminalId {
-    /// The identifier, where it is one to 32 lower case letters, digits, dashes and underscores
-    /// that start with a letter or a digit.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        let mut characters = text.chars();
-        let first = characters.next()?;
-        let fits = (first.is_ascii_lowercase() || first.is_ascii_digit())
-            && text.len() <= 32
-            && characters.all(|character| {
-                character.is_ascii_lowercase()
-                    || character.is_ascii_digit()
-                    || matches!(character, '-' | '_')
-            });
-        fits.then(|| Self(text.to_owned()))
-    }
-
-    /// The identifier.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 /// One command of this program that a step runs. Each step runs the fixed argument list of its
 /// own call, and no argument comes from anywhere that was not checked.
 #[derive(Clone, PartialEq, Eq)]
@@ -114,12 +89,10 @@ pub enum Call {
     SkillStatus(Agent),
     /// `kr skill install` for an agent, at user scope.
     SkillInstall(Agent),
-    /// `kr host terminal-profile status --json`.
-    ProfileStatus,
-    /// `kr host terminal-profile install` for one terminal program.
-    ProfileInstall(TerminalId),
-    /// `kr pair` with no word: the guided pairing, which the person answers at the keyboard.
+    /// `kr pair`: the guided pairing, which the person answers at the keyboard.
     Pair,
+    /// `kr device list --json`: the devices paired with this host.
+    DeviceList,
     /// `kr account show --json`.
     AccountShow,
     /// `kr account sign-in`: prints the address that the person opens in a browser, and opens it.
@@ -130,8 +103,6 @@ pub enum Call {
     PowerShow,
     /// `kr host power --set mains_only`.
     PowerMains,
-    /// `kr host power --set battery_too`.
-    PowerBattery,
     /// `kr host login-item status --json`.
     LoginItemStatus,
     /// `kr host login-item install`.
@@ -171,22 +142,46 @@ impl Call {
             Self::SkillInstall(agent) => {
                 vec!["skill", "install", "--agent", agent.id(), "--scope", "user"]
             }
-            Self::ProfileStatus => vec!["host", "terminal-profile", "status", "--json"],
-            Self::ProfileInstall(terminal) => {
-                vec!["host", "terminal-profile", "install", terminal.as_str()]
-            }
             Self::Pair => vec!["pair"],
+            Self::DeviceList => vec!["device", "list", "--json"],
             Self::AccountShow => vec!["account", "show", "--json"],
-            Self::AccountSignIn => vec!["account", "sign-in"],
+            Self::AccountSignIn => vec!["account", "sign-in", "--json"],
             Self::Restart => vec!["host", "restart"],
             Self::PowerShow => vec!["host", "power", "--json"],
             Self::PowerMains => vec!["host", "power", "--set", "mains_only"],
-            Self::PowerBattery => vec!["host", "power", "--set", "battery_too"],
             Self::LoginItemStatus => vec!["host", "login-item", "status", "--json"],
             Self::LoginItemInstall => vec!["host", "login-item", "install"],
             Self::StartupBoot => vec!["host", "startup", "--set", "service", "--boot"],
             Self::LingerStatus => vec!["host", "linger", "--json"],
             Self::LingerEnable => vec!["host", "linger", "--enable", "--json"],
+        }
+    }
+
+    /// Whether the command prints a JSON document that the run reads. Such a command's output is
+    /// never summary lines for the person: every run holds it, and a step reads it.
+    #[must_use]
+    pub fn prints_a_document(&self) -> bool {
+        self.arguments().contains(&"--json")
+    }
+
+    /// The command that shows the state that this call reads, or, for a call that changes
+    /// something, the command that does it: what a step names where it could not read.
+    #[must_use]
+    pub const fn shows(&self) -> &'static str {
+        match self {
+            Self::ShellStatus => "kr shell status",
+            Self::StartupShow => "kr host startup",
+            Self::NetworkShow => "kr host network",
+            Self::SkillStatus(Agent::ClaudeCode) => {
+                "kr skill status --agent claude-code --scope user"
+            }
+            Self::SkillStatus(Agent::Codex) => "kr skill status --agent codex --scope user",
+            Self::DeviceList => "kr device list",
+            Self::AccountShow => "kr account show",
+            Self::PowerShow => "kr host power",
+            Self::LoginItemStatus => "kr host login-item status",
+            Self::LingerStatus => "kr host linger",
+            other => other.retry(),
         }
     }
 
@@ -204,14 +199,12 @@ impl Call {
             Self::SkillStatus(Agent::Codex) | Self::SkillInstall(Agent::Codex) => {
                 "kr skill install --agent codex --scope user"
             }
-            Self::ProfileStatus => "kr host terminal-profile status",
-            Self::ProfileInstall(_) => "kr host terminal-profile install <terminal>",
             Self::Pair => "kr pair",
+            Self::DeviceList => "kr device list",
             Self::AccountShow | Self::AccountSignIn => "kr account sign-in",
             Self::Restart => "kr host restart",
             Self::PowerShow => "kr host power",
             Self::PowerMains => "kr host power --set mains_only",
-            Self::PowerBattery => "kr host power --set battery_too",
             Self::LoginItemStatus | Self::LoginItemInstall => "kr host login-item install",
             Self::StartupBoot => "kr host startup --set service --boot",
             Self::LingerStatus | Self::LingerEnable => "kr host linger --enable",
@@ -224,8 +217,12 @@ impl Call {
 pub struct Ran {
     /// Whether the command ended with success within its bound.
     pub ok: bool,
-    /// What it wrote on its standard output, up to the bound of the runner.
+    /// What it wrote on its standard output alone, up to the bound of the runner: the document of
+    /// a command that is run for its JSON stands here and nowhere else.
     pub output: Vec<u8>,
+    /// What it wrote on its standard error, up to the same bound. A held command
+    /// ([`Surface::act`]) keeps all of it; a read keeps the first line of it, only where it failed.
+    pub errors: Vec<u8>,
 }
 
 kr_client::debug_as_name!(Ran);
@@ -242,29 +239,46 @@ pub trait Surface {
         }
         true
     }
-    /// Asks a yes or no question, and gives the answer. `default_yes` is the answer a bare return
-    /// gives.
-    fn confirm(&self, question: &Shown, default_yes: bool) -> bool;
     /// Runs one command of this program that only reads, and waits for it, within the bound that
     /// every command has. The command's input is closed, its output is captured and its errors are
     /// dropped.
     fn invoke(&self, call: &Call) -> Ran;
+    /// Runs one command like [`Surface::invoke`], within `within` where that is shorter than the
+    /// bound that every command has: a read that is part of a wait never runs past the time that
+    /// is left of it.
+    fn invoke_within(&self, call: &Call, within: Duration) -> Ran;
     /// Runs one command of this program that changes something, and waits for it, within a bound.
-    /// Its own summary lines go to the terminal as the command writes them. Says whether it ended
-    /// with success.
-    fn act(&self, call: &Call) -> bool;
-    /// Says a prompt and waits until the person presses Enter. Says whether Enter came: the end of
-    /// the input, a read error and an interrupt are not an answer.
-    fn pause(&self, prompt: &Shown) -> bool;
+    /// In a run at a terminal what the command prints is held back and given in `output` (what it
+    /// wrote on its standard output) and `errors` (what it wrote on its standard error), apart;
+    /// `run_action` shows both only where the command did not end with success. A run under
+    /// `--yes` lets the command write its own summary lines to the terminal as it goes, and gives
+    /// none back.
+    fn act(&self, call: &Call) -> Ran;
+    /// Shows what a command printed, line by line, as the command wrote it.
+    fn show(&self, printed: &[u8]);
+    /// Throws away what the person typed before now and has not been read, says a prompt, and reads
+    /// one line from the person's own terminal, never from standard input. Gives the line without
+    /// its line ending, or nothing where the input ended, the read failed or no terminal could be
+    /// opened. An interrupt is not an answer: it ends the run.
+    fn ask(&self, prompt: &Shown) -> Option<String>;
+    /// Whether this installation has an environment identity, read from its file now: a file read
+    /// that runs no command and creates nothing. A step that needs the identity reads it here at
+    /// its own time, never from what an earlier read saw.
+    fn identity(&self) -> Environment;
+    /// The time now, on the clock that bounds a wait.
+    fn now(&self) -> Instant;
+    /// Waits this long before the next look.
+    fn wait(&self, time: Duration);
     /// Runs one command of this program as ONE child that holds the terminal's own input, output
     /// and errors, and gives the code it exited with, or nothing where it did not end on its own
     /// within its bound. Nothing is piped, and nothing it shows or reads is captured: a command
-    /// that the person answers at the keyboard runs this way.
-    fn attach(&self, call: &Call) -> Option<i32>;
+    /// that the person answers at the keyboard runs this way. It changes something, so it takes the
+    /// right that the course gave the step.
+    fn attach(&self, call: &Call, go: Go) -> Option<i32>;
 }
 
 /// Whether this installation has an environment identity yet. Reading it creates nothing, and a
-/// command that would create it is not run before the person says yes.
+/// command that would create it is not run only to read what stands.
 #[derive(Clone)]
 pub enum Environment {
     /// The identity is recorded.
@@ -294,8 +308,6 @@ pub struct Host {
     pub in_store: bool,
     /// The host's state directory, where `setup.json` is kept.
     pub state_root: PathBuf,
-    /// Whether this installation's environment identity is recorded.
-    pub environment: Environment,
     /// Whether this process runs as root.
     pub root: bool,
     /// Whether this is macOS.
@@ -304,7 +316,7 @@ pub struct Host {
     pub supported: bool,
     /// Whether this process runs inside a KalaReach session.
     pub in_session: bool,
-    /// What setup reads of the computer to choose which questions to ask.
+    /// What setup reads of the computer to choose which steps have work.
     pub machine: Machine,
     /// What the notice says of the daily read, where this build holds the address of the pointer.
     pub telling: Option<Vec<Shown>>,
@@ -356,15 +368,6 @@ fn is_program(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_program(path: &Path) -> bool {
     path.is_file()
-}
-
-/// Whether two directories are the same one, by their real paths.
-fn same_directory(left: &Path, right: &Path) -> bool {
-    left == right
-        || matches!(
-            (std::fs::canonicalize(left), std::fs::canonicalize(right)),
-            (Ok(left), Ok(right)) if left == right
-        )
 }
 
 /// A field that has to be there, and may say nothing: a missing field is an error where a null is
@@ -448,19 +451,6 @@ impl SkillOne {
     }
 }
 
-/// The `terminal-profile status` answer.
-#[derive(Deserialize)]
-struct ProfileDocument {
-    terminals: Vec<ProfileOne>,
-}
-
-#[derive(Deserialize)]
-struct ProfileOne {
-    terminal: String,
-    installed: bool,
-    profile: String,
-}
-
 /// What a status command said, where it ended with success and said a document of the form that
 /// was asked for. Nothing else is an answer.
 fn read<T: DeserializeOwned>(ran: &Ran) -> Option<T> {
@@ -471,61 +461,184 @@ fn read<T: DeserializeOwned>(ran: &Ran) -> Option<T> {
     }
 }
 
-/// The outcome of a step whose state could not be read: it does nothing, and says what to run.
-fn unread(call: &Call) -> Outcome {
-    Outcome::Pending(shown!(
-        "could not read what is already done; nothing was changed. Run `{}` when you can",
-        call.retry()
+/// What a read that gave no answer wrote on its errors: the first line, where it wrote one, and the
+/// reason that the command could not start or be read. A run that says that it could not read shows
+/// it above those words, so that the person sees why.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct Unread(Vec<u8>);
+
+kr_client::debug_as_name!(Unread);
+
+impl Unread {
+    pub(super) fn of(ran: &Ran) -> Self {
+        Self(ran.errors.clone())
+    }
+
+    /// A read whose reason a document gave, in place of the errors of a command.
+    pub(super) fn saying(reason: &str) -> Self {
+        Self(reason.as_bytes().to_vec())
+    }
+
+    pub(super) fn show(&self, surface: &dyn Surface) {
+        surface.show(&self.0);
+    }
+}
+
+/// The outcome of a step whose state could not be read: it does nothing, and names the command that
+/// shows the state, never the command that would change it.
+pub(super) fn unread(call: &Call) -> Outcome {
+    Outcome::CouldNotRead(Words::naming(
+        shown!("nothing was changed. Run `{}` to see why", call.shows()),
+        [call.shows()],
     ))
 }
 
-/// The terminal programs that are installed and have no profile yet.
-fn terminals_without_profile(document: ProfileDocument) -> Vec<TerminalId> {
-    document
-        .terminals
+/// The outcome of a step whose state could not be read, after `why` showed what the read wrote on
+/// its errors: the first line stands above the step's own line.
+pub(super) fn unread_because(call: &Call, why: &Unread, surface: &dyn Surface) -> Outcome {
+    why.show(surface);
+    unread(call)
+}
+
+/// Like [`unread_because`], for a read that failed after another part of the same step's work was
+/// changed in this run: the words say that nothing FURTHER was changed.
+pub(super) fn unread_further(call: &Call, why: &Unread, surface: &dyn Surface) -> Outcome {
+    why.show(surface);
+    Outcome::CouldNotRead(Words::naming(
+        shown!(
+            "nothing further was changed. Run `{}` to see why",
+            call.shows()
+        ),
+        [call.shows()],
+    ))
+}
+
+/// The one short line of a step that changed something. A step that found its work done, or had
+/// none, says nothing. The boot start, with lingering that it needs, is one line: it is said where
+/// the lingering step ends, and not before.
+fn done_line(
+    step: Step,
+    outcome: &Outcome,
+    results: &[(Step, Outcome)],
+    battery: bool,
+) -> Option<&'static str> {
+    let boot_made = results
         .iter()
-        .filter(|one| one.installed && one.profile == "none")
-        .filter_map(|one| TerminalId::parse(&one.terminal))
-        .collect()
-}
-
-/// The words that close a step: its outcome, and what it adds.
-fn closing(outcome: &Outcome) -> Shown {
-    match outcome.detail() {
-        Some(detail) => shown!("{}: {}", outcome.word(), detail.clone()),
-        None => Shown::said(outcome.word()),
+        .any(|(one, came)| *one == Step::Boot && matches!(came, Outcome::Done));
+    match (step, outcome) {
+        (Step::Shell, Outcome::Done) => Some("Your shell has the KalaReach entry."),
+        (Step::Start, Outcome::Done) => Some("KalaReach is running."),
+        (Step::Login, Outcome::Done) => Some("Login item installed."),
+        (Step::Linger, Outcome::Done) => Some("It starts each time this computer starts."),
+        (Step::Linger, Outcome::AlreadyDone) if boot_made => {
+            Some("It starts each time this computer starts.")
+        }
+        // The opening's own two forms: a success line says what setup did.
+        (Step::Power, Outcome::Done) if battery => {
+            Some("Set to stay awake while an agent works (mains power only).")
+        }
+        (Step::Power, Outcome::Done) => Some("Set to stay awake while an agent works."),
+        (Step::Account, Outcome::Done) => Some("This computer is signed in."),
+        _ => None,
     }
 }
 
-/// Whether the step goes ahead: its question has the answer yes. Under `--yes` the answer is the
-/// default of the step's question and nobody is asked.
-pub(super) fn goes_ahead(step: Step, plan: &Plan, surface: &dyn Surface, question: &Shown) -> bool {
-    if plan.yes() {
-        step.default_yes()
-    } else {
-        surface.confirm(question, step.default_yes())
+/// Says what a step came to: one short line where it changed something, and, where it did not
+/// finish, its name and the words that say what to run. A step that found its work done, or that
+/// had none, says nothing.
+fn say_the_end_of(
+    surface: &dyn Surface,
+    step: Step,
+    outcome: &Outcome,
+    results: &[(Step, Outcome)],
+    battery: bool,
+) {
+    // The boot start and lingering are one decision: where it left them off, the boot step said so.
+    let boot_left_off = results
+        .iter()
+        .any(|(one, came)| *one == Step::Boot && matches!(came, Outcome::LeftOff(_)));
+    if step == Step::Linger && matches!(outcome, Outcome::LeftOff(_)) && boot_left_off {
+        return;
     }
+    if let Some(line) = done_line(step, outcome, results, battery) {
+        surface.say(&Shown::said(line));
+    } else if let Some(detail) = outcome.detail() {
+        surface.say(&shown!(
+            "{}: {}: {}",
+            step.title(),
+            outcome.word(),
+            detail.clone()
+        ));
+    } else if outcome.words().is_some() {
+        // A step whose own lines said it all: its name and its word.
+        surface.say(&shown!("{}: {}", step.title(), outcome.word()));
+    }
+}
+
+/// What a command that is run for its JSON writes on its standard output where it fails: the
+/// sentence of the failure is in `message`.
+#[derive(Deserialize)]
+struct FailureDocument {
+    ok: bool,
+    message: String,
+}
+
+/// Runs one command that changes something, with the right that the run's course gave the step.
+/// What it printed, on both of its streams, is shown only where it did not end with success, so that
+/// the person sees why; where it did, setup's own short line says what was done. A failure document
+/// is shown as the sentence that it carries, never as its raw text.
+pub(super) fn run_action(surface: &dyn Surface, call: &Call, _go: Go) -> Ran {
+    let ran = surface.act(call);
+    if !ran.ok {
+        match serde_json::from_slice::<FailureDocument>(&ran.output) {
+            Ok(failure) if !failure.ok => surface.show(failure.message.as_bytes()),
+            _ => surface.show(&ran.output),
+        }
+        surface.show(&ran.errors);
+    }
+    ran
 }
 
 /// Runs one command and turns a failure into the outcome that says what to run by hand.
-pub(super) fn act(surface: &dyn Surface, call: &Call) -> Outcome {
-    if surface.act(call) {
+pub(super) fn act(surface: &dyn Surface, call: &Call, go: Go) -> Outcome {
+    if run_action(surface, call, go).ok {
         Outcome::Done
     } else {
-        Outcome::Failed(shown!(
-            "`{}` did not finish: run it yourself to see why",
-            call.retry()
+        Outcome::Failed(Words::naming(
+            shown!(
+                "`{}` did not finish: run it yourself to see why",
+                call.retry()
+            ),
+            [call.retry()],
         ))
     }
 }
 
-/// Runs every step the person did not skip, in order, and says each one before it acts. Setup
-/// refuses to start, and changes nothing, as root and on a system that has no host.
+/// Tells the person of the daily read, where this build has words for it, and gives whether the
+/// person was shown them. A person learns of the read before the first one: where it goes, what it
+/// tells the site, and both ways to stop it. The words are the notice's own, and only a build that
+/// holds the address of the pointer has any: a build without one reads nothing.
+pub(super) fn tell_of_the_daily_read(host: &Host, surface: &dyn Surface) -> bool {
+    host.telling
+        .as_deref()
+        .is_some_and(|words| surface.told(words))
+}
+
+/// Runs every step of the `course`, in order. A step changes something only where the course took
+/// it: the steps that the opening named are the steps that change anything. Setup refuses to start,
+/// and changes nothing, as root and on a system that has no host. `told` is whether the person was
+/// shown the notice of the daily read already, above the opening's prompt: where it is not, it is
+/// said before the first step. `keep` is called with the record so far, and whether a step has
+/// changed something, before the sign-in: a stop in the wait for the browser or at the pairing's
+/// code then leaves the record of every step before it.
 pub fn execute(
     host: &Host,
     plan: &Plan,
+    course: &Course,
     surface: &dyn Surface,
     record: &mut Record,
+    told: bool,
+    keep: &mut dyn FnMut(&Record, bool),
 ) -> Vec<(Step, Outcome)> {
     if let Some(reason) = host.refusal() {
         surface.say(&reason);
@@ -535,143 +648,169 @@ pub fn execute(
             .map(|step| (step, Outcome::Refused(reason.clone())))
             .collect();
     }
-    // A person learns of the daily read before the first one: where it goes, what it tells the
-    // site, and both ways to stop it. The words are the notice's own, and only a build that holds
-    // the address of the pointer has any: a build without one reads nothing.
-    let told = host
-        .telling
-        .as_deref()
-        .is_some_and(|words| surface.told(words));
+    let told = told || tell_of_the_daily_read(host, surface);
+    // The record as it stood before this run, read once after the person's Enter. A step decides
+    // from it whether an earlier setup did its work; what this run notes into `record` is never
+    // evidence.
+    let before = record.clone();
     let mut results = Vec::new();
-    // Whether the account step started a sign-in: the sign-in finishes in the browser while the
-    // steps after it run, and one read after them says where it stands.
-    let mut sign_in_started = false;
-    for (index, step) in Step::ALL.into_iter().enumerate() {
-        surface.say(&shown!("{}. {}", index + 1, step.title()));
-        surface.say(&shown!("   {}", step.does()));
-        let outcome = if plan.skips(step) {
+    for step in Step::ALL {
+        if step == Step::Account {
+            keep(record, super::plan::acted(&results));
+        }
+        let outcome = if skipped(plan, step) {
             Outcome::Skipped
+        } else if !plan.takes(step) {
+            Outcome::Declined
         } else {
-            run_step(
-                step,
+            let at = Setting {
                 host,
                 plan,
                 surface,
-                record,
-                &results,
-                &mut sign_in_started,
-            )
+                before: &before,
+                results: &results,
+            };
+            run_step(step, &at, course.go(step), record)
         };
-        surface.say(&shown!("   {}", closing(&outcome)));
+        say_the_end_of(surface, step, &outcome, &results, host.machine.battery);
         record.note(step, &outcome);
         results.push((step, outcome));
     }
-    if sign_in_started
-        && let Some(index) = results.iter().position(|(step, _)| *step == Step::Account)
-    {
-        surface.say(&shown!(
-            "{}. {} (read again)",
-            index + 1,
-            Step::Account.title()
-        ));
-        let outcome = read_the_sign_in(host, surface, &results);
-        surface.say(&shown!("   {}", closing(&outcome)));
-        record.note(Step::Account, &outcome);
-        results[index].1 = outcome;
-    }
-    // The notice reads nothing until the mark stands, and setup writes nothing before a yes: the
-    // mark goes down where its words were shown and a step ran.
+    // The notice reads nothing until the mark stands, and setup writes nothing before the person's
+    // Enter: the mark goes down where its words were shown and a step ran.
     if told && super::plan::acted(&results) && update_notice::mark_told(&host.state_root).is_err() {
         surface.say(&Shown::said(
-            "   could not record that you were told about the daily read, so it stays off until \
+            "could not record that you were told about the daily read, so it stays off until \
              setup runs again",
         ));
     }
     results
 }
 
-/// Runs one step. `results` are what the steps before it came to in this run, and
-/// `sign_in_started` is set by the account step where it started a sign-in.
-fn run_step(
-    step: Step,
-    host: &Host,
-    plan: &Plan,
-    surface: &dyn Surface,
-    record: &mut Record,
-    results: &[(Step, Outcome)],
-    sign_in_started: &mut bool,
-) -> Outcome {
-    match step {
-        Step::Check => check(host, surface),
-        Step::Path => put_on_path(host, plan, surface, record),
-        Step::Shell => shell_entry(plan, surface),
-        Step::Startup => choose_start(host, plan, surface),
-        Step::Network => join_network(plan, surface, record),
-        Step::Agents => connect_agents(host, plan, surface),
-        Step::Terminal => add_profile(host, plan, surface),
-        Step::Account => account(host, plan, surface, results, sign_in_started),
-        Step::Pair => pair(host, plan, surface),
-        Step::Start => start::start_daemon(host, plan, surface),
-        Step::Login => login::login_item(host, plan, surface),
-        // The boot start is read from the host's start, which makes the host's identity where none
-        // is recorded: that read is not made before a yes, and nothing has started yet.
-        Step::Boot if nothing_started(host, results) => {
-            surface.say(&Shown::said(
-                "   the host has not started yet, so there is no boot start to set up; run `kr setup` again after it has",
-            ));
-            Outcome::NotNeeded
-        }
-        Step::Linger if nothing_started(host, results) => {
-            surface.say(&Shown::said(
-                "   lingering matters only with the boot start, which is not chosen and enabled",
-            ));
-            Outcome::NotNeeded
-        }
-        Step::Boot => login::boot_start(host, plan, surface),
-        Step::Linger => login::lingering(host, plan, surface),
-        Step::Power => login::keep_awake(host, plan, surface),
+/// Whether the person skipped `step`. The boot start and lingering are one pair, and skipping
+/// either skips both.
+fn skipped(plan: &Plan, step: Step) -> bool {
+    plan.skips(step)
+        || (matches!(step, Step::Boot | Step::Linger)
+            && (plan.skips(Step::Boot) || plan.skips(Step::Linger)))
+}
+
+/// What a step may use when it runs: the facts of the host, the person's options, the surface, the
+/// record as it stood before this run, and what the steps before it came to in this run.
+pub(super) struct Setting<'a> {
+    pub(super) host: &'a Host,
+    pub(super) plan: &'a Plan,
+    pub(super) surface: &'a dyn Surface,
+    pub(super) before: &'a Record,
+    pub(super) results: &'a [(Step, Outcome)],
+}
+
+/// Runs one step. It gets the right to change something only where the course took it, and a step
+/// that the course did not take, and that needs no words of its own, does not apply on this
+/// computer or in this run.
+fn run_step(step: Step, at: &Setting<'_>, go: Option<Go>, record: &mut Record) -> Outcome {
+    match (step, go) {
+        (Step::Check, _) => check(at.host, at.surface),
+        // The sign-in and the pairing say their own words where the run does not take them.
+        (Step::Account, _) => account(at, go),
+        (Step::Pair, _) => pair(at, go),
+        (_, None) => Outcome::NotNeeded,
+        (Step::Path, Some(go)) => put_on_path(at, record, go),
+        (Step::Shell, Some(go)) => shell_entry(at, go),
+        (Step::Startup, Some(go)) => choose_start(at, go),
+        (Step::Network, Some(go)) => join_network(at, go),
+        (Step::Agents, Some(go)) => connect_agents(at, go),
+        (Step::Start, Some(go)) => start::start_daemon(at.host, at.surface, go),
+        (Step::Login, Some(go)) => login::login_item(at, go),
+        (Step::Boot, Some(go)) => login::boot_start(at, go),
+        (Step::Linger, Some(go)) => login::lingering(at, go),
+        (Step::Power, Some(go)) => login::keep_awake(at, go),
     }
 }
 
-/// Whether no identity is recorded and the start step of THIS run has not made one: what an earlier
-/// run recorded of the start says nothing about the identity that stands now. The commands that
-/// read the host's state make the identity where there is none.
-fn no_identity(host: &Host, results: &[(Step, Outcome)]) -> bool {
-    let started_here = results
+/// Whether the host runs, for a step that needs it, from the start step of THIS run and nothing
+/// that discovery saw before it.
+enum Hosting {
+    /// The start step held in this run, or it did not run and an identity is recorded: the step
+    /// reads what it needs at its own time.
+    Runs,
+    /// No start in this run left the host running.
+    NotStarted,
+    /// The record of the host's identity could not be read.
+    Unknown,
+}
+
+fn hosting(surface: &dyn Surface, results: &[(Step, Outcome)]) -> Hosting {
+    let start = results
         .iter()
-        .any(|(step, outcome)| *step == Step::Start && outcome.holds());
-    matches!(host.environment, Environment::Absent) && !started_here
+        .find(|(step, _)| *step == Step::Start)
+        .map(|(_, outcome)| outcome);
+    match start {
+        Some(outcome) if outcome.holds() => Hosting::Runs,
+        Some(Outcome::Skipped | Outcome::Declined) | None => match &surface.identity() {
+            Environment::Recorded => Hosting::Runs,
+            Environment::Absent => Hosting::NotStarted,
+            Environment::Unreadable(_) => Hosting::Unknown,
+        },
+        Some(_) => Hosting::NotStarted,
+    }
 }
 
-/// Whether no identity is recorded and the start step of this run has not made one: on Linux, where
-/// the boot start is offered. The commands that read the boot start would make the identity.
-fn nothing_started(host: &Host, results: &[(Step, Outcome)]) -> bool {
-    !host.macos && no_identity(host, results)
+/// The one short line of a step that needs the running host and has none. It is the same after a
+/// failed start (it is not known whether a daemon runs), after a skipped start with no identity, and
+/// where the host's state is not known: the closing gives the command once.
+pub(super) const NEEDS_A_HOST: &str = "it needs a running host";
+
+/// What a step that needs the running host ends as where the host does not run: it changes nothing
+/// and says so in one short line. None where the host runs.
+pub(super) fn without_the_host(at: &Setting<'_>) -> Option<Outcome> {
+    match hosting(at.surface, at.results) {
+        Hosting::Runs => None,
+        Hosting::NotStarted | Hosting::Unknown => Some(Outcome::Blocked(Words::host_waiting())),
+    }
 }
 
+/// The words of a step that finds work that the record shows as set up before, absent now: it leaves
+/// it off, and names the command that sets it up again. No sentence says who made the work or who
+/// turned it off.
+pub(super) fn left_off(command: &'static str) -> Outcome {
+    Outcome::LeftOff(Words::naming(
+        shown!(
+            "it was set up before and is off now. Run `{}` to set it up again",
+            command
+        ),
+        [command],
+    ))
+}
+
+/// The words of a pair that was set up before and is off in both halves now: each half's command, in
+/// the order that sets the pair up again. The boot command alone does not turn lingering on.
+pub(super) fn left_off_both(first: &'static str, second: &'static str) -> Outcome {
+    Outcome::LeftOff(Words::naming(
+        shown!(
+            "it was set up before and is off now. Run `{}`, then `{}`, to set it up again",
+            first,
+            second
+        ),
+        [first, second],
+    ))
+}
+
+/// Reads the system, the program store and whether Git is there. It changes nothing and says only
+/// what the person has to put right.
 fn check(host: &Host, surface: &dyn Surface) -> Outcome {
-    let system = if host.macos { "macOS" } else { "Linux" };
-    surface.say(&shown!("   system: {}", system));
-    surface.say(&shown!(
-        "   kr: {}",
-        Shown::root(&host.kr_directory.join("kr"))
-    ));
     if !host.in_store {
         surface.say(&Shown::said(
-            "   this kr is not part of a store, so the search path block names its own directory, which no update keeps",
+            "this kr is not part of a store, so the search path block names its own directory, which no update keeps",
         ));
     }
-    let git = if host.on_path("git").is_some() {
-        "Git: found"
-    } else if host.macos {
-        "Git: not found. Projects need it: run `xcode-select --install`"
-    } else {
-        "Git: not found. Projects need it: install your system's git package"
-    };
-    surface.say(&shown!("   {}", git));
-    surface.say(&Shown::said(
-        "   setup changes nothing as root, and runs as your own user",
-    ));
+    if host.on_path("git").is_none() {
+        surface.say(&Shown::said(if host.macos {
+            "Git is not found. Projects need it: run `xcode-select --install`"
+        } else {
+            "Git is not found. Projects need it: install your system's git package"
+        }));
+    }
     Outcome::Done
 }
 
@@ -704,29 +843,26 @@ fn by_hand(directory: &Path, shell: Option<&str>) -> Shown {
     }
 }
 
-/// One clause on whether the terminal that setup runs in finds this `kr`. It is no evidence for a
-/// new terminal: this terminal's search path can be set for this one shell.
-fn this_terminal(host: &Host) -> Shown {
-    match host
-        .on_path("kr")
-        .and_then(|found| found.parent().map(Path::to_path_buf))
-    {
-        Some(directory) if same_directory(&directory, &host.kr_directory) => {
-            Shown::said("this terminal already finds this kr, and a new terminal needs the block")
-        }
-        Some(directory) => shown!(
-            "this terminal finds a kr in {}, not this one",
-            Shown::root(&directory)
-        ),
-        None => Shown::said("this terminal does not find this kr yet"),
-    }
-}
-
-fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface, record: &mut Record) -> Outcome {
+fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
+    let (host, surface) = (at.host, at.surface);
     let path::Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
     else {
-        return Outcome::Pending(by_hand(&host.kr_directory, host.shell.as_deref()));
+        // Setup can never see this fix: its line says the act, and no command stands for it.
+        return Outcome::ByHand(Words::plain(by_hand(
+            &host.kr_directory,
+            host.shell.as_deref(),
+        )));
     };
+    if files
+        .iter()
+        .any(|profile| path::block(profile.syntax, &host.kr_directory).is_none())
+    {
+        surface.say(&shown!(
+            "to do it yourself, put {} on your search path",
+            Shown::root(&host.kr_directory)
+        ));
+        return Outcome::ByHand(Words::plain(path::unholdable()));
+    }
     // The files decide, and never the search path of this terminal: it can be set for this one
     // shell, and a new terminal reads the files.
     let mut missing = Vec::new();
@@ -734,52 +870,112 @@ fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface, record: &mut Rec
         match path::held(profile, &host.home, &host.kr_directory) {
             Ok(path::Held::Yes) => {}
             Ok(path::Held::No) => missing.push(profile),
-            Ok(path::Held::Another(words)) => return Outcome::Pending(words),
-            Err(reason) => return Outcome::Failed(reason),
+            Ok(path::Held::Another(words)) => {
+                return Outcome::Pending(Words::then_setup(words));
+            }
+            Err(reason) => return Outcome::Failed(Words::then_setup(reason)),
         }
     }
-    let named = |profiles: &[&path::Profile]| {
-        Shown::joined(
-            profiles.iter().map(|profile| Shown::root(&profile.file)),
-            " and ",
-        )
-    };
     let here: Vec<PathBuf> = files.iter().map(|profile| profile.file.clone()).collect();
+    // The record keeps the files of other shells: a block that the person removed there is not made
+    // again by a run that is in this shell.
+    let others: Vec<PathBuf> = at
+        .before
+        .path_files
+        .iter()
+        .filter(|file| !here.contains(file))
+        .cloned()
+        .collect();
     if missing.is_empty() {
-        surface.say(&shown!(
-            "   {} already hold the block",
-            named(&files.iter().collect::<Vec<_>>())
-        ));
-        record.path_files = here;
+        record.path_files = others.into_iter().chain(here).collect();
         return Outcome::AlreadyDone;
     }
-    let question = shown!(
-        "   Add kr to your search path in {}? ({})",
-        named(&missing),
-        this_terminal(host)
-    );
-    if !goes_ahead(Step::Path, plan, surface, &question) {
-        return Outcome::Declined;
+    // The files of this shell that hold the block now.
+    let holding: Vec<PathBuf> = here
+        .iter()
+        .filter(|file| !missing.iter().any(|profile| profile.file == **file))
+        .cloned()
+        .collect();
+    // A file that the record names and that holds no block now was made by an earlier setup and
+    // taken out since: it stays off. A file that the record does not name (the file of a shell that
+    // the person changed to) is new work.
+    let (named, missing): (Vec<_>, Vec<_>) = missing.into_iter().partition(|profile| {
+        at.before.holds(Step::Path) && at.before.path_files.contains(&profile.file)
+    });
+    let left: Vec<PathBuf> = named.iter().map(|profile| profile.file.clone()).collect();
+    // Where every file stays off, the line names the files that do.
+    let all_off = || {
+        Outcome::LeftOff(Words::plain(shown!(
+            "it was set up before and is off now in {}. Put {} first on your search path yourself to set it up again",
+            Shown::joined(left.iter().map(|file| Shown::root(file)), ", "),
+            Shown::root(&host.kr_directory)
+        )))
+    };
+    if missing.is_empty() {
+        return all_off();
     }
+    // Each file has its own result, and the record is brought up to date after each write: the files
+    // of other shells, the files that hold the block, the files written so far, and the files that
+    // the record names and that stay off (so that the next run leaves them off too).
+    let mut written: Vec<PathBuf> = Vec::new();
+    // The files that this run wrote: a file that was right already was not.
+    let mut wrote = 0_u32;
+    let keep = |record: &mut Record, written: &[PathBuf]| {
+        record.path_files = others
+            .iter()
+            .chain(&holding)
+            .chain(written)
+            .chain(&left)
+            .cloned()
+            .collect();
+    };
     for profile in missing {
-        match path::add(profile, &host.home, &host.kr_directory) {
-            Ok(path::Added::Written) => {
-                surface.say(&shown!(
-                    "   added the block to {}; open a new terminal to use it",
-                    Shown::root(&profile.file)
-                ));
+        match path::add(profile, &host.home, &host.kr_directory, go) {
+            Ok(done @ (path::Added::Written | path::Added::Already)) => {
+                written.push(profile.file.clone());
+                keep(record, &written);
+                if done == path::Added::Written {
+                    wrote += 1;
+                    surface.say(&shown!(
+                        "kr is on your search path in {}.",
+                        Shown::root(&profile.file)
+                    ));
+                }
             }
-            Ok(path::Added::Already) => {}
             Err(reason) => {
+                keep(record, &written);
                 surface.say(&shown!(
-                    "   to do it yourself, put {} on your search path",
+                    "to do it yourself, put {} on your search path",
                     Shown::root(&host.kr_directory)
                 ));
-                return Outcome::Failed(reason);
+                let words = Words::then_setup(reason);
+                // A file that this run wrote stands, whatever the next one came to.
+                let words = if wrote == 0 {
+                    words
+                } else {
+                    words.after_a_change()
+                };
+                return Outcome::Failed(words);
             }
         }
     }
-    record.path_files = here;
+    // Every file that was to be written was right already: nothing was changed.
+    if wrote == 0 {
+        return if left.is_empty() {
+            Outcome::AlreadyDone
+        } else {
+            all_off()
+        };
+    }
+    for profile in named {
+        surface.say(&shown!(
+            "{}: left off: it was set up before and is off now. Put {} first on your search path yourself to set it up again",
+            Shown::root(&profile.file),
+            Shown::root(&host.kr_directory)
+        ));
+    }
+    // One line for all the files, after every file line, the left-off ones too.
+    surface.say(&Shown::said("Open a new terminal to use it."));
     Outcome::Done
 }
 
@@ -791,84 +987,130 @@ fn entries_in_place(document: &ShellDocument) -> bool {
         })
 }
 
-fn shell_entry(plan: &Plan, surface: &dyn Surface) -> Outcome {
-    let Some(document) = read::<ShellDocument>(&surface.invoke(&Call::ShellStatus)) else {
-        return unread(&Call::ShellStatus);
+fn shell_entry(at: &Setting<'_>, go: Go) -> Outcome {
+    let surface = at.surface;
+    let ran = surface.invoke(&Call::ShellStatus);
+    let Some(document) = read::<ShellDocument>(&ran) else {
+        return unread_because(&Call::ShellStatus, &Unread::of(&ran), surface);
     };
     if entries_in_place(&document) {
-        surface.say(&Shown::said("   the shell entry is already in place"));
         return Outcome::AlreadyDone;
     }
-    let question = Shown::said("   Add the shell entry?");
-    if !goes_ahead(Step::Shell, plan, surface, &question) {
-        return Outcome::Declined;
+    // An entry that an earlier setup made and that is absent now, read by a successful status, was
+    // taken out by the person. A package that a later release adds reads this way too: `kr shell
+    // install` makes it.
+    if at.before.holds(Step::Shell) {
+        return left_off(Call::ShellInstall.retry());
     }
-    act(surface, &Call::ShellInstall)
+    act(surface, &Call::ShellInstall, go)
 }
 
-fn choose_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+/// What the start document says of the start that is chosen.
+enum Chosen {
+    /// Nothing is chosen: that is the step's work.
+    Nothing,
+    /// A start that is not a service start is chosen, and it stands.
+    Stands,
+    /// A service start is chosen: the writer's word for its definition (none where the document has
+    /// no definition), and the start document that said it. Only the word `matches` is a start that
+    /// stands.
+    Service { word: Option<State>, ran: Ran },
+}
+
+/// What is chosen: nothing chosen is work, and where the answer cannot be used the outcome says
+/// what to run, with what the read wrote on its errors, which the step shows before it.
+fn start_is_to_choose(surface: &dyn Surface) -> Result<Chosen, (Outcome, Unread)> {
     // The command that shows the start finds this installation's environment, and makes it where
-    // it is not there: it is not run before the person says yes, and where no identity is
-    // recorded there is nothing chosen to read.
-    let chosen = match &host.environment {
-        Environment::Absent => None,
+    // it is not there: it is not run only to read, and where no identity is recorded there is
+    // nothing chosen to read. The identity is read here, at this step's own time: a choice that
+    // the person made meanwhile stands.
+    let (controller, ran) = match &surface.identity() {
+        Environment::Absent => return Ok(Chosen::Nothing),
         Environment::Unreadable(reason) => {
-            return Outcome::Pending(shown!(
-                "could not tell whether a start is chosen ({}); nothing was changed. Run `{}` when you can",
-                reason.clone(),
-                Call::StartupStandalone.retry()
-            ));
+            return Err((unread(&Call::StartupShow), Unread::saying(reason.as_str())));
         }
         Environment::Recorded => {
-            let Some(document) = read::<StartupDocument>(&surface.invoke(&Call::StartupShow))
-            else {
-                return unread(&Call::StartupShow);
+            let ran = surface.invoke(&Call::StartupShow);
+            let Some(document) = read::<StartupDocument>(&ran) else {
+                return Err((unread(&Call::StartupShow), Unread::of(&ran)));
             };
             // A document that the host cannot use chooses nothing, and says why: that is no
             // "nothing chosen".
             if !document.startup.usable() {
-                return unread(&Call::StartupShow);
+                return Err((unread(&Call::StartupShow), Unread::default()));
             }
-            document.startup.controller
+            (document.startup.controller, ran)
         }
     };
-    match chosen.as_deref().and_then(ControllerStartup::from_wire) {
-        Some(ControllerStartup::Standalone) => {
-            surface.say(&Shown::said("   the host already starts as standalone"));
-            return Outcome::AlreadyDone;
-        }
-        Some(ControllerStartup::Service) => {
-            surface.say(&Shown::said(
-                "   you already chose a service start; setup leaves it",
-            ));
-            return Outcome::AlreadyDone;
-        }
-        None => {}
-    }
-    let question = Shown::said("   Have `kr new` start the host's daemon itself?");
-    if !goes_ahead(Step::Startup, plan, surface, &question) {
-        return Outcome::Declined;
-    }
-    act(surface, &Call::StartupStandalone)
+    // A start that is chosen already stands, a service start only where its definition's word is
+    // `matches`: the service start is the person's own, and setup leaves it as it is.
+    Ok(
+        match controller.as_deref().and_then(ControllerStartup::from_wire) {
+            None => Chosen::Nothing,
+            // The definition's word, by the one reader that the boot step reads it with, and only
+            // for a service start: a word that this kr does not know is not read.
+            Some(ControllerStartup::Service) => match login::definition_word(&ran) {
+                Ok(word) => Chosen::Service { word, ran },
+                Err(why) => return Err((unread(&Call::StartupShow), why)),
+            },
+            Some(_) => Chosen::Stands,
+        },
+    )
 }
 
-fn join_network(plan: &Plan, surface: &dyn Surface, record: &Record) -> Outcome {
-    if record.holds(Step::Network) {
-        surface.say(&Shown::said(
-            "   an earlier setup already joined the network",
-        ));
+/// What the start choice ends as where a service start is chosen and its definition's word is not
+/// `matches`: it makes no install of its own. It leaves the word to the boot step of this run
+/// (`login::boot_takes_the_word`); in every other state it is not done yet and names the one
+/// command whose own output says the remedy.
+fn service_definition_is_not_right(at: &Setting<'_>, startup: &Ran) -> Outcome {
+    let boot_runs = Course::of(at.host, at.plan).go(Step::Boot).is_some();
+    if boot_runs && login::boot_takes_the_word(at, startup) {
+        Outcome::LeftToBoot
+    } else {
+        Outcome::Pending(Words::naming(
+            shown!(
+                "the service definition needs a fix. Run `{}` to see why",
+                Call::StartupShow.shows()
+            ),
+            [Call::StartupShow.shows()],
+        ))
+    }
+}
+
+fn choose_start(at: &Setting<'_>, go: Go) -> Outcome {
+    match start_is_to_choose(at.surface) {
+        Err((outcome, why)) => {
+            why.show(at.surface);
+            outcome
+        }
+        Ok(
+            Chosen::Stands
+            | Chosen::Service {
+                word: Some(State::Matches),
+                ..
+            },
+        ) => Outcome::AlreadyDone,
+        Ok(Chosen::Service { ran, .. }) => service_definition_is_not_right(at, &ran),
+        Ok(Chosen::Nothing) => act(at.surface, &Call::StartupStandalone, go),
+    }
+}
+
+/// Joins the network once: the record of an earlier run is the one rule, and says nothing of the
+/// network's present state.
+fn join_network(at: &Setting<'_>, go: Go) -> Outcome {
+    let surface = at.surface;
+    if at.before.holds(Step::Network) {
         return Outcome::AlreadyDone;
     }
-    let question = Shown::said("   Join the network now?");
-    if !goes_ahead(Step::Network, plan, surface, &question) {
-        return Outcome::Declined;
-    }
-    if surface.act(&Call::NetworkJoin) {
+    if run_action(surface, &Call::NetworkJoin, go).ok {
         Outcome::Done
     } else {
-        Outcome::Pending(shown!(
-            "not joined: `{}` did not finish; run it when you can",
-            Call::NetworkJoin.retry()
+        Outcome::Pending(Words::naming(
+            shown!(
+                "network join did not finish. Run `{}`",
+                Call::NetworkJoin.retry()
+            ),
+            [Call::NetworkJoin.retry()],
         ))
     }
 }
@@ -877,160 +1119,251 @@ fn join_network(plan: &Plan, surface: &dyn Surface, record: &Record) -> Outcome 
 enum Connected {
     Yes,
     No,
-    Unread,
+    Unread(Unread),
 }
 
-fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
-    let (mut found, mut connected, mut already, mut declined) = (0_u32, 0_u32, 0_u32, 0_u32);
-    let mut failed = None;
-    let mut unread_call = None;
+/// What the status of `agent` says, at the step's own time: the host runs, so the read makes no
+/// identity.
+fn agent_status(surface: &dyn Surface, agent: Agent) -> Connected {
+    let ran = surface.invoke(&Call::SkillStatus(agent));
+    match read::<SkillDocument>(&ran) {
+        // Connected means whole: installed, nothing drifted, every file intact. An agent that is
+        // not installed or has gaps gets the install (again); only an answer that cannot be read,
+        // or lacks a needed field, is unread.
+        Some(document) if document.connected() => Connected::Yes,
+        Some(_) => Connected::No,
+        None => Connected::Unread(Unread::of(&ran)),
+    }
+}
+
+/// Connects the agents that are installed and not connected whole, each at its own read. Each agent
+/// keeps its own result: one that is connected says so, one that could not be read shows why, and
+/// one that failed shows what the install printed.
+fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
+    let (host, surface) = (at.host, at.surface);
+    // Where no agent is installed the step does not apply, whatever the host does.
+    if Agent::ALL
+        .into_iter()
+        .all(|agent| host.on_path(agent.program()).is_none())
+    {
+        return Outcome::NotNeeded;
+    }
+    if let Some(outcome) = without_the_host(at) {
+        return outcome;
+    }
+    let mut connected = 0_u32;
+    // The agents whose install failed, in the agents' order.
+    let mut failed_agents: Vec<&'static str> = Vec::new();
+    let mut not_read = false;
+    // What each agent's own line told the person to run, in the agents' order.
+    let mut next: Vec<Shown> = Vec::new();
     for agent in Agent::ALL {
         if host.on_path(agent.program()).is_none() {
-            surface.say(&shown!(
-                "   {}: `{}` is not on your search path",
-                agent.label(),
-                agent.program()
-            ));
             continue;
         }
-        found += 1;
-        // The status command finds this installation's environment and makes it where it is not
-        // there, so with no identity recorded the agent is not connected and nothing is run.
-        let status = match &host.environment {
-            Environment::Absent => Connected::No,
-            Environment::Unreadable(_) => Connected::Unread,
-            Environment::Recorded => {
-                match read::<SkillDocument>(&surface.invoke(&Call::SkillStatus(agent))) {
-                    // Connected means whole: installed, nothing drifted, every file intact. An
-                    // agent that is not installed or has gaps is offered the install (again); only
-                    // an answer that cannot be read, or lacks a needed field, is unread.
-                    Some(document) if document.connected() => Connected::Yes,
-                    Some(_) => Connected::No,
-                    None => Connected::Unread,
+        match agent_status(surface, agent) {
+            Connected::Yes => continue,
+            Connected::Unread(why) => {
+                // Each agent has its own result: a read that failed shows what it wrote on its
+                // errors and says its own line.
+                why.show(surface);
+                // The line and the command come from the one constructor: the command stands in
+                // the step's list because the line says to run it.
+                let words = Words::naming(
+                    shown!(
+                        "{}: could not read. Run `{}` to see why",
+                        agent.label(),
+                        Call::SkillStatus(agent).shows()
+                    ),
+                    [Call::SkillStatus(agent).shows()],
+                );
+                if let Some(text) = words.text() {
+                    surface.say(text);
                 }
-            }
-        };
-        match status {
-            Connected::Yes => {
-                surface.say(&shown!("   {}: already connected", agent.label()));
-                already += 1;
-                continue;
-            }
-            Connected::Unread => {
-                surface.say(&shown!(
-                    "   {}: could not read whether it is connected",
-                    agent.label()
-                ));
-                unread_call.get_or_insert(Call::SkillStatus(agent));
+                next.extend(words.next().iter().cloned());
+                not_read = true;
                 continue;
             }
             Connected::No => {}
         }
-        let question = shown!("   Connect {} to KalaReach?", agent.label());
-        if !goes_ahead(Step::Agents, plan, surface, &question) {
-            declined += 1;
-            continue;
-        }
-        match act(surface, &Call::SkillInstall(agent)) {
-            Outcome::Failed(reason) => failed = Some(reason),
+        match act(surface, &Call::SkillInstall(agent), go) {
+            Outcome::Failed(words) => {
+                if let Some(text) = words.text() {
+                    surface.say(text);
+                }
+                next.extend(words.next().iter().cloned());
+                failed_agents.push(agent.label());
+            }
             _ => {
-                surface.say(&shown!("   {}: connected", agent.label()));
+                // Codex runs the hooks only after the person has opened it once and trusted them.
+                surface.say(&Shown::said(match agent {
+                    Agent::ClaudeCode => "Claude Code is connected.",
+                    Agent::Codex => "Codex is connected. Open Codex once and trust its hooks.",
+                }));
                 connected += 1;
             }
         }
     }
-    if let Some(reason) = failed {
-        Outcome::Failed(reason)
-    } else if let Some(call) = unread_call {
-        unread(&call)
+    // Each agent said its own result above, with its own command; the step line repeats neither.
+    // An agent that was connected counts as an act, whatever the others came to (the record and
+    // the notice follow it). An install that failed fails the run, whatever word the step has, and
+    // the run's document says which agent failed.
+    let failed = !failed_agents.is_empty();
+    if failed || not_read {
+        let words = |text| {
+            let words = Words::of_lines(text, next);
+            if failed {
+                words.after_a_failure(shown!(
+                    "the install failed for {}",
+                    Shown::joined(failed_agents.iter().map(|label| Shown::said(label)), ", ")
+                ))
+            } else {
+                words
+            }
+        };
+        if connected > 0 {
+            Outcome::PartlyDone(words(None))
+        } else if failed {
+            Outcome::Failed(words(None))
+        } else {
+            Outcome::CouldNotRead(words(Some(Shown::said("nothing was changed"))))
+        }
     } else if connected > 0 {
         Outcome::Done
-    } else if declined > 0 {
-        Outcome::Declined
-    } else if already > 0 {
-        Outcome::AlreadyDone
-    } else if found == 0 {
-        Outcome::NotNeeded
     } else {
         Outcome::AlreadyDone
     }
 }
 
-/// Reads which terminal programs need the profile. The outcome comes back where there is nothing
-/// to do or the status could not be read.
-fn terminals_to_do(surface: &dyn Surface) -> Result<Vec<TerminalId>, Outcome> {
-    let Some(document) = read::<ProfileDocument>(&surface.invoke(&Call::ProfileStatus)) else {
-        return Err(unread(&Call::ProfileStatus));
-    };
-    let terminals = terminals_without_profile(document);
-    if terminals.is_empty() {
-        surface.say(&Shown::said(
-            "   no supported terminal program needs the profile",
-        ));
-        return Err(Outcome::NotNeeded);
-    }
-    Ok(terminals)
-}
-
-fn add_profile(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
-    // The status command finds this installation's environment, and makes it where it is not
-    // there: with no identity recorded it is not run before the person says yes.
-    let terminals = match &host.environment {
-        Environment::Unreadable(reason) => {
-            return Outcome::Pending(shown!(
-                "could not tell which terminal programs need the profile ({}); nothing was changed. Run `{}` when you can",
-                reason.clone(),
-                Call::ProfileStatus.retry()
-            ));
-        }
-        Environment::Absent => {
-            surface.say(&Shown::said(
-                "   no host has started on this account yet, so setup has not looked at your terminal programs",
-            ));
-            let question = Shown::said(
-                "   Make each new window or tab of your supported terminal programs a session of its own?",
-            );
-            if !goes_ahead(Step::Terminal, plan, surface, &question) {
-                return Outcome::Declined;
-            }
-            match terminals_to_do(surface) {
-                Ok(terminals) => terminals,
-                Err(outcome) => return outcome,
-            }
-        }
-        Environment::Recorded => {
-            let terminals = match terminals_to_do(surface) {
-                Ok(terminals) => terminals,
-                Err(outcome) => return outcome,
-            };
-            let question = shown!(
-                "   Make each new window or tab of {} terminal program(s) a session of its own?",
-                terminals.len()
-            );
-            if !goes_ahead(Step::Terminal, plan, surface, &question) {
-                return Outcome::Declined;
-            }
-            terminals
-        }
-    };
-    for terminal in terminals {
-        if let Outcome::Failed(reason) = act(surface, &Call::ProfileInstall(terminal)) {
-            return Outcome::Failed(reason);
-        }
-    }
-    Outcome::Done
-}
-
 /// The page that says how to get the phone app.
 const PHONE_PAGE: &str = "https://reach.kala.to/tester";
 
-fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+/// Whether a phone is paired with this host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Paired {
+    /// A device is paired and its access has not ended.
+    Yes,
+    /// A device is paired and its access has ended: it is not paired as far as the phone goes.
+    Ended,
+    /// No device is paired.
+    No,
+}
+
+/// Which devices are paired with this host, as the command line's own list says: what the read
+/// wrote on its errors where the list could not be read, that is, where the command failed or its
+/// text is not the successful list. The list is a JSON object whose `ok` is true and whose `devices`
+/// is a sequence of objects that each say whether the device is `revoked`; a sequence in place of
+/// the object, or an entry that is not an object, is not the list. A device whose access has ended
+/// (`grant_expired`) is not paired.
+fn devices_paired(surface: &dyn Surface) -> Result<Paired, Unread> {
+    let ran = surface.invoke(&Call::DeviceList);
+    let Some(Object(document)) = read::<Object<DeviceList>>(&ran) else {
+        return Err(Unread::of(&ran));
+    };
+    if !document.ok {
+        return Err(Unread::of(&ran));
+    }
+    let standing: Vec<&DeviceOne> = document
+        .devices
+        .iter()
+        .map(|Object(device)| device)
+        .filter(|device| !device.revoked)
+        .collect();
+    Ok(if standing.iter().any(|device| !device.grant_expired) {
+        Paired::Yes
+    } else if standing.is_empty() {
+        Paired::No
+    } else {
+        Paired::Ended
+    })
+}
+
+/// The `device list` answer. Every member is needed, and it is an object: a sequence in place of it,
+/// or an entry that is not an object, is no list.
+#[derive(Deserialize)]
+struct DeviceList {
+    ok: bool,
+    devices: Vec<Object<DeviceOne>>,
+}
+
+/// Named limit: the list's own `feed_removed` member (a member of the list, not of a device) is not
+/// read.
+#[derive(Deserialize)]
+struct DeviceOne {
+    revoked: bool,
+    /// The device's access has ended. The list always says so, and an entry that does not makes the
+    /// list unreadable: a list that omits it is no evidence that the access stands.
+    grant_expired: bool,
+}
+
+/// A JSON object and nothing else. A derived reader also takes a sequence for a struct, member by
+/// member in the order of its fields, which a command that writes an object never writes.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OnlyAnObject<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for OnlyAnObject<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Object<T>, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        deserializer.deserialize_map(OnlyAnObject(PhantomData))
+    }
+}
+
+fn pair(at: &Setting<'_>, go: Option<Go>) -> Outcome {
+    let (host, plan, surface) = (at.host, at.plan, at.surface);
     let later = || {
-        Outcome::Pending(shown!(
-            "run `{}` when you are ready to pair your phone",
-            Call::Pair.retry()
+        Outcome::Pending(Words::naming(
+            shown!(
+                "run `{}` when you are ready to pair your phone",
+                Call::Pair.retry()
+            ),
+            [Call::Pair.retry()],
         ))
     };
+    // The host must run: the list of devices is the host's, read at this step's own time.
+    if let Some(outcome) = without_the_host(at) {
+        return outcome;
+    }
+    // The list is read before any stop: a host that has a paired phone is done whatever way the run
+    // goes, and a second run does not ask for a new owner. More devices are paired by `kr pair`.
+    match devices_paired(surface) {
+        Ok(Paired::Yes) => return Outcome::AlreadyDone,
+        Ok(Paired::Ended) => {
+            // A phone whose access has ended starts no pairing by itself: the person decides.
+            return Outcome::Pending(Words::naming(
+                shown!(
+                    "a paired phone's access has ended. Run `{}`",
+                    Call::Pair.retry()
+                ),
+                [Call::Pair.retry()],
+            ));
+        }
+        Ok(Paired::No) => {}
+        Err(why) => {
+            // The first owner's invitation never starts on a list that was not read, and the line
+            // names the command that shows why, never the pairing.
+            why.show(surface);
+            return Outcome::CouldNotRead(Words::naming(
+                shown!(
+                    "no pairing was started. Run `{}` to see why",
+                    Call::DeviceList.shows()
+                ),
+                [Call::DeviceList.shows()],
+            ));
+        }
+    }
+    // A run that cannot ask the person stops here, and says why.
     if host.in_session {
         surface.say(&Shown::said(
             "   setup runs inside a KalaReach session, and pairing needs a terminal outside every session",
@@ -1043,20 +1376,18 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
         ));
         return later();
     }
-    surface.say(&shown!(
-        "   Install the KalaReach app on your phone: open {} on the phone.",
-        PHONE_PAGE
-    ));
-    // Only an Enter starts the pairing: the end of the input, a read error and an interrupt do not.
-    if !surface.pause(&Shown::said(
-        "   Press Enter when the app is on your phone, and `kr pair` starts.",
-    )) {
+    let Some(go) = go else {
         return later();
-    }
-    // The one step that runs its command attached to the terminal: the person types the word and
-    // the phone's value in the child, and setup reads only the code it exited with, from the one
+    };
+    surface.say(&shown!(
+        "Get the app on your phone: {}",
+        PHONE_PAGE.strip_prefix("https://").unwrap_or(PHONE_PAGE)
+    ));
+    // The pairing starts at once and waits for nothing but the person's own answers in it.
+    // The one step that runs its command attached to the terminal: the person types the phone's
+    // value in the child, and setup reads only the code it exited with, from the one
     // place that names the codes (`CliError`).
-    let code = surface.attach(&Call::Pair);
+    let code = surface.attach(&Call::Pair, go);
     let is = |known: u8| code == Some(i32::from(known));
     if code == Some(0) {
         Outcome::Done
@@ -1064,16 +1395,25 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
         // Nothing was paired, by the person's own choice or because the invitation ended.
         later()
     } else if is(CliError::PAIRING_NOT_KNOWN) {
-        Outcome::Failed(shown!(
-            "`{}` could not tell whether your phone was paired, so it may be: run `kr device list` \
-             to look, and `{}` to pair again",
-            Call::Pair.retry(),
-            Call::Pair.retry()
+        // The first command is the pairing that ran: it stays out of the list, which holds the
+        // two acts still to do, the look first.
+        Outcome::Failed(Words::naming(
+            shown!(
+                "`{}` could not tell whether your phone was paired, so it may be: run `{}` to look, \
+                 and `{}` to pair again",
+                Call::Pair.retry(),
+                Call::DeviceList.shows(),
+                Call::Pair.retry()
+            ),
+            [Call::DeviceList.shows(), Call::Pair.retry()],
         ))
     } else {
-        Outcome::Failed(shown!(
-            "`{}` did not finish: run it yourself to pair",
-            Call::Pair.retry()
+        Outcome::Failed(Words::naming(
+            shown!(
+                "`{}` did not finish: run it yourself to pair",
+                Call::Pair.retry()
+            ),
+            [Call::Pair.retry()],
         ))
     }
 }
@@ -1206,35 +1546,45 @@ fn started_here(results: &[(Step, Outcome)]) -> bool {
 /// What to say of a computer that is signed in and holds no right to the relay. The daemon asks for
 /// that right only where the host's configuration names the account service as its relay, so what
 /// the person does depends on what the configuration names. `after_this_sign_in` is whether the
-/// read follows a sign-in that this run started.
+/// read follows a sign-in that this run started: `Some` is the time that is left of the wait for
+/// it, and the network read keeps to that time, and is not made where less than
+/// [`SIGN_IN_LEAST_READ`] is left. `None` is the read of a computer that was signed in before.
 fn without_the_relay_right(
     surface: &dyn Surface,
     results: &[(Step, Outcome)],
-    after_this_sign_in: bool,
+    after_this_sign_in: Option<Duration>,
 ) -> Outcome {
-    match relay_of(&surface.invoke(&Call::NetworkShow)) {
+    let read = match after_this_sign_in {
+        None => surface.invoke(&Call::NetworkShow),
+        Some(left) if left >= SIGN_IN_LEAST_READ => surface.invoke_within(&Call::NetworkShow, left),
+        Some(_) => return network_unread(),
+    };
+    match relay_of(&read) {
         // The host asked with the configuration as it stands, so the right is the service's to
         // give, and a restart would change nothing.
-        Relay::Account if after_this_sign_in && started_here(results) => fewer_rights(),
+        Relay::Account if after_this_sign_in.is_some() && started_here(results) => fewer_rights(),
         Relay::Account => no_relay_right(),
         Relay::Nothing => names_no_relay(),
-        Relay::Another => {
-            surface.say(&Shown::said(
-                "   this computer is signed in, and this host's relay is another service, which \
-                 does not need the account",
-            ));
-            Outcome::AlreadyDone
+        // A host whose relay is another service needs no account: the step has nothing to do and
+        // says nothing.
+        Relay::Another => Outcome::AlreadyDone,
+        Relay::Unread => {
+            Unread::of(&read).show(surface);
+            network_unread()
         }
-        Relay::Unread => network_unread(),
     }
 }
 
 /// The words of a step that found the account signed in and presented nowhere. The sign-in is no
 /// next act: the configuration comes first.
 fn withheld() -> Outcome {
-    Outcome::Blocked(shown!(
-        "this computer is signed in, but it presents no account while its configuration is as it \
-         is; `kr account show` says why"
+    Outcome::Blocked(Words::naming(
+        shown!(
+            "this computer is signed in, but it presents no account while its configuration is as it \
+             is; `{}` says why",
+            Call::AccountShow.shows()
+        ),
+        [Call::AccountShow.shows()],
     ))
 }
 
@@ -1243,14 +1593,19 @@ fn withheld() -> Outcome {
 /// host reads its configuration when it starts, so it restarts first, and then signs in again. The
 /// last sentence is for a person who did both already, so that the remedy does not go round.
 fn no_relay_right() -> Outcome {
-    Outcome::Blocked(shown!(
-        "this computer is signed in, but the relay will not serve it: the account does not hold the \
-         relay's right. Run `{}` so that the host reads its configuration again, then `{}` to sign \
-         in again; `kr account show` says more. If you did both since this host's network \
-         settings last changed, the service did not grant this account a relay: `kr account show` \
-         says what it granted",
-        Call::Restart.retry(),
-        Call::AccountSignIn.retry()
+    Outcome::Blocked(Words::naming(
+        shown!(
+            "this computer is signed in, but the account lacks the relay's right. Run `{}`, then `{}`. \
+             If that does not help, `{}` says what was granted",
+            Call::Restart.retry(),
+            Call::AccountSignIn.retry(),
+            Call::AccountShow.shows()
+        ),
+        [
+            Call::Restart.retry(),
+            Call::AccountSignIn.retry(),
+            Call::AccountShow.shows(),
+        ],
     ))
 }
 
@@ -1258,9 +1613,13 @@ fn no_relay_right() -> Outcome {
 /// that this run started asked for it with the configuration as it stands: the service gave
 /// fewer rights than the host asked for.
 fn fewer_rights() -> Outcome {
-    Outcome::Blocked(Shown::said(
-        "this computer is signed in, but the service granted fewer rights than this host asked \
-         for; `kr account show` says which it granted",
+    Outcome::Blocked(Words::naming(
+        shown!(
+            "this computer is signed in, but the service granted fewer rights than this host asked \
+             for; `{}` says which it granted",
+            Call::AccountShow.shows()
+        ),
+        [Call::AccountShow.shows()],
     ))
 }
 
@@ -1268,37 +1627,52 @@ fn fewer_rights() -> Outcome {
 /// relay: the daemon asks for the relay's right only for the account service, so the join comes
 /// first, and a join never replaces a setting that the configuration holds.
 fn names_no_relay() -> Outcome {
-    Outcome::Blocked(shown!(
-        "this computer is signed in, but this host's configuration names no relay, so the account \
-         holds no right to one. `{}` reads the KalaReach service's description and writes its \
-         network settings into the configuration, and replaces none that the configuration \
-         already holds; then run `{}` so that the host reads it, and `{}` to sign in again",
-        Call::NetworkJoin.retry(),
-        Call::Restart.retry(),
-        Call::AccountSignIn.retry()
+    Outcome::Blocked(Words::naming(
+        shown!(
+            "this computer is signed in, but this host names no relay. Run `{}`, `{}`, then `{}`",
+            Call::NetworkJoin.retry(),
+            Call::Restart.retry(),
+            Call::AccountSignIn.retry()
+        ),
+        [
+            Call::NetworkJoin.retry(),
+            Call::Restart.retry(),
+            Call::AccountSignIn.retry(),
+        ],
     ))
 }
 
 /// The words of a step that found the account signed in without the relay's right, and could not
 /// read the host's network configuration to say why. The computer is signed in first.
 fn network_unread() -> Outcome {
-    Outcome::Blocked(shown!(
-        "this computer is signed in; setup could not read this host's network configuration, so \
-         it cannot say why the relay will not serve it. `{}` shows the configuration, and `kr \
-         account show` says which rights the account holds",
-        Call::NetworkShow.retry()
+    Outcome::Blocked(Words::naming(
+        shown!(
+            "this computer is signed in, but setup could not read the network configuration. `{}` \
+             shows it, and `{}` shows the account's rights",
+            Call::NetworkShow.retry(),
+            Call::AccountShow.shows()
+        ),
+        [Call::NetworkShow.retry(), Call::AccountShow.shows()],
     ))
 }
 
 /// The words of a step that found the host's configuration letting it sign in nowhere: the
 /// configuration comes first, and a sign-in fails until it is put right.
 fn unavailable() -> Outcome {
-    Outcome::Blocked(shown!(
-        "this host's configuration lets it sign in nowhere; `kr account show` says why. If the \
-         configuration was changed after the host started, run `{}` so that the host reads it \
-         again. Run `{}` when that is put right",
-        Call::Restart.retry(),
-        Call::AccountSignIn.retry()
+    Outcome::Blocked(Words::naming(
+        shown!(
+            "this host's configuration lets it sign in nowhere; `{}` says why. If the \
+             configuration was changed after the host started, run `{}` so that the host reads it \
+             again. Run `{}` when that is put right",
+            Call::AccountShow.shows(),
+            Call::Restart.retry(),
+            Call::AccountSignIn.retry()
+        ),
+        [
+            Call::AccountShow.shows(),
+            Call::Restart.retry(),
+            Call::AccountSignIn.retry(),
+        ],
     ))
 }
 
@@ -1306,168 +1680,282 @@ fn unavailable() -> Outcome {
 /// closing sentence of the run names it. What the phone can still do without an account is said in
 /// words that hold for every configuration of the host.
 fn not_finished() -> Outcome {
-    Outcome::Pending(Shown::said(
-        "the sign-in ended with no account; `kr account show` says how it ended. Without an \
-         account your phone reaches this computer only over a direct connection, when both are on \
-         the same network",
+    Outcome::Pending(Words::naming(
+        shown!(
+            "the sign-in ended with no account; `{}` says how it ended. Run `{}` to sign in again. \
+             Without an account your phone reaches this computer only over a direct connection, when \
+             both are on the same network",
+            Call::AccountShow.shows(),
+            Call::AccountSignIn.retry()
+        ),
+        [Call::AccountShow.shows(), Call::AccountSignIn.retry()],
     ))
 }
 
 /// The words of a sign-in that still waits for the browser: the browser is the next act.
 fn waiting_for_the_browser() -> Outcome {
-    Outcome::Blocked(shown!(
-        "the sign-in still waits for the browser: finish it there. `kr account show` says where it \
-         stands, and `{}` starts it again",
-        Call::AccountSignIn.retry()
+    Outcome::Blocked(Words::naming(
+        shown!(
+            "the sign-in still waits for the browser: finish it there. `{}` says where it stands, and \
+             `{}` starts it again",
+            Call::AccountShow.shows(),
+            Call::AccountSignIn.retry()
+        ),
+        [Call::AccountShow.shows(), Call::AccountSignIn.retry()],
     ))
 }
 
 /// The words of a sign-in that the host is finishing: the next act is to look again.
 fn finishing() -> Outcome {
-    Outcome::Blocked(Shown::said(
-        "the host is finishing the sign-in now; `kr account show` says when it is done",
+    Outcome::Blocked(Words::naming(
+        shown!(
+            "the host is finishing the sign-in now; `{}` says when it is done",
+            Call::AccountShow.shows()
+        ),
+        [Call::AccountShow.shows()],
     ))
 }
 
 /// The words of a read that no daemon answered, after a sign-in was started: where the sign-in
 /// stands is not known, and the daemon comes first.
 fn no_answer() -> Outcome {
-    Outcome::Blocked(shown!(
-        "the host's daemon did not answer, so setup cannot tell where the sign-in stands. Run \
-         `{}`, then `kr account show`",
-        Call::Restart.retry()
+    Outcome::Blocked(Words::naming(
+        shown!(
+            "the host's daemon did not answer, so setup cannot tell where the sign-in stands. Run \
+             `{}`, then `{}`",
+            Call::Restart.retry(),
+            Call::AccountShow.shows()
+        ),
+        [Call::Restart.retry(), Call::AccountShow.shows()],
     ))
 }
 
 /// The words of a read whose answer is not the command's document, after a sign-in was started.
 fn not_readable() -> Outcome {
-    Outcome::Pending(Shown::said(
-        "setup could not read where the sign-in stands; `kr account show` says where it stands",
+    Outcome::Pending(Words::naming(
+        shown!(
+            "setup could not read where the sign-in stands; `{}` says where it stands",
+            Call::AccountShow.shows()
+        ),
+        [Call::AccountShow.shows()],
     ))
 }
 
-/// The words of a step that found no identity and no start in this run: the host comes first.
-fn no_host_yet() -> Outcome {
-    Outcome::Blocked(shown!(
-        "the host has not started on this computer yet, and a sign-in needs a running host. Run \
-         `{}` to start it, then `{}`",
-        Call::Restart.retry(),
-        Call::AccountSignIn.retry()
-    ))
+/// How long setup waits for a sign-in that is open, and how often it looks while it waits.
+const SIGN_IN_BOUND: Duration = Duration::from_secs(10 * 60);
+const SIGN_IN_LOOK: Duration = Duration::from_secs(2);
+
+/// The least time of the wait that a read of it is given: no read starts with less of the wait
+/// left, so that a read never ends at its bound before it can answer.
+const SIGN_IN_LEAST_READ: Duration = Duration::from_secs(1);
+
+/// What setup says of a sign-in that is open while it has no address for it: the sign-in command
+/// failed, was ended at its limit, or said something that is not its document. Nobody can reach
+/// that sign-in, so setup does not wait for it. The one way on is a sign-in that starts afresh and
+/// prints its own address, and then setup again.
+fn no_address() -> Words {
+    Words::naming(
+        shown!(
+            "a sign-in is open, but setup has no address for it. Run `{}` for a new one, then `{}` \
+             again",
+            Call::AccountSignIn.retry(),
+            "kr setup"
+        ),
+        [Call::AccountSignIn.retry(), "kr setup"],
+    )
 }
+
+/// What setup says once the sign-in is started and a browser page opened.
+const SIGN_IN_WAIT: &str =
+    "Sign in on the browser page that opened. Setup waits up to ten minutes.";
+
+/// What setup says where no browser page opened, after the address that the person opens. Setup also
+/// goes on at its time limit.
+const SIGN_IN_GOES_ON: &str = "Setup waits up to ten minutes.";
 
 /// Signs this computer in to a KalaReach account, so that the relay serves it. It starts a sign-in
-/// only after a yes from a person who can answer, and never for a computer that is signed in. It
-/// does not wait for the sign-in: it sets `sign_in_started` where it started one, and the read
-/// after the last step says where the sign-in stands.
-fn account(
-    host: &Host,
-    plan: &Plan,
-    surface: &dyn Surface,
-    results: &[(Step, Outcome)],
-    sign_in_started: &mut bool,
-) -> Outcome {
+/// only for a person who can answer, and never for a computer that is signed in. It waits for the
+/// sign-in: it reads where the sign-in stands until it stands, until it has ended without a
+/// sign-in, or until [`SIGN_IN_BOUND`]. A sign-in that is stopped or does not finish ends the step
+/// as not done yet, never as a failure: the run goes on, and the pairing's code is never shown
+/// while a sign-in that setup waits for is open.
+fn account(at: &Setting<'_>, go: Option<Go>) -> Outcome {
+    let (host, plan, surface, results) = (at.host, at.plan, at.surface, at.results);
     let later = || {
-        Outcome::Pending(shown!(
-            "run `{}` when you want your phone to reach this computer from another network",
-            Call::AccountSignIn.retry()
+        Outcome::Pending(Words::naming(
+            shown!(
+                "run `{}` when you want your phone to reach this computer from another network",
+                Call::AccountSignIn.retry()
+            ),
+            [Call::AccountSignIn.retry()],
         ))
     };
     // The command that shows the account finds this installation's environment, and makes it
-    // where it is not there: with no identity recorded it is not run, and nothing is written.
-    if no_identity(host, results) {
-        return no_host_yet();
+    // where it is not there: where the host has not started it is not run, and nothing is written.
+    if let Some(outcome) = without_the_host(at) {
+        return outcome;
     }
-    match standing(&surface.invoke(&Call::AccountShow)) {
-        Standing::SignedIn => {
-            surface.say(&Shown::said(
-                "   this computer is signed in already; `kr account show` names the account",
-            ));
-            return Outcome::AlreadyDone;
-        }
-        Standing::NoRelayRight => return without_the_relay_right(surface, results, false),
+    let shown_account = surface.invoke(&Call::AccountShow);
+    match standing(&shown_account) {
+        Standing::SignedIn => return Outcome::AlreadyDone,
+        Standing::NoRelayRight => return without_the_relay_right(surface, results, None),
         Standing::Withheld => return withheld(),
         Standing::Unavailable => return unavailable(),
-        Standing::Silent => {
-            return Outcome::Blocked(shown!(
-                "the host's daemon does not answer, so nothing was started. Run `{}` to start it, \
-                 then `{}`",
-                Call::Restart.retry(),
-                Call::AccountSignIn.retry()
-            ));
+        // A command that failed or said something that is not its document: the step says that it
+        // could not read, with the first line of what the command wrote, and starts nothing.
+        Standing::Silent | Standing::Unread => {
+            return unread_because(&Call::AccountShow, &Unread::of(&shown_account), surface);
         }
-        Standing::Unread => return unread(&Call::AccountShow),
-        // A sign-in that waits or finishes is no account yet: the question is asked as before.
+        // A sign-in that waits or finishes is no account yet: the step goes on to its sign-in.
         Standing::SignedOut | Standing::Waiting | Standing::Finishing | Standing::Ended => {}
     }
     if host.in_session {
         surface.say(&Shown::said(
-            "   setup runs inside a KalaReach session, and the sign-in needs a terminal outside every session",
+            "setup runs inside a KalaReach session, and the sign-in needs a terminal outside every session",
         ));
         return later();
     }
     if plan.yes() {
         surface.say(&Shown::said(
-            "   --yes and --json stop before the sign-in: it needs you at the keyboard",
+            "--yes and --json stop before the sign-in: it needs you at the keyboard",
         ));
         return later();
     }
-    for line in [
-        "   From another network the phone reaches this computer through the KalaReach relay.",
-        "   The relay serves a computer that is signed in.",
-        "   The sign-in opens a browser, or prints the address to open, and there you type an email address and the code that the mail brings.",
-    ] {
-        surface.say(&Shown::said(line));
-    }
+    // A sign-in that the run's course did not take is not started.
+    let Some(go) = go else {
+        return later();
+    };
     // A Mac reached over a remote shell has a desktop, and the browser would open on its own
-    // screen: the person's terminal is what counts.
-    if !host.machine.desktop || host.machine.remote {
-        surface.say(&shown!("   {}", no_display_sentence()));
+    // screen: the person's terminal is what counts. Where the person cannot see a page open, the
+    // sign-in line gives the address, whatever the launcher answered.
+    let seen = host.machine.desktop && !host.machine.remote;
+    if !seen {
+        surface.say(&no_display_sentence());
     }
-    let question = Shown::said("   Sign this computer in to a KalaReach account now?");
-    if !goes_ahead(Step::Account, plan, surface, &question) {
-        return Outcome::Declined;
-    }
-    surface.say(&Shown::said(if plan.skips(Step::Pair) {
-        "   The sign-in finishes in the browser. Setup reads where it stands when this run ends."
-    } else {
-        "   The sign-in finishes in the browser. Come back to this terminal for your phone: setup \
-         reads where the sign-in stands after the pairing."
-    }));
-    // The command asks the host's daemon, opens the browser detached, prints where to open the
-    // page and ends. It reads nothing from the terminal, so it runs as any command that changes
-    // something does: its input closed, its lines on the terminal, and the bound of a command. The
-    // daemon holds the sign-in open, and setup waits for nothing: whether the command ended with
-    // success or not, where the sign-in stands is read once after the pairing.
-    *sign_in_started = true;
-    if surface.act(&Call::AccountSignIn) {
-        Outcome::Pending(Shown::said(
-            "the sign-in was started and finishes in the browser",
-        ))
-    } else {
-        Outcome::Pending(shown!(
-            "`{}` did not finish; a sign-in may be open anyway",
-            Call::AccountSignIn.retry()
-        ))
+    // The command asks the host's daemon, opens the browser detached, prints a document that says
+    // whether the page opened and where it is, and ends. It reads nothing from the terminal, so it
+    // runs as any command that changes something does: its input closed, its output held, and the
+    // bound of a command. Setup says the one line that the person needs. The daemon holds the
+    // sign-in open: where the command did not finish, a sign-in may be open anyway, so the state is
+    // read either way.
+    let ran = run_action(surface, &Call::AccountSignIn, go);
+    wait_for_the_sign_in(surface, results, ran.ok.then(|| page_of(&ran, seen)))
+}
+
+/// What the sign-in command says of the page that the person signs in on.
+#[derive(Deserialize)]
+struct SignInDocument {
+    opened: bool,
+    authorise_url: String,
+}
+
+/// What the person does to sign in.
+enum Page {
+    /// A browser page opened where the person can see it.
+    Opened,
+    /// No page that the person can see opened: the person opens this address.
+    Address(String),
+    /// The command ended with success and said something that is not its document.
+    Unknown,
+}
+
+/// What the sign-in command, which ended with success, said of the page. `seen` is whether the
+/// person can see a page open on this computer: a launcher that says a page opened where the
+/// person cannot see it (no display, a remote shell) opened none for them, and the address is given.
+fn page_of(ran: &Ran, seen: bool) -> Page {
+    match serde_json::from_slice::<SignInDocument>(&ran.output) {
+        Ok(document) if document.opened && seen => Page::Opened,
+        Ok(document) => Page::Address(document.authorise_url),
+        Err(_) => Page::Unknown,
     }
 }
 
-/// Reads where the sign-in stands, once, after the steps that follow the account step: the sign-in
-/// finishes in the browser while they run, and nothing waits for it. What the read says is the
-/// step's outcome, and its words say what the person does next. The read is behind the same guard
-/// as the first one.
-fn read_the_sign_in(host: &Host, surface: &dyn Surface, results: &[(Step, Outcome)]) -> Outcome {
-    if no_identity(host, results) {
-        return no_host_yet();
-    }
-    match standing(&surface.invoke(&Call::AccountShow)) {
-        Standing::SignedIn => {
-            surface.say(&Shown::said(
-                "   signed in; `kr account show` names the account",
-            ));
-            Outcome::Done
+/// Says what the person does to sign in, and that setup goes on after it. The page that opened is
+/// named only where one opened and the person can see it; where none could open, or the person
+/// cannot see it, the address that the command gives is.
+fn say_how_to_sign_in(surface: &dyn Surface, page: &Page) {
+    match page {
+        Page::Opened => surface.say(&Shown::said(SIGN_IN_WAIT)),
+        Page::Address(address) => {
+            surface.show(
+                format!("Open this address in a browser to sign this computer in: {address}")
+                    .as_bytes(),
+            );
+            surface.say(&Shown::said(SIGN_IN_GOES_ON));
         }
-        Standing::NoRelayRight => without_the_relay_right(surface, results, true),
+        Page::Unknown => surface.say(&Shown::said(SIGN_IN_GOES_ON)),
+    }
+}
+
+/// Whether a sign-in is open: it waits for the browser, or the browser's answer is being used.
+const fn is_open(reading: Standing) -> bool {
+    matches!(reading, Standing::Waiting | Standing::Finishing)
+}
+
+/// Reads where the sign-in stands until it stands, until it has ended without a sign-in, or until
+/// [`SIGN_IN_BOUND`] has passed. Each read and each sleep is limited to the time that is left, so
+/// the wait never runs past its bound, and no read starts with no time left. What the last read
+/// says is the step's outcome, and its words say what the person does next. `page` is what the
+/// sign-in command said, where it ended with success. The sentence that asks the person to sign in
+/// is said before the first read of the wait where the command gave a page or an address. Where it
+/// gave none (it failed, was ended at its limit, or its answer is not its document) a sign-in that
+/// waits for the browser ends the step at once with the one way on, and a sign-in that is finishing
+/// is waited for. No read starts with less than [`SIGN_IN_LEAST_READ`] of the wait left.
+fn wait_for_the_sign_in(
+    surface: &dyn Surface,
+    results: &[(Step, Outcome)],
+    page: Option<Page>,
+) -> Outcome {
+    let begun = surface.now();
+    let left = || SIGN_IN_BOUND.saturating_sub(surface.now().saturating_duration_since(begun));
+    // The person can reach the sign-in only where the command said a page that opened or an address.
+    let reachable = matches!(page, Some(Page::Opened | Page::Address(_)));
+    let mut said = false;
+    if let Some(page) = page.filter(|_| reachable) {
+        say_how_to_sign_in(surface, &page);
+        said = true;
+    }
+    // The first read keeps to the time that is left, as every later one does: none starts with less
+    // than the least read of the wait left.
+    let mut reading = if left() >= SIGN_IN_LEAST_READ {
+        standing(&surface.invoke_within(&Call::AccountShow, left()))
+    } else {
+        Standing::Unread
+    };
+    loop {
+        // A sign-in that waits for the browser, with no address that setup can give, is never waited
+        // for: nobody can finish it, so the one way on is said at once.
+        if !reachable && reading == Standing::Waiting {
+            return Outcome::Pending(no_address());
+        }
+        let open = is_open(reading);
+        if open && !said {
+            say_how_to_sign_in(surface, &Page::Unknown);
+            said = true;
+        }
+        if !open || left() < SIGN_IN_LEAST_READ {
+            return sign_in_outcome(reading, surface, results, left());
+        }
+        surface.wait(SIGN_IN_LOOK.min(left()));
+        let time_left = left();
+        if time_left < SIGN_IN_LEAST_READ {
+            return sign_in_outcome(reading, surface, results, time_left);
+        }
+        reading = standing(&surface.invoke_within(&Call::AccountShow, time_left));
+    }
+}
+
+/// What a read of the sign-in's state comes to as the step's outcome. `left` is what is left of the
+/// wait: a read that the outcome needs keeps to it.
+fn sign_in_outcome(
+    reading: Standing,
+    surface: &dyn Surface,
+    results: &[(Step, Outcome)],
+    left: Duration,
+) -> Outcome {
+    match reading {
+        Standing::SignedIn => Outcome::Done,
+        Standing::NoRelayRight => without_the_relay_right(surface, results, Some(left)),
         Standing::Withheld => withheld(),
         Standing::Unavailable => unavailable(),
         Standing::Waiting => waiting_for_the_browser(),
@@ -1489,9 +1977,8 @@ mod tests {
     use kr_shell_integration::contract::qualification::ShellKind;
 
     use super::{
-        ACCOUNT_ORIGIN, PathBuf, ProfileDocument, Ran, Relay, ShellDocument, SkillDocument,
-        Standing, StartupDocument, entries_in_place, read, relay_of, standing,
-        terminals_without_profile,
+        ACCOUNT_ORIGIN, PathBuf, Ran, Relay, ShellDocument, SkillDocument, Standing,
+        StartupDocument, entries_in_place, read, relay_of, standing,
     };
     use crate::output::Document;
     use crate::shell::{EntryReport, ShellReport, document};
@@ -1502,6 +1989,7 @@ mod tests {
         Ran {
             ok: true,
             output: serde_json::to_vec(&document.json()).expect("a document"),
+            ..Ran::default()
         }
     }
 
@@ -1521,6 +2009,7 @@ mod tests {
         Ran {
             ok: true,
             output: serde_json::to_vec(&document(&[report]).json()).expect("a document"),
+            ..Ran::default()
         }
     }
 
@@ -1632,38 +2121,6 @@ mod tests {
                     .as_deref()
                     .and_then(ControllerStartup::from_wire),
                 Some(chosen)
-            );
-        }
-    }
-
-    /// The document of `kr host terminal-profile status --json`. The command's builder of one
-    /// terminal's entry is private to its file, so the case writes the entry in the same form: the
-    /// terminal's id, its name, whether it is installed and the state word of its profile.
-    #[test]
-    fn the_reader_takes_the_terminals_the_command_writes() {
-        let entry = |installed: bool, profile: &'static str| {
-            Document::new()
-                .with("terminal", "terminal")
-                .with("name", "Terminal")
-                .with("installed", installed)
-                .with("profile", profile)
-        };
-        // Only an installed terminal with no profile needs one.
-        for (installed, profile, needs) in [
-            (true, "none", true),
-            (true, "matches", false),
-            (true, "foreign", false),
-            (false, "none", false),
-        ] {
-            let written = Document::new()
-                .with("ok", true)
-                .with("terminals", vec![entry(installed, profile)])
-                .with("no_profile_to_add_to", Vec::<Document>::new());
-            let read = read::<ProfileDocument>(&said(&written)).expect("a document");
-            assert_eq!(
-                terminals_without_profile(read).len(),
-                usize::from(needs),
-                "{installed} {profile}"
             );
         }
     }
@@ -1896,6 +2353,7 @@ mod tests {
             let ran = Ran {
                 ok: true,
                 output: text.as_bytes().to_vec(),
+                ..Ran::default()
             };
             assert_eq!(standing(&ran), Standing::Unread, "{text}");
         }
@@ -1919,6 +2377,7 @@ mod tests {
             ok: true,
             output: serde_json::to_vec(&serde_json::json!({ "ok": true, "network": network }))
                 .expect("a document"),
+            ..Ran::default()
         }
     }
 
@@ -1960,6 +2419,7 @@ mod tests {
             let ran = Ran {
                 ok: true,
                 output: text.as_bytes().to_vec(),
+                ..Ran::default()
             };
             assert_eq!(relay_of(&ran), relay, "{text}");
         }
@@ -1984,6 +2444,7 @@ mod tests {
             let ran = Ran {
                 ok: true,
                 output: text.as_bytes().to_vec(),
+                ..Ran::default()
             };
             assert_eq!(relay_of(&ran), Relay::Unread, "{text}");
         }

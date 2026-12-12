@@ -437,16 +437,26 @@ pub fn boot_report(environment: &EnvironmentPaths) -> Option<crate::output::Docu
     // Whether a user manager answers: one bounded question to the manager itself, since having
     // the program proves only that it is installed. It is asked only where the choice is offered:
     // a command that selects or reads the start of a host that cannot take the choice runs no
-    // service manager tool.
+    // service manager tool. The member has three states: true or false where the tool answered or
+    // is not installed, and null where it was asked and gave no answer in time, with the reason in
+    // `manager_unread` beside it.
     #[cfg(target_os = "linux")]
-    let manager = refusal.is_none().then(|| platform::available().is_ok());
+    let (manager, manager_unread): (Option<bool>, Option<Shown>) = if refusal.is_none() {
+        match platform::answers() {
+            Ok(answered) => (Some(answered), None),
+            Err(why) => (None, Some(why)),
+        }
+    } else {
+        (None, None)
+    };
     #[cfg(not(target_os = "linux"))]
-    let manager: Option<bool> = None;
+    let (manager, manager_unread): (Option<bool>, Option<Shown>) = (None, None);
     Some(
         crate::output::Document::new()
             .with("keys", keys.word())
             .with("offered", refusal.is_none())
             .with("manager", manager)
+            .with("manager_unread", manager_unread)
             .with("reason", refusal),
     )
 }
@@ -722,6 +732,22 @@ impl State {
             Self::Earlier => "earlier",
             Self::Unrecorded => "unrecorded",
         }
+    }
+
+    /// The state that a wire word names, where it names one of the seven.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        [
+            Self::Matches,
+            Self::Missing,
+            Self::Changed,
+            Self::Foreign,
+            Self::Outdated,
+            Self::Earlier,
+            Self::Unrecorded,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == word)
     }
 
     /// What is wrong with the definition a sentence names as `path`, and what a person does about
@@ -1009,12 +1035,14 @@ pub struct Inspection {
     pub recorded: bool,
     /// Whether the recorded unit carries the boot choice.
     pub boot: bool,
-    /// Whether the manager, asked now, says that the unit is enabled. Only asked where the boot
-    /// choice is recorded: a record alone says what was chosen, not what the manager holds.
-    pub boot_enabled: bool,
-    /// Whether the host's keys record, read now, no longer names the owner-only directory: a later
-    /// first start chose the keyring. A boot unit then cannot open the keys before someone signs
-    /// in. Only asked where the boot choice is recorded.
+    /// Whether the manager, asked now, says that the unit is enabled, or why it could not be asked.
+    /// Only asked where the boot choice is recorded: a record alone says what was chosen, not what
+    /// the manager holds. A manager that did not answer is no "not enabled".
+    pub boot_enabled: std::result::Result<bool, Shown>,
+    /// Whether the host's keys record, read now, names another place than the owner-only directory:
+    /// a later first start chose the keyring. A boot unit then cannot open the keys before someone
+    /// signs in. Only asked where the boot choice is recorded, and true only where the record was
+    /// read: a record that cannot be read says nothing of where the keys are.
     pub boot_keys_moved: bool,
 }
 
@@ -1033,7 +1061,13 @@ impl Inspection {
             .with("recorded", self.recorded);
         if self.boot {
             document.set("boot", true);
-            document.set("boot_enabled", self.boot_enabled);
+            // `boot_enabled` is null where the manager could not be asked, with the reason beside
+            // it, as the definition says why it could not be established.
+            document.set("boot_enabled", self.boot_enabled.as_ref().ok().copied());
+            document.set(
+                "boot_enabled_unread",
+                self.boot_enabled.as_ref().err().cloned(),
+            );
             document.set("boot_keys_moved", self.boot_keys_moved);
         }
         document
@@ -1054,16 +1088,21 @@ impl Inspection {
             .state
             .trouble(&self.said)
             .unwrap_or_else(|| shown!("defined in {}, which matches what kr wrote", self.said));
-        let boot = match (self.boot, self.boot_enabled) {
-            (true, true) => {
-                " It is enabled, so the user's service manager starts it when that manager starts."
-            }
-            (true, false) => {
+        let boot = match (self.boot, &self.boot_enabled) {
+            (true, Ok(true)) => Shown::said(
+                " It is enabled, so the user's service manager starts it when that manager starts.",
+            ),
+            (true, Ok(false)) => Shown::said(
                 " The boot start is chosen, but the manager does not say that the unit is enabled, \
                  so nothing starts it when the manager starts; kr host startup --set service \
-                 --boot enables it."
-            }
-            (false, _) => "",
+                 --boot enables it.",
+            ),
+            (true, Err(why)) => shown!(
+                " The boot start is chosen, but kr could not read whether the unit is enabled, so \
+                 it could not read whether the host starts at boot: {}",
+                *why
+            ),
+            (false, _) => Shown::said(""),
         };
         let keys = if self.boot && self.boot_keys_moved {
             " The record of where the host keeps its keys no longer names the owner-only directory, \
@@ -1116,11 +1155,12 @@ pub fn inspect(
     let said = Place::recorded(&path, Some(&expected.path), environment).said();
     // The manager is asked, once and within its bound, where the record has the boot choice.
     #[cfg(target_os = "linux")]
-    let boot_enabled = record
-        .as_ref()
-        .is_some_and(|record| record.boots() && platform::enabled(record));
+    let boot_enabled: std::result::Result<bool, Shown> = match record.as_ref() {
+        Some(record) if record.boots() => platform::enabled_read(record),
+        _ => Ok(false),
+    };
     #[cfg(not(target_os = "linux"))]
-    let boot_enabled = false;
+    let boot_enabled: std::result::Result<bool, Shown> = Ok(false);
     Some(Ok(Inspection {
         manager: record.as_ref().map_or(manager, |record| record.manager),
         label: label(environment),
@@ -1134,7 +1174,7 @@ pub fn inspect(
         boot: record.as_ref().is_some_and(Record::boots),
         boot_enabled,
         boot_keys_moved: record.as_ref().is_some_and(Record::boots)
-            && Keys::of(environment) != Keys::Directory,
+            && Keys::of(environment) == Keys::Keyring,
     }))
 }
 
@@ -1777,6 +1817,11 @@ struct Unanswered {
     /// Whether the command was run and did not answer within its bound: the manager was asked. A
     /// command that could not be run, or whose answer could not be read, did not ask it.
     timed_out: bool,
+    /// Whether the program is not installed: the one reason that is no failure of a manager that is
+    /// there. A build for tests that refuses to start the tool counts as the program not being there.
+    /// Only the Linux reader of the manager's answer asks.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    not_installed: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1785,6 +1830,14 @@ impl Unanswered {
         Self {
             why,
             timed_out: false,
+            not_installed: false,
+        }
+    }
+
+    fn not_installed(why: Shown) -> Self {
+        Self {
+            not_installed: true,
+            ..Self::not_asked(why)
         }
     }
 
@@ -1839,7 +1892,7 @@ fn run_within(
     let program = match kr_ipc::testing::manager_stand_in::substituted(Path::new(program)) {
         Ok(program) => program,
         Err(refusal) => {
-            return Err(Unanswered::not_asked(shown!(
+            return Err(Unanswered::not_installed(shown!(
                 "{}: {}",
                 *asked,
                 Shown::said(refusal)
@@ -1849,7 +1902,7 @@ fn run_within(
     #[cfg(feature = "testing")]
     {
         if let Some(refusal) = kr_ipc::testing::manager_stand_in::refusal_after(&program) {
-            return Err(Unanswered::not_asked(shown!(
+            return Err(Unanswered::not_installed(shown!(
                 "{}: {}",
                 *asked,
                 Shown::said(refusal)
@@ -1865,7 +1918,7 @@ fn run_within(
             &program,
             arguments,
         ) {
-            return Err(Unanswered::not_asked(shown!(
+            return Err(Unanswered::not_installed(shown!(
                 "{}: {}",
                 *asked,
                 Shown::said(refusal)
@@ -1880,7 +1933,12 @@ fn run_within(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| {
-            Unanswered::not_asked(shown!("{} could not be run: {}", *asked, Shown::io(&error)))
+            let why = shown!("{} could not be run: {}", *asked, Shown::io(&error));
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Unanswered::not_installed(why)
+            } else {
+                Unanswered::not_asked(why)
+            }
         })?;
     let readers = child
         .stdout
@@ -1919,6 +1977,7 @@ fn run_within(
                         bound.as_secs()
                     ),
                     timed_out: true,
+                    not_installed: false,
                 });
             }
         }
@@ -2668,6 +2727,22 @@ mod platform {
         })
     }
 
+    /// Whether a user manager answers a property query, told in three ways: `Ok(true)` where it
+    /// answered, `Ok(false)` where the tool ended with a failure or is not installed, and the reason
+    /// where it gave no answer: it was asked and did not answer within its bound, it could not be
+    /// started for another reason than that it is not installed, or its output could not be read.
+    /// Such a reason says nothing of whether a manager runs.
+    pub(super) fn answers() -> std::result::Result<bool, Shown> {
+        match systemctl_telling(
+            &["show", "--property=Version", "--value"],
+            &Shown::said("systemctl --user show --property=Version --value"),
+        ) {
+            Ok(output) => Ok(output.status.success()),
+            Err(unanswered) if unanswered.not_installed => Ok(false),
+            Err(unanswered) => Err(unanswered.why),
+        }
+    }
+
     /// The user manager has no domains to choose between.
     pub(super) fn domain_for(_environment: &EnvironmentPaths) -> Result<Option<String>> {
         Ok(None)
@@ -3290,19 +3365,37 @@ mod platform {
         .map(|_| ())
     }
 
-    /// Whether the user manager says that the unit the record names is enabled: one bounded call,
-    /// and a manager that does not answer, or does not say `enabled`, is not taken to be enabled.
-    pub(super) fn enabled(record: &Record) -> bool {
-        enabled_unit(&record.target(), &record.target_said())
+    /// Whether the user manager says that the unit the record names is enabled: one bounded call.
+    /// A manager that answers that the unit is not enabled gives `Ok(false)`; a manager that does
+    /// not answer, or says something that is no state of a unit, gives why.
+    pub(super) fn enabled_read(record: &Record) -> std::result::Result<bool, Shown> {
+        enabled_unit_read(&record.target(), &record.target_said())
     }
 
-    /// [`enabled`] for the unit that `target` names, which `said` says as a sentence does.
+    /// [`enabled_read`] for the unit that `target` names, which `said` says as a sentence does.
+    pub(super) fn enabled_unit_read(
+        target: &str,
+        said: &Shown,
+    ) -> std::result::Result<bool, Shown> {
+        let asked = shown!("systemctl --user is-enabled {}", *said);
+        let output = systemctl(&["is-enabled", target], &asked)?;
+        let answer = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if output.status.success() {
+            return Ok(answer == "enabled");
+        }
+        // The command ends with a failure for a unit that is not enabled, and says the state of
+        // the unit on its output: that is an answer. Anything else is no answer.
+        match answer.as_str() {
+            "disabled" | "masked" | "masked-runtime" | "linked" | "linked-runtime" | "bad"
+            | "not-found" => Ok(false),
+            _ => Err(refused(&asked, &output)),
+        }
+    }
+
+    /// [`enabled_unit_read`], with a manager that does not answer taken as not enabled: for the
+    /// caller that only asks whether to enable the unit.
     pub(super) fn enabled_unit(target: &str, said: &Shown) -> bool {
-        succeeded(
-            &["is-enabled", target],
-            &shown!("systemctl --user is-enabled {}", *said),
-        )
-        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "enabled")
+        enabled_unit_read(target, said).unwrap_or(false)
     }
 
     /// Has the user manager read its units again, after the link [`enable`] made was removed. The

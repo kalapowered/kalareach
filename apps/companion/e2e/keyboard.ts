@@ -17,6 +17,19 @@
 
 import { expect, type Locator, type Page } from '@playwright/test'
 
+/** Android reserves the keyboard outside the page and reports visibility separately. */
+export async function androidWindow(page: Page, height: number, visible: boolean): Promise<void> {
+  await page.setViewportSize({ width: 320, height })
+  await page.evaluate((up) => {
+    document.documentElement.toggleAttribute('data-native-ime', up)
+  }, visible)
+  await expect.poll(() => page.evaluate(() => [
+    window.innerHeight,
+    window.visualViewport?.height,
+    document.documentElement.style.getPropertyValue('--keyboard')
+  ])).toEqual([height, height, '0px'])
+}
+
 /**
  * What a phone's keyboard takes to leave once the focus has left a text field: about a quarter of a
  * second. The page learns that the keyboard has gone only when it has, which is after a press that

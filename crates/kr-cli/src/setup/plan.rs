@@ -8,6 +8,8 @@ use kr_client::shown;
 use kr_client::shown::Shown;
 use serde::{Deserialize, Serialize};
 
+use super::steps::NEEDS_A_HOST;
+
 /// One step of the guided run. The steps run in the order they are listed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
@@ -34,8 +36,6 @@ pub enum Step {
     Power,
     /// Connect the agents found on the search path.
     Agents,
-    /// Add the terminal profile.
-    Terminal,
     /// Sign this computer in to a KalaReach account, which the relay needs to serve it.
     Account,
     /// Pair the first phone.
@@ -44,7 +44,7 @@ pub enum Step {
 
 impl Step {
     /// Every step, in the order they run.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 13] = [
         Self::Check,
         Self::Path,
         Self::Shell,
@@ -56,10 +56,17 @@ impl Step {
         Self::Linger,
         Self::Power,
         Self::Agents,
-        Self::Terminal,
         Self::Account,
         Self::Pair,
     ];
+
+    /// The answer that `--yes` and `--json` give for this step. A step that makes the host start by
+    /// itself, or changes the computer's power policy, has the answer no: it is done in a terminal,
+    /// after the list, or by the person's own command.
+    #[must_use]
+    pub const fn default_yes(self) -> bool {
+        !matches!(self, Self::Login | Self::Boot | Self::Linger | Self::Power)
+    }
 
     /// The name `--skip` takes and `setup.json` records.
     #[must_use]
@@ -76,7 +83,6 @@ impl Step {
             Self::Linger => "linger",
             Self::Power => "power",
             Self::Agents => "agents",
-            Self::Terminal => "terminal",
             Self::Account => "account",
             Self::Pair => "pair",
         }
@@ -103,90 +109,154 @@ impl Step {
             Self::Linger => "Keep your service manager running after you sign out",
             Self::Power => "Keep this computer awake while an agent works",
             Self::Agents => "Connect your agents",
-            Self::Terminal => "Add the terminal profile",
             Self::Account => "Sign this computer in",
             Self::Pair => "Pair your phone",
         }
     }
+}
 
-    /// What the step does, in one line, said before it does it.
-    #[must_use]
-    pub const fn does(self) -> &'static str {
-        match self {
-            Self::Check => {
-                "Reads the system, the program store and whether Git is installed. Changes nothing."
-            }
-            Self::Path => {
-                "Adds one marked block to your shell's profile, so that a new terminal finds `kr`."
-            }
-            Self::Shell => {
-                "Runs `kr shell install`: one marked entry in your shell's startup files."
-            }
-            Self::Startup => {
-                "Runs `kr host startup --set standalone`: `kr new` starts the host's daemon itself."
-            }
-            Self::Network => {
-                "Runs `kr host network --join`: reads the service's description and writes the relay and discovery settings."
-            }
-            Self::Login => {
-                "Runs `kr host login-item install`: the host starts when you sign in. Asked on macOS and on a Linux desktop."
-            }
-            Self::Start => {
-                "Runs `kr host restart`: starts the host's daemon with no session, and replaces one that runs. No session is stopped and its workers keep running; a phone's connection closes until the new daemon is up."
-            }
-            Self::Boot => {
-                "On Linux, for a host whose keys are in the owner-only directory, runs `kr host startup --set service --boot`: your service manager starts the daemon when it starts, instead of `kr new` starting it."
-            }
-            Self::Linger => {
-                "After a boot start, runs `kr host linger --enable`: your service manager, and so the daemon, then starts at boot, not at your next sign-in. Never uses `sudo`."
-            }
-            Self::Power => {
-                "On a computer with a battery, runs `kr host power --set <choice>` so that the computer stays awake while an agent works."
-            }
-            Self::Agents => {
-                "Runs `kr skill install` at user scope for `claude` and `codex`, where your search path has them."
-            }
-            Self::Terminal => {
-                "Runs `kr host terminal-profile install` for each supported terminal program you have: each new window becomes a session."
-            }
-            Self::Account => {
-                "Runs `kr account sign-in`, so that your phone reaches this computer from another network. You can skip it."
-            }
-            Self::Pair => {
-                "Shows how to get the phone app, waits for Enter, then runs `kr pair`: the pairing code and the value to compare."
-            }
+/// What an outcome says, and the commands that go with it. The closing's list is made from the
+/// commands alone: an outcome whose words name commands carries those commands, in the order that
+/// the words name them. The one way to make words that name commands is [`Words::naming`], which
+/// takes the sentence and the commands that it names as acts still to do.
+#[derive(Clone, Debug)]
+pub struct Words {
+    /// What the step line says after the outcome's word, where it says anything: a step whose own
+    /// lines said it has none.
+    text: Option<Shown>,
+    /// What to run next, in the order of the words. Only the commands that the words name as acts
+    /// still to do: a command that the words name as something already done is not in it. A command
+    /// is a [`Shown`], so that one that holds a number made for this run (a user's number) is as
+    /// much a command as a fixed one.
+    next: Vec<Shown>,
+    /// Whether the step changed something before it ended as it did.
+    changed: bool,
+    /// Whether an act of the step failed while the step went on: the run then fails, whatever word
+    /// the step's outcome has.
+    failed: bool,
+    /// What the run's document adds for the step where the step line adds nothing: which act failed.
+    entry: Option<Shown>,
+    /// Whether the words report what is wrong with the service definition's file.
+    definition: bool,
+}
+
+impl Words {
+    const fn of(text: Option<Shown>, next: Vec<Shown>) -> Self {
+        Self {
+            text,
+            next,
+            changed: false,
+            failed: false,
+            entry: None,
+            definition: false,
         }
     }
 
-    /// Whether the step asks before it changes anything.
+    /// Words that name no command to run.
     #[must_use]
-    pub const fn asks(self) -> bool {
-        matches!(
-            self,
-            Self::Path
-                | Self::Shell
-                | Self::Startup
-                | Self::Network
-                | Self::Start
-                | Self::Login
-                | Self::Boot
-                | Self::Linger
-                | Self::Power
-                | Self::Agents
-                | Self::Terminal
-                | Self::Account
+    pub const fn plain(text: Shown) -> Self {
+        Self::of(Some(text), Vec::new())
+    }
+
+    /// The words of an outcome that names commands: the sentence, and the commands that it names
+    /// as acts still to do, in the order that it names them. A command that the sentence names as
+    /// an act already done is not among them. A command is a `&'static str` or a [`Shown`], so
+    /// that one that holds a number made for this run is as much a command as a fixed one.
+    #[must_use]
+    pub fn naming<I>(text: Shown, next: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<Shown>,
+    {
+        Self::of(Some(text), next.into_iter().map(Into::into).collect())
+    }
+
+    /// The outcome of a step whose lines each said their own words and commands: the step line adds
+    /// `text`, where it adds any, and the commands are those that the lines named.
+    #[must_use]
+    pub const fn of_lines(text: Option<Shown>, next: Vec<Shown>) -> Self {
+        Self::of(text, next)
+    }
+
+    /// Words that say what is wrong, with the setup again as the one command to run once it is put
+    /// right.
+    #[must_use]
+    pub fn then_setup(text: Shown) -> Self {
+        Self::of(
+            Some(shown!("{}. Then run `{}` again.", text, "kr setup")),
+            vec![Shown::said("kr setup")],
         )
     }
 
-    /// The answer a question of this step has when the person only presses return, and the answer
-    /// `--yes` gives it. A step that makes the host start by itself, or changes the computer's
-    /// power policy, has the answer no.
+    /// The words of a step that needs a running host and has none: the host's restart, then the
+    /// setup again.
     #[must_use]
-    pub const fn default_yes(self) -> bool {
-        !matches!(
-            self,
-            Self::Terminal | Self::Login | Self::Boot | Self::Linger | Self::Power
+    pub fn host_waiting() -> Self {
+        Self::of(
+            Some(Shown::said(NEEDS_A_HOST)),
+            vec![Shown::said("kr host restart"), Shown::said("kr setup")],
         )
+    }
+
+    /// These words for a step that changed something before it ended as it did.
+    #[must_use]
+    pub const fn after_a_change(mut self) -> Self {
+        self.changed = true;
+        self
+    }
+
+    /// These words for a step in which an act failed, with what the run's document says of it.
+    #[must_use]
+    pub fn after_a_failure(mut self, entry: Shown) -> Self {
+        self.failed = true;
+        self.entry = Some(entry);
+        self
+    }
+
+    /// These words as the report of what is wrong with the service definition's file.
+    #[must_use]
+    pub const fn about_the_definition(mut self) -> Self {
+        self.definition = true;
+        self
+    }
+
+    /// Whether an act of the step failed while the step went on.
+    #[must_use]
+    pub const fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// What the run's document adds for the step where the step line adds nothing.
+    #[must_use]
+    pub const fn entry(&self) -> Option<&Shown> {
+        self.entry.as_ref()
+    }
+
+    /// What the step line says after the outcome's word.
+    #[must_use]
+    pub const fn text(&self) -> Option<&Shown> {
+        self.text.as_ref()
+    }
+
+    /// What the step line says after the outcome's word, as text; nothing where it says nothing.
+    #[must_use]
+    pub fn said(&self) -> String {
+        self.text
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+
+    /// What to run next, in the order of the words.
+    #[must_use]
+    pub fn next(&self) -> &[Shown] {
+        &self.next
+    }
+
+    /// Whether the step changed something before it ended as it did.
+    #[must_use]
+    pub const fn changed(&self) -> bool {
+        self.changed
     }
 }
 
@@ -199,18 +269,38 @@ pub enum Outcome {
     AlreadyDone,
     /// The person named the step in `--skip`.
     Skipped,
-    /// The person answered no, or the answer `--yes` gives to this question is no.
+    /// The run took no step of this kind: `--yes` and `--json` answer no for a step that makes the
+    /// host start by itself or changes the computer's power policy.
     Declined,
-    /// The step had nothing to work on.
+    /// The step had nothing to work on: it does not apply here.
     NotNeeded,
+    /// The start choice found a service definition that is not right and left its report to the boot
+    /// step: a mark that stands until the boot step's result reports the word or cures the file.
+    LeftToBoot,
+    /// The person's own choice stands, and setup leaves it as it is.
+    Kept,
+    /// An earlier setup made this work and it is absent now: the run leaves it off. The words say
+    /// what to run to make it again.
+    LeftOff(Words),
+    /// The state could not be read, so nothing was changed. The words say what to run.
+    CouldNotRead(Words),
+    /// A part of the step was done, and another part could not be read or finish (one agent was
+    /// connected and the other's status could not be read): the run took the step, so the record
+    /// and the notice follow it, and 'ready' does not stand. The commands are those for the other
+    /// part.
+    PartlyDone(Words),
+    /// The step needs an act that setup can never see done, so it cannot tell when the work stands:
+    /// the words say the act. The step is no unfinished step of the closing, which names no command
+    /// for it and takes no ready line away.
+    ByHand(Words),
     /// The step could not finish yet, and says what to run later. The run still succeeds.
-    Pending(Shown),
+    Pending(Words),
     /// The step could not finish, and something else must be put right first: the words name that
     /// first step. The run still succeeds, and what the step's own command would do next fails
     /// until the first step is done.
-    Blocked(Shown),
+    Blocked(Words),
     /// The step failed. The run fails.
-    Failed(Shown),
+    Failed(Words),
     /// The run refused to start, and nothing was changed.
     Refused(Shown),
 }
@@ -224,10 +314,30 @@ impl Outcome {
             Self::AlreadyDone => "already done",
             Self::Skipped => "skipped",
             Self::Declined => "declined",
-            Self::NotNeeded => "nothing to do",
+            Self::NotNeeded | Self::LeftToBoot => "nothing to do",
+            Self::Kept => "kept",
+            Self::LeftOff(_) => "left off",
+            Self::CouldNotRead(_) => "could not read",
+            Self::PartlyDone(_) => "partly done",
+            Self::ByHand(_) => "by hand",
             Self::Pending(_) | Self::Blocked(_) => "not done yet",
             Self::Failed(_) => "failed",
             Self::Refused(_) => "refused",
+        }
+    }
+
+    /// The words of the outcome, with the commands that go with them, where it has any.
+    #[must_use]
+    pub const fn words(&self) -> Option<&Words> {
+        match self {
+            Self::LeftOff(words)
+            | Self::CouldNotRead(words)
+            | Self::PartlyDone(words)
+            | Self::ByHand(words)
+            | Self::Pending(words)
+            | Self::Blocked(words)
+            | Self::Failed(words) => Some(words),
+            _ => None,
         }
     }
 
@@ -235,18 +345,38 @@ impl Outcome {
     #[must_use]
     pub const fn detail(&self) -> Option<&Shown> {
         match self {
-            Self::Pending(detail)
-            | Self::Blocked(detail)
-            | Self::Failed(detail)
-            | Self::Refused(detail) => Some(detail),
-            _ => None,
+            Self::Refused(reason) => Some(reason),
+            _ => match self.words() {
+                Some(words) => words.text(),
+                None => None,
+            },
         }
     }
 
-    /// Whether the outcome fails the run.
+    /// What the run's document says of the step: the step line's words, or, where the line adds
+    /// none, which act failed.
+    #[must_use]
+    pub const fn entry(&self) -> Option<&Shown> {
+        match self.detail() {
+            Some(detail) => Some(detail),
+            None => match self.words() {
+                Some(words) => words.entry(),
+                None => None,
+            },
+        }
+    }
+
+    /// Whether the outcome fails the run: a step that failed, a run that was refused, and a step
+    /// that went on in part while an act of it failed.
     #[must_use]
     pub const fn fails(&self) -> bool {
-        matches!(self, Self::Failed(_) | Self::Refused(_))
+        match self {
+            Self::Failed(_) | Self::Refused(_) => true,
+            _ => match self.words() {
+                Some(words) => words.failed(),
+                None => false,
+            },
+        }
     }
 
     /// Whether the step's work stands after this outcome.
@@ -254,40 +384,124 @@ impl Outcome {
     pub const fn holds(&self) -> bool {
         matches!(self, Self::Done | Self::AlreadyDone)
     }
+
+    /// Whether the step changed something, whatever it came to in the end: a step that wrote one
+    /// file and failed at the second changed something.
+    #[must_use]
+    pub const fn changed(&self) -> bool {
+        match self {
+            Self::Done | Self::PartlyDone(_) => true,
+            _ => match self.words() {
+                Some(words) => words.changed(),
+                None => false,
+            },
+        }
+    }
+
+    /// Whether the step is left unfinished: it could not finish, could not read its state, or failed.
+    /// A step that was skipped, kept, left off, not applicable or done by hand is not. An unfinished
+    /// outcome always carries a command, so the closing has a line for it.
+    #[must_use]
+    pub const fn unfinished(&self) -> bool {
+        matches!(
+            self,
+            Self::Pending(_)
+                | Self::Blocked(_)
+                | Self::CouldNotRead(_)
+                | Self::PartlyDone(_)
+                | Self::Failed(_)
+        )
+    }
+
+    /// Whether the outcome of the boot step reports the service definition's word. A left-off line
+    /// that says what is wrong with the file is not counted here: [`Self::carries_the_definition`]
+    /// counts it.
+    #[must_use]
+    pub const fn tells_the_definition(&self) -> bool {
+        match self {
+            Self::Done | Self::AlreadyDone => true,
+            Self::Pending(words) => words.definition,
+            _ => false,
+        }
+    }
+
+    /// Whether the outcome is a left-off line that says what is wrong with the service definition's
+    /// file.
+    #[must_use]
+    pub const fn carries_the_definition(&self) -> bool {
+        match self {
+            Self::LeftOff(words) => words.definition,
+            _ => false,
+        }
+    }
 }
 
-/// The sentence that ends a run in which the account step did not sign this computer in. Where the
-/// sign-in can work as the next act (the step was skipped or declined, or a sign-in did not
-/// finish) it names the sign-in. Where something else comes first (no host answers, the
-/// configuration lets the host sign in nowhere, the relay's right is missing) it is the step's own
-/// words, which name that first step.
+/// Whether the mark of the start choice stands: it left a service definition's word to the boot
+/// step, and the boot step's result neither reports the word nor cures the file.
 #[must_use]
-pub fn account_later(results: &[(Step, Outcome)]) -> Option<Shown> {
-    results.iter().find_map(|(step, outcome)| {
-        if *step != Step::Account {
-            return None;
-        }
-        match outcome {
-            Outcome::Skipped | Outcome::Declined | Outcome::Pending(_) => Some(Shown::said(
-                "To use your phone from another network, run `kr account sign-in`.",
-            )),
-            Outcome::Blocked(words) => Some(words.clone()),
-            _ => None,
-        }
-    })
+pub fn definition_unreported(results: &[(Step, Outcome)]) -> bool {
+    let left = results
+        .iter()
+        .any(|(step, outcome)| *step == Step::Startup && matches!(outcome, Outcome::LeftToBoot));
+    left && !results
+        .iter()
+        .any(|(step, outcome)| *step == Step::Boot && outcome.tells_the_definition())
 }
 
-/// Whether a step of this run ran by a yes, which is a question that got yes or `--yes`: only
-/// then does the run keep a record. The check changes nothing, so it never counts, and a step
-/// that found its work done, or that was declined, skipped or left pending, ran nothing.
+/// The closing's list of what to run: the commands of each unfinished step's outcome, in the steps'
+/// order, a command that several steps share once. It reads the outcomes' own commands: a step that
+/// was skipped or kept adds none. A mark that stands adds `kr host startup`.
+#[must_use]
+pub fn next_commands(results: &[(Step, Outcome)]) -> Vec<Shown> {
+    let marked = definition_unreported(results);
+    let mut list: Vec<Shown> = Vec::new();
+    for (_, outcome) in results {
+        let commands = if outcome.unfinished() {
+            outcome
+                .words()
+                .map_or(Vec::new(), |words| words.next().to_vec())
+        } else if (marked && matches!(outcome, Outcome::LeftToBoot))
+            || outcome.carries_the_definition()
+        {
+            vec![Shown::said("kr host startup")]
+        } else {
+            Vec::new()
+        };
+        for command in commands {
+            if !list.contains(&command) {
+                list.push(command);
+            }
+        }
+    }
+    list
+}
+
+/// Whether a step of this run changed something: only then does the run keep a record. Named limit:
+/// work that setup finds done enters the record only in a run where another step is done. The check
+/// changes nothing, so it never counts, and a step that found its work done, or that was skipped
+/// or left pending, ran nothing. A step counts whatever it came to in the end.
 #[must_use]
 pub fn acted(results: &[(Step, Outcome)]) -> bool {
     results
         .iter()
-        .any(|(step, outcome)| *step != Step::Check && matches!(outcome, Outcome::Done))
+        .any(|(step, outcome)| *step != Step::Check && outcome.changed())
 }
 
-/// Which steps run, and whether the questions are asked.
+/// Whether the run took a step: a step other than the check changed something, or failed. A step
+/// that found its work done, had none, was skipped, was left off or could not read its state took
+/// none, and a run in which every step is of that kind writes nothing and starts no notice.
+#[must_use]
+pub fn took_a_step(results: &[(Step, Outcome)]) -> bool {
+    results.iter().any(|(step, outcome)| {
+        *step != Step::Check
+            && matches!(
+                outcome,
+                Outcome::Done | Outcome::PartlyDone(_) | Outcome::Failed(_)
+            )
+    })
+}
+
+/// Which steps run, and whether the run takes a prompt.
 #[derive(Clone, Debug)]
 pub struct Plan {
     skipped: Vec<Step>,
@@ -309,7 +523,7 @@ impl Plan {
                     return Err(Shown::said(
                         "--skip names something that is not a step; the steps are check, path, \
                          shell, startup, network, start, login, boot, linger, power, agents, \
-                         terminal, account and pair",
+                         account and pair",
                     ));
                 }
             }
@@ -323,7 +537,17 @@ impl Plan {
         self.skipped.contains(&step)
     }
 
-    /// Whether every question takes its default answer without asking.
+    /// Whether this run takes `step` at all. A run in a terminal takes every step that the person
+    /// did not skip: the person saw the list and pressed Enter. A run with `--yes` or `--json`
+    /// answers as it always did: no for a step that makes the host start by itself, or that
+    /// changes the computer's power policy.
+    #[must_use]
+    pub const fn takes(&self, step: Step) -> bool {
+        !self.yes || step.default_yes()
+    }
+
+    /// Whether the run takes no prompt: the steps that a run takes by default run, and the opening
+    /// shows no list and asks nothing.
     #[must_use]
     pub const fn yes(&self) -> bool {
         self.yes
@@ -479,10 +703,10 @@ impl Record {
     }
 
     /// Keeps the record where this run changed something that it records and the record holds
-    /// something that the one this run read, `read`, did not. A run in which no step ran by a yes,
-    /// or one that has nothing new to keep, writes nothing, not even the directory: `acted` says
-    /// whether a step ran (see [`acted`]). A record that a newer `kr` wrote, or that is too large
-    /// to read, is never replaced.
+    /// something that the one this run read, `read`, did not. A run in which no step changed
+    /// anything, or one that has nothing new to keep, writes nothing, not even the directory:
+    /// `acted` says whether a step changed something (see [`acted`]). A record that a newer `kr`
+    /// wrote, or that is too large to read, is never replaced.
     ///
     /// # Errors
     ///
@@ -518,15 +742,23 @@ impl Record {
             .is_some_and(|word| STANDING.contains(&word.as_str()))
     }
 
-    /// Notes what a step came to: a step whose work stands is recorded, and one that came to
-    /// anything else keeps the record it had. The check changes nothing, so it leaves nothing to
-    /// keep.
+    /// Notes what a step came to: a step whose work stands is recorded, and so is a step that
+    /// changed something and did not finish (it stands as `done`: the part that it made is there).
+    /// One that came to anything else keeps the record it had. The check changes nothing, so it
+    /// leaves nothing to keep.
     pub fn note(&mut self, step: Step, outcome: &Outcome) {
-        if outcome.holds() && step != Step::Check {
-            self.version = Self::VERSION;
-            self.steps
-                .insert(step.id().to_owned(), outcome.word().to_owned());
+        if step == Step::Check {
+            return;
         }
+        let word = if outcome.holds() {
+            outcome.word()
+        } else if outcome.changed() {
+            STANDING[0]
+        } else {
+            return;
+        };
+        self.version = Self::VERSION;
+        self.steps.insert(step.id().to_owned(), word.to_owned());
     }
 }
 
