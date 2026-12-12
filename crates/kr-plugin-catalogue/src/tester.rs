@@ -52,8 +52,9 @@ pub const UNSERVED_TARGETS_URL: &str = "https://tester-catalogue.invalid/targets
 /// the index the bundle serves, so the pin cannot name a package or a build record that the index
 /// does not hold. The bundle's lock has to name exactly those entries, each at the index's version
 /// and manifest digest, and neither the lock nor the index names a package identifier twice. Where
-/// it does not, where the index has no entry or where the file names no key, the build trusts
-/// nothing.
+/// it does not, where the index has no entry or where the file names no key, the build knows no
+/// tester set: it has no tester key and no pin. The owner's enrolments and, in a debug build, the
+/// development lineage stay as they are.
 #[cfg(feature = "tester-trust")]
 pub(crate) fn compiled() -> Option<TesterSet> {
     let index = crate::bundled_files_tester::FILES
@@ -636,9 +637,9 @@ mod tests {
     /// each at the index's version and manifest digest, and the pin is made from those entries. A
     /// lock that lacks an entry's package, names one that the index does not hold, names one twice,
     /// or differs in a version or a digest, an index with no entry, and a file that names no key all
-    /// give nothing.
+    /// give the build no tester set.
     #[test]
-    fn a_lock_that_does_not_name_exactly_the_entries_of_the_index_makes_the_build_trust_nothing() {
+    fn a_lock_that_does_not_name_exactly_the_entries_of_the_index_gives_no_tester_set() {
         let keys = crate::seed_trust_tester::TESTER_ROOT_KEYS;
         let threshold = crate::seed_trust_tester::TESTER_ROOT_THRESHOLD;
         let lock = crate::bundled_files_tester::LOCK;
@@ -676,7 +677,7 @@ mod tests {
         });
         assert!(
             pinned_set(keys, threshold, &without_a_package, index).is_none(),
-            "a lock that lacks the package of an entry makes the build trust nothing"
+            "a lock that lacks the package of an entry gives the build no tester set"
         );
         let with_another_package = edited_lock(|lock| {
             let packages = lock["packages"]
@@ -688,7 +689,7 @@ mod tests {
         });
         assert!(
             pinned_set(keys, threshold, &with_another_package, index).is_none(),
-            "a lock that names a package the index does not hold makes the build trust nothing"
+            "a lock that names a package the index does not hold gives the build no tester set"
         );
         let with_a_package_twice = edited_lock(|lock| {
             let packages = lock["packages"]
@@ -699,7 +700,7 @@ mod tests {
         });
         assert!(
             pinned_set(keys, threshold, &with_a_package_twice, index).is_none(),
-            "a lock that names a package twice makes the build trust nothing"
+            "a lock that names a package twice gives the build no tester set"
         );
         let with_one_package_twice_and_the_other_lacking = edited_lock(|lock| {
             let packages = lock["packages"]
@@ -715,14 +716,14 @@ mod tests {
                 index
             )
             .is_none(),
-            "a lock that names one package twice and lacks the other makes the build trust nothing"
+            "a lock that names one package twice and lacks the other gives the build no tester set"
         );
         let another_version = edited_lock(|lock| {
             lock["packages"][0]["version"] = "9.9.9".into();
         });
         assert!(
             pinned_set(keys, threshold, &another_version, index).is_none(),
-            "a lock at another version than the index's makes the build trust nothing"
+            "a lock at another version than the index's gives the build no tester set"
         );
         let another_digest = edited_lock(|lock| {
             let first = lock["packages"][0]["manifest"]["digest"].clone();
@@ -730,19 +731,19 @@ mod tests {
         });
         assert!(
             pinned_set(keys, threshold, &another_digest, index).is_none(),
-            "a lock at another manifest digest than the index's makes the build trust nothing"
+            "a lock at another manifest digest than the index's gives the build no tester set"
         );
         assert!(
             pinned_set(keys, threshold, b"{}", index).is_none(),
-            "a lock that cannot be read makes the build trust nothing"
+            "a lock that cannot be read gives the build no tester set"
         );
         assert!(
             pinned_set(keys, threshold, lock, b"{}").is_none(),
-            "an index that cannot be read makes the build trust nothing"
+            "an index that cannot be read gives the build no tester set"
         );
         assert!(
             pinned_set(&[], threshold, lock, index).is_none(),
-            "a file that names no key makes the build trust nothing"
+            "a file that names no key gives the build no tester set"
         );
 
         let mut empty: serde_json::Value =
@@ -754,7 +755,7 @@ mod tests {
         });
         assert!(
             pinned_set(keys, threshold, &unlocked, &empty).is_none(),
-            "an index with no entry pins nothing, so the build trusts nothing"
+            "an index with no entry pins nothing, so the build has no tester set"
         );
     }
 
@@ -811,7 +812,7 @@ mod tests {
         );
         assert!(
             pinned_set(keys, threshold, &lock, &index).is_none(),
-            "a lock that names a package twice makes the build trust nothing, whatever the index holds"
+            "a lock that names a package twice gives the build no tester set, whatever the index holds"
         );
     }
 
@@ -840,7 +841,7 @@ mod tests {
         );
         assert!(
             pinned_set(keys, threshold, &lock, &index).is_none(),
-            "an index that holds an entry twice makes the build trust nothing, whatever the lock names"
+            "an index that holds an entry twice gives the build no tester set, whatever the lock names"
         );
     }
 
@@ -870,7 +871,7 @@ mod tests {
         );
         assert!(
             pinned_set(keys, threshold, &lock, &index).is_none(),
-            "a lock and an index that each hold another package twice make the build trust nothing"
+            "a lock and an index that each hold another package twice give the build no tester set"
         );
     }
 }

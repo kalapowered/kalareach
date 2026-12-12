@@ -15,9 +15,11 @@ publish.workspace = true
 # build has one bundle, the one compiled in.
 testing = []
 # Makes a build know a set of tester root key identifiers beside the production set and the
-# development set, and write the tester mark. Without it no tester key is compiled and no mark is
-# ever written; the reader of the mark, admission's rule and the refusals stand in every build.
-# Only a tester cut's build step sets it: no workspace member and no development dependency does.
+# development set, and write the tester mark. It also replaces the embedded bundle: the build
+# embeds the tester bundle and not the development one. Without it no tester key is compiled and no
+# mark is ever written; the reader of the mark, admission's rule and the refusals stand in every
+# build. Only a tester cut's build step and the held tester build of the shipped-hold gate set it:
+# no workspace member and no development dependency does.
 tester-trust = []
 
 [dependencies]
