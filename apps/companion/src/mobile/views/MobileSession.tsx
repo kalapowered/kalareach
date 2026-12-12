@@ -1252,6 +1252,13 @@ export function MobileSession({
           throw { code: 'UNSUPPORTED_CAPABILITY', message: NO_BINDING_REASON }
         }
         const target = { subject: subjectOf(sessionId, instance), binding_revision: revision }
+        // Files bound to the draft the device keeps on a paired host are sent with the prompt that
+        // names the draft, which carries no text of its own: the text is set on the draft first. That is
+        // asked before the dispatch below, so that the call it makes holds the command and nothing that
+        // waits before it: a drag made while the draft is written is read by the dispatch, not missed.
+        const body = pairedDraft
+          ? { draft_id: (await marked.draftSetText(await nameSession(), sessionId, text)).draftId, text: null }
+          : { draft_id: null, text }
         // What the composer sends reaches the program as what is typed does: through the terminal
         // view's one dispatch, which sends it once the window is at the live screen and sends nothing
         // where it did not come back. Where the view has ended there is no live screen to return to,
@@ -1259,11 +1266,6 @@ export function MobileSession({
         return await atLive(async () => {
           if (action === 'interrupt') return await marked.composerInterrupt({ target, turn_id: turn }, opening)
           if (action === 'steer') return await marked.composerSteer({ target, turn_id: turn, text }, opening)
-          // Files bound to the draft the device keeps on a paired host are sent with the prompt that
-          // names the draft, which carries no text of its own: the text is set on the draft first.
-          const body = pairedDraft
-            ? { draft_id: (await marked.draftSetText(await nameSession(), sessionId, text)).draftId, text: null }
-            : { draft_id: null, text }
           if (action === 'queue') return await marked.composerQueue({ target, ...body }, opening)
           return await marked.composerSubmit({ target, ...body }, opening, quote ?? undefined)
         })

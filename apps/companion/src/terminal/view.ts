@@ -116,7 +116,8 @@ export interface TerminalViewing {
   /**
    * Runs `act`, which sends the host something for the program's live screen, once the window is
    * back at it: at once where it is, and otherwise after the return that brings it back has been
-   * answered, as `dispatch` below says. It rejects, without running `act`, where the window did not
+   * answered, as `dispatch` below says. `act` makes the one send and awaits nothing before it: what
+   * the send needs from the host is asked before `atLive` is called. It rejects, without running `act`, where the window did not
    * come back, with a failure of the page's own (`LIVE_RETURN_FAILED`), and otherwise with what `act`
    * rejects with. For the commands of the session's composer, which are no input of the view and go
    * whether or not the view is still open or holds control.
