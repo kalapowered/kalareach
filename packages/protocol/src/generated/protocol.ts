@@ -19538,6 +19538,10 @@ export interface HostAgentProgramsListResult {
    */
   search_path: SearchPathRecord | null
   /**
+   * Suggestions in command order. These grant no authority.
+   */
+  setup?: AgentSetupOffer[]
+  /**
    * Whether this build trusts a signing root at all. A build that trusts none installs nothing
    * from its compiled generation.
    */
@@ -19555,6 +19559,23 @@ export interface SearchPathRecord {
    * Where the record came from.
    */
   source: 'kr_command'
+}
+/**
+ * A suggestion for the matching program's exact build release.
+ */
+export interface AgentSetupOffer {
+  /**
+   * Requested capability identifiers.
+   */
+  grant: string[]
+  /**
+   * A plugin identifier from its manifest.
+   */
+  plugin_id: string
+  /**
+   * The installation history.
+   */
+  prior: 'never_installed' | 'untouched_seed'
 }
 /**
  * The parameters of `host.clock.establish`.

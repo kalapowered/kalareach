@@ -2391,6 +2391,33 @@
       ],
       "type": "object"
     },
+    "AgentSetupOffer": {
+      "additionalProperties": false,
+      "description": "A suggestion for the matching program's exact build release.",
+      "properties": {
+        "grant": {
+          "description": "Requested capability identifiers.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "plugin_id": {
+          "$ref": "#/$defs/PluginId",
+          "description": "The program identifier."
+        },
+        "prior": {
+          "$ref": "#/$defs/SetupPrior",
+          "description": "The installation history."
+        }
+      },
+      "required": [
+        "plugin_id",
+        "prior",
+        "grant"
+      ],
+      "type": "object"
+    },
     "AgentSignalChange": {
       "description": "What changed in an agent's record, as the host journals it.",
       "oneOf": [
@@ -19750,6 +19777,13 @@
             }
           ],
           "description": "The search path record the look used; null where none stands and the look used the\ndaemon's own search path."
+        },
+        "setup": {
+          "description": "Suggestions in command order. These grant no authority.",
+          "items": {
+            "$ref": "#/$defs/AgentSetupOffer"
+          },
+          "type": "array"
         },
         "trusts_a_signing_root": {
           "description": "Whether this build trusts a signing root at all. A build that trusts none installs nothing\nfrom its compiled generation.",
@@ -40680,6 +40714,21 @@
         "closure"
       ],
       "type": "object"
+    },
+    "SetupPrior": {
+      "description": "The recorded state before setup.",
+      "oneOf": [
+        {
+          "const": "never_installed",
+          "description": "No installation.",
+          "type": "string"
+        },
+        {
+          "const": "untouched_seed",
+          "description": "No change since seeding.",
+          "type": "string"
+        }
+      ]
     },
     "ShareEnd": {
       "description": "Why a share the device holds is no longer in force.",
