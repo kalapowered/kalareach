@@ -2007,9 +2007,14 @@ pub(crate) mod tests {
         else {
             panic!("an opening that is not the current one is refused");
         };
-        assert_ne!(
-            refused, replaced,
+        assert_eq!(
+            refused,
+            CommandError::unavailable("The host in use changed while this was being asked."),
             "a pairing that the link was not opened for is refused for its own cause"
+        );
+        assert_ne!(
+            replaced, refused,
+            "the refusal of another opening is not the refusal of another pairing"
         );
         assert!(
             links
