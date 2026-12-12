@@ -10,7 +10,8 @@
  * declares none draws nothing; where the share holds no live screen the entries stand and no act is offered.
  *
  * Every measure is read from the page as it is drawn: the room is the window cut by each box that clips or scrolls
- * the entry, and the bars under the conversation are found by their own boxes. No height of a bar is counted here.
+ * the entry and by the switch row that sticks over the top of the conversation, and the bars under the conversation
+ * are found by their own boxes. No height of a bar is counted here.
  */
 
 import { expect, test, type Locator, type Page } from './page-errors'
@@ -142,10 +143,51 @@ async function openSession(page: Page, scene: Scene): Promise<void> {
   await expect(page.getByText(HISTORY)).toBeVisible()
 }
 
-/** Brings `thing` to the edge or the middle of every scroller that holds it. The only scroll of a measure. */
+/**
+ * Brings `thing` to the edge or the middle of the room that a person sees of the scrollers that hold it. The only
+ * scroll of a measure. The session's switch row sticks over the top of the body that scrolls and covers what goes by
+ * under it, and `scrollIntoView` aims at the body's whole box, so after it the thing is moved by the scrollers that a
+ * finger moves, the nearest first, until its edge or its middle stands in the room below that row.
+ */
 async function bring(thing: Locator, block: 'start' | 'center' | 'end'): Promise<void> {
   await thing.evaluate((node, where) => {
     node.scrollIntoView({ block: where, inline: 'nearest', behavior: 'instant' })
+    const fingers: Element[] = []
+    for (let up = node.parentElement; up !== null; up = up.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(up).overflowY) && up.scrollHeight > up.clientHeight) fingers.push(up)
+    }
+    // The room that a person sees, as it stands now: the window cut by each box that clips or scrolls the thing, and
+    // cut again below each switch row that sticks over the top.
+    const room = (): { readonly top: number; readonly bottom: number } => {
+      let top = 0
+      let bottom = window.innerHeight
+      for (let up = node.parentElement; up !== null; up = up.parentElement) {
+        const style = getComputedStyle(up)
+        if (!/(auto|scroll|hidden|clip)/.test(`${style.overflowX} ${style.overflowY}`)) continue
+        const frame = up.getBoundingClientRect()
+        top = Math.max(top, frame.top + up.clientTop)
+        bottom = Math.min(bottom, frame.top + up.clientTop + up.clientHeight)
+      }
+      for (const row of document.querySelectorAll('.ms-switch')) {
+        if (row.contains(node) || getComputedStyle(row).position !== 'sticky') continue
+        top = Math.max(top, row.getBoundingClientRect().bottom)
+      }
+      return { top, bottom }
+    }
+    // A pass can leave a fraction of a pixel where the engine puts a scroll on a device pixel: a second pass takes it.
+    for (let pass = 0; pass < 2; pass += 1) {
+      const box = node.getBoundingClientRect()
+      const seen = room()
+      const goal =
+        where === 'start' ? seen.top : where === 'end' ? seen.bottom - box.height : (seen.top + seen.bottom - box.height) / 2
+      let owed = box.top - goal
+      for (const scroller of fingers) {
+        if (Math.abs(owed) < 0.01) break
+        const before = scroller.scrollTop
+        scroller.scrollTo({ top: before + owed, behavior: 'instant' })
+        owed -= scroller.scrollTop - before
+      }
+    }
   }, block)
 }
 
@@ -217,8 +259,9 @@ interface Stood {
 
 /**
  * Reads where `thing` stands: what lies over the middle of what a person sees of it and over the middle of each of
- * its four sides (not its corners, which a rounded box does not draw); how far its box lies outside the window and
- * outside each box that clips or scrolls it; and the top of the bars under the conversation, by their own boxes.
+ * its four sides (not its corners, which a rounded box does not draw); how far its box lies outside the window,
+ * outside each box that clips or scrolls it, and above the lower edge of the switch row that sticks over the top of
+ * the conversation; and the top of the bars under the conversation, by their own boxes.
  * It scrolls nothing.
  */
 async function stood(thing: Locator): Promise<Stood> {
@@ -236,7 +279,13 @@ async function stood(thing: Locator): Promise<Stood> {
       const top = frame.top + up.clientTop
       areas.push({ left, top, right: left + up.clientWidth, bottom: top + up.clientHeight })
     }
-    const past = { above: 0, below: 0, left: 0, right: 0 }
+    // The session's switch row sticks over the top of the body that scrolls and covers what goes by under it: what a
+    // person sees starts at its lower edge.
+    for (const row of document.querySelectorAll('.ms-switch')) {
+      if (row.contains(node) || getComputedStyle(row).position !== 'sticky') continue
+      areas.push({ left: 0, top: row.getBoundingClientRect().bottom, right: window.innerWidth, bottom: window.innerHeight })
+    }
+    const past ={ above: 0, below: 0, left: 0, right: 0 }
     for (const area of areas) {
       past.above = Math.max(past.above, area.top - box.top)
       past.below = Math.max(past.below, box.bottom - area.bottom)
