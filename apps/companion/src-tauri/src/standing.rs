@@ -826,6 +826,35 @@ impl PairedLinks {
         }
     }
 
+    /// Identifies one live opening without retaining the session after the person leaves.
+    pub(crate) fn setup_opening(
+        &self,
+        session: SessionId,
+        opening: &str,
+        grant: GrantId,
+    ) -> Option<std::sync::Weak<Link>> {
+        let inner = self.lock();
+        let held = inner.opened.get(&session)?;
+        let SessionStanding::Open {
+            via: "pairing",
+            grant_id,
+            ends_at_ms,
+            actions,
+            ..
+        } = &held.standing
+        else {
+            return None;
+        };
+        let link = held.link.as_ref()?;
+        (held.opening == opening
+            && grant_id == &grant.to_string()
+            && actions.contains(&ActionRight::HostManage)
+            && ends_at_ms.is_none_or(|end| end > kr_ipc::now_ms().get())
+            && link.grant_id.is_none()
+            && link.session.can_write())
+        .then(|| Arc::downgrade(link))
+    }
+
     /// The link of the opening a command names, or the words for why there is none.
     ///
     /// # Errors

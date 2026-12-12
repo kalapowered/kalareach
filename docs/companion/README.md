@@ -727,6 +727,17 @@ reads the gateway's origin and, when the request holds one, the registration tok
 `kr-probe/push-request.json` in the data directory, because a device run may have no provider; a
 request with no token leaves the platform's own in use. A release build reads neither.
 
+## Plugin setup
+
+Only the phone that requests setup can confirm it. Setup starts no program.
+If the reply is lost, the phone checks the receipt without repeating the request.
+
+```text
+setup_list -> setup_ask -> owner_confirmation_review -> setup_finish
+setup_cancel
+kept-attempts/<environment>/plugin-setup   CBOR v1   128 records   256 KiB
+```
+
 ## An owner's confirmations
 
 On a computer that is one of a host's owner devices, `src-tauri/src/owner.rs` asks each such host

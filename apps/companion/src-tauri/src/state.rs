@@ -62,6 +62,7 @@ pub struct AppState {
     paired_drafts: Arc<crate::paired_drafts::Drafts>,
     channels: Arc<crate::channel_messages::ChannelDesk>,
     questions: crate::questions::QuestionDesk,
+    pub(crate) plugin_setup: crate::plugin_setup::Desk,
     shares: Arc<crate::sharing::ShareDesk>,
     retained: crate::retained::Deletions,
     paired_links: Arc<crate::standing::PairedLinks>,
@@ -160,6 +161,7 @@ impl AppState {
             paired_drafts: Arc::new(crate::paired_drafts::Drafts::default()),
             channels: Arc::new(crate::channel_messages::ChannelDesk::default()),
             questions: crate::questions::QuestionDesk::default(),
+            plugin_setup: crate::plugin_setup::Desk::default(),
             shares: Arc::new(crate::sharing::ShareDesk::default()),
             retained: crate::retained::Deletions::default(),
             paired_links: Arc::new(crate::standing::PairedLinks::default()),
@@ -204,6 +206,7 @@ impl AppState {
         // The sessions opened on the host before are let go with it, and the tokens that opened
         // them are forgotten, after the owner tells the host changed: a call that read the host
         // before the change then finds the generation moved when it hands its link over.
+        self.plugin_setup.clear();
         self.paired_links.close_all();
         drop((chosen.disposal, stale));
         Ok(())
@@ -254,6 +257,7 @@ impl AppState {
         forget()?;
         let forgotten = self.contact.forget(host, reason);
         if forgotten.value {
+            self.plugin_setup.clear();
             self.paired_links.close_all();
         }
         Ok(())
@@ -995,6 +999,7 @@ impl AppState {
         self.paired_drafts
             .keep_at(crate::open_transfers::kept_in(data));
         self.channels.keep_at(data.to_path_buf());
+        self.plugin_setup.keep_under(data);
         self.shares.keep_at(crate::sharing::kept_in(data));
     }
 

@@ -53,6 +53,7 @@ pub mod owner;
 pub mod paired_drafts;
 pub mod pairing;
 pub mod places;
+mod plugin_setup;
 /// The checks a debug build runs for the voice call's bridge on a phone.
 #[cfg(debug_assertions)]
 pub mod probe;

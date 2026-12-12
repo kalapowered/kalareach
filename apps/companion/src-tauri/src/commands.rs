@@ -200,6 +200,10 @@ pub const NAMED_COMMANDS: &[(&str, Option<Method>)] = &[
     ("grant_revoke", Some(Method::GrantRevoke)),
     ("grant_redeem", Some(Method::GrantRedeem)),
     ("grant_held", Some(Method::GrantHeld)),
+    ("setup_list", None),
+    ("setup_ask", None),
+    ("setup_finish", None),
+    ("setup_cancel", None),
     ("transfer_ask", None),
     ("transfer_answered", None),
     ("transfer_finish", None),
@@ -594,6 +598,26 @@ pub const NATIVE_METHODS: &[(&str, &[Method])] = &[
     // asks the owner devices to confirm exactly that, native code reads whether one has, and only
     // then sends the transfer, under the action the plan names.
     (
+        "setup_list",
+        &[Method::HostAgentProgramsList, Method::ActionRead],
+    ),
+    (
+        "setup_ask",
+        &[
+            Method::HostAgentProgramsList,
+            Method::OwnerConfirmationRequest,
+            Method::OwnerConfirmationPending,
+        ],
+    ),
+    (
+        "setup_finish",
+        &[
+            Method::HostAgentProgramsList,
+            Method::OwnerConfirmationPending,
+            Method::PluginSetup,
+        ],
+    ),
+    (
         "transfer_ask",
         &[
             Method::DeviceList,
@@ -775,6 +799,10 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static
         grant_revoke,
         grant_redeem,
         grant_held,
+        setup_list,
+        setup_ask,
+        setup_finish,
+        setup_cancel,
         transfer_ask,
         transfer_answered,
         transfer_finish,
@@ -2711,6 +2739,37 @@ pub async fn retained_saved_settings(
         }))
 }
 
+/// Reads the host's setup offers for this visit.
+#[tauri::command]
+pub async fn setup_list(state: State<'_, AppState>, request: Value) -> Result<Value> {
+    encode(&crate::plugin_setup::list(&state, decode(request)?).await?)
+}
+
+/// Requests one exact setup challenge.
+#[tauri::command]
+pub async fn setup_ask(
+    state: State<'_, AppState>,
+    request: crate::owner::ReviewRequest,
+) -> Result<crate::owner::OwnerView> {
+    crate::plugin_setup::ask(&state, &request.reference).await
+}
+
+/// Spends one locally confirmed answer.
+#[tauri::command]
+pub async fn setup_finish(
+    state: State<'_, AppState>,
+    request: crate::owner::ReviewRequest,
+) -> Result<Value> {
+    encode(&crate::plugin_setup::finish(&state, &request.reference).await?)
+}
+
+/// Withdraws all references from one visit.
+#[tauri::command]
+pub fn setup_cancel(state: State<'_, AppState>, request: Value) -> Result<()> {
+    state.plugin_setup.cancel(decode(request)?);
+    Ok(())
+}
+
 /// Asks the owner devices to confirm handing a session's control to another device. Nothing that
 /// changes who holds the session is sent.
 #[tauri::command]
@@ -3954,6 +4013,9 @@ pub async fn owner_confirmation_review(
     state: State<'_, AppState>,
     request: crate::owner::ReviewRequest,
 ) -> Result<kr_client::pairing::owner::ReviewOutcome> {
+    if request.reference.starts_with("setup:") {
+        return crate::plugin_setup::review(&state, &request.reference).await;
+    }
     state.owner()?.review(&request.reference).await
 }
 
@@ -5014,6 +5076,10 @@ mod tests {
         "grant_redeem",
         "grant_held",
         "session_screen_preview",
+        "setup_list",
+        "setup_ask",
+        "setup_finish",
+        "setup_cancel",
         "transfer_ask",
         "transfer_answered",
         "transfer_finish",
@@ -5141,6 +5207,7 @@ mod tests {
             "project.clone",
             "workflow.run",
             "device.revoke",
+            "plugin.setup",
             "plugin.install",
             "plugin.grant",
             "owner.confirmation.complete",
@@ -5330,6 +5397,10 @@ mod tests {
                 // A hand-over of control: the host describes the plan and asks the owner devices,
                 // native code reads whether one answered, and only then sends the transfer. The
                 // page names a session, a grant, a device and a reference, never a method.
+                "setup_list",
+                "setup_ask",
+                "setup_finish",
+                "setup_cancel",
                 "transfer_ask",
                 "transfer_answered",
                 "transfer_finish",
@@ -5408,6 +5479,7 @@ mod tests {
             Method::OwnerConfirmationPending,
             Method::OwnerConfirmationComplete,
             Method::OwnerConfirmationRequest,
+            Method::PluginSetup,
             Method::GrantTransfer,
             Method::DeviceRevoke,
             Method::BackupEnable,
@@ -5441,7 +5513,11 @@ mod tests {
         // the one that has the owner device's answer, or by the person asking the host about it.
         assert_eq!(
             performing(Method::OwnerConfirmationRequest),
-            BTreeSet::from(["transfer_ask"])
+            BTreeSet::from(["transfer_ask", "setup_ask"])
+        );
+        assert_eq!(
+            performing(Method::PluginSetup),
+            BTreeSet::from(["setup_finish"])
         );
         assert_eq!(
             performing(Method::GrantTransfer),

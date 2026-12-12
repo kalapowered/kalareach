@@ -241,6 +241,42 @@ impl Owner {
     /// while another is under way (the person is asked nothing), and an unavailable answer when its
     /// host cannot be reached in time.
     pub async fn review(self: &Arc<Self>, reference: &str) -> Result<ReviewOutcome> {
+        let (host_id, listed) = {
+            let entries = lock(&self.entries);
+            let entry = entries
+                .iter()
+                .find(|entry| entry.reference == reference)
+                .ok_or_else(|| CommandError::refused("that request is not waiting here"))?;
+            (entry.host, entry.listed.clone())
+        };
+        self.review_listed(host_id, &listed, None, || true).await
+    }
+
+    pub(crate) fn setup_view(
+        &self,
+        host: &PairedHost,
+        reference: &str,
+        listed: &Listed,
+    ) -> OwnerView {
+        let name = host.name.as_deref().unwrap_or(UNNAMED_HOST);
+        OwnerView {
+            ceremony: self.ceremony.kind(),
+            requests: vec![describe(
+                reference,
+                name,
+                listed,
+                self.device.pairing().clock.wall_clock_ms(),
+            )],
+        }
+    }
+
+    pub(crate) async fn review_listed(
+        &self,
+        host_id: DeviceId,
+        listed: &Listed,
+        expected: Option<&PairedHost>,
+        active: impl Fn() -> bool + Send,
+    ) -> Result<ReviewOutcome> {
         if self
             .reviewing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -251,25 +287,23 @@ impl Owner {
             ));
         }
         let _reviewing = Reviewing(&self.reviewing);
-        let (host_id, listed) = {
-            let entries = lock(&self.entries);
-            let entry = entries
-                .iter()
-                .find(|entry| entry.reference == reference)
-                .ok_or_else(|| CommandError::refused("that request is not waiting here"))?;
-            (entry.host, entry.listed.clone())
-        };
         let host = self
             .device
             .owner_hosts()
             .into_iter()
-            .find(|owned| owned.host_device_id == host_id)
+            .find(|owned| {
+                owned.host_device_id == host_id && expected.is_none_or(|paired| paired == owned)
+            })
             .ok_or_else(|| CommandError::refused("that request is not waiting here"))?;
         // A session that answers now, and the challenge as the host holds it now: one the host
         // no longer holds open cannot be confirmed any more.
         let (confirmations, holding) = self.reach(&host).await.map_err(Missed::into_error)?;
-        let outcome = match held_now(&holding, &listed) {
-            Held::Unchanged(current) => confirmations.review(current, &*self.ceremony).await,
+        let outcome = match held_now(&holding, listed) {
+            Held::Unchanged(current) => {
+                confirmations
+                    .review_while(current, &*self.ceremony, active)
+                    .await
+            }
             Held::Changed => ReviewOutcome::CannotCheck,
             Held::Gone => ReviewOutcome::Expired,
         };
@@ -405,7 +439,9 @@ impl Owner {
             .map(|entry| (entry.reference.clone(), entry.view.clone()))
             .collect();
         let mut kept: Vec<Entry> = Vec::new();
-        for listed in listed.into_iter().filter(|listed| !listed.answered) {
+        for listed in listed.into_iter().filter(|listed| {
+            !listed.answered && !matches!(listed.subject, Ok(Subject::PluginSetup(_)))
+        }) {
             let reference =
                 reference_for(&mut references, &listed, || kr_ipc::new_uuid().to_string());
             let view = describe(&reference, &host_name, &listed, now);
