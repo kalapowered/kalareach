@@ -1233,11 +1233,23 @@ for (const phone of PHONES) {
 }
 
 /**
- * The height of a window on the narrowest phone that is low by the style file's measure. The top bar and the tab bar
- * take 162.5 points of any window, so the session is 405.5 points high in one 568 high, 11.6 over the 17 lines of
- * 23.2 points (394.4) that the style file counts as low; in a window of 548 it is 385.5, 8.9 under.
+ * The height of a window on the narrowest phone that is low by the style file's measure, with room to spare.
+ *
+ * The page counts a window low where the session shows fewer lines of the field's text than `--composer-low-room`
+ * (17, `session.css`), each the field's line (`--field-size` 1rem by `--field-leading` 1.45, `mobile.css`: 23.2 points):
+ * 394.4 points. Three things take the window's height from the session, on iOS at the ordinary text size (`--target`
+ * 44, `--chrome-unit` 16, so `--gap-2` is 8, `--gap-4` 16 and `--gap-5` 24):
+ * - the top bar, 61: `.m-topbar` pads 8 above and below the 44-point target and has a border of 1;
+ * - the tab bar, 49.5: a row of 48.5 (`.m-tab` pads `--tab-pad`, 2, above and below its 26-point glyph, a gap of 2 and
+ *   a label line of 12 by 1.375, 16.5) and a border of 1 on `.m-tabbar`;
+ * - the place, 40: `.m-main` pads `--gap-4` above and, around a session, `--gap-5` below.
+ * They take 150.5 points of any window, so the session is 417.5 points high in the window of 568 that the case opens
+ * in, 23.1 over the measure; in a window of 520 it is 369.5, 24.9 under. The tab bar's padding was 8 (`--gap-2`)
+ * before it was cut to `--tab-pad`, the bars took 162.5, and a window of 548 stood 8.9 under; at the bars' present
+ * height 548 is 3.1 OVER the measure and the page rightly keeps the whole form there. The window keeps a margin of at
+ * least 20 points under the measure, so that a change of a few points to a bar does not turn it tall again.
  */
-const LOW_WINDOW = 548
+const LOW_WINDOW = 520
 
 // KR-REQ-13.12, rule B: on the narrowest phone a window that is low by the style file's measure gives the
 // composer its short form with no keyboard too: the caret's line stays in the field with the keyboard up and
