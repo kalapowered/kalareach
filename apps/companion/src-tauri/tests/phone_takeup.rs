@@ -1920,8 +1920,8 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_stays_seen
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
     // The start's own decision has ended over the one pairing that is listed and seen: it took
-    // nothing. B is listed after it, by a direct write that wakes no decision, so B and A are the
-    // two pairings owed with none in use when the first decision reads the list, as the title says.
+    // nothing. B is listed after it, by a direct write that wakes no decision, so A (seen) and B (not
+    // seen) are listed with none in use when the next decision reads the list, and only B is owed.
     let record_b = paired_with(&b, "B");
     companion
         .device()
@@ -3418,8 +3418,8 @@ async fn an_unreadable_choice_file_is_told_and_the_words_go_when_nothing_is_owed
     host.stop().await;
 }
 
-/// A pairing that is owed, whose choice could not be written, is told by the host's name, and the
-/// words go once the choice is kept.
+/// A pairing that is owed, whose choice could not be written, is told in a sentence that names no
+/// host, and the words go once the choice is kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pairing_whose_choice_could_not_be_saved_is_told_with_no_host_named() {
     let owner = DeviceKeys::generate().expect("keys");
