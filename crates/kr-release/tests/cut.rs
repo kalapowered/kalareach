@@ -188,12 +188,6 @@ fn tree_of(files: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
     tree
 }
 
-macro_rules! refused {
-    ($result:expr) => {
-        $result.expect_err("a refusal").to_string()
-    };
-}
-
 /// A production tree holds none of the tester catalogue root's key identifiers: one in a program is
 /// refused, so is one in a file of `share/`, and so is one in the manifest, each with the file and
 /// the count and no value. The same tree with none passes, which is the control.
@@ -227,7 +221,7 @@ fn a_production_tree_that_holds_a_tester_identifier_is_refused() {
             ("share/notice.txt", plain()),
             (planted_in, holding(planted)),
         ]);
-        let refused = refused!(held(tree.path()));
+        let refused = held(tree.path()).expect_err("a refusal").to_string();
         assert!(refused.contains(planted_in), "{refused}");
         assert!(refused.contains(&format!("holds {count}")), "{refused}");
         for identifier in &identifiers {
@@ -289,7 +283,9 @@ fn a_tester_tree_needs_every_identifier_in_its_controller() {
         Some(2),
         "the count of identifiers the controller holds"
     );
-    let refused = refused!(held(built.path(), Cut::Production));
+    let refused = held(built.path(), Cut::Production)
+        .expect_err("a refusal")
+        .to_string();
     assert!(refused.contains("bin/kr-controller"), "{refused}");
 
     let moved = tree_of(&[
@@ -297,7 +293,9 @@ fn a_tester_tree_needs_every_identifier_in_its_controller() {
         ("bin/kr-controller", plain()),
         ("share/notice.txt", plain()),
     ]);
-    let refused = refused!(held(moved.path(), Cut::Tester));
+    let refused = held(moved.path(), Cut::Tester)
+        .expect_err("a refusal")
+        .to_string();
     assert!(
         refused.contains("bin/kr-controller holds 0 of the tester catalogue root's 2"),
         "{refused}"
@@ -307,14 +305,18 @@ fn a_tester_tree_needs_every_identifier_in_its_controller() {
         ("bin/kr", plain()),
         ("bin/kr-controller", holding(&both[..1])),
     ]);
-    let refused = refused!(held(short.path(), Cut::Tester));
+    let refused = held(short.path(), Cut::Tester)
+        .expect_err("a refusal")
+        .to_string();
     assert!(
         refused.contains("holds 1 of the tester catalogue root's 2"),
         "{refused}"
     );
 
     let none = tree_of(&[("bin/kr", plain())]);
-    let refused = refused!(held(none.path(), Cut::Tester));
+    let refused = held(none.path(), Cut::Tester)
+        .expect_err("a refusal")
+        .to_string();
     assert!(
         refused.contains("carries no bin/kr-controller"),
         "{refused}"
@@ -349,7 +351,9 @@ fn a_tester_root_that_cannot_be_read_as_identifiers_stops_the_check_of_either_ki
         (not_text.path(), "is not text"),
     ] {
         for cut in [Cut::Production, Cut::Tester] {
-            let refused = refused!(guard::held(tree.path(), checkout, cut, LINUX));
+            let refused = guard::held(tree.path(), checkout, cut, LINUX)
+                .expect_err("a refusal")
+                .to_string();
             assert!(refused.contains(said), "{cut:?}: {refused}");
         }
     }
@@ -402,13 +406,21 @@ fn a_tree_sealed_under_a_root_the_checkout_commits_for_another_channel_is_refuse
         ),
     ] {
         let tree = sealed_under(own);
-        guard::channel(tree.path(), checkout.path(), cut)
-            .unwrap_or_else(|refused| panic!("{cut:?} under its own root: {refused}"));
+        let under_own = guard::channel(tree.path(), checkout.path(), cut);
+        assert!(
+            under_own.is_ok(),
+            "{cut:?} under its own root: {under_own:?}"
+        );
         let tree = sealed_under(&own_root);
-        guard::channel(tree.path(), checkout.path(), cut)
-            .unwrap_or_else(|refused| panic!("{cut:?} under a root no channel commits: {refused}"));
+        let under_none = guard::channel(tree.path(), checkout.path(), cut);
+        assert!(
+            under_none.is_ok(),
+            "{cut:?} under a root no channel commits: {under_none:?}"
+        );
         let tree = sealed_under(other);
-        let refused = refused!(guard::channel(tree.path(), checkout.path(), cut));
+        let refused = guard::channel(tree.path(), checkout.path(), cut)
+            .expect_err("a refusal")
+            .to_string();
         assert!(refused.contains(other_channel), "{cut:?}: {refused}");
         assert!(refused.contains(cut.name()), "{cut:?}: {refused}");
         assert!(!refused.contains(other.as_str()), "a value is shown");
@@ -423,7 +435,9 @@ fn a_tree_sealed_under_a_root_the_checkout_commits_for_another_channel_is_refuse
     );
     let windows = Cut::of(tester_only.path(), WINDOWS).expect("a production cut");
     let tree = sealed_under(&tester_root);
-    let refused = refused!(guard::channel(tree.path(), tester_only.path(), windows));
+    let refused = guard::channel(tree.path(), tester_only.path(), windows)
+        .expect_err("a refusal")
+        .to_string();
     assert!(refused.contains("tester-channel"), "{refused}");
 }
 
@@ -643,25 +657,11 @@ fn check_or_sign(command: &str, tree: &Path, checkout: &Path, keys: &Path) -> Ou
     tool(&arguments)
 }
 
-/// The control of the two cases below: `check` and `sign` refuse the tree as it is, and the refusal
-/// is not the tester catalogue root's. The stand-in checkout holds the tester bundle's root file and
-/// nothing else, so each command goes past that check and stops on the file it reads next, the
-/// records' lock.
+/// `check` and `sign` run over `tree` against `checkout`, each with its name. The cases that use it
+/// assert on the two outputs themselves.
 #[cfg(unix)]
-fn stops_on_the_records_lock(tree: &Path, checkout: &Path, keys: &Path) {
-    for command in ["check", "sign"] {
-        let output = check_or_sign(command, tree, checkout, keys);
-        assert!(!output.status.success(), "{command}");
-        let refused = why(&output);
-        assert!(
-            refused.contains("docs/releases/records.json"),
-            "{command}: {refused}"
-        );
-        assert!(
-            !refused.contains("tester catalogue root"),
-            "{command}: {refused}"
-        );
-    }
+fn both_commands(tree: &Path, checkout: &Path, keys: &Path) -> [(&'static str, Output); 2] {
+    ["check", "sign"].map(|command| (command, check_or_sign(command, tree, checkout, keys)))
 }
 
 /// `check` and `sign` read the manifest of a production tree for the tester catalogue root's
@@ -675,7 +675,21 @@ fn check_and_sign_refuse_a_production_tree_whose_manifest_holds_a_tester_identif
     let keys = directory.path().join("keys");
     let identifiers = [made_up('a'), made_up('b')];
     let checkout = checkout_with_tester_root(&identifiers);
-    stops_on_the_records_lock(&tree, checkout.path(), &keys);
+    // The control: the stand-in checkout holds the tester bundle's root file and nothing else, so
+    // each command goes past the check of the tester catalogue root and stops on the file it reads
+    // next, the records' lock.
+    for (command, output) in both_commands(&tree, checkout.path(), &keys) {
+        assert!(!output.status.success(), "{command}");
+        let refused = why(&output);
+        assert!(
+            refused.contains("docs/releases/records.json"),
+            "{command}: {refused}"
+        );
+        assert!(
+            !refused.contains("tester catalogue root"),
+            "{command}: {refused}"
+        );
+    }
 
     let manifest = tree.join("release.json");
     let mut document: serde_json::Value =
@@ -762,7 +776,21 @@ fn check_and_sign_refuse_a_production_tree_that_holds_a_tester_identifier() {
     let keys = directory.path().join("keys");
     let identifiers = [made_up('a'), made_up('b')];
     let checkout = checkout_with_tester_root(&identifiers);
-    stops_on_the_records_lock(&tree, checkout.path(), &keys);
+    // The control: the stand-in checkout holds the tester bundle's root file and nothing else, so
+    // each command goes past the check of the tester catalogue root and stops on the file it reads
+    // next, the records' lock.
+    for (command, output) in both_commands(&tree, checkout.path(), &keys) {
+        assert!(!output.status.success(), "{command}");
+        let refused = why(&output);
+        assert!(
+            refused.contains("docs/releases/records.json"),
+            "{command}: {refused}"
+        );
+        assert!(
+            !refused.contains("tester catalogue root"),
+            "{command}: {refused}"
+        );
+    }
 
     let program = kr_protocol::update::required_programs(WINDOWS)
         .next()
