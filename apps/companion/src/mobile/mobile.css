@@ -1006,6 +1006,11 @@
   overflow: hidden;
 }
 
+/* Keep a control centred by the browser above the software keyboard. */
+.m-main:has(> .m-session[data-pane='semantic'][data-keyboard]) {
+  scroll-padding-block-end: max(var(--gap-6), var(--keyboard));
+}
+
 .m-session[data-pane='semantic'] > .ms-body {
   /* The least height the body keeps, which the notices stack reads to know what it may take. */
   min-block-size: var(--switch-room);
@@ -1674,9 +1679,40 @@
   padding-block-end: var(--safe-bottom);
 }
 
+/* When the phone has fewer than thirteen em of height, give the text more of the
+   sheet. Keep the action buttons in place while the person reads the warning. */
+@media (min-height: 531px) {
+  :root:is([data-surface='ios'], [data-surface='android']) .sheet:has(.ns-body, .close-session-controls) {
+    --sheet-space: max(0px, 100dvh - 13rem);
+    max-height: min(100dvh - max(12px, var(--safe-top)), max(88dvh, 12rem));
+  }
+
+  .sheet:has(.ns-body, .close-session-controls) > .dialog-header {
+    padding-block: clamp(4px, var(--sheet-space), 16px) clamp(8px, var(--sheet-space), 20px);
+  }
+
+  .sheet:has(.ns-body, .close-session-controls) > .dialog-body {
+    padding-block: clamp(8px, var(--sheet-space), 24px);
+    padding-inline: clamp(12px, var(--sheet-space), 24px);
+  }
+
+  .sheet:has(.ns-body, .close-session-controls) > .dialog-footer {
+    padding-block: clamp(8px, var(--sheet-space), 17px);
+  }
+
+  .close-session-controls .btn {
+    padding-block: clamp(4px, var(--sheet-space), 8px);
+  }
+
+  .close-session-body > p {
+    line-height: clamp(1.25em, var(--sheet-space), 1.5em);
+    overflow-wrap: anywhere;
+  }
+}
+
 /* A short window cannot hold both the header and the session controls around a scrolling body. */
 @media (max-height: 530px) {
-  .m-shell .sheet:has(.ns-body, .close-session-body) {
+  :root:is([data-surface='ios'], [data-surface='android']) .sheet:has(.ns-body, .close-session-body) {
     display: block;
     overflow-y: auto;
     overscroll-behavior-y: contain;
@@ -1684,11 +1720,11 @@
     scroll-padding-block-start: 21px;
   }
 
-  .m-shell .sheet:has(.ns-body, .close-session-body) > .dialog-body {
+  :root:is([data-surface='ios'], [data-surface='android']) .sheet:has(.ns-body, .close-session-body) > .dialog-body {
     overflow: visible;
   }
 
-  .m-shell .sheet:has(.ns-body, .close-session-body) > .sheet-grip {
+  :root:is([data-surface='ios'], [data-surface='android']) .sheet:has(.ns-body, .close-session-body) > .sheet-grip {
     position: sticky;
     inset-block-start: 0;
     z-index: 3;

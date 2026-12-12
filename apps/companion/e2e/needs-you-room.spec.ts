@@ -802,8 +802,28 @@ test('Android keyboard resize gives a refused answer the keyboard instruction', 
   await expect(sheet).toHaveAttribute('data-settled', 'true')
   await send.scrollIntoViewIfNeeded()
   await expect(send).toBeInViewport({ ratio: 0.99 })
+  await recordAnswers(page)
   await androidWindow(page, 44, true)
-  await page.waitForTimeout(AFTER_THE_TIME)
+  // A resize can move the answer after the sheet settles. Wait for both clocks before the one press.
+  await expect(sheet).toHaveAttribute('data-settled', 'true')
+  await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here')
+  await send.evaluate((node, interval) => new Promise<void>((resolve, reject) => {
+    const start = performance.now()
+    let since = start
+    let previous = ''
+    const frame = (now: number) => {
+      const box = node.getBoundingClientRect()
+      const current = [box.top, box.left, box.width, box.height].join(',')
+      if (current !== previous) since = now
+      previous = current
+      if (now - start > 5000) reject(new Error('Send answer did not settle after keyboard resize'))
+      else if (now - since >= interval) resolve()
+      else requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  }), AFTER_THE_TIME)
+  await expect(sheet).toHaveAttribute('data-settled', 'true')
+  expect((await whole(page)).send).toBe(false)
   await expect(send).toBeEnabled()
   await send.evaluate((node) => (node as HTMLElement).click())
   await expect(refusedLine(page), 'Android refusal names the keyboard').toContainText('Close the keyboard to send your answer.')
@@ -811,4 +831,5 @@ test('Android keyboard resize gives a refused answer the keyboard instruction', 
   await androidWindow(page, 568, false)
   await expect(sheet).not.toHaveAttribute('data-keyboard')
   await expect(field).toHaveValue('Other')
+  expect(await sent(page), 'the refused answer never reached the host').toBe(0)
 })

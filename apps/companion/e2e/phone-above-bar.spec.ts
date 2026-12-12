@@ -197,6 +197,13 @@ for (const surface of ['ios'] as const) {
         page
       }) => {
         await begin(page, surface, combo, scene.query)
+        const session = scene.query.startsWith('session=')
+        await expect(page.locator('.m-tabbar')).toHaveCount(session ? 0 : 1)
+        if (session) {
+          const back = page.locator('.m-sessionbar .m-back')
+          await expect(back).toBeInViewport({ ratio: 1 })
+          await back.click({ trial: true })
+        }
         await scene.open(page)
         await atRest(page)
 
@@ -206,7 +213,8 @@ for (const surface of ['ios'] as const) {
           const sheet = document.querySelector('[data-testid="sheet"][data-open="true"]') as HTMLElement
           const scrim = sheet.parentElement?.querySelector('[data-testid="sheet-scrim"]') as HTMLElement
           const top = (document.querySelector('.m-topbar') as HTMLElement).getBoundingClientRect()
-          const bar = (document.querySelector('.m-tabbar') as HTMLElement).getBoundingClientRect()
+          const bar = document.querySelector('.m-tabbar')?.getBoundingClientRect()
+          const back = document.querySelector('.m-sessionbar .m-back')?.getBoundingClientRect()
           const covered = (box: DOMRect, x: number): boolean => {
             const hit = document.elementFromPoint(x, box.top + box.height / 2)
             return hit !== null && (hit === scrim || sheet.contains(hit))
@@ -221,7 +229,12 @@ for (const surface of ['ios'] as const) {
             scrim: { left: cover.left, top: cover.top, right: cover.right, bottom: cover.bottom },
             scrimShown: Number.parseFloat(getComputedStyle(scrim).opacity),
             topBar: [3, window.innerWidth / 2, window.innerWidth - 3].map((x) => covered(top, x)),
-            tabBar: [3, window.innerWidth / 2, window.innerWidth - 3].map((x) => covered(bar, x))
+            back: back && covered(back, back.left + back.width / 2),
+            tabBar: bar && [3, window.innerWidth / 2, window.innerWidth - 3].map((x) => covered(bar, x)),
+            foot: [3, window.innerWidth / 2, window.innerWidth - 3].map((x) => {
+              const hit = document.elementFromPoint(x, window.innerHeight - 2)
+              return hit === scrim || sheet.contains(hit)
+            })
           }
         })
         expect(frame.sheetBottom, "the sheet's foot is at the screen's bottom edge").toBeCloseTo(frame.screen.height, 0)
@@ -233,7 +246,13 @@ for (const surface of ['ios'] as const) {
         expect(frame.scrim.bottom, 'the scrim ends at the screen’s bottom edge').toBeGreaterThanOrEqual(frame.screen.height - 0.5)
         expect(frame.scrimShown, 'the scrim is drawn').toBeGreaterThan(0)
         expect(frame.topBar, 'the scrim or the sheet is over the top bar').toEqual([true, true, true])
-        expect(frame.tabBar, 'the scrim or the sheet is over the tab bar').toEqual([true, true, true])
+        expect(frame.foot, 'the sheet or scrim covers the bottom edge').toEqual([true, true, true])
+        if (session) {
+          expect(frame.tabBar).toBeUndefined()
+          expect(frame.back, 'the sheet or scrim covers Back').toBe(true)
+        } else {
+          expect(frame.tabBar, 'the scrim or the sheet is over the tab bar').toEqual([true, true, true])
+        }
 
         // The last control is whole inside the screen and clear of the inset, nothing lies over it, and a
         // tap at its centre reaches it.
@@ -464,12 +483,116 @@ test.describe('short session sheets', () => {
       } finally {
         await touch?.detach()
       }
-      await expect(page.locator('.m-tabbar')).toHaveCSS('clip-path', 'inset(50%)')
+      if (scene.name === 'new-session') {
+        await expect(page.locator('.m-tabbar')).toHaveCSS('clip-path', 'inset(50%)')
+      } else {
+        await expect(page.locator('.m-tabbar')).toHaveCount(0)
+        await expect(page.locator('.m-sessionbar .m-back')).toBeInViewport({ ratio: 1 })
+      }
       await control.click({ trial: true })
       await expect(control).toBeInViewport({ ratio: 0.99 })
       await androidWindow(page, 568, false)
-      await expect(page.locator('.m-tabbar')).toHaveCSS('clip-path', 'none')
+      if (scene.name === 'new-session') {
+        await expect(page.locator('.m-tabbar')).toHaveCSS('clip-path', 'none')
+      } else {
+        await expect(page.locator('.m-tabbar')).toHaveCount(0)
+        await expect(page.locator('.m-sessionbar .m-back')).toBeInViewport({ ratio: 1 })
+      }
       await control.click({ trial: true })
     })
+  }
+})
+
+/** A whole line must fit between the fixed header and footer, with no other layer over it. */
+async function visibleLines(words: Locator) {
+  return words.evaluate((node) => {
+    const body = node.closest('.dialog-body')
+    if (!body) throw new Error('missing sheet body')
+    const clip = body.getBoundingClientRect()
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const lines = Array.from(range.getClientRects()).filter((box) => box.width > 0)
+    const visible = lines.map((box) =>
+      box.top >= clip.top - 0.5 && box.bottom <= clip.bottom + 0.5 &&
+      box.left >= clip.left && box.right <= clip.right &&
+      node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+    )
+    return { visible, font: parseFloat(getComputedStyle(node).fontSize), height: clip.height }
+  })
+}
+
+async function aboveInset(control: Locator, inset: number) {
+  await expect(control).toBeInViewport({ ratio: 1 })
+  expect(await control.evaluate((node, bottom) => {
+    const box = node.getBoundingClientRect()
+    return box.bottom <= innerHeight - bottom + 0.5 &&
+      node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+  }, inset), 'the control takes a press above the inset').toBe(true)
+}
+
+test.describe('reading session sheets', () => {
+  test.use({ hasTouch: true })
+  const combo: Combo = { screen: SCREENS[1], text: TEXTS[1], inset: 34 }
+
+  for (const surface of SURFACES) {
+    for (const scene of SCENES.filter(({ name }) => name === 'new-session' || name === 'close-question')) {
+      test(`read the ${scene.name} sheet at the largest text size on ${surface}`, async ({ page, browserName }) => {
+        await begin(page, surface, combo, scene.query)
+        await scene.open(page)
+        await atRest(page)
+        const sheet = page.locator(OPEN)
+        const close = scene.name === 'close-question'
+        const words = page.getByTestId(close ? 'close-session-words' : 'new-session-computer')
+        const action = sheet.getByRole('button', { name: close ? 'Close session' : 'Start', exact: true })
+        const safe = sheet.getByRole('button', { name: close ? 'Cancel' : 'Close new session', exact: true })
+        await expect(safe).toBeFocused()
+        await aboveInset(safe, combo.inset)
+        await aboveInset(action, combo.inset)
+        const first = await visibleLines(words)
+        expect(first.font, 'the body keeps the requested text size').toBeGreaterThanOrEqual(43)
+        await page.screenshot({ path: screenshotPath(pictureOf(scene.name + '-opening', surface, combo)) })
+        if (close) {
+          await expect(words).toHaveText(/Its terminal on .+ ends\. .+ stops[,.]/)
+          expect(first.visible.slice(0, 3), 'the opening shows three whole warning lines').toEqual([true, true, true])
+          const read = [...first.visible]
+          const touch = browserName === 'chromium' ? await page.context().newCDPSession(page) : null
+          try {
+            for (let step = 0; step < 24 && !read.every(Boolean); step++) {
+              await scrollSession(page, touch, 90)
+              const next = await visibleLines(words)
+              expect(next.visible).toHaveLength(read.length)
+              next.visible.forEach((seen, index) => {
+                if (seen) read[index] = true
+              })
+            }
+          } finally {
+            await touch?.detach()
+          }
+          expect(read, 'scrolling reveals every warning line').toEqual(first.visible.map(() => true))
+          await expect(safe).toBeFocused()
+        } else {
+          expect(first.height, 'the new session choices have four lines of room').toBeGreaterThanOrEqual(first.font * 6)
+          expect(first.visible.every(Boolean)).toBe(true)
+          await page.keyboard.press('Shift+Tab')
+          await expect(action).toBeFocused()
+          await page.keyboard.press('Shift+Tab')
+          const toggle = sheet.getByRole('switch', { name: 'Window on the computer' })
+          await expect(toggle).toBeFocused()
+          await aboveInset(toggle, combo.inset)
+        }
+        await page.screenshot({ path: screenshotPath(pictureOf(scene.name + '-end', surface, combo)) })
+        await page.keyboard.press(close ? 'Shift+Tab' : 'Tab')
+        await expect(action).toBeFocused()
+        await aboveInset(action, combo.inset)
+        await page.keyboard.press('Tab')
+        await expect(safe).toBeFocused()
+        await aboveInset(safe, combo.inset)
+        await page.keyboard.press('Enter')
+        await expect(sheet).toHaveCount(0)
+        await expect(page.getByTestId(close ? 'session-actions' : 'new-session-control')).toBeFocused()
+        expect(await page.evaluate(() => window.krTestHost?.standings.carried.filter((call) => call.command === 'sessionClose'))).toEqual([])
+        expect(await page.evaluate(() => window.krTestHost?.sessionCreates)).toEqual([])
+      })
+    }
   }
 })
