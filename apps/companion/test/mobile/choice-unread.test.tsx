@@ -1,7 +1,8 @@
 /**
  * What the phone says while no read has shown which computer is in use: one sentence where a read
  * ran and could not tell, no mark of a computer in use and no title that says none is, and a screen
- * that is drawn again when a read tells.
+ * that is drawn again when a read tells. The title that says none is in use is not drawn either where
+ * a read names a computer in use, whatever the connection holds.
  *
  * The scripted host stands in for native code and gives the views native code would give. Each case
  * holds what is drawn, and what is not.
@@ -176,6 +177,43 @@ describe('the sessions place of a phone while which computer is in use is not kn
     // Once a read tells that none is in use, the title stands.
     act(() => {
       controls.setPairing({ in_use_known: true })
+    })
+    expect(await screen.findByTestId('no-computer-in-use')).toHaveTextContent('No computer in use')
+  })
+})
+
+describe('the sessions place of a phone where a read names the computer in use but the connection holds none', () => {
+  it('draws no title that says none is in use, and keeps the way to Computers', async () => {
+    const { port, controls } = fakeHost()
+    // The pairing is told first: a host that the test named follows the pairing, and here the
+    // connection holds none while the read names the studio.
+    controls.setPairing({ hosts: [{ ...STUDIO, in_use: true }, LAPTOP], in_use_known: true, in_use_settled: true })
+    controls.setHostInUse(null)
+    let pairingRead = (): void => undefined
+    const pairingAnswered = new Promise<void>((resolve) => {
+      pairingRead = resolve
+    })
+    const watched: HostPort = {
+      ...port,
+      pairingView: async () => {
+        const answered = await port.pairingView()
+        pairingRead()
+        return answered
+      }
+    }
+    sessionsWithNoComputer(watched, () => undefined)
+    await act(async () => {
+      await pairingAnswered
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    expect(await screen.findByTestId('open-computers'), 'the way to Computers stays').toBeInTheDocument()
+    expect(screen.queryByText('No computer in use'), 'the read names a computer in use').toBeNull()
+    expect(screen.queryByTestId('no-computer-in-use')).toBeNull()
+
+    // Once the read names no computer, the title stands.
+    act(() => {
+      controls.setPairing({ hosts: [STUDIO, LAPTOP] })
     })
     expect(await screen.findByTestId('no-computer-in-use')).toHaveTextContent('No computer in use')
   })
