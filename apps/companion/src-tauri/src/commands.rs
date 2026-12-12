@@ -156,6 +156,10 @@ pub const NAMED_COMMANDS: &[(&str, Option<Method>)] = &[
     ("agent_capabilities", Some(Method::AgentCapabilities)),
     ("agent_snapshot", Some(Method::AgentSnapshot)),
     ("agent_commands", Some(Method::AgentCommands)),
+    (
+        "agent_terminal_commands",
+        Some(Method::AgentTerminalCommands),
+    ),
     ("agent_approval_inspect", Some(Method::AgentApprovalInspect)),
     ("agent_prompt_submit", Some(Method::AgentPromptSubmit)),
     ("agent_prompt_queue", Some(Method::AgentPromptQueue)),
@@ -353,6 +357,7 @@ pub const SESSION_BOUND_COMMANDS: &[&str] = &[
     "agent_capabilities",
     "agent_snapshot",
     "agent_commands",
+    "agent_terminal_commands",
     "agent_approval_inspect",
     "agent_prompt_submit",
     "agent_prompt_queue",
@@ -747,6 +752,7 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static
         agent_capabilities,
         agent_snapshot,
         agent_commands,
+        agent_terminal_commands,
         agent_approval_inspect,
         agent_prompt_submit,
         agent_prompt_queue,
@@ -2407,6 +2413,13 @@ agent_read_command!(
     /// Reads the commands the bound agent advertises.
     agent_commands, Method::AgentCommands,
     kr_protocol::agent::AgentCommandsParams => kr_protocol::agent::AgentCommandsResult
+);
+agent_read_command!(
+    /// Reads the commands the bound agent's package declares for the agent's own terminal, with
+    /// the state that says whether the installed build is one the package is qualified for. The
+    /// list describes commands: nothing here writes to a terminal.
+    agent_terminal_commands, Method::AgentTerminalCommands,
+    kr_protocol::agent::AgentTerminalCommandsParams => kr_protocol::agent::AgentTerminalCommandsResult
 );
 agent_read_command!(
     /// Reads what an installed decoder read of one approval request and the decisions it offered,
@@ -5598,6 +5611,7 @@ mod tests {
             agent_capabilities,
             agent_snapshot,
             agent_commands,
+            agent_terminal_commands,
             agent_approval_inspect,
             agent_prompt_submit,
             agent_prompt_queue,
