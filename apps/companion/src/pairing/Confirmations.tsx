@@ -106,8 +106,7 @@ export function useConfirmations(): {
   readonly ceremony: CeremonyKind
   readonly requests: readonly ConfirmationRequest[]
   /**
-   * False until a visit has read the list of hosts, and where the last visit could not: no request
-   * is then known to be absent.
+   * False while visits are incomplete or the page could not refresh the owner view.
    */
   readonly hosts_known: boolean
 } | null {

@@ -272,9 +272,8 @@ export function useNeedsYouRead(): NeedsYouRead {
 /**
  * How many things need the person: every actionable item the inbox holds, plus the invitations and
  * the owed confirmations that stand above the list. The chip 'Needs you' and the bar's badge both
- * show this one number. It is null where it would be none and no view of the owner shows that a
- * visit read the list of hosts: the page holds no view yet, no visit has read the list yet, or the
- * last visit could not read it. None there would say that nothing waits, which no read showed.
+ * show this one number. Zero needs a complete owner view. Until visits finish or after a failed
+ * refresh, return null in its place.
  */
 export function useNeedsYouCount(): number | null {
   const { actionable } = useNeedsYouRead()

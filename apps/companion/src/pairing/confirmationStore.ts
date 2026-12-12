@@ -12,7 +12,7 @@ import type { ConfirmationRequest, HostPort, OwnerView } from '../host/port'
 
 /** What the store holds at one moment. */
 export interface ConfirmationSnapshot {
-  /** What native code last published, or null before it has said anything. */
+  /** The last requests, with completeness withdrawn on a failed read, or null before the first view. */
   readonly view: OwnerView | null
   /** The requests to show: every one published, less those set aside. */
   readonly shown: readonly ConfirmationRequest[]
@@ -86,11 +86,9 @@ export class ConfirmationStore {
 
   private watch(): void {
     const generation = ++this.generation
-    // The requests are read once the listener is registered, so none can fall between the two. The
-    // events heard are counted, and the count is taken when the read begins: an event heard after
-    // that is newer than the read's answer, so the answer is let go then. An event heard before the
-    // read began is older, and the answer stands over it.
+    // Only events received after the read starts supersede its result.
     let events = 0
+    let began = 0
     this.port
       .onConfirmations((next) => {
         if (generation !== this.generation) return
@@ -103,12 +101,15 @@ export class ConfirmationStore {
           return
         }
         this.stop = unlisten
-        const began = events
+        began = events
         const current = await this.port.ownerConfirmations()
         if (generation === this.generation && events === began) this.apply(current)
       })
       .catch(() => {
-        // A computer that cannot pair has no confirmations to show.
+        // A failed registration or read leaves the requests in place but cannot prove absence.
+        if (generation !== this.generation || events !== began || !this.view?.hosts_known) return
+        this.view = { ...this.view, hosts_known: false }
+        this.publish()
       })
   }
 

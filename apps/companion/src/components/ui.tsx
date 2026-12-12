@@ -1933,10 +1933,10 @@ export function ThemeChooser({ port }: { readonly port: HostPort }): ReactNode {
   useEffect(() => {
     let stop: (() => void) | null = null
     let ended = false
-    let heard = false
+    let events = 0
     void port
       .onSettings((view) => {
-        heard = true
+        events += 1
         setMode(view.colour_mode)
         setWaiting(view.sync.conflicts > 0)
       })
@@ -1949,15 +1949,14 @@ export function ThemeChooser({ port }: { readonly port: HostPort }): ReactNode {
       )
       .then(() => {
         if (ended) return
-        // Read once the listener is live, so a change cannot fall between the two, and dropped
-        // when one was heard since: a change is newer than the answer. A preference applied since
-        // the read was asked for (a press, or the root's own read) is newer than its mode, and
-        // the document holds the last one applied, so the radio is set from the document then.
+        // Only a change received after this read starts supersedes it. If a press or the
+        // application root applied a mode in the meantime, follow the document for the radio.
+        const began = events
         const asked = modeApplications()
         port
           .settingsView()
           .then((view) => {
-            if (ended || heard) return
+            if (ended || events !== began) return
             setMode(modeApplications() === asked ? view.colour_mode : shownMode())
             setWaiting(view.sync.conflicts > 0)
           })
