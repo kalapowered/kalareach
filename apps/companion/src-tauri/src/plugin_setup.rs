@@ -1,13 +1,14 @@
 //! A visit can request one challenge and spend its own local answer once.
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use kr_client::attempt::AttemptStore;
+use kr_client::attempt::{AttemptStore, Reply};
 use kr_client::pairing::owner::{Listed, ReviewOutcome, Subject, check, is_plain_text};
 use kr_client::pairing::paired::PairedHost;
-use kr_client::session::Session;
+use kr_client::session::{ComposedMutation, Session};
 use kr_client::{ClientError, Settled};
+use kr_pairing::platform::PairingClock;
 use kr_protocol::agent_programs::{
     AgentAdmission, AgentProgram, HostAgentProgramsListParams, HostAgentProgramsListResult,
     ProgramLookup, SetupPrior,
@@ -17,7 +18,7 @@ use kr_protocol::confirmation::{
     ConfirmationSubject, OwnerConfirmationPendingParams, OwnerConfirmationPendingResult,
     OwnerConfirmationRequestParams, OwnerConfirmationRequestResult,
 };
-
+use kr_protocol::error::RetryCategory;
 use kr_protocol::grant::GrantExpiry;
 use kr_protocol::ids::{ActionId, DeviceId, EnvironmentId, PluginId, SessionId};
 use kr_protocol::method::Method;
@@ -36,6 +37,32 @@ use crate::state::AppState;
 
 const LIFE: Duration = Duration::from_secs(120);
 const LIMIT: usize = 128;
+type Clock = dyn PairingClock + Send + Sync;
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Stamp {
+    boot: [u8; 32],
+    elapsed: u64,
+    wall: u64,
+}
+impl Stamp {
+    fn read(clock: &Clock) -> Self {
+        Self {
+            boot: clock.boot_identity().0,
+            elapsed: clock.monotonic_ms(),
+            wall: clock.wall_clock_ms(),
+        }
+    }
+    fn live(self, at: Self) -> bool {
+        self.boot == at.boot
+            && at
+                .elapsed
+                .checked_sub(self.elapsed)
+                .is_some_and(|ms| ms < 120_000)
+            && at.wall < self.wall.saturating_add(120_000)
+    }
+}
 
 fn refused() -> CommandError {
     CommandError::refused("Set up is unavailable for this visit.")
@@ -98,7 +125,9 @@ pub(crate) struct Desk {
 struct Visit {
     id: String,
     expiry: tokio::task::AbortHandle,
-    born: Instant,
+    born: Stamp,
+    clock: Arc<Clock>,
+    deadline: tokio::time::Instant,
     scope: Scope,
     available: Vec<(String, Offer)>,
     waiting: Option<Waiting>,
@@ -129,6 +158,7 @@ struct Waiting {
     review: String,
     listed: Listed,
     confirmed: bool,
+    _reservation: Reservation,
 }
 impl Desk {
     pub(crate) fn keep_under(&self, data: &Path) {
@@ -147,11 +177,25 @@ impl Desk {
     }
     fn with<T>(&self, work: impl FnOnce(&mut Visit) -> Result<T>) -> Result<T> {
         let mut held = self.lock();
-        held.take_if(|v| v.born.elapsed() >= LIFE);
+        held.take_if(|v| !v.born.live(Stamp::read(&*v.clock)));
         work(held.as_mut().ok_or_else(refused)?)
     }
     fn current(&self, id: &str) -> Result<()> {
         self.with(|v| require(v.id == id))
+    }
+    fn permits(&self, id: &str, expires: Option<u64>) -> bool {
+        self.with(|v| {
+            let at = Stamp::read(&*v.clock);
+            let elapsed = at.elapsed.saturating_sub(v.born.elapsed);
+            let effective = at.wall.max(v.born.wall.saturating_add(elapsed));
+            require(
+                v.id == id
+                    && expires.is_none_or(|end| end > effective)
+                    && !matches!(v.scope.host.proposed_grant.expiry,
+                    GrantExpiry::At { expires_at_ms } if expires_at_ms.get() <= effective),
+            )
+        })
+        .is_ok()
     }
 }
 
@@ -197,23 +241,38 @@ fn owner(state: &AppState) -> Result<(PairedHost, EnvironmentId, Arc<Session>, u
     Ok(((**host).clone(), environment, session, link))
 }
 impl Scope {
+    fn matches(
+        &self,
+        host: &PairedHost,
+        environment: EnvironmentId,
+        link: u64,
+        generation: u64,
+        worker: &std::sync::Weak<crate::agent::Link>,
+    ) -> bool {
+        host == &self.host
+            && environment == self.environment
+            && link == self.link
+            && generation == self.generation
+            && worker.ptr_eq(&self.worker)
+    }
     fn live(&self, state: &AppState) -> Result<Arc<Session>> {
         let (host, environment, session, link) = owner(state)?;
-        require(
-            host == self.host
-                && environment == self.environment
-                && link == self.link
-                && state.paired_links().generation() == self.generation,
-        )?;
         let worker = state
             .paired_links()
             .setup_opening(
+                self.environment,
                 self.request.session_id,
                 &self.request.opening,
                 self.host.grant_id,
             )
             .ok_or_else(refused)?;
-        require(worker.ptr_eq(&self.worker))?;
+        require(self.matches(
+            &host,
+            environment,
+            link,
+            state.paired_links().generation(),
+            &worker,
+        ))?;
         Ok(session)
     }
 
@@ -332,6 +391,25 @@ fn offers(
         .collect()
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    Pending,
+    Unknown,
+    Refused,
+    Completed,
+}
+impl From<Phase> for Status {
+    fn from(phase: Phase) -> Self {
+        match phase {
+            Phase::Pending => Self::Pending,
+            Phase::Unknown => Self::Unknown,
+            Phase::Completed => Self::Completed,
+            Phase::Refused => Self::Refused,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Attempt {
@@ -344,8 +422,8 @@ struct Attempt {
     ask: ActionId,
     spend: ActionId,
     digest: Digest256,
-    until: u64,
-    status: Status,
+    born: Stamp,
+    status: Phase,
 }
 fn hash(value: &impl Serialize) -> Result<[u8; 32]> {
     let bytes = kr_cbor::to_canonical_vec(value).map_err(|_| refused())?;
@@ -355,7 +433,7 @@ fn release(catalogue: &str, version: &str, digest: &str) -> Result<[u8; 32]> {
     hash(&(catalogue, version, digest))
 }
 impl Attempt {
-    fn new(host: &PairedHost, offer: &Offer) -> Result<Self> {
+    fn new(host: &PairedHost, offer: &Offer, born: Stamp) -> Result<Self> {
         let p = &offer.params;
         Ok(Self {
             host: host.host_device_id,
@@ -367,8 +445,8 @@ impl Attempt {
             ask: action(),
             spend: p.action_id,
             digest: Digest256::from_bytes([0; 32]),
-            until: now().saturating_add(120_000),
-            status: Status::Pending,
+            born,
+            status: Phase::Pending,
         })
     }
     fn here(&self, scope: &Scope) -> bool {
@@ -379,12 +457,13 @@ impl Attempt {
             && self.host == next.host
             && self.environment == next.environment
             && match self.status {
-                Status::Pending => self.until > now(),
-                Status::Unknown => true,
-                _ => self.release == next.release && self.offer == next.offer,
+                Phase::Pending => self.born.live(next.born),
+                Phase::Refused => false,
+                Phase::Unknown => true,
+                Phase::Completed => self.release == next.release && self.offer == next.offer,
             }
     }
-    fn result(&self, result: &PluginInstallResult) -> Result<Status> {
+    fn result(&self, result: &PluginInstallResult) -> Result<Phase> {
         let p = &result.plugin;
         require(
             p.environment_id == self.environment
@@ -393,26 +472,17 @@ impl Attempt {
                 && !p.revoked
                 && release(&p.catalogue_id, &p.version, &p.package_digest)? == self.release,
         )?;
-        Ok(Status::Completed)
+        Ok(Phase::Completed)
     }
     async fn reconcile(&mut self, session: &Session) {
-        let asking = self.status == Status::Pending;
-        if asking && self.until <= now() {
+        if self.status != Phase::Unknown {
             return;
         }
-        if !asking && self.status != Status::Unknown {
-            return;
-        }
-        let (action_id, method) = if asking {
-            (self.ask, Method::OwnerConfirmationRequest)
-        } else {
-            (self.spend, Method::PluginSetup)
-        };
         let Ok(answer) = session
             .read::<_, ActionReadResult>(
                 Method::ActionRead,
                 &ActionReadParams {
-                    action_id,
+                    action_id: self.spend,
                     session_id: None,
                 },
             )
@@ -420,21 +490,22 @@ impl Attempt {
         else {
             return;
         };
-        self.apply(&answer, action_id, method);
+        self.apply(&answer);
     }
-    fn apply(&mut self, answer: &ActionReadResult, action_id: ActionId, method: Method) {
+    fn apply(&mut self, answer: &ActionReadResult) {
         let receipt = &answer.receipt;
-        if receipt.action_id != action_id
-            || receipt.method.method() != Some(method)
-            || receipt.method_version != method.entry().version
+        if self.status != Phase::Unknown
+            || receipt.action_id != self.spend
+            || receipt.method != Method::PluginSetup.into()
+            || receipt.method_version != Method::PluginSetup.entry().version
             || receipt.payload_digest != self.digest
             || receipt.actor_id != kr_transport::listener::device_principal(&self.device)
         {
             return;
         }
         match receipt.state {
-            ReceiptState::Rejected | ReceiptState::Refused => self.status = Status::Refused,
-            ReceiptState::Applied if self.status == Status::Unknown => {
+            ReceiptState::Rejected | ReceiptState::Refused => self.status = Phase::Refused,
+            ReceiptState::Applied => {
                 if let Some(value) = answer.result.as_ref()
                     && let Ok(result) = value.to_typed::<PluginInstallResult>()
                     && let Ok(status) = self.result(&result)
@@ -452,8 +523,51 @@ impl Attempt {
 struct Journal {
     version: u8,
     records: Vec<Attempt>,
+    checksum: [u8; 32],
+}
+impl Journal {
+    fn validate(&self, environment: EnvironmentId) -> Result<()> {
+        let mut actions = std::collections::BTreeSet::new();
+        let mut keys = std::collections::BTreeSet::new();
+        require(
+            self.version == 1
+                && self.records.len() <= LIMIT
+                && self.checksum == hash(&(self.version, &self.records))?
+                && self.records.iter().all(|r| {
+                    r.environment == environment
+                        && actions.insert(r.ask)
+                        && actions.insert(r.spend)
+                        && keys.insert((r.host, &r.plugin))
+                        && r.digest != Digest256::from_bytes([0; 32])
+                        && r.release != [0; 32]
+                        && r.offer != [0; 32]
+                }),
+        )
+    }
+}
+struct Reservation {
+    path: PathBuf,
+    environment: EnvironmentId,
+    spend: ActionId,
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        // A lost ask has no reservation guard and stays pending.
+        if let Ok(store) = AttemptStore::open(&self.path)
+            && let Ok(mut book) = Book::load(store, self.environment)
+            && book
+                .journal
+                .records
+                .iter()
+                .any(|r| r.spend == self.spend && r.status == Phase::Pending)
+        {
+            book.journal.records.retain(|r| r.spend != self.spend);
+            let _ = book.save();
+        }
+    }
 }
 struct Book {
+    environment: EnvironmentId,
     store: AttemptStore,
     bytes: Vec<u8>,
     journal: Journal,
@@ -463,32 +577,36 @@ impl Book {
         let root = state.plugin_setup.root.get().ok_or_else(refused)?;
         let store =
             AttemptStore::open(root.join(scope.environment.to_string())).map_err(|_| refused())?;
-        Self::load(store)
+        Self::load(store, scope.environment)
     }
-    fn load(store: AttemptStore) -> Result<Self> {
+    fn load(store: AttemptStore, environment: EnvironmentId) -> Result<Self> {
         let bytes = store.setup_journal(None).map_err(|_| refused())?;
         let journal: Journal = if bytes.is_empty() {
             Journal {
                 version: 1,
                 records: Vec::new(),
+                checksum: hash(&(1u8, Vec::<Attempt>::new()))?,
             }
         } else {
             kr_cbor::from_canonical_slice(&bytes, &kr_cbor::Limits::DEFAULT)
                 .map_err(|_| refused())?
         };
-        require(journal.version == 1 && journal.records.len() <= LIMIT)?;
+        journal.validate(environment)?;
         Ok(Self {
+            environment,
             store,
             bytes,
             journal,
         })
     }
     fn save(&mut self) -> Result<()> {
-        require(self.journal.records.len() <= LIMIT)?;
+        self.journal.checksum = hash(&(self.journal.version, &self.journal.records))?;
+        self.journal.validate(self.environment)?;
         let bytes = kr_cbor::to_canonical_vec(&self.journal).map_err(|_| refused())?;
         let back: Journal = kr_cbor::from_canonical_slice(&bytes, &kr_cbor::Limits::DEFAULT)
             .map_err(|_| refused())?;
-        require(back.records == self.journal.records && back.version == 1)?;
+        back.validate(self.environment)?;
+        require(back.records == self.journal.records)?;
         self.store
             .setup_journal(Some((&self.bytes, &bytes)))
             .map_err(|_| refused())?;
@@ -497,17 +615,43 @@ impl Book {
     }
     fn begin(&mut self, attempt: &Attempt) -> Result<()> {
         require(!self.journal.records.iter().any(|old| old.blocks(attempt)))?;
-        self.journal
-            .records
-            .retain(|old| old.host != attempt.host || old.plugin != attempt.plugin);
+        self.journal.records.retain(|old| {
+            (old.host != attempt.host || old.plugin != attempt.plugin)
+                && !(old.status == Phase::Pending && !old.born.live(attempt.born))
+        });
+        if self.journal.records.len() >= LIMIT {
+            let closed = self
+                .journal
+                .records
+                .iter()
+                .position(|r| matches!(r.status, Phase::Completed | Phase::Refused))
+                .ok_or_else(refused)?;
+            self.journal.records.remove(closed);
+        }
         self.journal.records.push(attempt.clone());
         self.save()
+    }
+    fn close(mut self, expected: &Attempt, to: Phase) -> Result<()> {
+        // Another visit can settle an unrelated record while the writer waits.
+        for _ in 0..3 {
+            if !self.journal.records.contains(expected) {
+                return Err(refused());
+            }
+            if self
+                .change(expected.spend, expected.status, to, expected.digest)
+                .is_ok()
+            {
+                return Ok(());
+            }
+            self = Self::load(self.store, self.environment)?;
+        }
+        Err(refused())
     }
     fn change(
         &mut self,
         id: ActionId,
-        from: Status,
-        to: Status,
+        from: Phase,
+        to: Phase,
         digest: Digest256,
     ) -> Result<Attempt> {
         let record = self
@@ -516,7 +660,11 @@ impl Book {
             .iter_mut()
             .find(|r| r.spend == id && r.status == from)
             .ok_or_else(refused)?;
-        require(from != Status::Pending || record.until > now())?;
+        require(matches!(
+            (from, to),
+            (Phase::Pending, Phase::Unknown | Phase::Refused)
+                | (Phase::Unknown, Phase::Completed | Phase::Refused)
+        ))?;
         record.status = to;
         record.digest = digest;
         let updated = record.clone();
@@ -532,7 +680,12 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
     let id = token();
     let worker = state
         .paired_links()
-        .setup_opening(request.session_id, &request.opening, host.grant_id)
+        .setup_opening(
+            environment,
+            request.session_id,
+            &request.opening,
+            host.grant_id,
+        )
         .ok_or_else(refused)?;
     let scope = Scope {
         worker,
@@ -542,6 +695,7 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
         generation,
         request,
     };
+    let clock = state.device()?.pairing().clock.clone();
     let weak = Arc::downgrade(&desk.visit);
     let expiry = id.clone();
     let timer = tokio::spawn(async move {
@@ -556,7 +710,9 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
     *desk.lock() = Some(Visit {
         id: id.clone(),
         expiry: timer.abort_handle(),
-        born: Instant::now(),
+        born: Stamp::read(&*clock),
+        clock: clock.clone(),
+        deadline: tokio::time::Instant::now() + LIFE,
         scope: scope.clone(),
         available: Vec::new(),
         waiting: None,
@@ -579,7 +735,7 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
     let mut rows = Vec::new();
     let mut available = Vec::new();
     for offer in offers(&facts, &scope.host, environment) {
-        let next = Attempt::new(&scope.host, &offer)?;
+        let next = Attempt::new(&scope.host, &offer, Stamp::read(&*clock))?;
         if !book.journal.records.iter().any(|old| old.blocks(&next)) {
             let reference = token();
             rows.push(Row {
@@ -593,7 +749,7 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
     }
     for record in book.journal.records.iter().filter(|r| r.here(&scope)) {
         if rows.iter().any(|row| row.plugin_id == record.plugin)
-            || (record.status == Status::Pending && record.until <= now())
+            || (record.status == Phase::Pending && !record.born.live(Stamp::read(&*clock)))
         {
             continue;
         }
@@ -603,7 +759,7 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
         if !is_plain_text(&package.label) {
             continue;
         }
-        let mut status = record.status;
+        let mut status = Status::from(record.status);
         if status == Status::Completed {
             if !package.installed
                 || !package.enabled
@@ -699,6 +855,47 @@ fn exact_pending(
     })
 }
 
+enum Dispatch {
+    Answer(Settled),
+    NotSent,
+    Refused,
+    Unknown,
+}
+
+async fn dispatch(
+    state: &AppState,
+    scope: &Scope,
+    visit: &str,
+    session: &Session,
+    composed: &ComposedMutation,
+    expires: Option<u64>,
+) -> Dispatch {
+    let desk = &state.plugin_setup;
+    let Ok(deadline) = desk.with(|v| {
+        require(v.id == visit)?;
+        Ok(v.deadline)
+    }) else {
+        return Dispatch::NotSent;
+    };
+    let wanted = || scope.live(state).is_ok() && desk.permits(visit, expires);
+    let answer = match session.send_whole_before(composed, deadline, &wanted).await {
+        Ok(wait) => wait.await,
+        Err(ClientError::SubmissionUncertain { .. }) => {
+            session.settle(composed.request().action_id).await;
+            return Dispatch::Unknown;
+        }
+        Err(_) => return Dispatch::NotSent,
+    };
+    session.settle(composed.request().action_id).await;
+    match Reply::of(&answer) {
+        Reply::Refused(RetryCategory::NoRetry | RetryCategory::ConfigurationChange) => {
+            Dispatch::Refused
+        }
+        Reply::Result => answer.map_or(Dispatch::Unknown, Dispatch::Answer),
+        _ => Dispatch::Unknown,
+    }
+}
+
 pub(crate) async fn ask(state: &AppState, reference: &str) -> Result<OwnerView> {
     let desk = &state.plugin_setup;
     let (id, scope, offer) = desk.with(|visit| {
@@ -714,7 +911,11 @@ pub(crate) async fn ask(state: &AppState, reference: &str) -> Result<OwnerView> 
     })?;
     let owner = state.owner()?;
     let session = scope.verify(state, &offer).await?;
-    let mut record = Attempt::new(&scope.host, &offer)?;
+    let mut record = Attempt::new(
+        &scope.host,
+        &offer,
+        Stamp::read(&*state.device()?.pairing().clock),
+    )?;
     require(record.ask != record.spend)?;
     let request = OwnerConfirmationRequestParams {
         subject: ConfirmationSubject::PluginSetup(Box::new(offer.params.clone())),
@@ -738,26 +939,27 @@ pub(crate) async fn ask(state: &AppState, reference: &str) -> Result<OwnerView> 
         &kr_transport::listener::device_principal(&scope.host.device_id),
     )
     .map_err(|_| refused())?;
-    book.begin(&record)?;
     scope.live(state)?;
-    desk.current(&id)?;
-    let answer = session.send(&composed).await;
-    session.settle(record.ask).await;
-    if matches!(&answer,Err(ClientError::Host(error) | ClientError::Refused { error, .. }) if kr_client::error::is_definite(error.code))
-    {
-        book.change(
-            record.spend,
-            Status::Pending,
-            Status::Refused,
-            record.digest,
-        )?;
-        return Err(refused());
-    }
-    let challenge: OwnerConfirmationRequestResult = answer
-        .map_err(|_| refused())?
-        .to_typed()
-        .map_err(|_| refused())?;
+    book.begin(&record)?;
+    let challenge: OwnerConfirmationRequestResult =
+        match dispatch(state, &scope, &id, &session, &composed, None).await {
+            Dispatch::NotSent | Dispatch::Refused => {
+                book.close(&record, Phase::Refused)?;
+                return Err(refused());
+            }
+            Dispatch::Answer(answer) => answer.to_typed().map_err(|_| refused())?,
+            Dispatch::Unknown => return Err(refused()),
+        };
     require(!challenge.initial_bootstrap)?;
+    let reservation = Reservation {
+        path: desk
+            .root
+            .get()
+            .ok_or_else(refused)?
+            .join(scope.environment.to_string()),
+        environment: scope.environment,
+        spend: record.spend,
+    };
     let listed = pending(&session, &scope.host, &offer, &challenge.request, false).await?;
     let review = format!("setup:{}", token());
     let view = owner.setup_view(&scope.host, &review, &listed);
@@ -771,6 +973,7 @@ pub(crate) async fn ask(state: &AppState, reference: &str) -> Result<OwnerView> 
             review,
             listed,
             confirmed: false,
+            _reservation: reservation,
         });
         Ok(view)
     })
@@ -792,7 +995,10 @@ pub(crate) async fn review(state: &AppState, reference: &str) -> Result<ReviewOu
             scope.host.host_device_id,
             &waiting.listed,
             Some(&scope.host),
-            || desk.current(&id).is_ok() && scope.live(state).is_ok(),
+            || {
+                desk.permits(&id, Some(waiting.listed.request.expires_at_ms.get()))
+                    && scope.live(state).is_ok()
+            },
         )
         .await?;
     if outcome == ReviewOutcome::Confirmed {
@@ -808,6 +1014,11 @@ pub(crate) async fn review(state: &AppState, reference: &str) -> Result<ReviewOu
     Ok(outcome)
 }
 
+fn same_review(current: &Listed, shown: &Listed) -> bool {
+    current.subject == shown.subject
+        && current.host_states_placement_reading == shown.host_states_placement_reading
+}
+
 pub(crate) async fn finish(state: &AppState, reference: &str) -> Result<Status> {
     let desk = &state.plugin_setup;
     let (id, scope, waiting) = desk.with(|visit| {
@@ -820,11 +1031,7 @@ pub(crate) async fn finish(state: &AppState, reference: &str) -> Result<Status> 
     let session = scope.verify(state, &waiting.offer).await?;
     let challenge = &waiting.listed.request;
     let current = pending(&session, &scope.host, &waiting.offer, challenge, true).await?;
-    require(
-        current.subject == waiting.listed.subject
-            && current.host_states_placement_reading
-                == waiting.listed.host_states_placement_reading,
-    )?;
+    require(same_review(&current, &waiting.listed))?;
     let params = &waiting.offer.params;
     let composed = session
         .compose(
@@ -846,29 +1053,34 @@ pub(crate) async fn finish(state: &AppState, reference: &str) -> Result<Status> 
         &kr_transport::listener::device_principal(&scope.host.device_id),
     )
     .map_err(|_| refused())?;
-    let record = book.change(params.action_id, Status::Pending, Status::Unknown, digest)?;
-    scope.live(state)?;
-    desk.current(&id)?;
     require(challenge.expires_at_ms.get() > now())?;
-    let answer = session.send(&composed).await;
-    session.settle(params.action_id).await;
-    let status = match answer {
-        Ok(Settled::Result(value)) => value
+    let record = book.change(params.action_id, Phase::Pending, Phase::Unknown, digest)?;
+    let status = match dispatch(
+        state,
+        &scope,
+        &id,
+        &session,
+        &composed,
+        Some(challenge.expires_at_ms.get()),
+    )
+    .await
+    {
+        Dispatch::Answer(Settled::Result(value)) => value
             .to_typed::<PluginInstallResult>()
             .ok()
             .and_then(|result| record.result(&result).ok())
-            .unwrap_or(Status::Unknown),
-        Err(ClientError::Host(error) | ClientError::Refused { error, .. })
-            if kr_client::error::is_definite(error.code) =>
-        {
-            Status::Refused
+            .unwrap_or(Phase::Unknown),
+        Dispatch::NotSent => {
+            book.close(&record, Phase::Refused)?;
+            return Err(refused());
         }
-        _ => Status::Unknown,
+        Dispatch::Refused => Phase::Refused,
+        _ => Phase::Unknown,
     };
-    if status != Status::Unknown {
-        book.change(params.action_id, Status::Unknown, status, digest)?;
+    if status != Phase::Unknown {
+        book.close(&record, status)?;
     }
-    Ok(status)
+    Ok(status.into())
 }
 
 impl std::fmt::Debug for Desk {

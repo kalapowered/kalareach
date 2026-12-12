@@ -134,16 +134,32 @@ fn offers_need_the_exact_trusted_winner() {
 fn attempt() -> Attempt {
     let host = paired();
     let found = offers(&facts(), &host, EnvironmentId::new(kr_ipc::new_uuid()));
-    Attempt::new(&host, &found[0]).expect("attempt")
+    let mut record = Attempt::new(
+        &host,
+        &found[0],
+        Stamp {
+            boot: [9; 32],
+            elapsed: 200,
+            wall: 500,
+        },
+    )
+    .expect("attempt");
+    record.digest = Digest256::from_bytes([1; 32]);
+    record
 }
 
 #[test]
 fn a_restart_keeps_one_reservation_and_never_replays_a_spend() {
     let root = tempfile::tempdir().expect("private store");
-    let open = || Book::load(AttemptStore::open(root.path()).expect("store"));
+    let record = attempt();
+    let open = || {
+        Book::load(
+            AttemptStore::open(root.path()).expect("store"),
+            record.environment,
+        )
+    };
     let mut before = open().expect("initial");
     let mut stale = open().expect("other page");
-    let record = attempt();
     assert_ne!(record.ask, record.spend);
     before.begin(&record).expect("first");
     assert!(stale.begin(&record).is_err());
@@ -151,18 +167,18 @@ fn a_restart_keeps_one_reservation_and_never_replays_a_spend() {
     assert!(kept.begin(&record).is_err());
     let digest = Digest256::from_bytes([7; 32]);
     assert!(
-        kept.change(record.ask, Status::Pending, Status::Unknown, digest)
+        kept.change(record.ask, Phase::Pending, Phase::Unknown, digest)
             .is_err()
     );
     let spending = kept
-        .change(record.spend, Status::Pending, Status::Unknown, digest)
+        .change(record.spend, Phase::Pending, Phase::Unknown, digest)
         .expect("before write");
     assert_eq!(spending.digest, digest);
     let mut recovered = open().expect("lost reply");
-    assert_eq!(recovered.journal.records[0].status, Status::Unknown);
+    assert_eq!(recovered.journal.records[0].status, Phase::Unknown);
     assert!(
         recovered
-            .change(record.spend, Status::Pending, Status::Unknown, digest)
+            .change(record.spend, Phase::Pending, Phase::Unknown, digest)
             .is_err()
     );
     assert!(recovered.begin(&record).is_err());
@@ -179,14 +195,29 @@ fn a_restart_keeps_one_reservation_and_never_replays_a_spend() {
     different.release[0] ^= 1;
     assert!(recovered.begin(&different).is_err());
     recovered
-        .change(record.spend, Status::Unknown, Status::Refused, digest)
+        .change(record.spend, Phase::Unknown, Phase::Refused, digest)
         .expect("settled");
     let mut closed = open().expect("restart after refusal");
-    assert!(closed.begin(&record).is_err());
-    closed.begin(&different).expect("changed release");
+    let mut fresh = record.clone();
+    fresh.ask = action();
+    fresh.spend = action();
+    closed.begin(&fresh).expect("new decision after refusal");
     assert_eq!(closed.journal.records.len(), 1);
+    let earlier = open().expect("first window");
+    let mut unrelated = fresh.clone();
+    unrelated.ask = action();
+    unrelated.spend = action();
+    unrelated.host = DeviceId::new(kr_ipc::new_uuid());
+    closed.begin(&unrelated).expect("other window");
+    earlier
+        .close(&fresh, Phase::Refused)
+        .expect("close across an unrelated write");
+    let closed = open().expect("two windows");
+    assert_eq!(closed.journal.records[0].status, Phase::Refused);
+    assert!(closed.journal.records[1] == unrelated);
     let mut future = closed.journal;
     future.version = 2;
+    future.checksum = hash(&(future.version, &future.records)).expect("checksum");
     let bytes = kr_cbor::to_canonical_vec(&future).expect("future");
     closed
         .store
@@ -209,11 +240,18 @@ fn only_the_same_host_environment_and_plugin_conflict() {
         edit(&mut sibling);
         assert!(!old.blocks(&sibling));
     }
-    old.until = 0;
+    next.born.elapsed += 120_000;
     assert!(!old.blocks(&next));
-    old.status = Status::Unknown;
+    old.status = Phase::Unknown;
     assert!(old.blocks(&next));
-    old.status = Status::Refused;
+    old.status = Phase::Refused;
+    next.born = old.born;
+    assert!(!old.blocks(&next));
+    old.status = Phase::Completed;
+    assert!(old.blocks(&next));
+    next.release[0] ^= 1;
+    assert!(!old.blocks(&next));
+    next.release = old.release;
     next.offer[0] ^= 1;
     assert!(!old.blocks(&next));
 }
@@ -239,7 +277,7 @@ fn result(record: &Attempt) -> PluginInstallResult {
 #[test]
 fn only_the_exact_applied_receipt_resolves_a_lost_setup() {
     let mut record = attempt();
-    record.status = Status::Unknown;
+    record.status = Phase::Unknown;
     let method = Method::PluginSetup;
     let result = result(&record);
     let edits: &[fn(&mut PluginSummary)] = &[
@@ -289,15 +327,15 @@ fn only_the_exact_applied_receipt_resolves_a_lost_setup() {
     for edit in edits {
         let mut wrong = answer.clone();
         edit(&mut wrong);
-        record.apply(&wrong, record.spend, method);
-        assert_eq!(record.status, Status::Unknown);
+        record.apply(&wrong);
+        assert_eq!(record.status, Phase::Unknown);
     }
-    record.apply(&answer, record.spend, method);
-    assert_eq!(record.status, Status::Completed);
-    record.status = Status::Unknown;
+    record.apply(&answer);
+    assert_eq!(record.status, Phase::Completed);
+    record.status = Phase::Unknown;
     answer.receipt.state = ReceiptState::Rejected;
-    record.apply(&answer, record.spend, method);
-    assert_eq!(record.status, Status::Refused);
+    record.apply(&answer);
+    assert_eq!(record.status, Phase::Refused);
 }
 
 #[test]
@@ -414,6 +452,17 @@ fn a_current_answer_matches_the_original_request_and_offer() {
             .expect("fresh")
             .answered
     );
+    let listed = check(&response, offer, &request, false).expect("initial");
+    assert!(same_review(&listed, &listed));
+    let mut changed = listed.clone();
+    changed.host_states_placement_reading = false;
+    assert!(!same_review(&changed, &listed));
+    let mut changed = listed.clone();
+    let Ok(Subject::PluginSetup(plan)) = &mut changed.subject else {
+        panic!("setup");
+    };
+    plan.publisher_id.push('x');
+    assert!(!same_review(&changed, &listed));
     assert!(check(&response, offer, &request, true).is_err());
     response.pending[0].answered = true;
     assert!(
@@ -435,4 +484,178 @@ fn a_current_answer_matches_the_original_request_and_offer() {
     assert!(check(&response, offer, &response.pending[0].request, true).is_err());
     response.pending.clear();
     assert!(check(&response, offer, &request, true).is_err());
+}
+
+#[test]
+fn pending_expires_on_suspend_rollback_of_elapsed_time_or_a_new_boot() {
+    let old = attempt();
+    let mut next = old.clone();
+    next.born.wall = 1;
+    next.born.elapsed += 119_999;
+    assert!(old.blocks(&next));
+    next.born.elapsed += 1;
+    assert!(!old.blocks(&next));
+    next.born.elapsed = 1;
+    assert!(!old.blocks(&next));
+    next.born = old.born;
+    next.born.boot[0] ^= 1;
+    assert!(!old.blocks(&next));
+    next.born = old.born;
+    next.born.wall += 120_000;
+    assert!(!old.blocks(&next));
+}
+
+#[test]
+fn a_journal_rejects_corruption_crossed_identities_and_invalid_transitions() {
+    let root = tempfile::tempdir().expect("store");
+    let record = attempt();
+    let open = || {
+        Book::load(
+            AttemptStore::open(root.path()).expect("store"),
+            record.environment,
+        )
+    };
+    let mut book = open().expect("first");
+    book.begin(&record).expect("pending");
+    assert!(
+        book.change(
+            record.spend,
+            Phase::Pending,
+            Phase::Completed,
+            record.digest
+        )
+        .is_err()
+    );
+    let mut crossed = record.clone();
+    crossed.ask = action();
+    crossed.spend = action();
+    book.journal.records.push(crossed);
+    assert!(book.save().is_err());
+    let second = &mut book.journal.records[1];
+    second.host = DeviceId::new(kr_ipc::new_uuid());
+    second.spend = record.ask;
+    assert!(book.save().is_err());
+    book.journal.records.pop();
+    book.journal.records[0].ask = record.spend;
+    assert!(book.save().is_err());
+    book.journal.records[0] = record.clone();
+    book.journal.records[0].release = [0; 32];
+    assert!(book.save().is_err());
+    book.journal.records[0] = record.clone();
+    book.journal.records[0].offer = [0; 32];
+    assert!(book.save().is_err());
+    book.journal.records[0] = record.clone();
+    book.journal.records[0].digest = Digest256::from_bytes([0; 32]);
+    assert!(book.save().is_err());
+    book.journal.records[0] = record.clone();
+    book.save().expect("valid");
+    assert!(
+        Book::load(
+            AttemptStore::open(root.path()).expect("store"),
+            EnvironmentId::new(kr_ipc::new_uuid())
+        )
+        .is_err()
+    );
+    book.journal.records[0].status = Phase::Completed;
+    let corrupt = kr_cbor::to_canonical_vec(&book.journal).expect("canonical");
+    book.store
+        .setup_journal(Some((&book.bytes, &corrupt)))
+        .expect("changed bytes");
+    assert!(open().is_err());
+}
+
+#[test]
+fn capacity_never_evicts_an_uncertain_spend() {
+    let root = tempfile::tempdir().expect("store");
+    let next = attempt();
+    let open = || {
+        Book::load(
+            AttemptStore::open(root.path()).expect("store"),
+            next.environment,
+        )
+    };
+    let mut book = open().expect("first");
+    for _ in 0..128 {
+        let mut old = next.clone();
+        old.host = DeviceId::new(kr_ipc::new_uuid());
+        old.ask = action();
+        old.spend = action();
+        old.status = Phase::Unknown;
+        book.journal.records.push(old);
+    }
+    book.save().expect("128 fit");
+    assert!(book.begin(&next).is_err());
+    let mut full = open().expect("unchanged");
+    assert_eq!(full.journal.records.len(), 128);
+    full.journal.records.push(next.clone());
+    assert!(full.save().is_err());
+    full.journal.records.pop();
+    full.journal.records[0].status = Phase::Refused;
+    full.begin(&next).expect("replace a closed record");
+    let kept = open().expect("restart");
+    assert_eq!(
+        kept.journal
+            .records
+            .iter()
+            .filter(|r| r.status == Phase::Unknown)
+            .count(),
+        127
+    );
+    assert_eq!(kept.journal.records.last().expect("new").ask, next.ask);
+}
+
+#[tokio::test]
+async fn a_replaced_owner_connection_worker_or_visit_is_not_current() {
+    let clock = Arc::new(kr_pairing::platform::TestClock::new());
+    let env = EnvironmentId::new(kr_ipc::new_uuid());
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let worker = crate::standing::tests::setup_worker(env, session_id, None);
+    let scope = Scope {
+        request: Request {
+            session_id,
+            opening: token(),
+        },
+        worker: Arc::downgrade(&worker),
+        host: paired(),
+        environment: env,
+        link: 4,
+        generation: 8,
+    };
+    let held = &scope.worker;
+    assert!(scope.matches(&scope.host, env, 4, 8, held));
+    assert!(!scope.matches(&paired(), env, 4, 8, held));
+    assert!(!scope.matches(
+        &scope.host,
+        EnvironmentId::new(kr_ipc::new_uuid()),
+        4,
+        8,
+        held
+    ));
+    assert!(!scope.matches(&scope.host, env, 5, 8, held));
+    assert!(!scope.matches(&scope.host, env, 4, 9, held));
+    assert!(!scope.matches(&scope.host, env, 4, 8, &std::sync::Weak::new()));
+    let desk = Desk::default();
+    let id = token();
+    let born = Stamp::read(&*clock);
+    *desk.lock() = Some(Visit {
+        id: id.clone(),
+        scope,
+        available: Vec::new(),
+        waiting: None,
+        born,
+        clock: clock.clone(),
+        deadline: tokio::time::Instant::now() + LIFE,
+        expiry: tokio::spawn(async {}).abort_handle(),
+    });
+    assert!(desk.current("old").is_err());
+    assert!(!desk.permits("old", None));
+    desk.cancel(Cancel { visit: token() });
+    assert!(desk.permits(&id, Some(born.wall + 10_000)));
+    clock.advance(10_000);
+    clock.skew_wall_clock(-10_000);
+    assert!(!desk.permits(&id, Some(born.wall + 10_000)));
+    assert!(desk.current(&id).is_ok());
+    clock.advance(110_000);
+    assert!(desk.current(&id).is_err());
+    assert!(desk.lock().is_none());
 }

@@ -829,6 +829,7 @@ impl PairedLinks {
     /// Identifies one live opening without retaining the session after the person leaves.
     pub(crate) fn setup_opening(
         &self,
+        environment: EnvironmentId,
         session: SessionId,
         opening: &str,
         grant: GrantId,
@@ -847,6 +848,8 @@ impl PairedLinks {
         };
         let link = held.link.as_ref()?;
         (held.opening == opening
+            && link.ids.environment_id == environment
+            && link.ids.session_id == session
             && grant_id == &grant.to_string()
             && actions.contains(&ActionRight::HostManage)
             && ends_at_ms.is_none_or(|end| end > kr_ipc::now_ms().get())
@@ -1909,6 +1912,67 @@ pub(crate) mod tests {
             });
         }
         links
+    }
+
+    pub(crate) fn setup_worker(
+        environment: EnvironmentId,
+        session: SessionId,
+        share: Option<GrantId>,
+    ) -> Arc<Link> {
+        Arc::new(Link::paired(
+            Session::start(Arc::new(Silent(ConnectionId::new(kr_ipc::new_uuid()))))
+                .expect("worker"),
+            environment,
+            session,
+            SessionEpoch::V1,
+            share,
+        ))
+    }
+
+    #[tokio::test]
+    async fn setup_requires_the_actual_paired_worker_and_current_right() {
+        let env = EnvironmentId::new(kr_ipc::new_uuid());
+        let id = SessionId::new(kr_ipc::new_uuid());
+        let grant = GrantId::new(kr_ipc::new_uuid());
+        let link = setup_worker(env, id, None);
+        let links = paired_links_holding(id, &link, &link);
+        let set = |via, actions, ends_at_ms, worker| {
+            let mut inner = links.lock();
+            let current = inner.opened.get_mut(&id).expect("opening");
+            current.link = Some(worker);
+            current.standing = SessionStanding::Open {
+                via,
+                actions,
+                ends_at_ms,
+                grant_id: grant.to_string(),
+                history_from_ms: None,
+                includes_live_screen: true,
+            };
+        };
+        let valid = || links.setup_opening(env, id, "screen", grant).is_some();
+        let rights = vec![ActionRight::HostManage];
+        set("pairing", rights.clone(), None, link.clone());
+        assert!(valid());
+        assert!(links.setup_opening(env, id, "old", grant).is_none());
+        assert!(
+            links
+                .setup_opening(env, id, "screen", GrantId::new(kr_ipc::new_uuid()))
+                .is_none()
+        );
+        for wrong in [
+            setup_worker(EnvironmentId::new(kr_ipc::new_uuid()), id, None),
+            setup_worker(env, SessionId::new(kr_ipc::new_uuid()), None),
+            setup_worker(env, id, Some(grant)),
+        ] {
+            set("pairing", rights.clone(), None, wrong);
+            assert!(!valid());
+        }
+        set("share", rights.clone(), None, link.clone());
+        assert!(!valid());
+        set("pairing", rights.clone(), Some(0), link.clone());
+        assert!(!valid());
+        set("pairing", vec![ActionRight::SessionView], None, link);
+        assert!(!valid());
     }
 
     /// KR-REQ-11.63: on a paired host a session is held on the link its opening holds, which can
