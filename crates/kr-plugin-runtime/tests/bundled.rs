@@ -1061,11 +1061,18 @@ impl TesterBundle {
     /// the lock's account of them (the digest and the key identifiers), so that the one thing that
     /// differs from a valid bundle is what `change` does to the role.
     fn change_root(&self, change: impl FnOnce(&mut serde_json::Value)) {
+        self.change_roles(|roles| change(&mut roles["root"]));
+    }
+
+    /// Changes the `roles` member of the root the bundle ships, in both files that hold that root,
+    /// and the lock's account of them (the digest and the key identifiers), so that the one thing
+    /// that differs from a valid bundle is what `change` does to the member.
+    fn change_roles(&self, change: impl FnOnce(&mut serde_json::Value)) {
         let mut root: serde_json::Value = serde_json::from_slice(
             &std::fs::read(self.bundle_root.join("metadata/1.root.json")).expect("a root"),
         )
         .expect("a root document");
-        change(&mut root["signed"]["roles"]["root"]);
+        change(&mut root["signed"]["roles"]);
         let bytes = serde_json::to_vec(&root).expect("a root");
         for path in ["metadata/1.root.json", "metadata/root.json"] {
             self.replace(path, &bytes);
@@ -1073,8 +1080,9 @@ impl TesterBundle {
         let mut lock = self.lock_value();
         lock["trust_root"]["digest"] =
             serde_json::json!(kr_plugin_sdk::digest::PayloadDigest::of(&bytes).to_string());
-        // A role whose `keyids` is absent or no list has none for the lock to copy: the lock names
-        // none, and what a case reads is the script's own finding about the member.
+        // A `roles` member or a role that is no object, and a role whose `keyids` is absent or no
+        // list, has none for the lock to copy: the lock names none, and what a case reads is the
+        // script's own finding about the member.
         lock["trust_root"]["key_ids"] = match &root["signed"]["roles"]["root"]["keyids"] {
             keys @ serde_json::Value::Array(_) => keys.clone(),
             _ => serde_json::json!([]),
@@ -1663,6 +1671,115 @@ fn a_tester_root_whose_root_role_has_a_null_key_member_is_refused() {
         said_lines(&generated),
         bundle.findings(&[finding]),
         "the generation refuses it for that and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "a refused generation leaves both generated files as they were"
+    );
+}
+
+/// A root whose `roles` member is null holds no root role: it is refused with the findings of a root
+/// role that names no key and no threshold, and the script ends with its findings and not with a
+/// traceback. The verification and the generation both refuse it for those findings alone, and the
+/// generation leaves both generated files as they were.
+#[cfg(unix)]
+#[test]
+fn a_tester_root_whose_roles_member_is_null_is_refused() {
+    require_script_programs();
+    let findings = [
+        "metadata/1.root.json names no key in roles.root.keyids, and a tester root names one",
+        "metadata/1.root.json has a roles.root.threshold that is not the integer 1",
+    ];
+    let bundle = prepared_tester_bundle();
+    let before = bundle.generated();
+    bundle.change_roles(|roles| *roles = serde_json::Value::Null);
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(!verified.status.success(), "{}", said(&verified));
+    assert_eq!(
+        said_lines(&verified),
+        bundle.findings(&findings),
+        "the verification refuses it for those and for nothing else"
+    );
+    let generated = bundle.run(&["--generate"]);
+    assert!(!generated.status.success(), "{}", said(&generated));
+    assert_eq!(
+        said_lines(&generated),
+        bundle.findings(&findings),
+        "the generation refuses it for those and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "a refused generation leaves both generated files as they were"
+    );
+}
+
+/// A root whose `roles` member is a list holds no root role either: the same findings, and no
+/// traceback, from the verification and from the generation, which leaves both generated files as
+/// they were.
+#[cfg(unix)]
+#[test]
+fn a_tester_root_whose_roles_member_is_a_list_is_refused() {
+    require_script_programs();
+    let findings = [
+        "metadata/1.root.json names no key in roles.root.keyids, and a tester root names one",
+        "metadata/1.root.json has a roles.root.threshold that is not the integer 1",
+    ];
+    let bundle = prepared_tester_bundle();
+    let before = bundle.generated();
+    bundle.change_roles(|roles| *roles = serde_json::json!([1, 2]));
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(!verified.status.success(), "{}", said(&verified));
+    assert_eq!(
+        said_lines(&verified),
+        bundle.findings(&findings),
+        "the verification refuses it for those and for nothing else"
+    );
+    let generated = bundle.run(&["--generate"]);
+    assert!(!generated.status.success(), "{}", said(&generated));
+    assert_eq!(
+        said_lines(&generated),
+        bundle.findings(&findings),
+        "the generation refuses it for those and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "a refused generation leaves both generated files as they were"
+    );
+}
+
+/// A root whose root role is a list, not an object, is refused with the same findings and no
+/// traceback, by the verification and by the generation, which leaves both generated files as they
+/// were.
+#[cfg(unix)]
+#[test]
+fn a_tester_root_whose_root_role_is_a_list_is_refused() {
+    require_script_programs();
+    let findings = [
+        "metadata/1.root.json names no key in roles.root.keyids, and a tester root names one",
+        "metadata/1.root.json has a roles.root.threshold that is not the integer 1",
+    ];
+    let bundle = prepared_tester_bundle();
+    let before = bundle.generated();
+    bundle.change_root(|role| *role = serde_json::json!([1]));
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(!verified.status.success(), "{}", said(&verified));
+    assert_eq!(
+        said_lines(&verified),
+        bundle.findings(&findings),
+        "the verification refuses it for those and for nothing else"
+    );
+    let generated = bundle.run(&["--generate"]);
+    assert!(!generated.status.success(), "{}", said(&generated));
+    assert_eq!(
+        said_lines(&generated),
+        bundle.findings(&findings),
+        "the generation refuses it for those and for nothing else"
     );
     assert_eq!(
         bundle.generated(),
