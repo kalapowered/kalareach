@@ -836,6 +836,9 @@ fn run_step(
                 match read {
                     Ok(read) => *bytes = Some(read),
                     Err(error) => {
+                        // The stream's one message is taken, so it has closed: the end of the
+                        // step must not wait for it again and say that its output stayed open.
+                        *bytes = Some(Vec::new());
                         break 'wait Some(format!("its {name} could not be read: {error}"));
                     }
                 }
@@ -2239,12 +2242,13 @@ fn sign_writes_a_production_tree_when_the_tester_root_names_none_of_its_keys() {
 /// number of the tester catalogue root's key identifiers that its controller holds, twice (held of
 /// all), and no identifier's text. The tree is a tester tree, as `tree_of` makes it, and `check`
 /// passes it, which is the control of the line.
+/// No row holds the line: this case alone does, in the release tree workflow's own step.
 #[test]
 #[ignore = "builds a tree of this checkout's shell packages; it runs with --include-ignored where they are built"]
 fn check_of_a_tester_tree_prints_how_many_identifiers_its_controller_holds() {
     let release = tree_of();
     let identifiers = tester_identifiers();
-    let written = run(&manifest_arguments(&release.tree()));
+    let written = run_bounded(&manifest_arguments(&release.tree()), "manifest");
     assert!(
         written.status.success(),
         "{}",
