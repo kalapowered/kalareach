@@ -3166,6 +3166,36 @@ const BOXED_HREF = 'https://example.org/boxed'
 const BOX_ROOM = 40
 
 /**
+ * Waits until the link has stood still for six animation frames in a row. The pane puts a reader back where they were after
+ * a change of what it holds, a frame or more after the change: a read of the words before that finds them where they no
+ * longer stand, and a box that the case built has moved the page by more than a screen when it is read next.
+ */
+async function stoodStill(page: Page, href: string): Promise<void> {
+  await page.evaluate(
+    (target) =>
+      new Promise<void>((resolve, reject) => {
+        const link = document.querySelector<HTMLElement>(`.m-node .md-link[title="${target}"]`)
+        if (link === null) {
+          reject(new Error('the page shows no such link'))
+          return
+        }
+        const until = performance.now() + 2_000
+        let last = Number.NaN
+        let still = 0
+        const frame = (): void => {
+          const top = link.getBoundingClientRect().top
+          still = Math.abs(top - last) < 0.01 ? still + 1 : 0
+          last = top
+          if (still >= 6 || performance.now() >= until) resolve()
+          else requestAnimationFrame(frame)
+        }
+        requestAnimationFrame(frame)
+      }),
+    href
+  )
+}
+
+/**
  * Puts the paragraph of a link in a box that clips it sideways and scrolls the box until the words end
  * `outside` px before its left client edge, or until that edge cuts through their middle when `outside` is
  * 0. Returns the edge, the words where they are now and where the box is scrolled to.
@@ -3196,6 +3226,8 @@ async function wordsInBox(page: Page, href: string, outside: number): Promise<{ 
   )
   // The paragraph is one line now, where it was several: the line the words lie on moved up with what was above it, so the pane is
   // scrolled again, down its length only, to put the words where the box can be tapped (the box's own scroll stays as it is).
+  // The pane first puts the reader back where they were, and the words are read where it leaves them.
+  await stoodStill(page, href)
   await page.evaluate((target) => {
     const link = document.querySelector<HTMLElement>(`.m-node .md-link[title="${target}"]`)
     const pane = document.querySelector<HTMLElement>('.m-pane')
@@ -3207,6 +3239,7 @@ async function wordsInBox(page: Page, href: string, outside: number): Promise<{ 
     // brought into the screen too, by the least scroll of every box above it: the box's own scroll is not touched.
     link.closest('p')?.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, href)
+  await stoodStill(page, href)
   const words = await wordsNow(page, href)
   expect(words.y, `the words lie in the screen: the point to tap is on it (${JSON.stringify(words)})`).toBeGreaterThan(0)
   const gap = outside === 0 ? (words.left + words.right) / 2 - edge.left : edge.left - words.right
