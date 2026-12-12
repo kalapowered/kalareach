@@ -631,9 +631,10 @@ async fn kr_req_07_45_the_doctor_looks_for_an_executable_on_the_search_path_it_w
     );
 }
 
-/// The one line the case below prints where it ends without its act.
-const INHERITED_PATH_HOLDS_AN_AGENT_PROGRAM: &str =
-    "NO ACT: a program called codex stands on the inherited search path, so the case did not run";
+/// The name of the one program the case below puts in its reported directory. No host holds a
+/// program of this name on its own `PATH`, so a daemon that looked there in place of the reported
+/// directory finds nothing and starts nothing.
+const PROBED_PROGRAM: &str = "reported-only-agent";
 
 /// KR-REQ-07.64: once the daemon holds a search path that a `kr` command reported, the doctor runs a
 /// package's launch probe against the program that path names and against no other: a program that
@@ -644,19 +645,17 @@ async fn kr_req_07_64_the_doctor_runs_a_launch_probe_against_the_program_on_the_
  {
     use kr_protocol::hostinfo::LaunchProbeState;
 
-    // A daemon that looked on its own `PATH` in place of the reported one would start the program
-    // that name finds there. Where a program called `codex` stands on that inherited `PATH`, the
-    // case ends at once without its act, and has shown nothing: it prints this one line, which the
-    // step that runs the case fails on.
-    let own_path = std::env::var_os("PATH").unwrap_or_default();
-    if std::env::split_paths(&own_path).any(|directory| directory.join("codex").exists()) {
-        println!("{INHERITED_PATH_HOLDS_AN_AGENT_PROGRAM}");
-        return;
-    }
+    // The package's one rule names `PROBED_PROGRAM`, and the only program of that name stands in a
+    // directory of the case's own, which the daemon is told of by a report before any look. A
+    // daemon that looked on its own `PATH` in place of the reported one finds no such program, so
+    // the case never reads that `PATH` and never starts a program of the host's.
     let mut probe = fixture::codex_probe(&["doctor", "--json"]);
     probe["mode"] = serde_json::json!("/m");
     let daemon = daemon_of(
-        &fixture::probing(probe),
+        &fixture::Shape {
+            executable: PROBED_PROGRAM,
+            ..fixture::probing(probe)
+        },
         &codex(),
         Install::Granted(&[
             PluginCapability::UpstreamAction,
@@ -673,7 +672,7 @@ async fn kr_req_07_64_the_doctor_runs_a_launch_probe_against_the_program_on_the_
         std::fs::create_dir_all(directory).expect("a directory");
     }
     kr_ipc::testing::place_script(
-        &reported.join("codex"),
+        &reported.join(PROBED_PROGRAM),
         "#!/bin/sh\nprintf '%s' '{\"m\":\"elevated\"}'\nexit 1\n",
     );
     let search_path = daemon.controller.catalogue().search_path();
@@ -695,7 +694,7 @@ async fn kr_req_07_64_the_doctor_runs_a_launch_probe_against_the_program_on_the_
             .executable
             .0
             .as_deref()
-            .is_some_and(|path| path.ends_with("probe-reported-bin/codex")),
+            .is_some_and(|path| path.ends_with(&format!("probe-reported-bin/{PROBED_PROGRAM}"))),
         "the probe runs the program in the reported directory: {named:?}"
     );
     // The daemon walks the folders above the program as this host's own user, up to the real root,
