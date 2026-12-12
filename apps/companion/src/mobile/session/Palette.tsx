@@ -1,6 +1,8 @@
 /**
- * What the conversation of a session says where no agent runs: the palette of agent starts, or the one
- * line that says why there is none.
+ * What the conversation of a session says at its foot: where no agent runs, the palette of agent starts, or
+ * the one line that says why there is none; where an agent is bound and its package declares its terminal
+ * commands, the list of them (each entry shows the terminal and writes nothing to it), or the one line that
+ * says that this version's are not listed.
  *
  * Each start is the row's own control, with its words and its size (`launch-chips.ts`), and its press is
  * guarded by the row's own guard (`useStartPress`): the settle time, the run of dimmed intervals, the
@@ -14,10 +16,19 @@
 
 import { useId, useMemo, type ReactNode } from 'react'
 
+import { TechnicalWord } from '../../components/TechnicalWord'
 import { Button, CommitButton } from '../../components/ui'
 import { UNVERIFIED_WORDS, type LaunchOffer } from '../../model/launch'
+import { commandText } from '../../model/terminal-commands'
 import { CHIPS_NAME, chipName, type ChipsDrawing } from './launch-chips'
-import { IN_TERMINAL_WORDS, NO_OFFER_WORDS, type PaletteState } from './palette-rules'
+import {
+  IN_TERMINAL_WORDS,
+  NO_OFFER_WORDS,
+  SHOWS_TERMINAL_WORDS,
+  UNLISTED_WORDS,
+  type PaletteState
+} from './palette-rules'
+import { useEntryPress } from './useEntryPress'
 import { useStartPress, type RowStands } from './useStartPress'
 import './launch-chips.css'
 import './palette.css'
@@ -64,7 +75,13 @@ export function Palette({
     [state, lit]
   )
   const guard = useStartPress({ stands, live: lit, controlNumber: null, drawing, offers })
+  const entries = useEntryPress({
+    names: useMemo(() => (state.kind === 'commands' ? state.commands.map((each) => each.name) : []), [state]),
+    live: state.kind === 'commands' && state.act
+  })
   const reasonId = useId()
+  const headingId = useId()
+  const showsId = useId()
   const size = Math.max(LEAST_TARGET, target)
   // The starts' words: while a launch of this screen is pending, the surface's own sentence for a launch in
   // progress; otherwise the reason that none is lit.
@@ -86,6 +103,59 @@ export function Palette({
       return (
         <div className="m-palette" data-testid="palette" data-state="no-offer">
           <p className="m-caption">{NO_OFFER_WORDS}</p>
+        </div>
+      )
+    case 'unlisted':
+      return (
+        <div className="m-palette" data-testid="palette" data-state="unlisted">
+          <p className="m-caption" data-testid="palette-reason">
+            {UNLISTED_WORDS}
+          </p>
+          {state.act ? (
+            <Button data-testid="palette-terminal" style={{ minBlockSize: size }} onClick={onTerminal}>
+              Terminal
+            </Button>
+          ) : null}
+        </div>
+      )
+    case 'commands':
+      // The agent's own commands, as its package declares them for this version. An entry shows the terminal and
+      // writes nothing to it; where the share does not hold the live screen the entries are text and offer no act.
+      return (
+        <div className="m-palette" data-testid="palette" data-state="commands">
+          <p className="m-caption" id={headingId} data-testid="palette-commands-heading">
+            {state.heading}
+          </p>
+          {state.act ? <span className="visually-hidden" id={showsId}>{SHOWS_TERMINAL_WORDS}</span> : null}
+          <ul className="m-palette-commands" aria-labelledby={headingId} data-testid="palette-commands">
+            {state.commands.map((command) => (
+              <li key={command.name}>
+                {state.act ? (
+                  <CommitButton
+                    data-command={command.name}
+                    guard={entries}
+                    aria-describedby={showsId}
+                    style={{ minBlockSize: size }}
+                    onCommit={() => {
+                      onTerminal()
+                    }}
+                  >
+                    <code>
+                      <TechnicalWord text={commandText(command.name)} />
+                    </code>
+                    <span className="m-palette-summary">{command.summary}</span>
+                  </CommitButton>
+                ) : (
+                  <p className="m-palette-entry">
+                    <code>
+                      <TechnicalWord text={commandText(command.name)} />
+                    </code>
+                    <span className="m-palette-summary">{command.summary}</span>
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
         </div>
       )
     case 'reason':

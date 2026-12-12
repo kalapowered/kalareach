@@ -42,6 +42,7 @@ import { promptTextProblem } from '@kalareach/protocol'
 
 import { useApp, useKeptPlace, useSession, useWaitingHolds } from '../../app/state'
 import { useSessionAgent } from '../../app/agent'
+import { useAgentLabel } from '../session/useAgentLabel'
 import { closeWaiter, useLaunchSurface } from '../../app/launch-surface'
 import { useSessionImages } from '../../app/session-images'
 import { useSessionOpening } from '../../app/opening'
@@ -1110,6 +1111,17 @@ export function MobileSession({
     onLaunched: focusProgram,
     say
   })
+  // What the bound agent says of its own terminal commands: the read is of the instance that is live now, and the
+  // agent's name is the one its start control shows.
+  const terminalRead = session.agent.terminalCommands
+  const terminalCommands =
+    terminalRead !== null && terminalRead.instance === liveInstance ? terminalRead.reading : null
+  const agentName = useAgentLabel(
+    port,
+    sessionId,
+    session.agent.instances?.find((each) => each.application_instance_id === liveInstance)?.plugin_id ?? null,
+    terminalCommands?.state === 'listed'
+  )
   const palette = paletteOf({
     settled,
     over,
@@ -1119,7 +1131,9 @@ export function MobileSession({
     reading: paletteWanted ? paletteReads.reading : null,
     unread: paletteWanted ? paletteReads.unread : null,
     holdsRight: canControl,
-    connected
+    connected,
+    terminalCommands,
+    agentName
   })
 
   const send = useCallback(

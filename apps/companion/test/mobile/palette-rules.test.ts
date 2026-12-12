@@ -12,7 +12,9 @@ import { describe, expect, it } from 'vitest'
 import recorded from '../../../../fixtures/shell-launch/answers.json'
 import type { LaunchSurfaceReading } from '../../src/host/port'
 import { SURFACE_WORDS, UNVERIFIED_WORDS } from '../../src/model/launch'
+import type { TerminalCommandsReading } from '../../src/model/terminal-commands'
 import {
+  commandsWords,
   emptyWordsOf,
   IN_TERMINAL_WORDS,
   NO_CONVERSATION_WORDS,
@@ -22,6 +24,8 @@ import {
   NOT_READ_WORDS,
   paletteOf,
   READING_WORDS,
+  SHOWS_TERMINAL_WORDS,
+  UNLISTED_WORDS,
   unmadeWords,
   type PaletteInput
 } from '../../src/mobile/session/palette-rules'
@@ -47,8 +51,95 @@ const NO_AGENT: PaletteInput = {
   reading: reading('free_no_fence', { count: 2 }),
   unread: null,
   holdsRight: true,
-  connected: true
+  connected: true,
+  terminalCommands: null,
+  agentName: null
 }
+
+/** What the host's read of an agent's terminal commands gave, for a bound agent whose conversation is served. */
+function said(
+  state: TerminalCommandsReading['state'],
+  commands: TerminalCommandsReading['commands'] = []
+): TerminalCommandsReading {
+  return { state, commands, revision: '4' }
+}
+
+const COMPACT = { name: 'compact', summary: 'Shorten the conversation so far' }
+const REVIEW = { name: 'review', summary: 'Review the current change set' }
+
+/** A bound agent whose conversation is served: what the foot of the conversation says of its commands. */
+const BOUND: PaletteInput = { ...NO_AGENT, bound: true, served: 'served', reading: null }
+
+describe("the palette of a bound agent's own commands", () => {
+  it('lists_the_commands_the_package_declares_under_the_agents_name_with_the_act_that_shows_the_terminal', () => {
+    expect(
+      paletteOf({ ...BOUND, terminalCommands: said('listed', [COMPACT, REVIEW]), agentName: 'Claude Code' })
+    ).toEqual({ kind: 'commands', heading: 'Claude Code commands', commands: [COMPACT, REVIEW], act: true })
+  })
+
+  it('says_commands_alone_where_the_page_has_no_name_for_the_agent', () => {
+    expect(paletteOf({ ...BOUND, terminalCommands: said('listed', [COMPACT]) })).toMatchObject({
+      kind: 'commands',
+      heading: 'Commands'
+    })
+  })
+
+  it('lists_the_commands_and_offers_no_act_where_the_share_does_not_hold_the_live_screen', () => {
+    expect(paletteOf({ ...BOUND, liveScreen: false, terminalCommands: said('listed', [COMPACT]) })).toMatchObject({
+      kind: 'commands',
+      commands: [COMPACT],
+      act: false
+    })
+  })
+
+  it('says_one_line_for_a_version_that_is_not_listed_with_the_act_that_shows_the_terminal', () => {
+    expect(paletteOf({ ...BOUND, terminalCommands: said('build_not_qualified') })).toEqual({
+      kind: 'unlisted',
+      act: true
+    })
+    expect(paletteOf({ ...BOUND, liveScreen: false, terminalCommands: said('build_not_qualified') })).toEqual({
+      kind: 'unlisted',
+      act: false
+    })
+    expect(UNLISTED_WORDS).toBe("This version's commands are not listed. Type them in Terminal.")
+  })
+
+  it('draws_nothing_new_for_a_package_that_declares_none_or_a_read_that_gave_nothing', () => {
+    expect(paletteOf({ ...BOUND, terminalCommands: said('none_declared') })).toEqual({ kind: 'none' })
+    expect(paletteOf({ ...BOUND, terminalCommands: null })).toEqual({ kind: 'none' })
+    expect(paletteOf({ ...BOUND, terminalCommands: said('listed') })).toEqual({ kind: 'none' })
+  })
+
+  it('lists_only_where_the_conversation_is_served_and_the_session_has_not_ended', () => {
+    const listed = said('listed', [COMPACT])
+    expect(paletteOf({ ...BOUND, served: 'unknown', terminalCommands: listed })).toEqual({ kind: 'none' })
+    expect(paletteOf({ ...BOUND, over: true, terminalCommands: listed })).toEqual({ kind: 'none' })
+    expect(paletteOf({ ...BOUND, settled: false, terminalCommands: listed })).toEqual({ kind: 'none' })
+    expect(paletteOf({ ...BOUND, served: 'absent', terminalCommands: listed })).toEqual({ kind: 'in-terminal' })
+  })
+
+  it('leaves_no_messages_to_show_where_it_is_true_beside_the_list_and_the_line', () => {
+    for (const terminalCommands of [said('listed', [COMPACT]), said('build_not_qualified')]) {
+      expect(
+        emptyWordsOf({
+          read: true,
+          refused: false,
+          over: false,
+          settled: true,
+          bound: true,
+          palette: paletteOf({ ...BOUND, terminalCommands })
+        })
+      ).toBe(NO_MESSAGES_WORDS)
+    }
+  })
+
+  it('says_nothing_of_a_command_that_runs_from_the_phone', () => {
+    for (const words of [UNLISTED_WORDS, SHOWS_TERMINAL_WORDS, commandsWords('Claude Code'), commandsWords(null)]) {
+      expect(words, 'the words that a person reads').not.toMatch(/\b(runs?|sends?|sent)\b/i)
+    }
+    expect(SHOWS_TERMINAL_WORDS).toBe('Shows Terminal')
+  })
+})
 
 describe('the palette states of the conversation', () => {
   it('draws_nothing_while_the_opening_or_the_hosts_answer_is_not_settled', () => {

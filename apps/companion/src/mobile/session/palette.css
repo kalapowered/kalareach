@@ -14,3 +14,41 @@
 .m-palette > .btn {
   justify-self: center;
 }
+
+/*
+ * The agent's commands: one entry for each, a touch target where the entry shows the terminal. The list
+ * stands in the conversation's foot, which the pane scrolls above the tab bar, and has no motion. A name and
+ * a summary wrap inside the room they have, so the largest text on the smallest screen cuts nothing off.
+ */
+.m-palette-commands {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--gap-2, 8px);
+  min-inline-size: 0;
+}
+
+.m-palette-commands > li {
+  min-inline-size: 0;
+}
+
+.m-palette-commands .btn {
+  inline-size: 100%;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.m-palette-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-2, 8px);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.m-palette-summary {
+  color: var(--faint);
+}
