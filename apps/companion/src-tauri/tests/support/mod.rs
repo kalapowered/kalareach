@@ -1502,10 +1502,6 @@ pub struct Phone {
 
 /// A phone that has paired with nothing.
 pub fn unpaired_phone(host: &Host) -> Phone {
-    phone_with_ceremony(host, Arc::new(NoOwner))
-}
-
-pub fn phone_with_ceremony(host: &Host, ceremony: Arc<dyn Ceremony>) -> Phone {
     let data = tempfile::tempdir().expect("a directory");
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
     let room: Arc<dyn CandidateRoom> = Arc::new(host.room.clone());
@@ -1513,7 +1509,7 @@ pub fn phone_with_ceremony(host: &Host, ceremony: Arc<dyn Ceremony>) -> Phone {
     let companion = Companion::start(
         data.path(),
         parts(Arc::clone(&secrets), Arc::clone(&room)),
-        ceremony,
+        Arc::new(NoOwner),
         Arc::clone(&paste) as Arc<dyn companion_tauri::pairing::IntakePlatform>,
     );
     Phone {
@@ -3259,6 +3255,10 @@ impl Tapped {
 }
 
 impl kr_client::transport::ControlTransport for Tapped {
+    fn supports_plugin_setup(&self) -> bool {
+        self.inner.supports_plugin_setup()
+    }
+
     fn host_states_placement_reading(&self) -> bool {
         self.inner.host_states_placement_reading()
     }
@@ -4236,6 +4236,14 @@ pub fn unpaired_phone_behind(host: &Host, link: companion_tauri::device::LinkWra
 
 /// A phone that has paired with nothing, whose connections to a paired host `control` governs.
 pub fn unpaired_phone_controlled(host: &Host, control: &Arc<LinkControl>) -> Phone {
+    controlled_with_ceremony(host, control, Arc::new(NoOwner))
+}
+
+pub fn controlled_with_ceremony(
+    host: &Host,
+    control: &Arc<LinkControl>,
+    ceremony: Arc<dyn Ceremony>,
+) -> Phone {
     let data = tempfile::tempdir().expect("a directory");
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
     let room: Arc<dyn CandidateRoom> = Arc::new(host.room.clone());
@@ -4245,7 +4253,7 @@ pub fn unpaired_phone_controlled(host: &Host, control: &Arc<LinkControl>) -> Pho
     let mut companion = Companion::start(
         data.path(),
         governed,
-        Arc::new(NoOwner),
+        ceremony,
         Arc::clone(&paste) as Arc<dyn companion_tauri::pairing::IntakePlatform>,
     );
     companion.control = Some(Arc::clone(control));
