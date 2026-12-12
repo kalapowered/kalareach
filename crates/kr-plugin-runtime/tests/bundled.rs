@@ -792,6 +792,7 @@ fn the_script_refuses_another_index_under_the_generation_the_lock_holds() {
 
 /// The cleanup the script runs when it is interrupted, taken from the script's own text: from the
 /// function that names the lock's owner, through the traps, to the line that takes the lock.
+#[cfg(unix)]
 fn cleanup_block() -> String {
     let text = std::fs::read_to_string(repository().join("scripts/sync-bundled-plugins.sh"))
         .expect("the script reads");
@@ -810,6 +811,7 @@ fn cleanup_block() -> String {
 /// cleanup once: the pending lock is the only copy of the lock that describes the new bundle, so a
 /// second pass that took the run for an unpublished one would delete it; and a second signal while
 /// the cleanup runs does not abandon it.
+#[cfg(unix)]
 #[test]
 fn an_interrupted_sync_keeps_what_it_published_and_puts_back_what_it_did_not() {
     use std::process::Command;
@@ -969,6 +971,7 @@ fn fixture_key() -> String {
 
 /// The script cases fail where a program that they need cannot be started: a case that returned
 /// there would be counted as passed with nothing run.
+#[cfg(unix)]
 fn require_programs(programs: &[&str]) {
     for program in programs {
         assert!(
