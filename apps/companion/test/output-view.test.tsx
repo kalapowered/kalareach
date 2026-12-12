@@ -1209,6 +1209,41 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(asked).toHaveLength(7)
   })
 
+  it('keeps a phone at the live end on a resize scroll before observation and honours the next reader scroll', async () => {
+    resized.length = 0
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    laidOut()
+    const { port, controls, asked } = scripted()
+    controls.records.appendOutput(SESSION_BUILD, 'visible\n'.repeat(40))
+    render(
+      <AppProvider port={port}>
+        <RetainedOutput sessionId={SESSION_BUILD} phone={outputVersions('reflow')} cadenceMs={600000} />
+      </AppProvider>
+    )
+    await waitFor(() => { expect(held()).toHaveLength(1) })
+    await turn()
+    const element = screen.getByTestId('output-scroll')
+    const reads = asked.length
+    const before = element.scrollHeight
+    // An earlier resize clamped the scroll to zero. Its scroll event arrives after the font grew.
+    laidOut(300, 48)
+    expect(element.scrollHeight).toBeGreaterThan(before)
+    element.scrollTop = 0
+    fireEvent.scroll(element)
+    expect(element).toHaveAttribute('data-following', 'true')
+    expect(element.scrollTop).toBe(element.scrollHeight)
+    expect(asked).toHaveLength(reads)
+    // At the same layout a scroll really does belong to the reader.
+    element.scrollTop = 140
+    fireEvent.scroll(element)
+    expect(element).toHaveAttribute('data-following', 'false')
+    act(() => {
+      for (const observer of resized) observer()
+    })
+    expect(element.scrollTop).toBe(140)
+    expect(asked).toHaveLength(reads)
+  })
+
   it('puts the newest rows at the foot again when the pane gets shorter while the window follows', async () => {
     resized.length = 0
     vi.stubGlobal('ResizeObserver', FakeResizeObserver)

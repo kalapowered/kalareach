@@ -28,6 +28,17 @@ async function open(page: Page, surface: string, output: string) {
   await expect(page.locator('.output-text')).toBeVisible()
 }
 
+async function atLiveEnd(page: Page) {
+  const scroll = page.getByTestId('output-scroll')
+  await scroll.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  }))
+  await expect(scroll).toHaveAttribute('data-following', 'true')
+  await expect.poll(() => scroll.evaluate((node) => Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop)))
+    .toBeLessThanOrEqual(1)
+  await expect(page.getByRole('button', { name: 'Latest', exact: true })).toHaveCount(0)
+}
+
 async function targets(page: Page, target: number) {
   const controls = page.getByTestId('retained-output').getByRole('button')
   const values = await controls.evaluateAll((buttons) => buttons.map((button) => {
@@ -77,29 +88,37 @@ for (const [surface, width, height, target] of [['ios', 390, 844, 44], ['android
     await expect(hide).toBeFocused()
     await expect(hide).toHaveAttribute('aria-expanded', 'true')
     await expect(hide).toBeInViewport()
+    await expect(scroll).toHaveAttribute('data-following', 'false')
     expect(await scroll.textContent()).toContain(versions.join('\n'))
     await hide.press('Space')
     await expect(reveal).toBeFocused()
+    await atLiveEnd(page)
     const all = page.getByRole('button', { name: 'All versions' })
     await all.focus()
     await all.press('Enter')
     await expect(all).toBeFocused()
+    await atLiveEnd(page)
     expect(await page.locator('.output-text').textContent()).toBe('result\n' + versions.join('\n'))
     expect(await cursors()).toEqual(before)
     await page.setViewportSize({ width: 320, height: 568 })
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+    await atLiveEnd(page)
     await page.getByRole('button', { name: 'Compact' }).click()
     await expect(reveal).toBeVisible()
+    await atLiveEnd(page)
     expect(await scroll.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
     expect(await scroll.evaluate((node) => node.clientHeight)).toBeGreaterThan(target)
     await targets(page, target)
     await page.screenshot({ path: screenshotPath(`output-large-${surface}-${test.info().project.name}`) })
     await page.setViewportSize({ width: 320, height: 720 })
     await page.evaluate(() => { document.documentElement.style.fontSize = '312%' })
-    await expect.poll(() => scroll.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop))
-      .toBeLessThanOrEqual(1)
+    await atLiveEnd(page)
     await targets(page, target)
     await page.screenshot({ path: screenshotPath(`output-largest-${surface}-${test.info().project.name}`) })
+    await page.setViewportSize({ width: 844, height: 390 })
+    await atLiveEnd(page)
+    await page.setViewportSize({ width: 320, height: 720 })
+    await atLiveEnd(page)
     const compact = page.getByRole('button', { name: 'Compact' })
     const close = page.getByTestId('close-output')
     const option = browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''

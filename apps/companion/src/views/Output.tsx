@@ -231,6 +231,13 @@ export function RetainedOutput({
   // Where the view put the scroller itself, read back after the write: a scroll event that finds the
   // scroller there is the view's own, not the reader's.
   const own = useRef<number | null>(null)
+  // WebKit can deliver the scroll from a resize after the text has reflowed again,
+  // before ResizeObserver runs. Remember the scroll range at the last live placement.
+  const liveRange = useRef<number | null>(null)
+  const follow = useCallback((element: HTMLElement) => {
+    own.current = placeAt(element, element.scrollHeight)
+    if (mobile && element.clientHeight > 0) liveRange.current = element.scrollHeight - element.clientHeight
+  }, [mobile])
   // Where the reader is now, kept as they scroll and recorded as they leave.
   const position = useRef<OutputWindow['anchor']>(null)
   const [initial] = useState(() => output)
@@ -662,7 +669,7 @@ export function RetainedOutput({
     if (saved.button?.isConnected && saved.top !== undefined) {
       own.current = placeAt(element, element.scrollTop + saved.button.getBoundingClientRect().top - saved.top)
     } else if (output.following) {
-      own.current = placeAt(element, element.scrollHeight)
+      follow(element)
     } else if (saved.mark !== null) {
       const place = placeOfMark(element, saved.mark)
       if (place !== null) own.current = placeAt(element, element.scrollTop + place - saved.mark.top)
@@ -673,14 +680,14 @@ export function RetainedOutput({
       if (!following) filling.current.over = true
       change((held) => placed(held, following, position.current))
     }
-  }, [choice, change, output])
+  }, [choice, change, output, follow])
 
   // The live end keeps up with what arrives: the pane stands at the foot of the text it draws.
   useLayoutEffect(() => {
     const element = scroller.current
     if (element === null || !output.following) return
-    own.current = placeAt(element, element.scrollHeight)
-  }, [output.pages, output.following, texts])
+    follow(element)
+  }, [output.pages, output.following, texts, follow])
 
   // After a layout, while the text does not fill the view, the next older page is read.
   useLayoutEffect(() => {
@@ -697,18 +704,22 @@ export function RetainedOutput({
   // came is filled once it has one. The counts and the stops of the reads stay as they are. A pane
   // that gets shorter while the window follows would leave the newest rows under its foot, so the
   // view writes the foot again, as one of its own moves: the scroll event it raises is not the reader's.
+  const hasBody = mobile && output.pages.length > 0
   useEffect(() => {
     const element = scroller.current
     if (element === null || typeof ResizeObserver === 'undefined') return
     const watching = new ResizeObserver(() => {
-      if (now().following) own.current = placeAt(element, element.scrollHeight)
+      if (now().following) follow(element)
       void refill.current()
     })
     watching.observe(element)
+    // A font change can resize just the text without changing the pane.
+    const body = hasBody ? element.querySelector('.output-body') : null
+    if (body !== null) watching.observe(body)
     return () => {
       watching.disconnect()
     }
-  }, [now])
+  }, [now, hasBody, follow])
 
   // Leaving records where the reader was, in the session's own store.
   useEffect(
@@ -724,10 +735,15 @@ export function RetainedOutput({
     if (element === null) return
     // The view's own moves of the scroller raise this event too: one that finds the scroller where
     // the view put it is not the reader's, and neither ends the fill nor reads a page.
+    const window = now()
+    if (mobile && window.following && liveRange.current !== null &&
+        liveRange.current !== element.scrollHeight - element.clientHeight) {
+      follow(element)
+      return
+    }
     const mine = own.current === element.scrollTop
     own.current = null
     if (mine) return
-    const window = now()
     const bottom = underFoot(element)
     // A text that fits the pane has nothing to scroll, and a window that follows is at its foot:
     // the browser raises such an event where a change of size leaves the scroller past its new end.
