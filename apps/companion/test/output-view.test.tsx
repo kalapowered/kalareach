@@ -1465,13 +1465,16 @@ describe('a pane that cannot scroll, away from the live end (KR-REQ-13.15)', () 
   async function openWindow(
     host: ReturnType<typeof scripted>,
     rows: Readonly<Record<number, readonly [string, number]>>,
-    view: number
+    view: number,
+    mount: () => void = () => {
+      openFilling(host.port, 8 * PAGE)
+    }
   ): Promise<HTMLElement> {
     resized.length = 0
     vi.stubGlobal('ResizeObserver', FakeResizeObserver)
     laidOut(view)
     host.controls.records.appendOutput(SESSION_BUILD, scene(rows))
-    openFilling(host.port, 8 * PAGE)
+    mount()
     await waitFor(
       () => {
         expect(held()).toHaveLength(8)
@@ -1638,6 +1641,63 @@ describe('a pane that cannot scroll, away from the live end (KR-REQ-13.15)', () 
     // brings a page back.
     expect(held()).toEqual(WINDOW)
     expect(host.asked).toHaveLength(10)
+    expect(element).toHaveAttribute('data-following', 'true')
+  })
+
+  it('reads the newer pages where the pane was already stranded when its opening began to run', async () => {
+    const host = holding(10)
+    await host.port.openSession({ sessionId: SESSION_BUILD, grantId: null, opening: 'one' })
+    const gated = (running: boolean) => (
+      <AppProvider port={host.port}>
+        <Capture />
+        <RetainedOutput
+          sessionId={SESSION_BUILD}
+          pageBytes={PAGE}
+          windowBytes={8 * PAGE}
+          cadenceMs={600_000}
+          gate={{ token: 'one', running }}
+        />
+      </AppProvider>
+    )
+    const mounted: { view?: ReturnType<typeof render> } = {}
+    const element = await openWindow(host, { 9: ['row ', 12] }, 400, () => {
+      mounted.view = render(gated(true))
+      act(() => {
+        captured?.begin(SESSION_BUILD, 'one', null, 0)
+      })
+    })
+    resizeTo(200)
+    personAt(element, element.scrollHeight - element.clientHeight - 10)
+    await waitFor(
+      () => {
+        expect(host.asked).toHaveLength(10)
+      },
+      { timeout: 4000 }
+    )
+    // The opening stops running while the read of the older page is out, and then the read answers: the
+    // newest page goes, the text fits the pane, and the pane reads nothing while the opening is not open.
+    mounted.view?.rerender(gated(false))
+    act(() => {
+      host.release()
+    })
+    await act(async () => {
+      await host.answered()
+    })
+    await pause()
+    expect(held()).toEqual(['4096', ...WINDOW.slice(0, 7)])
+    expect(host.asked).toHaveLength(10)
+    expect(element).toHaveAttribute('data-following', 'false')
+    // The opening runs again. The pane is stranded at the commit in which that happens, and it reads the
+    // newest page then, as it does at any other time, and follows.
+    mounted.view?.rerender(gated(true))
+    await waitFor(
+      () => {
+        expect(held()).toEqual(WINDOW)
+      },
+      { timeout: 2000 }
+    )
+    expect(host.asked).toHaveLength(11)
+    expect(host.asked[10]?.from_cursor).toBe('36864')
     expect(element).toHaveAttribute('data-following', 'true')
   })
 
