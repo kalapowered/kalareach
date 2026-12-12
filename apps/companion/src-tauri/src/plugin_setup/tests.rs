@@ -1,6 +1,8 @@
 use super::*;
 use kr_protocol::agent_programs::AgentSetupOffer;
-use kr_protocol::catalogue::PluginSummary;
+use kr_protocol::catalogue::{
+    PluginCapabilityGrant, PluginGrantRequirement as Requirement, PluginSummary,
+};
 use kr_protocol::envelope::ParamsValue;
 use kr_protocol::grant::{EnvironmentSelector, HistoryScope, SessionSelector};
 use kr_protocol::hostinfo::CommandIntegrationState;
@@ -144,6 +146,16 @@ fn attempt() -> Attempt {
         },
     )
     .expect("attempt");
+    record.decisions = Some(
+        hash(&[
+            (
+                "command_integration.launch",
+                Requirement::ConfirmedInstallationGrant,
+            ),
+            ("terminal.input", Requirement::InstallationGrant),
+        ])
+        .expect("reviewed decisions"),
+    );
     record.digest = Digest256::from_bytes([1; 32]);
     record
 }
@@ -234,6 +246,8 @@ fn only_the_same_host_environment_and_plugin_conflict() {
     for edit in [
         (|r: &mut Attempt| r.plugin = PluginId::new("other").expect("plugin")) as fn(&mut Attempt),
         |r| r.host = DeviceId::new(kr_ipc::new_uuid()),
+        |r| r.device = DeviceId::new(kr_ipc::new_uuid()),
+        |r| r.endpoint = paired().host_endpoint_id,
         |r| r.environment = EnvironmentId::new(kr_ipc::new_uuid()),
     ] {
         let mut sibling = next.clone();
@@ -270,7 +284,21 @@ fn result(record: &Attempt) -> PluginInstallResult {
             live_bindings: Nullable::null(),
             admission: Nullable::null(),
         },
-        capabilities: vec![],
+        capabilities: [
+            ("terminal.input", Requirement::InstallationGrant),
+            (
+                "command_integration.launch",
+                Requirement::ConfirmedInstallationGrant,
+            ),
+        ]
+        .into_iter()
+        .map(|(name, requirement)| PluginCapabilityGrant {
+            capability: kr_protocol::ids::CapabilityId::new(name).expect("capability"),
+            requirement,
+            permitted: true,
+            reason: String::new(),
+        })
+        .collect(),
     }
 }
 
@@ -292,6 +320,25 @@ fn only_the_exact_applied_receipt_resolves_a_lost_setup() {
     for edit in edits {
         let mut wrong = result.clone();
         edit(&mut wrong.plugin);
+        assert!(record.result(&wrong).is_err());
+    }
+    let changes: &[fn(&mut Vec<PluginCapabilityGrant>)] = &[
+        Vec::clear,
+        |caps| {
+            caps.pop();
+        },
+        |caps| caps.push(caps[0].clone()),
+        |caps| caps[1] = caps[0].clone(),
+        |caps| caps[0].permitted = false,
+        |caps| caps[1].requirement = Requirement::WithinCeiling,
+        |caps| {
+            caps[0].capability =
+                kr_protocol::ids::CapabilityId::new("terminal.stream").expect("capability")
+        },
+    ];
+    for change in changes {
+        let mut wrong = result.clone();
+        change(&mut wrong.capabilities);
         assert!(record.result(&wrong).is_err());
     }
     let mut answer = ActionReadResult {
@@ -365,6 +412,23 @@ fn management_is_current_only_for_one_live_negotiated_pairing() {
     assert!(!authorised(&host, device, &rights, true, false, current));
     assert!(!authorised(&host, device, &rights, true, true, &[]));
     let mut new = host.clone();
+    new.device_key_revision = DeviceKeyRevision::new(2);
+    assert!(authorised(
+        &host,
+        device,
+        &rights,
+        true,
+        true,
+        std::slice::from_ref(&new)
+    ));
+    let mut other = new.clone();
+    other.host_endpoint_id = paired().host_endpoint_id;
+    assert!(!authorised(&host, device, &rights, true, true, &[other]));
+    let mut changed = new.clone();
+    changed.proposed_grant.expiry = GrantExpiry::At {
+        expires_at_ms: TimestampMs::new(now() + 60_000),
+    };
+    assert!(!authorised(&host, device, &rights, true, true, &[changed]));
     new.grant_id = GrantId::new(kr_ipc::new_uuid());
     assert!(!authorised(&host, device, &rights, true, true, &[new]));
     host.proposed_grant.expiry = GrantExpiry::At {

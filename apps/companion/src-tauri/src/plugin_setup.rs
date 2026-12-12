@@ -4,7 +4,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use kr_client::attempt::{AttemptStore, Reply};
-use kr_client::pairing::owner::{Listed, ReviewOutcome, Subject, check, is_plain_text};
+use kr_client::pairing::checkpoint::PairingId;
+use kr_client::pairing::owner::{
+    Listed, ReviewOutcome, Subject, check, is_plain_text, setup_decisions,
+};
 use kr_client::pairing::paired::PairedHost;
 use kr_client::session::{ComposedMutation, Session};
 use kr_client::{ClientError, Settled};
@@ -103,6 +106,7 @@ struct Row {
     plugin_id: PluginId,
     label: String,
     status: Status,
+    previous: Option<Previous>,
     reference: Option<String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -114,6 +118,22 @@ pub(crate) enum Status {
     Refused,
     Completed,
     Excluded,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Previous {
+    Completed,
+    Refused,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Finish {
+    Completed,
+    Refused,
+    Unknown,
+    NotSent,
 }
 
 #[derive(Default)]
@@ -199,6 +219,12 @@ impl Desk {
     }
 }
 
+pub(crate) fn same_authority(first: &PairedHost, second: &PairedHost) -> bool {
+    PairingId::of(first) == PairingId::of(second)
+        && first.grant_id == second.grant_id
+        && first.proposed_grant == second.proposed_grant
+}
+
 fn authorised(
     host: &PairedHost,
     device: DeviceId,
@@ -212,7 +238,7 @@ fn authorised(
         && supported
         && connected
         && !matches!(host.proposed_grant.expiry, GrantExpiry::At { expires_at_ms } if expires_at_ms.get() <= now())
-        && current.contains(host)
+        && current.iter().any(|other| same_authority(host, other))
 }
 
 fn owner(state: &AppState) -> Result<(PairedHost, EnvironmentId, Arc<Session>, u64)> {
@@ -249,7 +275,7 @@ impl Scope {
         generation: u64,
         worker: &std::sync::Weak<crate::agent::Link>,
     ) -> bool {
-        host == &self.host
+        same_authority(host, &self.host)
             && environment == self.environment
             && link == self.link
             && generation == self.generation
@@ -414,6 +440,8 @@ impl From<Phase> for Status {
 #[serde(deny_unknown_fields)]
 struct Attempt {
     host: DeviceId,
+    endpoint: kr_protocol::scalars::EndpointKey,
+    decisions: Option<[u8; 32]>,
     environment: EnvironmentId,
     device: DeviceId,
     plugin: PluginId,
@@ -437,6 +465,8 @@ impl Attempt {
         let p = &offer.params;
         Ok(Self {
             host: host.host_device_id,
+            endpoint: host.host_endpoint_id,
+            decisions: None,
             environment: p.environment_id,
             device: p.device_id,
             plugin: p.plugin_id.clone(),
@@ -450,12 +480,27 @@ impl Attempt {
         })
     }
     fn here(&self, scope: &Scope) -> bool {
-        self.host == scope.host.host_device_id && self.environment == scope.environment
+        self.host == scope.host.host_device_id
+            && self.endpoint == scope.host.host_endpoint_id
+            && self.device == scope.host.device_id
+            && self.environment == scope.environment
     }
-    fn blocks(&self, next: &Self) -> bool {
+    fn same_key(&self, next: &Self) -> bool {
         self.plugin == next.plugin
             && self.host == next.host
             && self.environment == next.environment
+            && self.endpoint == next.endpoint
+            && self.device == next.device
+    }
+    fn previous(&self) -> Option<Previous> {
+        match self.status {
+            Phase::Refused => Some(Previous::Refused),
+            Phase::Completed => Some(Previous::Completed),
+            _ => None,
+        }
+    }
+    fn blocks(&self, next: &Self) -> bool {
+        self.same_key(next)
             && match self.status {
                 Phase::Pending => self.born.live(next.born),
                 Phase::Refused => false,
@@ -472,6 +517,13 @@ impl Attempt {
                 && !p.revoked
                 && release(&p.catalogue_id, &p.version, &p.package_digest)? == self.release,
         )?;
+        let mut decisions = Vec::new();
+        for decision in &result.capabilities {
+            require(decision.permitted)?;
+            decisions.push((decision.capability.as_str(), decision.requirement));
+        }
+        decisions.sort_unstable_by_key(|(name, _)| *name);
+        require(self.decisions == Some(hash(&decisions)?))?;
         Ok(Phase::Completed)
     }
     async fn reconcile(&mut self, session: &Session) {
@@ -537,7 +589,9 @@ impl Journal {
                     r.environment == environment
                         && actions.insert(r.ask)
                         && actions.insert(r.spend)
-                        && keys.insert((r.host, &r.plugin))
+                        && keys.insert((r.host, r.endpoint, r.device, &r.plugin))
+                        && (!matches!(r.status, Phase::Unknown | Phase::Completed)
+                            || r.decisions.is_some_and(|digest| digest != [0; 32]))
                         && r.digest != Digest256::from_bytes([0; 32])
                         && r.release != [0; 32]
                         && r.offer != [0; 32]
@@ -616,7 +670,7 @@ impl Book {
     fn begin(&mut self, attempt: &Attempt) -> Result<()> {
         require(!self.journal.records.iter().any(|old| old.blocks(attempt)))?;
         self.journal.records.retain(|old| {
-            (old.host != attempt.host || old.plugin != attempt.plugin)
+            !old.same_key(attempt)
                 && !(old.status == Phase::Pending && !old.born.live(attempt.born))
         });
         if self.journal.records.len() >= LIMIT {
@@ -630,6 +684,22 @@ impl Book {
         }
         self.journal.records.push(attempt.clone());
         self.save()
+    }
+    fn discard(mut self, expected: &Attempt) -> Result<()> {
+        for _ in 0..3 {
+            let at = self
+                .journal
+                .records
+                .iter()
+                .position(|r| r == expected)
+                .ok_or_else(refused)?;
+            self.journal.records.remove(at);
+            if self.save().is_ok() {
+                return Ok(());
+            }
+            self = Self::load(self.store, self.environment)?;
+        }
+        Err(refused())
     }
     fn close(mut self, expected: &Attempt, to: Phase) -> Result<()> {
         // Another visit can settle an unrelated record while the writer waits.
@@ -720,7 +790,7 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
     let mut book = Book::open(state, &scope)?;
     let mut changed = false;
     for record in &mut book.journal.records {
-        if record.here(&scope) && record.device == scope.host.device_id {
+        if record.here(&scope) {
             let was = record.status;
             desk.current(&id)?;
             scope.live(state)?;
@@ -739,6 +809,12 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
         if !book.journal.records.iter().any(|old| old.blocks(&next)) {
             let reference = token();
             rows.push(Row {
+                previous: book
+                    .journal
+                    .records
+                    .iter()
+                    .find(|r| r.same_key(&next))
+                    .and_then(Attempt::previous),
                 plugin_id: next.plugin,
                 label: offer.label.clone(),
                 status: Status::Available,
@@ -760,29 +836,16 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
             continue;
         }
         let mut status = Status::from(record.status);
-        if status == Status::Completed {
-            if !package.installed
-                || !package.enabled
-                || package
-                    .build_catalogue_id
-                    .as_ref()
-                    .zip(package.build_version.as_ref())
-                    .zip(package.build_package_digest.as_ref())
-                    .and_then(|((catalogue, version), digest)| {
-                        release(catalogue, version, digest).ok()
-                    })
-                    != Some(record.release)
-            {
-                continue;
-            }
-            if matches!(
+        if status == Status::Completed
+            && matches!(
                 package.admission.as_ref(),
                 Some(AgentAdmission::LeftOut { .. })
-            ) {
-                status = Status::Excluded;
-            }
+            )
+        {
+            status = Status::Excluded;
         }
         rows.push(Row {
+            previous: record.previous(),
             plugin_id: record.plugin.clone(),
             label: package.label.clone(),
             status,
@@ -944,7 +1007,7 @@ pub(crate) async fn ask(state: &AppState, reference: &str) -> Result<OwnerView> 
     let challenge: OwnerConfirmationRequestResult =
         match dispatch(state, &scope, &id, &session, &composed, None).await {
             Dispatch::NotSent | Dispatch::Refused => {
-                book.close(&record, Phase::Refused)?;
+                book.discard(&record)?;
                 return Err(refused());
             }
             Dispatch::Answer(answer) => answer.to_typed().map_err(|_| refused())?,
@@ -1019,7 +1082,7 @@ fn same_review(current: &Listed, shown: &Listed) -> bool {
         && current.host_states_placement_reading == shown.host_states_placement_reading
 }
 
-pub(crate) async fn finish(state: &AppState, reference: &str) -> Result<Status> {
+pub(crate) async fn finish(state: &AppState, reference: &str) -> Result<Finish> {
     let desk = &state.plugin_setup;
     let (id, scope, waiting) = desk.with(|visit| {
         let waiting = visit
@@ -1028,51 +1091,65 @@ pub(crate) async fn finish(state: &AppState, reference: &str) -> Result<Status> 
             .ok_or_else(refused)?;
         Ok((visit.id.clone(), visit.scope.clone(), waiting))
     })?;
-    let session = scope.verify(state, &waiting.offer).await?;
-    let challenge = &waiting.listed.request;
-    let current = pending(&session, &scope.host, &waiting.offer, challenge, true).await?;
-    require(same_review(&current, &waiting.listed))?;
-    let params = &waiting.offer.params;
-    let composed = session
-        .compose(
-            Method::PluginSetup,
-            params.action_id,
-            crate::target::Subject::default().target(scope.environment)?,
-            Some(scope.host.grant_id),
-            &NoPreconditions {},
-            params,
-            MUTATION_TTL,
+    let prepare = async {
+        let session = scope.verify(state, &waiting.offer).await?;
+        let challenge = &waiting.listed.request;
+        let current = pending(&session, &scope.host, &waiting.offer, challenge, true).await?;
+        require(same_review(&current, &waiting.listed))?;
+        let params = &waiting.offer.params;
+        let composed = session
+            .compose(
+                Method::PluginSetup,
+                params.action_id,
+                crate::target::Subject::default().target(scope.environment)?,
+                Some(scope.host.grant_id),
+                &NoPreconditions {},
+                params,
+                MUTATION_TTL,
+            )
+            .await
+            .map_err(|_| refused())?;
+        let mut book = Book::open(state, &scope)?;
+        scope.live(state)?;
+        desk.current(&id)?;
+        let digest = kr_protocol::digest::mutation_digest(
+            composed.request(),
+            &kr_transport::listener::device_principal(&scope.host.device_id),
         )
-        .await
         .map_err(|_| refused())?;
-    let mut book = Book::open(state, &scope)?;
-    scope.live(state)?;
-    desk.current(&id)?;
-    let digest = kr_protocol::digest::mutation_digest(
-        composed.request(),
-        &kr_transport::listener::device_principal(&scope.host.device_id),
-    )
-    .map_err(|_| refused())?;
-    require(challenge.expires_at_ms.get() > now())?;
-    let record = book.change(params.action_id, Phase::Pending, Phase::Unknown, digest)?;
-    let status = match dispatch(
-        state,
-        &scope,
-        &id,
-        &session,
-        &composed,
-        Some(challenge.expires_at_ms.get()),
-    )
-    .await
-    {
+        require(challenge.expires_at_ms.get() > now())?;
+        let Ok(Subject::PluginSetup(plan)) = &current.subject else {
+            return Err(refused());
+        };
+        let decisions = setup_decisions(plan).ok_or_else(refused)?;
+        let pending = book
+            .journal
+            .records
+            .iter_mut()
+            .find(|r| r.spend == params.action_id && r.here(&scope))
+            .ok_or_else(refused)?;
+        pending.decisions = Some(hash(&decisions)?);
+        let record = book.change(params.action_id, Phase::Pending, Phase::Unknown, digest)?;
+        Ok((
+            session,
+            composed,
+            book,
+            record,
+            challenge.expires_at_ms.get(),
+        ))
+    };
+    let Ok((session, composed, book, record, expires)) = prepare.await else {
+        return Ok(Finish::NotSent);
+    };
+    let status = match dispatch(state, &scope, &id, &session, &composed, Some(expires)).await {
         Dispatch::Answer(Settled::Result(value)) => value
             .to_typed::<PluginInstallResult>()
             .ok()
             .and_then(|result| record.result(&result).ok())
             .unwrap_or(Phase::Unknown),
         Dispatch::NotSent => {
-            book.close(&record, Phase::Refused)?;
-            return Err(refused());
+            book.discard(&record)?;
+            return Ok(Finish::NotSent);
         }
         Dispatch::Refused => Phase::Refused,
         _ => Phase::Unknown,
@@ -1080,7 +1157,11 @@ pub(crate) async fn finish(state: &AppState, reference: &str) -> Result<Status> 
     if status != Phase::Unknown {
         book.close(&record, status)?;
     }
-    Ok(status.into())
+    Ok(match status {
+        Phase::Completed => Finish::Completed,
+        Phase::Refused => Finish::Refused,
+        _ => Finish::Unknown,
+    })
 }
 
 impl std::fmt::Debug for Desk {
