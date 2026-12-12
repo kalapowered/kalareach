@@ -78,18 +78,6 @@ version or has a prerelease part, and a host on an earlier SDK refuses such a pa
 before it reads the table. [What the host reads from a stream](#what-the-host-reads-from-a-stream)
 has the grammar.
 
-Version 0.1.14 adds the `terminal_commands` member to a connector table. It lists the commands that
-the package's agent takes at its own terminal, each as a `name` and a `summary`, for the build the
-table is qualified for. A name is one token written without its marker, at most 64 characters, with
-no `/` or `$`, no white space and no control character; a summary is the package format's summary
-text. No two entries have one name, and the list holds from one to 64 entries. The list describes
-commands and nothing more: it registers no operation, grants nothing, and no host writes a command
-to a terminal from it. A host shows the list to a device that may view the session, and only where
-the installed build of the agent is one the package is qualified for. A table that leaves the member
-out declares no commands, as before. A table that states it needs an `sdk_range` that names release
-versions only and admits nothing below 0.1.14, such as `">=0.1.14, <0.2.0"`; the package check
-refuses a range that admits an earlier version or has a prerelease part.
-
 The `hidden_when` member of a selection route is in version 0.1.7. It lists conditions on the
 request: each names a place in the request's message and the strings, booleans or integers that
 place may hold. A request that meets every condition starts a thread that the terminal never shows,
@@ -131,6 +119,20 @@ The examples use the Claude Code Channels surface. Claude Code relays a tool app
 `notifications/claude/channel/permission_request` with `params.request_id`, and it reads the answer
 as `notifications/claude/channel/permission` with the same `params.request_id` and a
 `params.behavior` of `allow` or `deny`.
+
+## Terminal commands
+
+The `terminal_commands` field was added to the connector table in SDK 0.1.14. List only slash
+commands you tested on the qualified build. Give each a `name` and a `summary`. The web page will
+add the `/` to the beginning of your command, so you must omit it here. Each command name must be
+between 1 and 64 printable ASCII characters (no spaces, slashes, or dollar signs), and must differ
+from all other slash commands by at least one byte. Each command summary can be up to 1000 Unicode
+characters long, and must pass all of the same checks as other summaries in the SDK.
+
+This should be an array of 1 to 64 slash commands, and the UTF-8 encoded JSON of the array (when
+encoded as compactly as possible) must be no larger than 65,536 bytes. You must omit this member if
+your agent does not have any slash commands. The validator will reject this if the value is `null`
+or an empty array. The `sdk_range` must use release versions and exclude SDK versions before 0.1.14.
 
 ## Where an answer goes
 
