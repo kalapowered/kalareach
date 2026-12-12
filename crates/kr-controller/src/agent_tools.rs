@@ -5607,14 +5607,25 @@ mod tests {
         let guided = || user_change(&tree.installer(), &params, InstallIntent::Setup);
         let explicit = || user_change(&tree.installer(), &params, InstallIntent::Explicit);
         assert!(matches!(guided(), Install { install } if install.unresolved.is_empty()));
-        // An interrupted removal has a journal of its own before the first undo.
-        let mut journal = installer
-            .recorded(&params)
-            .expect("read")
-            .expect("installed");
-        journal.state = InstallationState::Removing;
-        installer.write(&params, &journal).expect("removing");
+        // Force the real removal to stop after the rename and before its first undo.
         let previous = std::fs::read(codex_hooks(&tree)).expect("hooks");
+        let refused = kr_flush::testing::refuse_flushes_of(installer.records.clone());
+        let stopped = installer.remove(&params);
+        drop(refused);
+        assert!(matches!(stopped, Err(ControllerError::Storage { .. })));
+        let path = installer.record_path(&params);
+        let read = || -> Value {
+            serde_json::from_slice(&std::fs::read(&path).expect("journal")).expect("JSON")
+        };
+        let removing = read();
+        assert_eq!(removing["state"], "removing");
+        assert_eq!(removing["version"], 3);
+        assert!(
+            !removing["manifest"]["operations"]
+                .as_array()
+                .expect("claims")
+                .is_empty()
+        );
         assert!(
             matches!(guided(), LeftOff { .. }),
             "retried an interrupted removal"
@@ -5630,6 +5641,17 @@ mod tests {
             installer.prepare(&params, Change::Install).is_err(),
             "legacy caller restored a removal"
         );
+
+        let refused = kr_flush::testing::refuse_flushes_of(installer.records.clone());
+        let stopped = installer.install(&params);
+        drop(refused);
+        assert!(matches!(stopped, Err(ControllerError::Storage { .. })));
+        assert_eq!(read()["state"], "reinstalling");
+        assert!(
+            matches!(guided(), LeftOff { .. }),
+            "interrupted reinstall lost the removal"
+        );
+        assert!(!codex_hooks(&tree).exists());
 
         let foreign = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/usr/local/bin/kr agent hook codex"}]}]}}"#;
         put_codex_hooks(&tree, foreign);
