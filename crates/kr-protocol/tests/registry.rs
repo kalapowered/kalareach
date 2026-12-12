@@ -1288,6 +1288,16 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
         );
     }
 
+    // Two methods section 23's table does not list: the report by which the person's own terminal
+    // tells the host its search path, and the read of the agent programs the host found on it.
+    let agent_programs = ["host.search_path.report", "host.agent_programs.list"];
+    for name in agent_programs {
+        assert!(
+            lookup(name).is_some(),
+            "{name} is missing from the registry"
+        );
+    }
+
     assert_eq!(
         REGISTRY.len(),
         required.len()
@@ -1318,6 +1328,7 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
             + phone.len()
             + test_reports.len()
             + streams.len()
+            + agent_programs.len()
             + launch_commands.len()
             // `backup.checkpoint`, which its own case asserts: a paired device reads it.
             + 1
