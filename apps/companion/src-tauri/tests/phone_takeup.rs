@@ -2714,6 +2714,11 @@ async fn a_launch_ends_the_attempt_of_a_computer_that_was_forgotten_unread_and_d
         .expect("the forget answers");
     std::fs::write(&file, readable).expect("the file reads again");
 
+    // The first application ends before the second starts, as a process does: its decision task,
+    // its choice and its keeper are ended and joined. Only its attempt's task stays, held inside a
+    // call that an abort cannot reach, which the case lets go of at its end; the mark that the
+    // forget wrote refuses its record, and it never reaches the second application's dial count.
+    ended(companion).await;
     let control = LinkControl::new();
     let mut parts = support::parts(Arc::clone(&phone.secrets), Arc::clone(&phone.room));
     support::govern(&mut parts, &control);
