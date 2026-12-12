@@ -911,19 +911,22 @@ impl PairedHosts {
         let Some(bytes) = self.read(ATTEMPT_FILE)? else {
             return Ok(None);
         };
-        let file: AttemptFile =
-            serde_json::from_slice(&bytes).map_err(|error| {
-                store_failed(unreadable_attempt(&bytes).map_or_else(
-                || crate::shown!("the waiting attempt cannot be read: {}", Shown::json(&error)),
-                |invitation| {
-                    crate::shown!(
-                        "the waiting attempt for invitation {} in attempt.json cannot be read: {}",
-                        invitation,
-                        Shown::json(&error)
-                    )
-                },
-            ))
-            })?;
+        let file: AttemptFile = serde_json::from_slice(&bytes).map_err(|error| {
+            let reason = Shown::json(&error);
+            store_failed(match unreadable_attempt(&bytes) {
+                Some(invitation) => crate::shown!(
+                    "the waiting attempt for invitation {} in {} cannot be read: {}",
+                    invitation,
+                    ATTEMPT_FILE,
+                    reason
+                ),
+                None => crate::shown!(
+                    "the waiting attempt in {} cannot be read: {}",
+                    ATTEMPT_FILE,
+                    reason
+                ),
+            })
+        })?;
         if file.version != FORMAT_VERSION {
             return Err(store_failed(crate::shown!(
                 "the waiting attempt is version {}, and this release reads {}",
