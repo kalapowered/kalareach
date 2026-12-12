@@ -53,6 +53,18 @@ fn offline(home: &std::path::Path) -> Catalogue {
     catalogue
 }
 
+fn controller_store(home: &std::path::Path) -> Catalogue {
+    let mut catalogue = Catalogue::open_environment(
+        &home.join("catalogue"),
+        Arc::new(kr_plugin_catalogue::UnboundBroker),
+        local(),
+        environment(),
+    )
+    .expect("the environment's catalogue");
+    catalogue.set_fetches_network(false);
+    catalogue
+}
+
 /// A generation whose package asks for capabilities past the default ceiling, the way an
 /// adapter's does, as the generation numbered `generation`.
 fn adapter_spec(generation: u64) -> GenerationSpec {
@@ -390,7 +402,7 @@ async fn a_fresh_store_is_seeded_with_nothing_granted() {
     let home = tempfile::tempdir().expect("a temporary directory");
     let generation = adapter(home.path()).await;
     let bundle = seed_bundle(&generation);
-    let mut catalogue = offline(home.path());
+    let mut catalogue = controller_store(home.path());
     assert!(
         installed(&catalogue).is_none(),
         "the control: at the base nothing is installed"
@@ -712,6 +724,312 @@ async fn a_failed_decision_write_rolls_back_the_uninstall() {
         .expect("removed");
 }
 
+async fn seed_both(first: EnvironmentId, second: EnvironmentId) {
+    let home = tempfile::tempdir().expect("a directory");
+    let old = Generation::build(home.path(), agent_spec(1)).await;
+    let trust = support::tester_trust_of(&old);
+    let bundle = seed_bundle_trusting(&old, trust.clone());
+    let open = || {
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(trust.clone());
+        catalogue
+    };
+    let mut catalogue = open();
+    let outcome = catalogue.seed(&bundle, first, budgets()).await;
+    assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+
+    catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+    let stopped = catalogue.seed(&bundle, second, budgets()).await;
+    assert!(stopped.failure.is_some(), "interrupted before installation");
+    assert!(
+        catalogue
+            .installation(second, &plugin())
+            .expect("records")
+            .is_none()
+    );
+    drop(catalogue);
+
+    let mut catalogue = open();
+    let resumed = catalogue.seed(&bundle, second, budgets()).await;
+    assert!(
+        resumed.failure.is_none() && resumed.skipped.is_empty(),
+        "{}",
+        resumed.report()
+    );
+    assert_eq!(
+        resumed.installed,
+        [plugin()],
+        "the first seed blocked the second environment"
+    );
+    let key = |id| format!("seed_installed:{id}:{}", plugin());
+    for id in [first, second] {
+        let package = catalogue
+            .installation(id, &plugin())
+            .expect("records")
+            .expect("installed");
+        assert!(package.enabled && package.grant.capabilities().is_empty());
+        assert!(records(&catalogue).contains(&(key(id), "installed".to_owned())));
+        let repeated = catalogue.seed(&bundle, id, budgets()).await;
+        assert!(
+            repeated.failure.is_none() && !repeated.committed,
+            "{}",
+            repeated.report()
+        );
+    }
+    catalogue.uninstall(first, &plugin()).expect("removed");
+    drop(catalogue);
+
+    let mut catalogue = open();
+    let outcome = catalogue.seed(&bundle, first, budgets()).await;
+    assert!(
+        outcome.failure.is_none() && !outcome.committed,
+        "{}",
+        outcome.report()
+    );
+    assert!(
+        catalogue
+            .installation(first, &plugin())
+            .expect("records")
+            .is_none()
+    );
+    let mut kept = catalogue
+        .installation(second, &plugin())
+        .expect("records")
+        .expect("installed");
+    assert!(kept.enabled);
+
+    let other = tempfile::tempdir().expect("a directory");
+    let new = Generation::build(other.path(), agent_spec(1)).await;
+    let trust = support::tester_trust_of(&new);
+    let bundle = seed_bundle_trusting(&new, trust.clone());
+    catalogue.trust_as(trust.clone());
+    catalogue.stop_seed_at(Some(SeedPoint::AfterTesterRootRemoved));
+    assert!(
+        catalogue
+            .seed(&bundle, first, budgets())
+            .await
+            .failure
+            .is_some()
+    );
+    assert!(records(&catalogue).contains(&(key(first), "left".to_owned())));
+    assert!(!has_record(&catalogue, &key(second)));
+    drop(catalogue);
+
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(trust);
+    for id in [second, first] {
+        let outcome = catalogue.seed(&bundle, id, budgets()).await;
+        assert!(
+            outcome.failure.is_none() && outcome.installed.is_empty() && outcome.skipped.is_empty(),
+            "{}",
+            outcome.report()
+        );
+    }
+    kept.enabled = false;
+    assert_eq!(
+        catalogue.installation(second, &plugin()).expect("records"),
+        Some(kept)
+    );
+    assert!(
+        catalogue
+            .installation(first, &plugin())
+            .expect("records")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_shared_seed_installs_in_both_environments() {
+    seed_both(environment(), EnvironmentId::new(Uuid::from_bytes([1; 16]))).await;
+}
+
+#[tokio::test]
+async fn a_shared_seed_installs_in_reverse_order() {
+    seed_both(EnvironmentId::new(Uuid::from_bytes([1; 16])), environment()).await;
+}
+
+#[tokio::test]
+async fn leaving_an_owners_installation_does_not_block_another_environment() {
+    let home = tempfile::tempdir().expect("a directory");
+    let other = tempfile::tempdir().expect("a directory");
+    let mine = adapter(other.path()).await;
+    let bundle = seed_bundle(&adapter(home.path()).await);
+    let mut catalogue = offline(home.path());
+    install_from_owner(&mut catalogue, &mine, "mine").await;
+    let before = installed(&catalogue).expect("installed");
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(outcome.left, [plugin()], "{}", outcome.report());
+    let format = recorded_format(home.path());
+    drop(catalogue);
+
+    let mut catalogue = offline(home.path());
+    let elsewhere = EnvironmentId::new(Uuid::from_bytes([1; 16]));
+    let outcome = catalogue.seed(&bundle, elsewhere, budgets()).await;
+    assert_eq!(
+        outcome.installed,
+        [plugin()],
+        "leaving the first installation blocked the second"
+    );
+    assert_eq!(
+        format, 3,
+        "leaving the installation required a scoped decision"
+    );
+    assert_eq!(installed(&catalogue), Some(before));
+    assert!(
+        catalogue
+            .installation(elsewhere, &plugin())
+            .expect("records")
+            .expect("installed")
+            .grant
+            .capabilities()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_shared_seed_raises_the_format_only_with_its_first_package_decision() {
+    let home = tempfile::tempdir().expect("a directory");
+    let bundle = seed_bundle(&adapter(home.path()).await);
+    let mut catalogue = offline(home.path());
+    let db = rusqlite::Connection::open(
+        catalogue
+            .root()
+            .join(kr_plugin_catalogue::db::DATABASE_FILE),
+    )
+    .expect("opens");
+    db.execute_batch(
+        "CREATE TRIGGER refuse_decision AFTER INSERT ON settings
+         WHEN NEW.name GLOB 'seed_installed:*' BEGIN SELECT RAISE(ABORT, 'decision refused'); END;",
+    )
+    .expect("a failed write");
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_some());
+    assert_eq!(outcome.activated, Some(bundle.generation()));
+    assert!(installed(&catalogue).is_none());
+    assert!(!has_record(&catalogue, "seed_installed:"));
+    assert_eq!(recorded_format(home.path()), 2);
+    db.execute_batch("DROP TRIGGER refuse_decision")
+        .expect("writes work again");
+    drop(db);
+    drop(catalogue);
+
+    let mut catalogue = offline(home.path());
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+    assert_eq!(
+        recorded_format(home.path()),
+        3,
+        "a scoped installation must exclude older readers"
+    );
+    let before = records(&catalogue);
+    drop(catalogue);
+    assert!(
+        kr_plugin_catalogue::db::Db::open_as_an_older_release(&home.path().join("catalogue"), 2)
+            .is_err()
+    );
+    assert_eq!(records(&offline(home.path())), before);
+}
+
+/// An older shared store can retain just one global record after an uninstall.
+#[tokio::test]
+async fn a_new_tester_root_preserves_unscoped_decisions_in_a_shared_store() {
+    let first = tempfile::tempdir().expect("a directory");
+    let second = tempfile::tempdir().expect("a directory");
+    let old = Generation::build(first.path(), agent_spec(1)).await;
+    let new = Generation::build(second.path(), agent_spec(1)).await;
+    let elsewhere = EnvironmentId::new(Uuid::from_bytes([1; 16]));
+    let key = format!("seed_installed:{}", plugin());
+    for value in ["installed", "left"] {
+        let home = tempfile::tempdir().expect("a directory");
+        let mut catalogue = offline(home.path());
+        let trust = support::tester_trust_of(&old);
+        catalogue.trust_as(trust.clone());
+        let bundle = seed_bundle_trusting(&old, trust);
+        let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+        assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+        let path = catalogue
+            .root()
+            .join(kr_plugin_catalogue::db::DATABASE_FILE);
+        drop(catalogue);
+
+        let db = rusqlite::Connection::open(path).expect("opens");
+        assert_eq!(
+            db.execute(
+                "UPDATE settings SET name = ?1, value = ?2 WHERE name GLOB 'seed_installed:*'",
+                rusqlite::params![key, value],
+            )
+            .expect("an older decision"),
+            1
+        );
+        drop(db);
+
+        for generation in [&old, &new, &new] {
+            let mut catalogue = offline(home.path());
+            let trust = support::tester_trust_of(generation);
+            catalogue.trust_as(trust.clone());
+            let bundle = seed_bundle_trusting(generation, trust);
+            let outcome = catalogue.seed(&bundle, elsewhere, budgets()).await;
+            assert!(
+                outcome.failure.is_none() && outcome.skipped.is_empty(),
+                "{}",
+                outcome.report()
+            );
+            assert!(
+                outcome.installed.is_empty(),
+                "rotation lost the unscoped decision"
+            );
+            assert!(
+                catalogue
+                    .installation(elsewhere, &plugin())
+                    .expect("records")
+                    .is_none()
+            );
+            assert!(records(&catalogue).contains(&(key.clone(), value.to_owned())));
+        }
+        assert!(
+            !installed(&offline(home.path()))
+                .expect("still installed")
+                .enabled
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_decision_never_permits_a_new_installation() {
+    let home = tempfile::tempdir().expect("a directory");
+    let bundle = seed_bundle(&adapter(home.path()).await);
+    let mut catalogue = offline(home.path());
+    catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+    assert!(
+        catalogue
+            .seed(&bundle, environment(), budgets())
+            .await
+            .failure
+            .is_some()
+    );
+    let db = rusqlite::Connection::open(
+        catalogue
+            .root()
+            .join(kr_plugin_catalogue::db::DATABASE_FILE),
+    )
+    .expect("opens");
+    drop(catalogue);
+    db.execute(
+        "INSERT INTO settings (name, value) VALUES (?1, CAST(X'ff' AS TEXT))",
+        [format!("seed_installed:{}", plugin())],
+    )
+    .expect("a damaged older record");
+    drop(db);
+    let mut catalogue = offline(home.path());
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert!(matches!(
+        outcome.failure,
+        Some(CatalogueError::StorageUnavailable { .. })
+    ));
+    assert!(installed(&catalogue).is_none());
+    assert_eq!(recorded_format(home.path()), 2);
+}
+
 /// A shared catalogue keeps an owner's removal across upgrades without blocking another environment.
 #[tokio::test]
 async fn an_uninstall_before_the_first_seed_survives_restart_and_a_new_tester_root() {
@@ -806,15 +1124,7 @@ async fn a_controller_keeps_the_removal_through_a_tester_root_change() {
     let home = tempfile::tempdir().expect("a directory");
     let other = tempfile::tempdir().expect("a directory");
     let mine = adapter(other.path()).await;
-    let open = || {
-        Catalogue::open_environment(
-            &home.path().join("catalogue"),
-            Arc::new(kr_plugin_catalogue::UnboundBroker),
-            local(),
-            environment(),
-        )
-        .expect("the environment's catalogue")
-    };
+    let open = || controller_store(home.path());
     let mut catalogue = open();
     install_from_owner(&mut catalogue, &mine, "mine").await;
     catalogue
@@ -2493,7 +2803,7 @@ async fn the_seed_writes_the_mark_only_for_a_tester_root() {
 
     // And the development lineage, as every store has been seeded until now.
     let development = tempfile::tempdir().expect("a temporary directory");
-    let mut seeded = offline(development.path());
+    let mut seeded = controller_store(development.path());
     let outcome = seeded
         .seed(&seed_bundle(&generation), environment(), budgets())
         .await;
@@ -2502,6 +2812,10 @@ async fn the_seed_writes_the_mark_only_for_a_tester_root() {
     assert_eq!(value, "1", "a seed under another root keeps today's value");
     assert!(!seeded.is_tester_enrolment(&key).expect("records"));
     assert_eq!(recorded_format(development.path()), 2);
+    assert!(records(&seeded).contains(&(
+        format!("seed_installed:{}", plugin()),
+        "installed".to_owned()
+    )));
     assert_eq!(
         seeded.repositories().expect("records")[0]
             .metadata_url
@@ -2524,7 +2838,7 @@ async fn a_release_from_before_the_mark_refuses_a_marked_store_and_changes_nothi
     let generation = adapter(scratch.path()).await;
 
     let plain = tempfile::tempdir().expect("a temporary directory");
-    let mut unmarked = offline(plain.path());
+    let mut unmarked = controller_store(plain.path());
     let outcome = unmarked
         .seed(&seed_bundle(&generation), environment(), budgets())
         .await;
