@@ -84,6 +84,7 @@ use std::time::Duration;
 use companion_tauri::account::carrier::{Boxed, Carrier, Ending, Plan, Unavailable};
 use companion_tauri::account::{Account, AccountSlot};
 use companion_tauri::acquisition::Rates;
+use companion_tauri::device::usefile::{Mark, UseState};
 use companion_tauri::inbox::testing::HostInboxState;
 use companion_tauri::inbox::{HostInbox, InboxDesk};
 use companion_tauri::lease::LeaseDesk;
@@ -91,8 +92,10 @@ use companion_tauri::owner::Owner;
 use kr_client::Session;
 use kr_client::organisation::{LeaseStop, LeaseTimer};
 use kr_client::pairing::BoxFuture;
+use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::link::LinkError;
 use kr_client::pairing::owner::{Ceremony, CeremonyKind, CeremonyOutcome, ReviewOutcome};
+use kr_client::pairing::paired::PairedHost;
 use kr_client::services::account::{
     AccountService, AccountToken, Client, IssuedGrant, PendingAuthorisation, RefreshToken,
     SignedInAccount,
@@ -2918,6 +2921,28 @@ impl Ceremony for GatedCeremony {
     }
 }
 
+/// Makes the file that keeps the choice of host list `record` as a pairing that the take-up has
+/// seen. The take-up takes up a pairing that no computer in use and no earlier decision has seen,
+/// and the scene below records its owned host after the application started: the take-up would
+/// start a keeper to the host beside the watcher, which these cases are not about. The write holds
+/// the choice gate, as every write of that file does.
+async fn seen_before_it_is_recorded(phone: &Phone, record: &PairedHost) {
+    let state = UseState {
+        in_use: None,
+        seen: BTreeSet::from([Mark::of(&PairingId::of(record))]),
+    };
+    let file = phone.data.path().join("command-host");
+    let handle = phone.companion.app.handle().clone();
+    tokio::task::spawn_blocking(move || {
+        handle
+            .state::<companion_tauri::AppState>()
+            .under_the_choice_gate(|| companion_tauri::device::usefile::write(&file, &state))
+    })
+    .await
+    .expect("the choice gate is taken")
+    .expect("the file that keeps the choice is written");
+}
+
 /// The host's owner as a second device of the test's: it holds the owner's keys, and its record of
 /// the host says the host's grant for it answers to the organisation, as a member's does. The host
 /// asks nothing of it (its grant on the host names no organisation) and refuses the lease it is
@@ -2944,8 +2969,7 @@ impl OwnerDevice {
             ceremony,
         )
         .await;
-        support::record_owned_under(
-            &phone.companion.device(),
+        let owned = support::owned_under(
             &rig.fixture.host,
             "the test host",
             OrganisationRequirement {
@@ -2953,6 +2977,14 @@ impl OwnerDevice {
                 policy_revision: rig.fixture.revision,
             },
         );
+        seen_before_it_is_recorded(&phone, &owned).await;
+        phone
+            .companion
+            .device()
+            .pairing()
+            .hosts
+            .record(owned)
+            .expect("the host is recorded");
         Self {
             phone,
             tokens,

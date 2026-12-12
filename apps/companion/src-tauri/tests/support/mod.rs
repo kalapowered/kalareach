@@ -378,37 +378,32 @@ pub fn record_owned(device: &Device, host: &Host, name: &str) {
         .expect("the host is recorded");
 }
 
-/// Records `host`, which was started with this computer's keys as its owner, as a host this
+/// The record of `host`, which was started with this computer's keys as its owner, as a host this
 /// computer owns whose grant answers to the organisation `requirement` names, as far as this
-/// computer's own record goes.
-pub fn record_owned_under(
-    device: &Device,
+/// computer's own record goes. The caller records it.
+pub fn owned_under(
     host: &Host,
     name: &str,
     requirement: kr_protocol::grant::OrganisationRequirement,
-) {
+) -> PairedHost {
     let record = host.owner.clone().expect("the owner device");
     let identity = host.network().pairing().identity();
-    device
-        .pairing()
-        .hosts
-        .record(PairedHost {
-            host_device_id: identity.device_id,
-            host_key_revision: DeviceKeyRevision::new(1),
-            host_keys: identity.keys,
-            host_endpoint_id: host.network().endpoint_id(),
-            network_config: host.network().network_config().expect("the configuration"),
-            device_id: record.device_id,
-            grant_id: record.grant.grant_id,
-            proposed_grant: kr_protocol::pairing::ProposedGrant {
-                organisation: kr_protocol::scalars::Nullable::some(requirement),
-                ..kr_pairing::grants::personal_owner_grant()
-            },
-            name: Some(name.to_owned()),
-            paired_at_ms: record.paired_at_ms.get(),
-            device_key_revision: DeviceKeyRevision::new(1),
-        })
-        .expect("the host is recorded");
+    PairedHost {
+        host_device_id: identity.device_id,
+        host_key_revision: DeviceKeyRevision::new(1),
+        host_keys: identity.keys,
+        host_endpoint_id: host.network().endpoint_id(),
+        network_config: host.network().network_config().expect("the configuration"),
+        device_id: record.device_id,
+        grant_id: record.grant.grant_id,
+        proposed_grant: kr_protocol::pairing::ProposedGrant {
+            organisation: kr_protocol::scalars::Nullable::some(requirement),
+            ..kr_pairing::grants::personal_owner_grant()
+        },
+        name: Some(name.to_owned()),
+        paired_at_ms: record.paired_at_ms.get(),
+        device_key_revision: DeviceKeyRevision::new(1),
+    }
 }
 
 /// Whether this computer is in contact with the host named `name`, as the pairing screen shows it.
