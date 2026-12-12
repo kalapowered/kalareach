@@ -422,7 +422,7 @@ async fn a_host_chosen_before_is_reached_again_when_the_application_starts() {
         false,
         "nothing is reached until the application takes the host up"
     );
-    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
+    support::took_up(restarted.app.handle()).await;
     let back = connection(&restarted, true).await;
     assert_eq!(back["rights"], json!(["session.view"]));
     restarted
@@ -1138,13 +1138,17 @@ async fn a_choice_of_host_that_cannot_be_kept_is_not_made() {
     .await
     .expect("the decision marks the new pairing seen");
     let handle = companion.app.handle().clone();
-    tokio::task::spawn_blocking(move || {
-        handle
-            .state::<companion_tauri::AppState>()
-            .under_the_choice_gate(|| ());
-    })
+    tokio::time::timeout(
+        WATCHDOG,
+        tokio::task::spawn_blocking(move || {
+            handle
+                .state::<companion_tauri::AppState>()
+                .under_the_choice_gate(|| ());
+        }),
+    )
     .await
-    .expect("the gate is free once the decision has written");
+    .expect("the gate is free within its bound once the decision has written")
+    .expect("the gate was taken");
     let view = companion
         .call("pairing_view", json!({}))
         .expect("the pairing screen");
@@ -1277,7 +1281,7 @@ async fn a_phone_its_host_revoked_can_forget_that_host() {
         Arc::new(NoOwner),
         StubIntake::holding("", false),
     );
-    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
+    support::took_up(restarted.app.handle()).await;
     assert_eq!(
         restarted
             .call("pairing_view", json!({}))
@@ -1432,7 +1436,7 @@ async fn a_choice_made_from_a_listing_that_has_since_forgotten_the_host_is_refus
         Arc::new(NoOwner),
         StubIntake::holding("", false),
     );
-    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
+    support::took_up(restarted.app.handle()).await;
     assert_eq!(
         restarted
             .call("connection_state", json!({}))
@@ -1592,7 +1596,7 @@ async fn resuming_the_host_in_use_is_told_once_with_its_host() {
         StubIntake::holding("", false),
     );
     let before = companion.told_connection().len();
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    support::took_up(companion.app.handle()).await;
     connection(companion, true).await;
     companion.told_everything().await;
     let told = companion.told_connection();

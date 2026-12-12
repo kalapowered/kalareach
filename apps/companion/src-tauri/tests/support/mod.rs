@@ -53,6 +53,14 @@ pub const fn through_rounds(rounds: u32) -> Duration {
         .saturating_add(WATCHDOG)
 }
 
+/// Takes the host up now, as the application does at its start, and waits for it at most
+/// [`WATCHDOG`]: a take-up that does not end fails the case at its own bound.
+pub async fn took_up<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    tokio::time::timeout(WATCHDOG, companion_tauri::hosts::take_up_now(app))
+        .await
+        .expect("the take-up ends within its bound");
+}
+
 /// The file the record of the slow phone-session waits is kept in, in the run's evidence folder.
 pub const WAIT_RECORD: &str = "companion-phone-session-waits.txt";
 
@@ -126,6 +134,30 @@ pub fn on_relay(relay: &str, resolver: &str) -> kr_transport::config::EndpointCo
             ..kr_transport::config::DiscoveryConfig::default()
         },
         ..kr_transport::config::EndpointConfig::default()
+    }
+}
+
+/// Makes the page's call of `command` with `body` in `window`, and waits for what the page receives.
+fn invoke(
+    window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    command: String,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, serde_json::Value> {
+    let answered = tauri::test::get_ipc_response(
+        window,
+        tauri::webview::InvokeRequest {
+            cmd: command,
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: BUNDLE.parse().expect("the bundle's address"),
+            body: tauri::ipc::InvokeBody::Json(body),
+            headers: Default::default(),
+            invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+        },
+    );
+    match answered {
+        Ok(answer) => Ok(answer.deserialize().expect("an answer the page can read")),
+        Err(refusal) => Err(refusal),
     }
 }
 
@@ -1148,13 +1180,20 @@ impl Companion {
 
     /// Calls `command` as `call` does and keeps what the page receives as `call` keeps it, but waits
     /// for the answer at most `within`: a call that does not answer fails the case at its own bound.
+    /// The call runs on a plain thread of its own and answers through a channel; at the bound the
+    /// thread is left behind, and the end of the runtime does not wait for it.
     pub async fn call_within(
         &self,
         command: &str,
         body: serde_json::Value,
         within: Duration,
     ) -> Result<serde_json::Value, serde_json::Value> {
-        let answered = tokio::time::timeout(within, self.start_call(command, body))
+        let (answer, receiver) = tokio::sync::oneshot::channel();
+        let (window, name) = (self.window.clone(), command.to_owned());
+        std::thread::spawn(move || {
+            let _ = answer.send(invoke(&window, name, body));
+        });
+        let answered = tokio::time::timeout(within, receiver)
             .await
             .unwrap_or_else(|_| panic!("{command} answers within {within:?}"))
             .expect("the call ran");
@@ -1174,24 +1213,7 @@ impl Companion {
     ) -> tokio::task::JoinHandle<Result<serde_json::Value, serde_json::Value>> {
         let window = self.window.clone();
         let command = command.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let answered = tauri::test::get_ipc_response(
-                &window,
-                tauri::webview::InvokeRequest {
-                    cmd: command,
-                    callback: tauri::ipc::CallbackFn(0),
-                    error: tauri::ipc::CallbackFn(1),
-                    url: BUNDLE.parse().expect("the bundle's address"),
-                    body: tauri::ipc::InvokeBody::Json(body),
-                    headers: Default::default(),
-                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
-                },
-            );
-            match answered {
-                Ok(answer) => Ok(answer.deserialize().expect("an answer the page can read")),
-                Err(refusal) => Err(refusal),
-            }
-        })
+        tokio::task::spawn_blocking(move || invoke(&window, command, body))
     }
 
     /// Every state `channel` has been sent so far.

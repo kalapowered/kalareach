@@ -293,7 +293,7 @@ async fn owned_hosts_that_cannot_be_listed_are_not_asked_and_the_answer_says_so(
     // The connection that the application holds to the host in use is asked over, and it stands
     // until a settle step reads the list: the case runs that step, as a return of the person does,
     // so that no connection is held to a host that nothing says is in use.
-    companion_tauri::hosts::take_up_now(rig.companion.app.handle()).await;
+    support::took_up(rig.companion.app.handle()).await;
     let unread = rig.asked().await;
     assert!(
         unread.not_asked,
@@ -494,7 +494,7 @@ async fn a_paired_host_the_run_did_not_dial_is_not_in_the_map() {
         Arc::new(Confirms),
         StubIntake::holding("", false),
     );
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    support::took_up(companion.app.handle()).await;
     connected(&companion).await;
     assert_eq!(
         control.relay_urls().await,
