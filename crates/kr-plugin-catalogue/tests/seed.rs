@@ -4124,20 +4124,24 @@ async fn a_decision_outlives_restoration_of_the_history_row() {
     }
 }
 
+fn metadata_only(generation: &Generation) -> SeedBundle {
+    let (lock, mut files) = seed_files(generation);
+    let mut lock: serde_json::Value = serde_json::from_str(&lock).expect("lock");
+    lock["packages"] = serde_json::json!([]);
+    files.retain(|name, _| !name.starts_with("targets/packages/"));
+    SeedBundle::from_files(
+        lock.to_string().as_bytes(),
+        files,
+        seed_bundle(generation).trust().clone(),
+    )
+    .expect("metadata alone")
+}
+
 #[tokio::test]
 async fn later_packages_and_releases_require_continuous_tracking() {
     let scratch = tempfile::tempdir().expect("directory");
     let generation = adapter(scratch.path()).await;
-    let (lock, mut files) = seed_files(&generation);
-    let mut lock: serde_json::Value = serde_json::from_str(&lock).expect("lock");
-    lock["packages"] = serde_json::json!([]);
-    files.retain(|name, _| !name.starts_with("targets/packages/"));
-    let empty = SeedBundle::from_files(
-        lock.to_string().as_bytes(),
-        files,
-        seed_bundle(&generation).trust().clone(),
-    )
-    .expect("metadata alone");
+    let empty = metadata_only(&generation);
     let bundle = seed_bundle(&generation);
     let mut tracked = Vec::new();
     for first in [&empty, &bundle] {
@@ -4440,24 +4444,60 @@ async fn setup_and_seed_honour_the_same_scoped_removal() {
     record(environment());
     assert!(suggestions(&catalogue).is_empty(), "a removal vetoes setup");
 
-    writer
-        .execute_batch(
-            "DELETE FROM setup_history;
-             DELETE FROM settings WHERE name GLOB 'setup:decision:*'",
-        )
-        .expect("lose the package history");
-    catalogue.stop_seed_at(None);
-    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
-    assert!(outcome.failure.is_none(), "{}", outcome.report());
-    assert!(outcome.installed.is_empty());
-    assert_eq!(
+    // Introduce the package after enrolment. Deleting an existing decision
+    // would itself retire the origin before the seed could check the marker.
+    let empty = metadata_only(&generation);
+    for removed in [false, true] {
+        let home = tempfile::tempdir().expect("directory");
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(bundle.trust().clone());
+        catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+        let first = catalogue.seed(&empty, environment(), budgets()).await;
+        assert!(
+            first.enrolled && first.activated.is_some(),
+            "{}",
+            first.report()
+        );
+        let writer = old_connection(home.path());
+        let owner = if removed {
+            environment()
+        } else {
+            EnvironmentId::new(Uuid::from_bytes([1; 16]))
+        };
         writer
-            .query_row("SELECT count(*) FROM setup_history", [], |row| row
-                .get::<_, i64>(0))
-            .expect("history count"),
-        0,
-        "a removal prevents new package history"
-    );
+            .execute(
+                "INSERT INTO settings VALUES (?1,'left')",
+                [format!("seed_installed:{owner}:{}", plugin())],
+            )
+            .expect("scoped decision");
+        let count = || {
+            writer
+                .query_row("SELECT count(*) FROM setup_history", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .expect("history count")
+        };
+        assert_eq!(count(), 0);
+        assert_eq!(
+            writer
+                .query_row(
+                    "SELECT value FROM settings WHERE name='setup:origin'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .expect("live origin"),
+            environment().to_string()
+        );
+        catalogue.stop_seed_at(None);
+        let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
+        assert_eq!(outcome.installed.is_empty(), removed);
+        assert_eq!(
+            count(),
+            i64::from(!removed),
+            "only the scoped removal prevents new history"
+        );
+    }
 }
 
 #[tokio::test]
