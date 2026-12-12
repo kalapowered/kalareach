@@ -2735,7 +2735,14 @@ async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
     .await;
     let trust = generations::tester_trust_of(&generation);
     let bundle = generations::seed_bundle_trusting(&generation, trust.clone());
-    for mode in ["local", "device", "uncertain", "reinstalled", "fault", "setup"] {
+    for mode in [
+        "local",
+        "device",
+        "uncertain",
+        "reinstalled",
+        "fault",
+        "setup",
+    ] {
         let mut host = if mode == "setup" {
             host()
         } else {
@@ -2914,7 +2921,11 @@ async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
         assert!(outcome.failure.is_none(), "{}", outcome.report());
         assert!(outcome.enrolled);
         if mode == "setup" {
-            assert_eq!(format(), 4, "the tester enrolment preserves package history");
+            assert_eq!(
+                format(),
+                4,
+                "the tester enrolment preserves package history"
+            );
             assert_eq!(
                 db.query_row("SELECT count(*) FROM setup_history", [], |row| row
                     .get::<_, i64>(0))
