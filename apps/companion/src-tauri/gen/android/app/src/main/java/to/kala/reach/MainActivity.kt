@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import app.tauri.AppPlugin
 import to.kala.reach.companion.mobile.CallBridgeHolder
 import to.kala.reach.companion.mobile.CurrentTokenHolder
+import to.kala.reach.companion.mobile.PendingBack
 import to.kala.reach.companion.push.FirebaseCurrentToken
 import to.kala.reach.companion.voice.PeerHook
 import to.kala.reach.companion.voice.VoiceCallBridge
@@ -19,10 +20,12 @@ private const val AFTER_UPDATE = "to.kala.reach.webview.returned"
 // A replacement activity inherits this flag. A new process starts with its own Tauri setup.
 internal class BackRegistration : ViewModel() {
   var bound = false
+  val pending = PendingBack()
 }
 
 class MainActivity : TauriActivity() {
   private val backRegistration by viewModels<BackRegistration>()
+  private val startupBack by lazy { StartupBack(this, backRegistration.pending) }
   private var afterUpdate = false
   private var page: WebView? = null
 
@@ -35,6 +38,7 @@ class MainActivity : TauriActivity() {
       getPluginManager().load(null, "app", AppPlugin(this), "null")
     }
     backRegistration.bound = true
+    startupBack.attach(webView)
     page = webView
     ViewCompat.requestApplyInsets(findViewById(android.R.id.content))
   }
@@ -62,6 +66,7 @@ class MainActivity : TauriActivity() {
     // view exists, so a chooser cannot make a file while this runs.
     if (restored == null) removeCameraPhotos()
     super.onCreate(restored)
+    startupBack.install()
     installKeyboardInsets(findViewById(android.R.id.content)) { page }
   }
 
