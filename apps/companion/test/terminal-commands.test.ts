@@ -137,6 +137,7 @@ describe('the reader of the terminal commands an agent declares', () => {
       ['a text', 'listed'],
       ['a list', []],
       ['an unknown state', listedWith({ state: 'qualified' })],
+      ['an unknown state with no commands', listedWith({ state: 'hidden', commands: [] })],
       ['no state', listedWith({ state: undefined })],
       ['no binding', listedWith({ binding: undefined })],
       ['a binding with no revision', listedWith({ binding: { ...listed.binding, binding_revision: 4 } })],
