@@ -8,16 +8,24 @@ use kr_protocol::confirmation::PluginSetupPlan;
 use kr_protocol::ids::{ActionId, ActorId, DeviceId, GrantId};
 use kr_protocol::receipt::ReceiptState;
 use kr_protocol::scalars::Digest256;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 struct Answer {
     digest: Digest256,
     confirmed: bool,
     stand: bool,
+    spent: AtomicUsize,
+    published: AtomicBool,
     after_package: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Authority for Answer {
     fn check(&self) -> CatalogueResult<()> {
+        if self.published.swap(false, Ordering::SeqCst)
+            && let Some(change) = &self.after_package
+        {
+            change();
+        }
         Ok(())
     }
     fn commit(
@@ -31,18 +39,22 @@ impl Authority for Answer {
             });
         }
         commit()?;
-        if matches!(effect, Effect::Package(_))
-            && let Some(change) = &self.after_package
-        {
-            change();
+        if matches!(effect, Effect::Package(_)) {
+            self.published.store(true, Ordering::SeqCst);
         }
         Ok(())
     }
     fn owner_confirmed(&self) -> bool {
         self.confirmed
     }
-    fn setup_digest(&self) -> Option<Digest256> {
-        Some(self.digest)
+    fn confirm_setup(&self, digest: Digest256) -> CatalogueResult<()> {
+        if !self.confirmed || digest != self.digest {
+            return Err(CatalogueError::InvalidArgument {
+                detail: "unconfirmed".to_owned(),
+            });
+        }
+        self.spent.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -84,6 +96,7 @@ async fn fixture(prior: SetupPrior) -> (tempfile::TempDir, Catalogue, PluginSetu
             DeviceId::new(Uuid::from_bytes([4; 16])),
             &actor,
             Digest256::from_bytes([5; 32]),
+            Digest256::from_bytes([8; 32]),
         )
         .expect("plan");
     let key = ReceiptKey::new(actor.as_str(), params.action_id.to_string());
@@ -101,7 +114,7 @@ async fn fixture(prior: SetupPrior) -> (tempfile::TempDir, Catalogue, PluginSetu
     (home, catalogue, plan, key)
 }
 
-async fn apply(
+fn apply(
     catalogue: &mut Catalogue,
     plan: &PluginSetupPlan,
     key: &ReceiptKey,
@@ -118,7 +131,7 @@ async fn apply(
         Ok(vec![1, 2, 3])
     };
     let mut change = Change::settling(answer, key.clone(), 2, &mut settle);
-    catalogue.setup_with(plan, &mut change).await.map(|_| ())
+    catalogue.setup_with(plan, &mut change).map(|_| ())
 }
 
 #[tokio::test]
@@ -129,6 +142,8 @@ async fn setup_settles_one_enabled_installation_and_the_exact_receipt() {
             digest: plan.action_digest().expect("digest"),
             confirmed: true,
             stand: true,
+            spent: AtomicUsize::new(0),
+            published: AtomicBool::new(false),
             after_package: None,
         };
         let before = installed(&catalogue);
@@ -136,35 +151,18 @@ async fn setup_settles_one_enabled_installation_and_the_exact_receipt() {
         assert!(
             catalogue
                 .setup_with(&plan, &mut Change::new(&answer))
-                .await
                 .is_err()
         );
         answer.confirmed = false;
-        assert!(
-            apply(&mut catalogue, &plan, &key, &answer, true)
-                .await
-                .is_err()
-        );
+        assert!(apply(&mut catalogue, &plan, &key, &answer, true).is_err());
         answer.confirmed = true;
         answer.digest = Digest256::from_bytes([0; 32]);
-        assert!(
-            apply(&mut catalogue, &plan, &key, &answer, true)
-                .await
-                .is_err()
-        );
+        assert!(apply(&mut catalogue, &plan, &key, &answer, true).is_err());
         answer.digest = plan.action_digest().expect("digest");
         answer.stand = false;
-        assert!(
-            apply(&mut catalogue, &plan, &key, &answer, true)
-                .await
-                .is_err()
-        );
+        assert!(apply(&mut catalogue, &plan, &key, &answer, true).is_err());
         answer.stand = true;
-        assert!(
-            apply(&mut catalogue, &plan, &key, &answer, false)
-                .await
-                .is_err()
-        );
+        assert!(apply(&mut catalogue, &plan, &key, &answer, false).is_err());
         assert_eq!(installed(&catalogue), before);
         assert_eq!(catalogue.admission_revision().expect("revision"), revision);
         assert_eq!(
@@ -175,9 +173,8 @@ async fn setup_settles_one_enabled_installation_and_the_exact_receipt() {
                 .state,
             ReceiptState::Dispatching
         );
-        apply(&mut catalogue, &plan, &key, &answer, true)
-            .await
-            .expect("confirmed setup");
+        let applied = apply(&mut catalogue, &plan, &key, &answer, true);
+        assert!(applied.is_ok(), "{applied:?}");
         let item = installed(&catalogue).expect("installed");
         assert!(item.enabled);
         assert_eq!(item.package_digest.to_string(), plan.params.package_digest);
@@ -196,11 +193,7 @@ async fn setup_settles_one_enabled_installation_and_the_exact_receipt() {
         let receipt = catalogue.receipt(&key).expect("read").expect("receipt");
         assert_eq!(receipt.state, ReceiptState::Applied);
         assert_eq!(receipt.result, Some(vec![1, 2, 3]));
-        assert!(
-            apply(&mut catalogue, &plan, &key, &answer, true)
-                .await
-                .is_err()
-        );
+        assert!(apply(&mut catalogue, &plan, &key, &answer, true).is_err());
         assert_eq!(
             catalogue.admission_revision().expect("revision"),
             revision + 1
@@ -241,7 +234,8 @@ async fn setup_refuses_a_different_offer_or_an_intervening_owner_decision() {
                     &other,
                     plan.host_device_id,
                     &plan.actor_id,
-                    plan.pairing_digest
+                    plan.pairing_digest,
+                    plan.selection_digest
                 )
                 .is_err()
         );
@@ -250,6 +244,8 @@ async fn setup_refuses_a_different_offer_or_an_intervening_owner_decision() {
         digest: plan.action_digest().expect("digest"),
         confirmed: true,
         stand: true,
+        spent: AtomicUsize::new(0),
+        published: AtomicBool::new(false),
         after_package: None,
     };
     catalogue
@@ -261,11 +257,7 @@ async fn setup_refuses_a_different_offer_or_an_intervening_owner_decision() {
         .await
         .expect("enable");
     let revision = catalogue.admission_revision().expect("revision");
-    assert!(
-        apply(&mut catalogue, &plan, &key, &answer, true)
-            .await
-            .is_err()
-    );
+    assert!(apply(&mut catalogue, &plan, &key, &answer, true).is_err());
     assert_eq!(catalogue.admission_revision().expect("revision"), revision);
     assert!(
         installed(&catalogue)
@@ -284,16 +276,14 @@ async fn setup_rechecks_the_snapshot_after_staging_before_any_row_changes() {
         digest: plan.action_digest().expect("digest"),
         confirmed: true,
         stand: true,
+        spent: AtomicUsize::new(0),
+        published: AtomicBool::new(false),
         after_package: Some(Box::new(move || {
             let old = old_connection(&path);
             assert_eq!(old.execute("UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE name='admission_revision'",[]).expect("advance revision"),1);
         })),
     };
-    assert!(
-        apply(&mut catalogue, &plan, &key, &answer, true)
-            .await
-            .is_err()
-    );
+    assert!(apply(&mut catalogue, &plan, &key, &answer, true).is_err());
     assert_eq!(
         catalogue.admission_revision().expect("revision"),
         plan.admission_revision.get() + 1
@@ -307,4 +297,55 @@ async fn setup_rechecks_the_snapshot_after_staging_before_any_row_changes() {
             .state,
         ReceiptState::Dispatching
     );
+}
+
+#[tokio::test]
+async fn setup_checks_the_claim_and_repository_before_spending_or_staging() {
+    for wrong in ["key", "method", "state", "enrolment", "revision", "missing"] {
+        let (home, mut catalogue, mut plan, mut key) = fixture(SetupPrior::NeverInstalled).await;
+        let old = old_connection(home.path());
+        match wrong {
+            "key" => key = ReceiptKey::new("device:another", plan.params.action_id.to_string()),
+            "method" => assert_eq!(
+                old.execute("UPDATE receipts SET method='plugin.install'", [])
+                    .expect("method"),
+                1
+            ),
+            "state" => assert_eq!(
+                old.execute("UPDATE receipts SET state='rejected'", [])
+                    .expect("state"),
+                1
+            ),
+            "enrolment" => plan.enrolment.push('0'),
+            "revision" => {
+                plan.admission_revision =
+                    kr_protocol::scalars::U64::new(plan.admission_revision.get() + 1)
+            }
+            _ => assert_eq!(
+                old.execute("DELETE FROM receipts", [])
+                    .expect("remove claim"),
+                1
+            ),
+        }
+        let answer = Answer {
+            digest: plan.action_digest().expect("digest"),
+            confirmed: true,
+            stand: true,
+            spent: AtomicUsize::new(0),
+            published: AtomicBool::new(false),
+            after_package: None,
+        };
+        let result = apply(&mut catalogue, &plan, &key, &answer, true);
+        assert!(
+            matches!(result, Err(CatalogueError::InvalidArgument { .. })),
+            "{wrong}: {result:?}"
+        );
+        assert_eq!(answer.spent.load(Ordering::SeqCst), 0, "{wrong}");
+        assert!(installed(&catalogue).is_none());
+        let store = catalogue
+            .store(&kr_plugin_catalogue::RepositoryId::new("official").expect("id"))
+            .expect("store");
+        assert!(store.package_trees().expect("trees").is_empty());
+        assert!(store.cached_payloads().expect("payloads").is_empty());
+    }
 }

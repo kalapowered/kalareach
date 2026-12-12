@@ -67,9 +67,15 @@ pub trait Authority: Send + Sync {
     /// ceremony accepted, and it checks that confirmation again inside [`Self::commit`].
     fn owner_confirmed(&self) -> bool;
 
-    /// The one setup plan this device's recorded answer covers.
-    fn setup_digest(&self) -> Option<kr_protocol::scalars::Digest256> {
-        None
+    /// Spend the exact setup answer after the locked catalogue checks.
+    ///
+    /// # Errors
+    ///
+    /// Every authority except a paired setup admission refuses.
+    fn confirm_setup(&self, _digest: kr_protocol::scalars::Digest256) -> CatalogueResult<()> {
+        Err(CatalogueError::InvalidArgument {
+            detail: "setup requires a paired owner's recorded answer".to_owned(),
+        })
     }
 }
 

@@ -7,6 +7,7 @@ use kr_plugin_sdk::catalogue::CatalogueIndex;
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::ids::PluginId;
 use kr_plugin_sdk::package::Package;
+use kr_plugin_sdk::plugin::PluginManifest;
 use kr_protocol::agent_programs::{AgentSetupOffer, SetupPrior};
 use kr_protocol::ids::EnvironmentId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -325,7 +326,15 @@ impl SetupSource<'_> {
         let previous = records.installation(environment, plugin).ok()?;
         let prior = match (history, previous.as_ref()) {
             (SetupHistory::NeverInstalled, None) => {
-                checked.fits(package)?;
+                if !matches!(
+                    checked
+                        .store
+                        .check_package(digest, self.limits.get().package)
+                        .ok()?,
+                    PackageCheck::Complete(_)
+                ) {
+                    checked.fits(package)?;
+                }
                 SetupPrior::NeverInstalled
             }
             (SetupHistory::UntouchedSeed, Some(item))
@@ -374,7 +383,7 @@ impl SetupSource<'_> {
     }
 }
 
-use crate::{CatalogueError, Change, InstallationView, Transition, Why};
+use crate::{CatalogueError, Change, Effect, InstallationView, PackageCheck, Transition};
 use kr_protocol::catalogue::PluginSetupParams;
 use kr_protocol::confirmation::PluginSetupPlan;
 use kr_protocol::ids::{ActorId, DeviceId};
@@ -394,6 +403,7 @@ impl SetupSource<'_> {
         host_device_id: DeviceId,
         actor_id: &ActorId,
         pairing_digest: Digest256,
+        selection_digest: Digest256,
     ) -> CatalogueResult<PluginSetupPlan> {
         let package = self
             .bundle
@@ -401,8 +411,9 @@ impl SetupSource<'_> {
             .iter()
             .find(|package| package.plugin_id == params.plugin_id)
             .ok_or_else(changed)?;
-        let candidate = self
-            .candidate(records, params.environment_id, package)
+        let checked = self.prepare(records).ok_or_else(changed)?;
+        let (candidate, _) = self
+            .candidate(records, params.environment_id, package, &checked)
             .ok_or_else(changed)?;
         if params.catalogue_id != OFFICIAL
             || params.version != candidate.version
@@ -412,14 +423,21 @@ impl SetupSource<'_> {
         {
             return Err(changed());
         }
-        let enrolled = records
-            .enrolment(&RepositoryId::new(OFFICIAL)?)?
-            .ok_or_else(changed)?;
-        let active = enrolled.active.ok_or_else(changed)?;
-        let index = Store::at(self.root, &enrolled.key).index(&active)?;
-        let entry = index
+        let enrolled = &checked.enrolled;
+        let active = checked.active;
+        let entry = checked
+            .index
             .find(&package.plugin_id, &package.version)
             .ok_or_else(changed)?;
+        extract::check_sdk_range(entry)?;
+        crate::publisher::check(
+            records,
+            self.root,
+            &enrolled.key,
+            &[&enrolled.enrolment.root],
+            &BTreeSet::from([entry.publisher_id.to_string()]),
+            crate::publisher::Doing::Installing,
+        )?;
         let manifest: PluginManifest = serde_json::from_slice(
             self.bundle
                 .payload(entry.manifest_digest, entry.manifest_size_bytes.get())
@@ -427,8 +445,13 @@ impl SetupSource<'_> {
         )
         .map_err(|_| changed())?;
         let grant = setup_grant(params)?;
+        let subject = package.plugin_id.as_str();
+        if manifest.native_bridge.0.is_some() {
+            return Err(changed());
+        }
+        let publisher = Catalogue::publisher_statement(&manifest, &grant, subject)?;
         let statement =
-            Catalogue::manifest_statement(&manifest, &grant, None, package.plugin_id.as_str())?;
+            Catalogue::manifest_statement(&manifest, &grant, publisher.as_deref(), None, subject)?;
         let mut requested: Vec<_> = entry
             .capabilities
             .iter()
@@ -448,6 +471,7 @@ impl SetupSource<'_> {
             host_device_id,
             actor_id: actor_id.clone(),
             pairing_digest,
+            selection_digest,
             enrolment: enrolled.key.to_string(),
             root_digest: enrolled.enrolment.root_digest().to_string(),
             generation: U64::new(active.generation),
@@ -487,6 +511,7 @@ impl Catalogue {
         host: DeviceId,
         actor: &ActorId,
         pairing_digest: Digest256,
+        selection_digest: Digest256,
     ) -> CatalogueResult<PluginSetupPlan> {
         let source = SetupSource {
             root: &self.root,
@@ -495,8 +520,16 @@ impl Catalogue {
             allowed: self.allowed_adapters.as_ref(),
             limits: &self.limits,
         };
-        self.db
-            .read(|records| source.plan(records, params, host, actor, pairing_digest))
+        self.db.read(|records| {
+            source.plan(
+                records,
+                params,
+                host,
+                actor,
+                pairing_digest,
+                selection_digest,
+            )
+        })
     }
 
     /// Applies the confirmed plan and settles its receipt in the same transaction.
@@ -504,31 +537,22 @@ impl Catalogue {
     /// # Errors
     ///
     /// Refuses a stale plan, absent receipt, lost authority or unverifiable bundle.
-    pub async fn setup_with(
+    pub fn setup_with(
         &mut self,
         plan: &PluginSetupPlan,
         change: &mut Change<'_>,
     ) -> CatalogueResult<InstallationView> {
         let authority = change.authority;
-        authority.check()?;
         let params = &plan.params;
         let key = crate::ReceiptKey::new(plan.actor_id.as_str(), params.action_id.to_string());
-        if !authority.owner_confirmed()
-            || authority.setup_digest() != Some(plan.action_digest().map_err(|_| changed())?)
-            || change
-                .settlement
-                .as_ref()
-                .is_none_or(|item| item.key != key)
-            || self.setup_plan(
-                params,
-                plan.host_device_id,
-                &plan.actor_id,
-                plan.pairing_digest,
-            )? != *plan
+        if change
+            .settlement
+            .as_ref()
+            .is_none_or(|item| item.key != key)
         {
             return Err(changed());
         }
-        let bundle = self.embedded.clone().ok_or_else(changed)?;
+        let bundle = self.embedded.as_ref().ok_or_else(changed)?;
         let release = bundle
             .packages()
             .iter()
@@ -539,59 +563,109 @@ impl Catalogue {
         if enrolled.key.as_str() != plan.enrolment {
             return Err(changed());
         }
-        let ready = self
-            .activate_locked(
-                &enrolled,
-                &store,
-                Some(params.environment_id),
-                &params.plugin_id,
-                &release.version,
-                Some(release.manifest.digest),
-                Why::Seed(&bundle),
-                authority,
-            )
-            .await?;
         let source = SetupSource {
             root: &self.root,
             trust: &self.trust,
-            bundle: &bundle,
+            bundle,
             allowed: self.allowed_adapters.as_ref(),
             limits: &self.limits,
         };
-        crate::committing_checked(
-            &mut self.db,
-            &*self.broker,
-            change,
-            |records| {
-                if !records.receipt(&key)?.is_some_and(|record| {
-                    record.claim.method == "plugin.setup"
-                        && record.state == kr_protocol::receipt::ReceiptState::Dispatching
-                }) || source.plan(
-                    records,
-                    params,
-                    plan.host_device_id,
-                    &plan.actor_id,
-                    plan.pairing_digest,
-                )? != *plan
-                {
-                    return Err(changed());
-                }
-                Ok(())
-            },
-            |changes| {
-                let mut installation = Installation::from_package(
-                    &ready,
-                    enrolled.key,
-                    id,
+        let validate = |records: &Records<'_>| -> CatalogueResult<()> {
+            if !records.receipt(&key)?.is_some_and(|record| {
+                record.claim.method == "plugin.setup"
+                    && record.state == kr_protocol::receipt::ReceiptState::Dispatching
+            }) || source.plan(
+                records,
+                params,
+                plan.host_device_id,
+                &plan.actor_id,
+                plan.pairing_digest,
+                plan.selection_digest,
+            )? != *plan
+            {
+                return Err(changed());
+            }
+            Ok(())
+        };
+        // The repository and database write locks exclude both a sync and an owner
+        // edit between proof consumption and publication. No network or reclaim.
+        let pending = self.db.begin()?;
+        pending.read(validate)?;
+        let digest = release.manifest.digest;
+        let limits = self.limits.get().package;
+        let subject = params.plugin_id.as_str();
+        let present = match store.check_package(digest, limits)? {
+            PackageCheck::Complete(package) => Some(crate::admit_kept(&store, *package, subject)?),
+            PackageCheck::PastALimit(limit) => return Err(limit.into()),
+            PackageCheck::Missing { .. } | PackageCheck::Corrupt { .. }
+                if params.prior == SetupPrior::NeverInstalled =>
+            {
+                None
+            }
+            _ => return Err(changed()),
+        };
+        authority.confirm_setup(plan.action_digest().map_err(|_| changed())?)?;
+        authority.check()?;
+        let ready = if let Some(package) = present {
+            package
+        } else {
+            let mut staged = store.stage_package(digest)?;
+            for file in release.files() {
+                let bytes = bundle
+                    .payload(file.digest, file.size_bytes.get())
+                    .ok_or_else(changed)?;
+                staged.write(&file.path, bytes)?;
+            }
+            let verified = extract::check_staged(staged.path(), subject)?;
+            let checked = pending.read(|records| source.prepare(records).ok_or_else(changed))?;
+            let entry = checked
+                .index
+                .find(&params.plugin_id, &release.version)
+                .ok_or_else(changed)?;
+            extract::check_actual(
+                entry,
+                &verified,
+                staged.staged_bytes(),
+                staged.staged_files(),
+                &checked.ledger,
+            )?;
+            pending.read(validate)?;
+            crate::committed(authority, &Effect::Package(digest), move |permit| {
+                staged.activate(permit)
+            })?;
+            match store.check_package(digest, limits)? {
+                PackageCheck::Complete(package) => crate::admit_kept(&store, *package, subject)?,
+                _ => return Err(changed()),
+            }
+        };
+        drop(pending);
+        authority.check()?;
+        crate::committing_checked(&mut self.db, &*self.broker, change, validate, |changes| {
+            if changes.admission_revision()? != plan.admission_revision.get()
+                || changes.setup_history(
                     params.environment_id,
-                    setup_grant(params)?,
-                    enrolled.enrolment.ceiling,
-                );
-                installation.enabled = true;
-                changes.install(&installation)?;
-                let view = crate::installation_view(source.root, changes, installation)?;
-                Ok((view.clone(), Transition::Installed(view)))
-            },
-        )
+                    &params.plugin_id,
+                    &enrolled.key,
+                    digest,
+                )? != Some(match params.prior {
+                    SetupPrior::NeverInstalled => SetupHistory::NeverInstalled,
+                    SetupPrior::UntouchedSeed => SetupHistory::UntouchedSeed,
+                })
+            {
+                return Err(changed());
+            }
+            let mut installation = Installation::from_package(
+                &ready,
+                enrolled.key,
+                id,
+                params.environment_id,
+                setup_grant(params)?,
+                enrolled.enrolment.ceiling,
+            );
+            installation.enabled = true;
+            changes.install(&installation)?;
+            let view = crate::installation_view(source.root, changes, installation)?;
+            Ok((view.clone(), Transition::Installed(view)))
+        })
     }
 }

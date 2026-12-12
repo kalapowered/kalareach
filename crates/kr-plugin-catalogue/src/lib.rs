@@ -2542,6 +2542,7 @@ impl Catalogue {
                 detail: format!("the manifest of {subject} is not a manifest: {source}"),
             })?;
         extract::reconcile(&entry, &manifest, &subject)?;
+        let publisher = Self::publisher_statement(&manifest, grant, &subject)?;
         // A package that declares where its bridge is placed gets the host's reading of it, written
         // from the table the verified manifest pins, which is read only after the range test and
         // by the one function the controller reads it with. A table that cannot be fetched, read
@@ -2558,13 +2559,18 @@ impl Catalogue {
             }
             None => None,
         };
-        Self::manifest_statement(&manifest, grant, placement.as_deref(), &subject)
+        Self::manifest_statement(
+            &manifest,
+            grant,
+            publisher.as_deref(),
+            placement.as_deref(),
+            &subject,
+        )
     }
 
-    fn manifest_statement(
+    fn publisher_statement(
         manifest: &kr_plugin_sdk::plugin::PluginManifest,
         grant: &InstallationGrant,
-        placement: Option<&str>,
         subject: &str,
     ) -> CatalogueResult<Option<String>> {
         let bridge = manifest
@@ -2662,6 +2668,16 @@ impl Catalogue {
                 });
             }
         }
+        Ok(publisher)
+    }
+
+    fn manifest_statement(
+        manifest: &kr_plugin_sdk::plugin::PluginManifest,
+        grant: &InstallationGrant,
+        publisher: Option<&str>,
+        placement: Option<&str>,
+        subject: &str,
+    ) -> CatalogueResult<Option<String>> {
         // A release that asks for the integration and declares none is told so in the reading.
         let integration = grant
             .holds(PluginCapability::CommandIntegrationLaunch)
@@ -2685,14 +2701,15 @@ impl Catalogue {
         let integration = integration.map(|reading| {
             kr_protocol::confirmation::integration_reading(
                 &reading,
-                acp_words
-                    .and(manifest.acp_launch.as_ref())
+                manifest
+                    .acp_launch
+                    .as_ref()
                     .map(kr_plugin_sdk::acp_launch::AcpLaunch::statement)
                     .as_deref(),
             )
         });
         let statement = kr_protocol::confirmation::install_statement(
-            publisher.as_deref(),
+            publisher,
             placement,
             integration.as_deref(),
         );
