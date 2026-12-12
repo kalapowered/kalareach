@@ -172,7 +172,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "NAMED_COMMANDS",
-                            now: "240a0f7ca86e304f9e183315fa337193f9f6e68a3dae871d6ed888b074b33861",
+                            now: "8c0f6949302ba1e3a1604e45985be1d4e8668375eb0e1c0b9f4ef8550db3fc4f",
                             across: &[
                                 (
                                     "absent",
@@ -900,7 +900,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_protocol_gen",
                 name: "described_in",
                 kinds: &[SightKind::Names],
-                now: "ea53febaba4d02ae6ff2cb5f3be9d943c3ad70a8d3f3cf8b95548559d47bde29",
+                now: "453b8a2ae386c1e4fcbe841d7ecd94179b0b4ff775867b0a18f01be70bce6d6e",
                 why: "Gives, for each method, the section of a guide that describes it and that the method index links to; it names the methods and builds no request.",
             },
             Account {
