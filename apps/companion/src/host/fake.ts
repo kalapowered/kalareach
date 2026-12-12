@@ -1471,7 +1471,9 @@ export function fakeHost(
     return held.then(finish)
   }
   const startedCodes: string[] = []
-  let owner: OwnerView = { ceremony: 'touch_id', requests: [], hosts_known: true }
+  // As native code starts it: no visit has read the list of hosts yet, so the view says nothing of
+  // what the hosts wait for until a test publishes one that does.
+  let owner: OwnerView = { ceremony: 'touch_id', requests: [], hosts_known: false }
   let revocation: RevocationView = {
     ceremony: 'touch_id',
     feed_origin: 'reach.kala.to',
