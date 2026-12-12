@@ -1029,10 +1029,11 @@ async fn a_file_that_could_not_be_read_at_the_start_and_is_of_the_earlier_form_l
     host.stop().await;
 }
 
-/// On a computer whose choice is not known when the records open, the open wakes the decision,
-/// with no asking.
+/// On a computer whose choice is not known when the records open, the question the open asks says
+/// that a decision is wanted, and a decision runs and tells that the file cannot be read. The test
+/// application runs no open, so the open itself is not run here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_choice_that_is_unknown_at_the_open_wakes_a_decision_without_being_asked() {
+async fn the_open_wants_a_decision_where_the_choice_cannot_be_read_and_a_decision_tells_so() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
