@@ -407,19 +407,64 @@ pub fn validate_package_directory_in_order(
 
 fn validate(directory: &Path, listing: Listing<'_>) -> Validated {
     let mut report = Report::default();
-    let Some(Scanned {
-        files,
-        manifests,
-        shell_forms,
-        sources,
-    }) = scan(directory, listing, &mut report)
-    else {
+    let Some(scanned) = scan(directory, listing, &mut report) else {
         return Validated {
             package: None,
             report,
         };
     };
+    finish(scanned, report)
+}
 
+/// Checks the files of a compiled package without extracting them.
+#[must_use]
+pub fn validate_package_bytes(bytes: &BTreeMap<PackagePath, &[u8]>) -> Validated {
+    let mut report = Report::default();
+    let mut scanned = Scanned::default();
+    let mut total = 0u64;
+    if bytes.len() > MAX_PACKAGE_FILES {
+        report.push(Finding::new(
+            FindingCode::TooManyFiles,
+            "too many package files",
+        ));
+        return Validated {
+            package: None,
+            report,
+        };
+    }
+    let installed = bytes
+        .iter()
+        .find(|(path, _)| path.as_str() == MANIFEST_FILE)
+        .filter(|(_, file)| file.len() as u64 <= MANIFEST_BYTES)
+        .map_or_else(BTreeSet::new, |(_, file)| installed_sources(file));
+    let mut kept = 0;
+    for (path, file) in bytes {
+        total = total.saturating_add(file.len() as u64);
+        if total > MAX_PACKAGE_BYTES
+            || (is_manifest_name(path.as_str()) && file.len() as u64 > MANIFEST_BYTES)
+        {
+            report.push(Finding::at(
+                FindingCode::PackageTooLarge,
+                path.to_string(),
+                "package or manifest exceeds its byte limit",
+            ));
+            return Validated {
+                package: None,
+                report,
+            };
+        }
+        scanned.add(path.clone(), file, &installed, &mut kept);
+    }
+    finish(scanned, report)
+}
+
+fn finish(scanned: Scanned, mut report: Report) -> Validated {
+    let Scanned {
+        files,
+        manifests,
+        shell_forms,
+        sources,
+    } = scanned;
     check_file_set(&files, &mut report);
 
     let Some(manifest) = read_plugin_manifest(&manifests, &mut report) else {
@@ -512,6 +557,7 @@ fn validate(directory: &Path, listing: Listing<'_>) -> Validated {
 }
 
 /// What one pass over a package directory found.
+#[derive(Default)]
 struct Scanned {
     /// Every file, by path, with its length and digest.
     files: Vec<PackageFile>,
@@ -570,10 +616,7 @@ fn scan(directory: &Path, listing: Listing<'_>, report: &mut Report) -> Option<S
         }
     };
 
-    let mut files = Vec::new();
-    let mut manifests: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut shell_forms: BTreeSet<String> = BTreeSet::new();
-    let mut sources: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut scanned = Scanned::default();
     // The files the recipe installs, known once the root's manifest is read, which is before any
     // other file is.
     let mut installed: BTreeSet<String> = BTreeSet::new();
@@ -700,12 +743,7 @@ fn scan(directory: &Path, listing: Listing<'_>, report: &mut Report) -> Option<S
                         "reading it would take the package past the {MAX_PACKAGE_BYTES} byte limit"
                     ),
                 ));
-                return Some(Scanned {
-                    files,
-                    manifests,
-                    shell_forms,
-                    sources,
-                });
+                return Some(scanned);
             }
             let limit = if is_manifest_name(path.as_str()) {
                 MANIFEST_BYTES
@@ -714,56 +752,60 @@ fn scan(directory: &Path, listing: Listing<'_>, report: &mut Report) -> Option<S
             };
             match read_bounded(&current, &name_os, limit) {
                 Ok(bytes) => {
-                    if is_manifest_name(path.as_str()) {
-                        if path.as_str() == MANIFEST_FILE {
-                            installed = installed_sources(&bytes);
-                        }
-                        manifests.insert(path.to_string(), bytes.clone());
-                    } else {
-                        if std::str::from_utf8(&bytes).is_ok_and(forwarder::holds_shell_form) {
-                            shell_forms.insert(path.to_string());
-                        }
-                        if installed.contains(path.as_str())
-                            && bytes.len() <= 1 << 20
-                            && kept + bytes.len() <= SOURCES_BYTES
-                        {
-                            kept += bytes.len();
-                            sources.insert(path.to_string(), bytes.clone());
-                        }
+                    if path.as_str() == MANIFEST_FILE {
+                        installed = installed_sources(&bytes);
                     }
-                    files.push(PackageFile {
-                        path,
-                        size_bytes: bytes.len() as u64,
-                        digest: PayloadDigest::of(&bytes),
-                    });
+                    scanned.add(path, &bytes, &installed, &mut kept);
                 }
                 Err(rejection) => {
                     report.push(Finding::at(rejection.code, relative, rejection.detail));
                 }
             }
-            if files.len() > MAX_PACKAGE_FILES {
+            if scanned.files.len() > MAX_PACKAGE_FILES {
                 report.push(Finding::new(
                     FindingCode::TooManyFiles,
                     format!(
                         "the package holds more than {MAX_PACKAGE_FILES} files; nothing past that was read"
                     ),
                 ));
-                return Some(Scanned {
-                    files,
-                    manifests,
-                    shell_forms,
-                    sources,
-                });
+                return Some(scanned);
             }
         }
     }
-    files.sort_by(|left, right| left.path.cmp(&right.path));
-    Some(Scanned {
-        files,
-        manifests,
-        shell_forms,
-        sources,
-    })
+    scanned
+        .files
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    Some(scanned)
+}
+
+impl Scanned {
+    fn add(
+        &mut self,
+        path: PackagePath,
+        bytes: &[u8],
+        installed: &BTreeSet<String>,
+        kept: &mut usize,
+    ) {
+        if is_manifest_name(path.as_str()) {
+            self.manifests.insert(path.to_string(), bytes.to_vec());
+        } else {
+            if std::str::from_utf8(bytes).is_ok_and(forwarder::holds_shell_form) {
+                self.shell_forms.insert(path.to_string());
+            }
+            if installed.contains(path.as_str())
+                && bytes.len() <= 1 << 20
+                && *kept + bytes.len() <= SOURCES_BYTES
+            {
+                *kept += bytes.len();
+                self.sources.insert(path.to_string(), bytes.to_vec());
+            }
+        }
+        self.files.push(PackageFile {
+            path,
+            size_bytes: bytes.len() as u64,
+            digest: PayloadDigest::of(bytes),
+        });
+    }
 }
 
 /// Names a directory inside the package for a message.
