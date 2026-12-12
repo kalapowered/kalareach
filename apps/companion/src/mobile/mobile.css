@@ -1088,6 +1088,8 @@
   flex: 1 1 auto;
   min-block-size: calc(var(--target) + 26px);
   max-block-size: none;
+  /* Give the overlay scrollbar room beside the reveal button without changing the line width. */
+  padding-inline: 12px 20px;
 }
 
 .m-session[data-pane='output'] > .m-composer {
