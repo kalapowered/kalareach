@@ -60,6 +60,55 @@ async function targets(page: Page, target: number, toolsOnly = false) {
   }
 }
 
+for (const [surface, side] of [['ios', 'left'], ['android', 'right']] as const) {
+  test(surface + ' reveals all five Zsh redraws with the clock on the ' + side, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const reset = '\r\r\u001b[0m\u001b[27m\u001b[24m\u001b[J'
+    const mark = '\u001b[1m\u001b[7m%\u001b[27m\u001b[1m\u001b[0m' + ' '.repeat(79) + '\r '
+    const prefix = '%' + ' '.repeat(79) + '\n \n'
+    const stamps = ['09:00:00', '09:00:30', '09:01:00', '09:01:30', '09:02:00']
+    const versions = stamps.map((time) => side === 'left' ? 'fixture ~ % ' + time + ' > ' : 'fixture ~ % > ' + time)
+    const frames = stamps.map((time, i) => {
+      const row = side === 'left' ? versions[i] + '\u001b[K' : 'fixture ~ % > \u001b[K\u001b[57C' + time + '\u001b[65D'
+      return reset + row + (i === 0 ? '\u001b[?2004h' : '')
+    })
+    await open(page, surface, mark + frames.join(''))
+    const reveal = page.getByRole('button', { name: 'Show 4 earlier versions' })
+    await expect(reveal).toHaveAttribute('aria-expanded', 'false')
+    const output = page.locator('.output-text')
+    const shown = async () => (await output.locator('[data-after]').allTextContents()).join('')
+    expect(await shown()).toBe(prefix + versions[4])
+    await atLiveEnd(page)
+    await reveal.focus()
+    await reveal.press('Enter')
+    const hide = page.getByRole('button', { name: 'Hide 4 earlier versions' })
+    await expect(hide).toBeFocused()
+    await expect(hide).toHaveAttribute('aria-expanded', 'true')
+    expect(await shown()).toBe(prefix + versions.join('\n'))
+    await hide.press('Space')
+    await expect(reveal).toBeFocused()
+    await atLiveEnd(page)
+    let result = ''
+    if (side === 'left') {
+      const submitted = 'p\bprint -r -- FIXED_COMPLETE\u001b[?2004l\r\r\nFIXED_COMPLETE\r\n' +
+        mark + frames[4] + '\u001b[?2004h'
+      await page.evaluate(({ id, submitted }) => {
+        const records = window.krTestHost?.records
+        if (!records) throw new Error('Missing output records')
+        records.appendOutput(id, submitted)
+      }, { id: session, submitted })
+      result = 'pprint -r -- FIXED_COMPLETE\nFIXED_COMPLETE\n' + prefix + versions[4]
+      await expect.poll(shown).toBe(prefix + versions[4] + result)
+      await expect(reveal).toBeFocused()
+      await atLiveEnd(page)
+    }
+    await page.screenshot({ path: screenshotPath('output-zsh-' + side + '-' + test.info().project.name) })
+    await page.getByRole('button', { name: 'All versions' }).click()
+    expect(await output.textContent()).toBe(prefix + versions.join('\n') + result)
+  })
+}
+
 for (const [surface, width, height, target] of [['ios', 390, 844, 44], ['android', 360, 740, 48]] as const) {
   test(`${surface} keeps a printed clock across three pages and reveals each version`, async ({ page, browserName }) => {
     await page.setViewportSize({ width, height })

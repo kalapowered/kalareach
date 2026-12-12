@@ -269,6 +269,31 @@ const erase = '\r\u001b[K'
 const clock = ['10:00:00', '10:00:30', '10:01:00', '10:01:30']
 
 describe('phone output versions', () => {
+  it('drops a revealed Zsh frame when a new grant starts within the next reset', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    const records = controls.records
+    const reset = '\r\r\u001b[0m\u001b[27m\u001b[24m\u001b[J'
+    records.appendOutput(SESSION_MAIN, reset + 'private\u001b[K\r')
+    const boundary = records.outputEnd(SESSION_MAIN)
+    records.appendOutput(SESSION_MAIN, reset.slice(1) + 'fragment\u001b[K' +
+      clock.map((time) => reset + time + '\u001b[K').join(''))
+    const view = render(screenOn(port))
+    await openOutput(person)
+    await person.click(await screen.findByRole('button', { name: 'Show 5 earlier versions' }))
+    expect(screen.getByTestId('output-scroll').textContent).toContain('private\nfragment\n' + clock.join('\n'))
+    records.reachOutputFrom(SESSION_MAIN, boundary)
+    controls.standings.answerOpens(SESSION_MAIN, OPEN_UNDER_SHARE)
+    view.rerender(screenOn(port, SHARE))
+    const show = await screen.findByRole('button', { name: 'Show 3 earlier versions' })
+    expect(show).toHaveAttribute('aria-expanded', 'false')
+    const output = screen.getByTestId('output-scroll').querySelector('.output-text')
+    expect(output?.textContent).not.toContain('private')
+    expect(output?.textContent).toContain('fragment')
+    await person.click(screen.getByRole('button', { name: 'All versions' }))
+    expect(output?.textContent).toBe('\nfragment\n' + clock.join('\n'))
+  })
+
   it('keeps the choice and disclosures for this opening and updates an expanded line', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()

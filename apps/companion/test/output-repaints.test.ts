@@ -135,7 +135,7 @@ describe('Zsh line editor redraws', () => {
 
   // Zsh 5.9.2, xterm-256color, 80 columns. The first read on the left
   // ended between the two returns. An edit echoed D, backspace, DRAFT_KEEP.
-  for (const scenario of ['left', 'right', 'prior', 'edit']) {
+  for (const scenario of ['left', 'right', 'prior', 'edit', 'submit']) {
     it('keeps the full ' + scenario + ' transcript at every byte split and on single-byte pages', () => {
       const from = 9007199254740993n
       const prior = scenario === 'prior' ? 'PRIOR_KEEP' : ''
@@ -147,27 +147,36 @@ describe('Zsh line editor redraws', () => {
       const versions = stamps.map((stamp, i) => scenario === 'right'
         ? 'fixture ~ % > ' + stamp
         : 'fixture ~ % ' + stamp + ' > ' + (edit ? (i === 0 ? 'DDRAFT_KEEP' : 'DRAFT_KEEP') : ''))
-      const source = bytes(prior + mark + frames.join(''))
-      const raw = prior + printedMark + versions.join('\n')
+      const submitted = scenario === 'submit'
+        ? 'p\bprint -r -- FIXED_COMPLETE\u001b[?2004l\r\r\nFIXED_COMPLETE\r\n' + mark + frames[4] + paste
+        : ''
+      const result = scenario === 'submit'
+        ? 'pprint -r -- FIXED_COMPLETE\nFIXED_COMPLETE\n' + printedMark + versions[4]
+        : ''
+      const source = bytes(prior + mark + frames.join('') + submitted)
+      const prompts = prior + printedMark + versions.join('\n')
       const first = edit ? 1 : 0
       const prefix = prior + printedMark + (edit ? versions[0] + '\n' : '')
       const cursor = (i: number) => String(from + BigInt(bytes(prior + mark + frames.slice(0, i).join('')).length))
       const expected = {
         key: cursor(first + 1), lastKey: cursor(4), count: 5 - first,
-        start: prefix.length, last: raw.length - versions[4].length, end: raw.length
+        start: prefix.length, last: prompts.length - versions[4].length, end: prompts.length
       }
       function check(pages: OutputPage[]) {
         const runs = compactRuns(pages, true)
         expect(runs).toEqual([expected])
         const text = textOfPages(pages, true).join('')
-        expect(text).toBe(raw)
+        expect(text).toBe(prompts + result)
         const run = runs?.[0]
-        expect(text.slice(0, run?.start) + text.slice(run?.last)).toBe(prefix + versions[4])
+        expect(text.slice(0, run?.start) + text.slice(run?.last)).toBe(prefix + versions[4] + result)
       }
       for (let i = 0; i <= source.length; i += 1) {
         check([page(source.slice(0, i), from), page(source.slice(i), from + BigInt(i))])
       }
       check(Array.from(source, (value, i) => page(Uint8Array.of(value), from + BigInt(i))))
+      for (let i = source.length - submitted.length; i < source.length; i += 1) {
+        expect(compactRuns([page(source.slice(0, i), from)], true)).toEqual([expected])
+      }
     })
   }
 
