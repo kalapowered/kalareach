@@ -594,13 +594,18 @@ fn first_start_setup_has_two_commands_of_its_own_and_reads_the_capability_record
     // The description card on the same screen reaches the host through the four commands of the
     // next test.
     let named: Vec<&str> = NAMED_COMMANDS.iter().map(|(command, _)| *command).collect();
-    let setup: Vec<&&str> = named
+    let (setup, plugin): (Vec<_>, Vec<_>) = named
         .iter()
         .filter(|command| command.starts_with("setup_"))
-        .collect();
+        .copied()
+        .partition(|command| matches!(*command, "setup_identity" | "setup_open_settings"));
+    assert_eq!(
+        plugin,
+        ["setup_list", "setup_ask", "setup_finish", "setup_cancel"]
+    );
     assert_eq!(
         setup,
-        vec![&"setup_identity", &"setup_open_settings"],
+        ["setup_identity", "setup_open_settings"],
         "setup's own commands are exactly these two"
     );
     assert!(

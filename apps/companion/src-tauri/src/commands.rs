@@ -594,9 +594,6 @@ pub const NATIVE_METHODS: &[(&str, &[Method])] = &[
         &[Method::ShellLaunchSurface, Method::SessionRead],
     ),
     ("terminal_view_launch", &[Method::ShellLaunch]),
-    // A hand-over of a session's control: the host describes the plan from its own records and
-    // asks the owner devices to confirm exactly that, native code reads whether one has, and only
-    // then sends the transfer, under the action the plan names.
     (
         "setup_list",
         &[Method::HostAgentProgramsList, Method::ActionRead],
@@ -617,6 +614,7 @@ pub const NATIVE_METHODS: &[(&str, &[Method])] = &[
             Method::PluginSetup,
         ],
     ),
+    // Transfer control only after an owner confirms the exact action the host described.
     (
         "transfer_ask",
         &[
