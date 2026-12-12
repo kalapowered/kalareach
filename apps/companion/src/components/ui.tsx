@@ -26,6 +26,7 @@ import markLight from '../assets/kala-mark.svg'
 import markDark from '../assets/kala-mark-dark.svg'
 import { Announcer, AnnouncementScope, useAnnounced, useAnnouncedIn, useAnnouncer } from './announcements'
 import { frameOfElement } from './resting'
+import { noticeRoom, sessionTargets } from './noticeRoom'
 import { BACK_LAYER, useBackItem } from './back-stack'
 import { failureMessage, type HostPort } from '../host/port'
 import { CLICK_WITHIN, SLOP } from '../markdown/link-target'
@@ -1018,7 +1019,14 @@ function ToastCard({
   const card = useRef<HTMLDivElement | null>(null)
   const { action } = message
   const leave = (act?: () => void) => {
-    onLeave(act, card.current?.contains(document.activeElement) ?? false)
+    const element = card.current
+    const frame = element?.offsetParent
+    if (act && element && frame instanceof HTMLElement && frame.querySelector('.m-sessionbar')) {
+      const box = element.getBoundingClientRect()
+      element.setAttribute('data-exit', '')
+      element.style.setProperty('--notice-exit', `${String(box.top - frame.getBoundingClientRect().top)}px`)
+    }
+    onLeave(act, element?.contains(document.activeElement) ?? false)
   }
 
   // The room the card takes, published on the document for a list above it to end where it starts
@@ -1105,18 +1113,22 @@ function ToastCard({
     }
   }, [shell])
 
-  // Measure the resting one-line form each time. A compact notice must not supply the
-  // height that decides whether the resting form fits on the next observation.
+  // Only the final placement changes motion. Probing the one-line form must not
+  // cancel the entrance of a notice that has room to travel.
   useLayoutEffect(() => {
     const element = card.current
     const frame = element?.offsetParent
     if (!shell || element === null || !(frame instanceof HTMLElement)) return
     const measure = () => {
-      const bar = frame.querySelector<HTMLElement>('.m-topbar')
+      const bar = frame.querySelector('.m-topbar')
+      const title = bar?.querySelector('.m-sessionbar-title')
+      const session = frame.querySelector('.m-main > .m-session')
+      // Review can replace the entire session. Never send its fading card across the new screen.
+      if (element.hasAttribute('data-leaving') && !title && element.hasAttribute('data-exit')) return
       const probe = document.createElement('span')
-      probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;inline-size:0;block-size:var(--gap-2)'
+      probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;inline-size:var(--gap-2);block-size:max(var(--keyboard),var(--safe-bottom))'
       element.append(probe)
-      const gap = probe.getBoundingClientRect().height
+      const { width: gap, height: inset } = probe.getBoundingClientRect()
       probe.remove()
       const frameBox = frame.getBoundingClientRect()
       const origin = frameBox.top + frame.clientTop
@@ -1127,24 +1139,29 @@ function ToastCard({
       if (down <= 0) {
         element.removeAttribute('data-held')
         element.style.removeProperty('--toast-down')
+      } else {
+        element.style.setProperty('--toast-down', `${String(down)}px`)
+      }
+      if (!title || !session) {
+        element.removeAttribute('data-still')
         return
       }
-      element.style.setProperty('--toast-down', `${String(down)}px`)
-      const title = bar?.querySelector('.m-sessionbar-title')
-      if (!title) return
-      const keyboard = parseFloat(getComputedStyle(frame).getPropertyValue('--keyboard')) || 0
-      let end = frameBox.bottom - keyboard
-      for (const control of frame.querySelectorAll('.m-composer :is(button, textarea, input, a[href])')) {
-        const box = control.getBoundingClientRect()
-        if (box.height > 0 && box.width > 0) end = Math.min(end, box.top)
+      const cardBox = element.getBoundingClientRect()
+      const free = noticeRoom(session, cardBox, start, frameBox.bottom - inset)
+      const foot = frameBox.bottom - parseFloat(getComputedStyle(element).bottom) + Math.max(0, down)
+      const travel = down > 0 ? 0 : gap
+      if (free.some((band) => foot - cardBox.height >= band.top && foot + travel <= band.bottom)) {
+        element.toggleAttribute('data-still', down > 0)
+        return
       }
-      if (start + gap + element.offsetHeight + 1 <= end) return
 
       const target = element.querySelector<HTMLElement>('.toast-controls .icon-btn')?.offsetHeight
       if (!target) return
-      const space = end - start - target
-      if (space >= 0) {
-        const top = start - origin + Math.min(gap, space / 2)
+      element.setAttribute('data-still', '')
+      element.setAttribute('data-held', '')
+      const band = free.find(({ top, bottom }) => bottom - top >= target)
+      if (band !== undefined) {
+        const top = band.top - origin + Math.min(gap, (band.bottom - band.top - target) / 2)
         element.style.setProperty('--notice-top', `${String(top)}px`)
         element.setAttribute('data-compact', 'row')
       } else {
@@ -1156,31 +1173,58 @@ function ToastCard({
         element.setAttribute('data-compact', 'title')
       }
     }
-    measure()
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-    sizes?.observe(frame)
-    sizes?.observe(element)
-    const bar = frame.querySelector('.m-topbar')
-    if (bar !== null) sizes?.observe(bar)
-    const place = frame.querySelector('.m-main')
-    place?.addEventListener('scroll', measure, { passive: true })
-    for (const node of frame.querySelectorAll('.m-sessionbar-title, .m-composer, .m-composer-line')) {
-      sizes?.observe(node)
+    const observed = new Set<Element>()
+    const bind = () => {
+      const nodes = new Set<Element>([frame, element, ...frame.querySelectorAll('.m-topbar, .m-sessionbar-title, .m-main')])
+      const session = frame.querySelector('.m-main > .m-session')
+      if (session !== null) {
+        for (const node of session.querySelectorAll(`${sessionTargets}, .ms-body, .ms-above, .ms-tray, .m-composer`)) {
+          nodes.add(node)
+        }
+      }
+      for (const node of observed) {
+        if (nodes.has(node)) continue
+        sizes?.unobserve(node)
+        observed.delete(node)
+      }
+      for (const node of nodes) {
+        if (observed.has(node)) continue
+        sizes?.observe(node, { box: 'border-box' })
+        observed.add(node)
+      }
+      measure()
     }
-    // The bars, the keyboard and the composer publish their reach on the document: a change of any
-    // of them moves the card's foot without changing the size of anything that is watched.
-    const published =
-      typeof MutationObserver === 'undefined' ? null : new MutationObserver(measure)
-    published?.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+    element.removeAttribute('data-exit')
+    bind()
+    const changes = new MutationObserver((records) => {
+      if (records.some(({ target, attributeName }) => attributeName !== 'style' && !element.contains(target))) bind()
+      else if (records.some(({ target }) => target instanceof Element && target.matches('.ms-tray'))) measure()
+    })
+    changes.observe(frame, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ['class', 'hidden', 'inert', 'style', 'data-pane']
+    })
+    const published = new MutationObserver(measure)
+    published.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+    const scroll = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('.m-main') && frame.querySelector('.m-sessionbar')) measure()
+    }
+    frame.addEventListener('scroll', scroll, true)
+    const moved = (event: Event) => {
+      if (event.target instanceof Element && event.target.matches('.ms-tray')) measure()
+    }
+    frame.addEventListener('animationend', moved)
+    frame.addEventListener('transitionend', moved)
     return () => {
       sizes?.disconnect()
-      published?.disconnect()
-      place?.removeEventListener('scroll', measure)
-      element.removeAttribute('data-compact')
-      element.removeAttribute('data-held')
-      element.style.removeProperty('--toast-down')
+      changes.disconnect()
+      frame.removeEventListener('animationend', moved)
+      frame.removeEventListener('transitionend', moved)
+      published.disconnect()
+      frame.removeEventListener('scroll', scroll, true)
     }
-  }, [shell])
+  }, [shell, message])
 
   // A card on its way out is taken away when its fade has ended: it stays in the page, taking pointer
   // input, for as long as any part of it is drawn, and no longer. Where no end comes (a motion that
@@ -1270,14 +1314,16 @@ function ToastCard({
       </div>
       <div className="toast-controls">
         {action === undefined ? null : (
-          <Button
+          <CommitButton
             disabled={leaving}
-            onClick={() => {
+            guard={{ begin: () => message, end: (_, began) => began === message }}
+            onCommit={() => {
               leave(action.act)
             }}
           >
             {action.label}
-          </Button>
+            {shell && action.label === 'Review' ? <span className="toast-reason"> request</span> : null}
+          </CommitButton>
         )}
         <IconButton
           label="Dismiss"

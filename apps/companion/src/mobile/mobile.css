@@ -165,6 +165,12 @@
   /* Keep the session in place and leave the space below the bar clear for a notice. */
   padding-block-end: 0;
   margin-block-end: var(--gap-2);
+  /* Even with Session actions present, leave two targets and room for the longer
+     label in the title column. Reduce the side gutters before the safe insets. */
+  --bar-spare: calc(100% - var(--safe-left) - var(--safe-right) - 5 * var(--target) - 12px);
+  column-gap: clamp(0px, var(--bar-spare) / 2, var(--gap-2));
+  --bar-side: clamp(0px, var(--bar-spare) / 2 - var(--gap-2), var(--gap-4));
+  padding-inline: calc(var(--safe-left) + var(--bar-side)) calc(var(--safe-right) + var(--bar-side));
   --sb-state-size: min(calc(var(--chrome-unit) * 0.75), 14px);
 }
 
@@ -1672,8 +1678,7 @@
  * the two reaches higher, and on the session above its composer (`--toast-composer-room`, which the
  * message measures where a composer is drawn): there it lies over the last lines of the conversation
  * or of the terminal and never over the composer or a control in it, and the session keeps its layout.
- * Where that leaves it no height under the top bar, it is held under the bar instead (see its words,
- * below): it is always drawn inside the screen.
+ * Where that would cover a control, the message takes a free row or the session title's place.
  * It is placed in the shell's own frame, which the keyboard's measure is in (the shell follows what
  * the platform has panned), and not in the window's: a message at the foot of the window lies under a
  * keyboard and over the bar's controls. The bars say how high they are (`--tabbar-room` and
@@ -1745,11 +1750,7 @@
   );
 }
 
-/* Where even one line of the words has no room between the top bar and the message's foot (a short
-   screen, a tall keyboard, a composer that fills the place), the message is held: its top lies one gap
-   under the top bar and it lies over the upper part of what is under it, never over the bar and never
-   off the screen. Its words are then one line, cut with an ellipsis; a reader has them whole from the
-   live region. */
+/* A held notice has one line. The live region keeps the complete sentence. */
 .m-shell > .toast[data-held] .toast-text {
   max-height: none;
   overflow: hidden;
@@ -1759,7 +1760,16 @@
 
 /* A short session can have just one target between the bar and the first control.
    A held notice fades in place, even if the keyboard moves during its entry. */
-.m-shell:has(> .m-sessionbar) > .toast[data-held] {
+.m-shell > .toast[data-still] {
+  transform: none;
+  transition-property: opacity;
+}
+
+/* The action can replace the session before the fade finishes. */
+.m-shell:not(:has(> .m-sessionbar)) > .toast[data-leaving][data-exit] {
+  top: var(--notice-exit);
+  bottom: auto;
+  translate: none;
   transform: none;
   transition-property: opacity;
 }
@@ -1819,6 +1829,32 @@
   font-size: min(0.75rem, 13px);
   width: min(60px, calc(100% - var(--target)));
   height: var(--target);
+}
+
+/* With only two targets across, the action carries the reason. */
+.toast[data-compact='title'][data-with-action] .toast-main {
+  position: absolute;
+  inline-size: 1px;
+  clip-path: inset(50%);
+}
+
+.toast[data-compact='title'][data-with-action] .toast-controls {
+  width: 100%;
+}
+
+.toast[data-compact='title'] .btn {
+  width: calc(100% - var(--target));
+  flex-direction: column;
+  gap: 0;
+  line-height: 1.2;
+}
+
+.toast-reason {
+  display: none;
+}
+
+.toast[data-compact='title'] .toast-reason {
+  display: block;
 }
 
 .toast[data-compact] button:focus-visible {
