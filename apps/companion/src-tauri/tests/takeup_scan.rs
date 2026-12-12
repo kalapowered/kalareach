@@ -390,8 +390,11 @@ fn calls_of(name: &str, folder: &str) -> Vec<Call> {
 }
 
 /// The publisher has one caller, the settle step's own, and the step has one caller outside the
-/// device: the application's settle under the choice gate. Both are counted by the call, not by the
-/// text of the line that makes it, so a second caller in another form fails here.
+/// device: the application's settle under the choice gate. The scan finds a call that spells the name
+/// after a dot or a path and opens a bracket at once, in the code under the folder it is given, and
+/// for the step only the calls whose arguments name `holding`. It does not find a call through
+/// another name (a function pointer, an alias or a re-export), or a call of the step whose
+/// arguments do not name `holding`.
 #[test]
 fn the_settle_step_calls_the_publisher_once_and_one_function_calls_the_step() {
     let device = squeezed(&source("device/mod.rs"));
