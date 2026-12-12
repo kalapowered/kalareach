@@ -339,17 +339,40 @@ jobs:
         run: bash scripts/sync-bundled-plugins.sh --verify
 
       # The tester bundle, checked against its own lock and against the list of tester roots that the
-      # plugins repository holds at the commit that lock names. This one step reads that repository:
-      # it fetches the one commit into the runner's temporary folder, outside the workspace, so that
-      # no later step of this job sees a second repository inside the first.
+      # plugins repository holds at the commit that lock names. The first check reads no repository:
+      # it compares the committed generated files with the script's output, so that a fault of the
+      # network cannot hide a drift. This one step reads that repository: it fetches the one commit
+      # into the runner's temporary folder, outside the workspace, so that no later step of this job
+      # sees a second repository inside the first. It refuses a lock whose commit is not 40
+      # lower-case hexadecimal digits, a lock whose repository is not the one it fetches, and a
+      # checkout whose commit is not the lock's.
       - name: The tester bundle matches its lock and the list of tester roots
         run: |
           set -euo pipefail
-          commit="$(python3 -I -c 'import json; print(json.load(open("bundled-plugins-tester.lock"))["source"]["commit"])')"
+          bash scripts/sync-bundled-plugins.sh --verify --flavour tester
+          repository="https://github.com/kalapowered/kalareach-plugins"
+          lock_source() {
+            python3 -I -c 'import json, sys; print(json.load(open("bundled-plugins-tester.lock"))["source"][sys.argv[1]])' "$1"
+          }
+          commit="$(lock_source commit)"
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "bundled-plugins-tester.lock names the commit '$commit', which is not 40 lower-case hexadecimal digits" >&2
+            exit 1
+          fi
+          locked_repository="$(lock_source repository)"
+          if [ "$locked_repository" != "$repository" ]; then
+            echo "bundled-plugins-tester.lock names the repository '$locked_repository', and this step fetches '$repository'" >&2
+            exit 1
+          fi
           plugins="$RUNNER_TEMP/plugins-source"
           git init --quiet "$plugins"
-          git -C "$plugins" fetch --quiet --depth 1 https://github.com/kalapowered/kalareach-plugins.git "$commit"
+          git -C "$plugins" fetch --quiet --depth 1 "$repository.git" "$commit"
           git -C "$plugins" checkout --quiet FETCH_HEAD
+          checked_out="$(git -C "$plugins" rev-parse HEAD)"
+          if [ "$checked_out" != "$commit" ]; then
+            echo "the checkout is at '$checked_out', and bundled-plugins-tester.lock names '$commit'" >&2
+            exit 1
+          fi
           bash scripts/sync-bundled-plugins.sh --verify --flavour tester --tester-roots "$plugins/tester-roots.txt"
 
       - name: Format
