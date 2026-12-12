@@ -252,7 +252,7 @@ impl Controller {
                 })
                 .collect();
             let walk = agent_programs::Walk::of_this_host();
-            #[cfg(all(test, unix))]
+            #[cfg(all(unix, any(test, all(feature = "testing", debug_assertions))))]
             let walk = module.program_walk.get().cloned().or(walk);
             let result = agent_programs::resolve_programs(
                 &Inputs {

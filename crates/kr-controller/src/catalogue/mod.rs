@@ -460,7 +460,7 @@ pub struct CatalogueModule {
     /// The limits those budgets set, which the catalogue reads at every use: every package's, and
     /// what one synchronisation may transfer.
     limits: kr_plugin_catalogue::LimitsInForce,
-    #[cfg(all(test, unix))]
+    #[cfg(all(unix, any(test, all(feature = "testing", debug_assertions))))]
     pub(crate) program_walk: std::sync::OnceLock<agent_programs::Walk>,
     /// Run at each [`TestingPoint`], for tests that hold a computation there.
     #[cfg(feature = "testing")]
@@ -720,7 +720,7 @@ impl CatalogueModule {
             limits,
             #[cfg(feature = "testing")]
             testing_hook: Arc::new(std::sync::Mutex::new(None)),
-            #[cfg(all(test, unix))]
+            #[cfg(all(unix, any(test, all(feature = "testing", debug_assertions))))]
             program_walk: std::sync::OnceLock::new(),
             #[cfg(feature = "testing")]
             raise_fault: std::sync::atomic::AtomicBool::new(false),

@@ -1257,12 +1257,13 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
         let raw = net_support::RawDevice::connect(&host, device, record).await;
         raw.claim();
         let programs = program_directory();
+        let root = net_support::program_root(&host, &programs);
         let marker = programs.path().join("started");
         kr_ipc::testing::place_script(
             &programs.path().join("codex"),
             "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n",
         );
-        check_program_path(&programs.path().join("codex"));
+        check_program_path(root, &programs.path().join("codex"));
         host.controller()
             .catalogue()
             .search_path()
@@ -1735,14 +1736,15 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
             .await;
             raw.claim();
             let programs = program_directory();
+            let root = net_support::program_root(&host, &programs);
             let bin = programs.path().join("codex");
             let first = kr_ipc::testing::PrivateTempDir::create_in(programs.path());
             let earlier = first.path().to_path_buf();
             let marker = programs.path().join("started");
             kr_ipc::testing::place_script(&bin, "#!/bin/sh\ntouch \"$(dirname \"$0\")/started\"\n");
             let path = host.controller().catalogue().search_path();
-            check_program_path(&bin);
-            check_program_path(&earlier);
+            check_program_path(root, &bin);
+            check_program_path(root, &earlier);
             let directories = [
                 earlier.display().to_string(),
                 programs.path().display().to_string(),
@@ -1960,10 +1962,10 @@ fn program_directory() -> kr_ipc::testing::PrivateTempDir {
 }
 
 #[cfg(unix)]
-fn check_program_path(path: &std::path::Path) {
+fn check_program_path(root: &std::path::Path, path: &std::path::Path) {
     kr_client::writers::check(
         path,
-        std::path::Path::new(kr_client::writers::ROOT),
+        root,
         kr_ipc::paths::current_uid(),
         cfg!(target_os = "macos").then_some(kr_client::writers::ADMIN_GROUP),
     )
