@@ -1310,7 +1310,7 @@ async fn a_daemon_seeds_its_catalogue_only_when_it_is_asked_to() {
     let passes = controller.passes_asked();
     let outcome = controller.seed_catalogue(&bundle).await;
 
-    if cfg!(debug_assertions) {
+    if bundle.trust().permit(bundle.highest_root()).is_ok() {
         assert!(outcome.failure.is_none(), "{}", outcome.report());
         assert_eq!(
             outcome.installed.len(),
@@ -1326,7 +1326,7 @@ async fn a_daemon_seeds_its_catalogue_only_when_it_is_asked_to() {
             "the cadence was told the admissions moved"
         );
     } else {
-        // A release trusts no development root: the bundle is refused and nothing is written.
+        // The build refuses this root and writes nothing.
         assert!(outcome.installed.is_empty(), "{}", outcome.report());
         assert!(list(&mut client, environment_id).await.is_empty());
     }
@@ -5488,6 +5488,54 @@ mod native_bridges {
         .expect("a bundle of the generation")
     }
 
+    #[cfg(unix)]
+    async fn use_fixture_trust(host: &Host, bundle: &kr_plugin_catalogue::SeedBundle) {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue lock")
+        .trust_as(bundle.trust().clone());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_compiled_trust_decides_whether_to_honour_a_development_seed() {
+        let site = Site::new();
+        let host = host(&site);
+        let bundle = seed_bundle();
+        let trust = kr_plugin_catalogue::SeedTrust::compiled();
+        assert!(trust.permit(bundle.highest_root()).is_err());
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(300),
+            host.module.seed(&bundle),
+        )
+        .await
+        .expect("the seed ends");
+        assert!(outcome.enrolled, "{}", outcome.report());
+        let evidence = host
+            .module
+            .evidence_within(tokio::time::Instant::now() + std::time::Duration::from_secs(30))
+            .await
+            .expect("readable");
+        assert_eq!(evidence.len(), 1);
+        let refused = trust.tester().is_some();
+        assert_eq!(evidence[0].tester_not_trusted, refused);
+        assert_eq!(
+            evidence[0]
+                .detail
+                .contains(kr_plugin_catalogue::tester::NOT_TRUSTED),
+            refused
+        );
+        assert_eq!(
+            evidence[0]
+                .detail
+                .contains("its root is not one this build trusts, so the seed leaves it"),
+            !refused
+        );
+    }
+
     /// Release 0.3.0's hash in the repository the seed made.
     #[cfg(unix)]
     async fn seeded_digest(host: &Host) -> String {
@@ -5522,7 +5570,9 @@ mod native_bridges {
         let host = host(&site);
         let before = site.tree();
 
-        let outcome = host.module.seed(&seed_bundle()).await;
+        let bundle = seed_bundle();
+        use_fixture_trust(&host, &bundle).await;
+        let outcome = host.module.seed(&bundle).await;
 
         assert!(outcome.failure.is_none(), "{}", outcome.report());
         assert!(
@@ -6232,7 +6282,9 @@ mod native_bridges {
         let home = tempfile::tempdir().expect("a temporary directory");
         let first = built_again(&host, home.path(), None, 1, None).await;
         let keys = first.keys();
-        let outcome = host.module.seed(&generations::seed_bundle(&first)).await;
+        let bundle = generations::seed_bundle(&first);
+        use_fixture_trust(&host, &bundle).await;
+        let outcome = host.module.seed(&bundle).await;
         assert!(outcome.failure.is_none(), "{}", outcome.report());
         let before = site.tree();
         let digest = seeded_digest(&host).await;
@@ -6298,7 +6350,9 @@ mod native_bridges {
             .await
             .stop_seed_at(Some(kr_plugin_catalogue::SeedPoint::AfterEnrolment));
 
-        let outcome = host.module.seed(&seed_bundle()).await;
+        let bundle = seed_bundle();
+        use_fixture_trust(&host, &bundle).await;
+        let outcome = host.module.seed(&bundle).await;
 
         assert!(outcome.enrolled, "{}", outcome.report());
         let evidence = host
@@ -6323,6 +6377,7 @@ mod native_bridges {
         let site = Site::new();
         let mut host = host(&site);
         let bundle = seed_bundle();
+        use_fixture_trust(&host, &bundle).await;
         host.module.seed(&bundle).await;
         let _: wire::PluginEnableResult = ok(plugin_change(&host, Method::PluginDisable).await);
         let revision = host
@@ -6334,6 +6389,7 @@ mod native_bridges {
             .expect("a revision");
 
         restarted(&mut host, &site);
+        use_fixture_trust(&host, &bundle).await;
         let outcome = host.module.seed(&bundle).await;
 
         assert!(!outcome.committed, "{}", outcome.report());
