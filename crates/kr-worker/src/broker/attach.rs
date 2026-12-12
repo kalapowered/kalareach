@@ -3,7 +3,7 @@
 //! [`NativeGateway`] binds the endpoint in the launch's private directory and holds what its
 //! connections are admitted against: the launch's own facts and the native bridge the application
 //! was installed with. It does not join the steps of a connection. Each route that uses it does,
-//! in the order section 11 and section 12 require, so that nothing is read past a first frame
+//! in the order section 11 and section 12 require, so that nothing is decoded past a first frame
 //! before the connection is authenticated.
 //!
 //! A hook, a channel or a launch connects to the backend that owns the endpoint, which takes these
@@ -14,7 +14,7 @@
 //! 2. **Hello.** [`NativeGateway::open`] reads one frame, in the connection's own framing, under
 //!    [`HELLO_DEADLINE`], so a process that connects and says nothing holds the endpoint for a
 //!    bounded time rather than for ever. The frame is a bridge's hello or a launch presenting
-//!    itself, and nothing past it is read until the connection is authenticated.
+//!    itself. Bytes after it remain buffered until the connection is authenticated.
 //! 3. **Authenticate.** A launch presenting itself goes to the backend's own launch admission. A
 //!    bridge waits, within the same deadline, for the launch it belongs to to commit; then
 //!    [`NativeGateway::authenticate_bridge`] refuses anything a browser would have added and checks
@@ -615,7 +615,7 @@ impl NativeGateway {
     /// The steps, in order:
     ///
     /// 1. **Accept.** The kernel names the peer, or the platform has no private socket and says so.
-    /// 2. **Hello.** One frame under [`HELLO_DEADLINE`], and nothing past it is read until the
+    /// 2. **Hello.** One frame under [`HELLO_DEADLINE`], and nothing past it is decoded until the
     ///    connection is admitted. It must declare which bridge it is.
     /// 3. **Refuse a browser.** Anything a browser would have added disqualifies the connection.
     /// 4. **Authenticate and validate.** The owner, the process the hello presents against the one
@@ -670,7 +670,7 @@ impl NativeGateway {
 
     /// Reads one accepted connection's first frame, under [`HELLO_DEADLINE`], and says what it is.
     ///
-    /// Nothing past that frame is read. A bridge's hello goes on to
+    /// Anything read past the frame stays buffered. A bridge's hello goes on to
     /// [`NativeGateway::authenticate_bridge`];
     /// an invocation presenting itself goes to the command backend that owns this endpoint. A
     /// launcher's frame is read before the connection is split, and the connection stays whole.
@@ -681,6 +681,9 @@ impl NativeGateway {
     /// first, or opens with anything else, and for a launcher whose frame has any byte after it.
     pub async fn open(&self, accepted: Accepted) -> Result<Opening> {
         let Accepted { peer, stream } = accepted;
+        // A hook writes its observation immediately after its hello. The first read can
+        // buffer both frames, including the bytes a named pipe reads to prove its caller.
+        let privacy = self.broker.observation.privacy_mark();
         // A launcher's connection stays whole, since the descriptors it sends next arrive on the
         // connection itself: the frame is read before the connection is split, and only a hello or
         // an invocation splits it.
@@ -695,6 +698,7 @@ impl NativeGateway {
                     hello,
                     credential,
                     held,
+                    privacy,
                 )),
                 FirstFrame::Launch(launch, credential) => Ok(self.opened_launch(
                     peer,
@@ -731,6 +735,7 @@ impl NativeGateway {
                     hello,
                     credential,
                     held,
+                    privacy,
                 )),
                 FirstFrame::Launch(launch, credential) => {
                     Ok(self.opened_launch(peer, (reader, writer), launch, credential, held))
@@ -785,6 +790,7 @@ impl NativeGateway {
             hello,
             credential,
             held,
+            privacy,
         } = pending;
         let credential = kr_crypto::secret::SecretVec::new(credential);
         reject_browser_origin(
@@ -823,9 +829,7 @@ impl NativeGateway {
             ))
         })?;
         Ok(AuthenticatedBridge {
-            // Marked here, the first moment this host knows of the connection as a bridge's: what
-            // the hook sends over it is read after this, and was made before it.
-            privacy: self.broker.observation().privacy_mark(),
+            privacy,
             surface: declared.surface,
             process: crate::broker::bridge::BridgeProcess {
                 identity,
@@ -843,12 +847,9 @@ impl NativeGateway {
 
     /// Reads the one observation an admitted hook sends, applies it, and closes the connection.
     ///
-    /// What the hook reports is kept as history only if privacy mode was off when its connection
-    /// was admitted and has not changed since, whatever it was when the frame was read: the read
-    /// can wait for the hook for [`BRIDGE_FRAME_DEADLINE`](crate::broker::bridge::BRIDGE_FRAME_DEADLINE),
-    /// and what the hook sends was made before that. A hook that started in privacy mode and
-    /// connected after it ended is not told from one that started after: the platform's record of
-    /// when a hook started is on a clock of its own, which has no reading of now to compare it with.
+    /// The worker keeps history and description facts only if privacy mode was off before
+    /// the first read and has not changed since. The worker cannot tell whether a hook that
+    /// first speaks after privacy mode ends already held its report before then.
     ///
     /// The hook sends its observation straight behind its hello, and it waits for this host to
     /// close the connection before it answers its application, so an observation that selects a
@@ -1015,7 +1016,7 @@ impl NativeGateway {
         })
     }
 
-    /// Reads the one frame a connection writes before it is authenticated.
+    /// Decodes the first frame and returns any following bytes for use after authentication.
     async fn first_frame<R>(&self, reader: &mut R) -> Result<(FirstFrame, Vec<u8>)>
     where
         R: tokio::io::AsyncRead + Unpin + Send,
@@ -1248,6 +1249,7 @@ pub struct PendingBridge {
     hello: Hello,
     credential: Vec<u8>,
     held: Vec<u8>,
+    privacy: crate::broker::observation::PrivacyMark,
 }
 
 /// A bridge that passed every check against the launch it belongs to and has not been answered.
@@ -1352,6 +1354,7 @@ fn opened_bridge(
     hello: Hello,
     credential: Vec<u8>,
     held: Vec<u8>,
+    privacy: crate::broker::observation::PrivacyMark,
 ) -> Opening {
     Opening::Bridge(PendingBridge {
         peer,
@@ -1360,6 +1363,7 @@ fn opened_bridge(
         hello,
         credential,
         held,
+        privacy,
     })
 }
 

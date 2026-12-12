@@ -50,6 +50,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use crate::broker::error::{BrokerError, Result};
 use crate::broker::framing::Framing;
+use crate::broker::observation::PrivacyMark;
 use crate::broker::semantic::HistoryKind;
 
 /// How long an admitted bridge has to send a frame the host is waiting for.
@@ -269,13 +270,13 @@ pub struct AdmittedBridge {
     pub process: BridgeProcess,
     /// The connection it speaks on.
     pub stream: BridgeStream,
-    /// Where privacy mode stood when the bridge was admitted. What a hook reports over its
-    /// connection is read after that, and is recorded as history only if privacy mode was off
-    /// then and has not changed since ([`ObservationLane::unchanged_since`]). A channel never
+    /// Where privacy mode stood before the first read. A hook report is recorded as history
+    /// only if privacy mode was off then and has not changed since
+    /// ([`ObservationLane::unchanged_since`]). A channel never
     /// reports an observation, so its mark is not read.
     ///
     /// [`ObservationLane::unchanged_since`]: crate::broker::observation::ObservationLane::unchanged_since
-    pub privacy: crate::broker::observation::PrivacyMark,
+    pub privacy: PrivacyMark,
 }
 
 /// The connection one admitted bridge speaks on.
@@ -855,10 +856,8 @@ impl crate::broker::Broker {
     /// version of one subject, and a frame the hook sent twice is told from a second end by
     /// nothing here.
     ///
-    /// The observation is recorded as history only if privacy mode was off at `admitted`, where it
-    /// stood when the hook's connection was admitted, and has not been turned on or off since: a
-    /// report made in privacy mode takes its entry number and is not kept, and the thread decision
-    /// above is made all the same.
+    /// History and descriptions require privacy mode to have stayed off since the first
+    /// read. A discarded report still takes its entry number and updates the live binding.
     ///
     /// # Errors
     ///
@@ -871,7 +870,7 @@ impl crate::broker::Broker {
         reporter: &BridgeProcess,
         observation: &Observation,
         now: TimestampMs,
-        admitted: crate::broker::observation::PrivacyMark,
+        privacy: PrivacyMark,
     ) -> Result<(ThreadChange, StreamCursor)> {
         let mut state = self.state();
         // A clone shares the clock and reads no counter: the instance below borrows the state.
@@ -891,6 +890,7 @@ impl crate::broker::Broker {
                 observation,
                 reporter,
                 now,
+                privacy,
             )?,
             _ => ThreadChange::Unchanged,
         };
@@ -902,7 +902,7 @@ impl crate::broker::Broker {
                 .bridge
                 .remember_request(request.clone(), observation.thread.clone());
         }
-        let under = instance.observed_under_report(&observation.thread, reporter.started);
+        let under = instance.observed_under_report(&observation.thread, reporter.started, privacy);
         // The thread decisions above are made whatever privacy mode did; what is kept as history
         // is only what was reported from outside privacy mode.
         let cursor = instance.semantic.append_reported(
@@ -910,7 +910,7 @@ impl crate::broker::Broker {
             observation.summary(),
             now,
             under,
-            admitted,
+            privacy,
         )?;
         // The turn's result is waiting to be reviewed, queued while the decision is still held.
         if observation.event == ObservedEvent::TurnEnded {
@@ -925,61 +925,43 @@ impl crate::broker::Broker {
                 );
             }
         }
-        // Said to the description facts while the decision is still held, so an older report can
-        // never overwrite what a newer one decided: the facts name the thread the broker vouches
-        // for, and none when it vouches for none.
-        self.note_thread_change(&mut state, application_instance_id, &thread, observation);
+        // A privacy reset must take this same broker lock to discard history. The facts
+        // also check their own fence, which can already be up when the lane changes.
+        if self.observation.unchanged_since(privacy) {
+            self.note_thread_change(&thread, observation);
+        }
         drop(state);
         Ok((thread, cursor))
     }
 
-    /// Records in the session's description facts the thread the broker now vouches for, which no
-    /// thread is while a report could not be placed or a selection was refused, and the start or
-    /// the end of a thread an observation made. A report that changed nothing, a stale or indirect
-    /// one, a tool and a notification record no event: only the thread the application itself
-    /// selected, and the end of it, are events.
-    fn note_thread_change(
-        &self,
-        state: &mut crate::broker::BrokerState,
-        application_instance_id: ApplicationInstanceId,
-        change: &ThreadChange,
-        observation: &Observation,
-    ) {
+    /// Only a report that makes a new selection can supply its name. An overtaken report
+    /// advances the revision but leaves the selection from another, possibly private, report.
+    fn note_thread_change(&self, change: &ThreadChange, observation: &Observation) {
         use kr_protocol::describe::DescriptionEventKind;
 
         let Some(facts) = self.description_facts.get() else {
             return;
         };
-        // Only a report that decided something about a thread says anything about the thread. One
-        // that changed nothing, a stale or indirect one and a tool's or a notification's come from
-        // an instance that may hold no thread at all while another instance of the session holds
-        // one, and must not clear it.
-        if !matches!(
-            change,
-            ThreadChange::Selected(_)
-                | ThreadChange::Ended(_)
-                | ThreadChange::Overtaken(_)
-                | ThreadChange::Unordered
-                | ThreadChange::Refused(_)
-        ) {
-            return;
-        }
-        let vouched = state
-            .instances
-            .get(&application_instance_id)
-            .filter(|instance| !instance.bridge.unsettled)
-            .and_then(|instance| instance.thread_id.as_ref());
-        facts.note_thread(vouched.map(AgentThreadId::as_str));
         match change {
-            ThreadChange::Selected(_) => facts.note_event(
-                DescriptionEventKind::TaskStarted,
-                observation.detail.as_deref().unwrap_or("a thread started"),
-            ),
-            ThreadChange::Ended(_) => facts.note_event(
-                DescriptionEventKind::TaskCompleted,
-                observation.detail.as_deref().unwrap_or("a thread ended"),
-            ),
-            _ => {}
+            ThreadChange::Selected(_) => {
+                facts.note_thread(Some(observation.thread.as_str()));
+                facts.note_event(
+                    DescriptionEventKind::TaskStarted,
+                    observation.detail.as_deref().unwrap_or("a thread started"),
+                );
+            }
+            ThreadChange::Ended(_) => {
+                facts.note_thread(None);
+                facts.note_event(
+                    DescriptionEventKind::TaskCompleted,
+                    observation.detail.as_deref().unwrap_or("a thread ended"),
+                );
+            }
+            ThreadChange::Unordered | ThreadChange::Refused(_) => facts.note_thread(None),
+            ThreadChange::Unchanged
+            | ThreadChange::Stale
+            | ThreadChange::Overtaken(_)
+            | ThreadChange::Indirect => {}
         }
     }
 
@@ -1066,6 +1048,7 @@ fn decide(
     observation: &Observation,
     reporter: &BridgeProcess,
     now: TimestampMs,
+    privacy: PrivacyMark,
 ) -> Result<ThreadChange> {
     let instance = instance_of(state, application_instance_id)?;
     // The application's selection is what the application itself reports. The kernel's parent
@@ -1083,15 +1066,20 @@ fn decide(
     // to that revision was asked after this, whatever it says.
     let before_revision = bridge.started_before_revision(reporter.started);
     match place {
-        Some(std::cmp::Ordering::Greater) => {
-            newest(state, application_instance_id, observation, reporter, now)
-        }
+        Some(std::cmp::Ordering::Greater) => newest(
+            state,
+            application_instance_id,
+            observation,
+            reporter,
+            now,
+            privacy,
+        ),
         Some(std::cmp::Ordering::Less) if before_revision => Ok(ThreadChange::Stale),
         Some(std::cmp::Ordering::Less) => {
-            overtaken(state, application_instance_id, observation, now)
+            overtaken(state, application_instance_id, observation, now, privacy)
         }
         Some(std::cmp::Ordering::Equal) | None => {
-            unplaced(state, application_instance_id, observation, now)
+            unplaced(state, application_instance_id, observation, now, privacy)
         }
     }
 }
@@ -1103,6 +1091,7 @@ fn newest(
     observation: &Observation,
     reporter: &BridgeProcess,
     now: TimestampMs,
+    privacy: PrivacyMark,
 ) -> Result<ThreadChange> {
     let current = instance_of(state, application_instance_id)?
         .thread_id
@@ -1119,7 +1108,13 @@ fn newest(
         // Whichever thread ended, none is selected after it: a thread the host did not know was
         // selected ending says the host's view was already behind.
         ObservedEvent::ThreadEnded if current.is_none() => ThreadChange::Unchanged,
-        _ => establish(state, application_instance_id, selects.clone(), now)?,
+        _ => establish(
+            state,
+            application_instance_id,
+            selects.clone(),
+            now,
+            privacy,
+        )?,
     };
     let instance = instance_of(state, application_instance_id)?;
     instance.bridge.newest = Some(Reported {
@@ -1140,6 +1135,7 @@ fn overtaken(
     application_instance_id: ApplicationInstanceId,
     observation: &Observation,
     now: TimestampMs,
+    privacy: PrivacyMark,
 ) -> Result<ThreadChange> {
     let instance = instance_of(state, application_instance_id)?;
     let current = instance.thread_id.clone();
@@ -1153,7 +1149,7 @@ fn overtaken(
     if instance.bridge.unsettled {
         // Nothing is vouched for already; whatever the binding holds now is left too.
         if current.is_some() {
-            state.advance_binding(application_instance_id, None, now)?;
+            state.advance_binding_marked(application_instance_id, None, now, privacy)?;
         }
         return Ok(ThreadChange::Unordered);
     }
@@ -1167,7 +1163,7 @@ fn overtaken(
         .map_or((None, None), |newest| {
             (newest.selects.clone(), newest.started)
         });
-    let change = establish(state, application_instance_id, holds, now)?;
+    let change = establish(state, application_instance_id, holds, now, privacy)?;
     let instance = instance_of(state, application_instance_id)?;
     instance.bridge.began = newest_started;
     instance.bridge.unsettled = matches!(change, ThreadChange::Refused(_));
@@ -1185,6 +1181,7 @@ fn unplaced(
     application_instance_id: ApplicationInstanceId,
     observation: &Observation,
     now: TimestampMs,
+    privacy: PrivacyMark,
 ) -> Result<ThreadChange> {
     let current = instance_of(state, application_instance_id)?
         .thread_id
@@ -1203,7 +1200,7 @@ fn unplaced(
     // Otherwise neither decides. The binding leaves the thread it had, so nothing bound to it
     // outlives a switch the host could not place.
     if current.is_some() {
-        state.advance_binding(application_instance_id, None, now)?;
+        state.advance_binding_marked(application_instance_id, None, now, privacy)?;
     }
     instance_of(state, application_instance_id)?
         .bridge
@@ -1221,15 +1218,17 @@ fn establish(
     application_instance_id: ApplicationInstanceId,
     selects: Option<AgentThreadId>,
     now: TimestampMs,
+    privacy: PrivacyMark,
 ) -> Result<ThreadChange> {
     let Some(thread) = selects else {
-        return Ok(ThreadChange::Ended(state.advance_binding(
+        return Ok(ThreadChange::Ended(state.advance_binding_marked(
             application_instance_id,
             None,
             now,
+            privacy,
         )?));
     };
-    match state.advance_binding(application_instance_id, Some(thread), now) {
+    match state.advance_binding_marked(application_instance_id, Some(thread), now, privacy) {
         Ok(revision) => Ok(ThreadChange::Selected(revision)),
         Err(error @ BrokerError::UnknownSubject { .. }) => Err(error),
         Err(error) => {
@@ -1237,7 +1236,7 @@ fn establish(
                 .thread_id
                 .is_some()
             {
-                state.advance_binding(application_instance_id, None, now)?;
+                state.advance_binding_marked(application_instance_id, None, now, privacy)?;
             }
             Ok(ThreadChange::Refused(format!(
                 "the application selected a thread this host refused: {error}"
