@@ -203,8 +203,8 @@ impl AppState {
     /// new choice's number and kept.
     ///
     /// The choice gate is held for all of it, so two choices made at once are made one after the
-    /// other and the later one stands. The task begins after the owner has accepted the choice, so
-    /// its first write finds its choice current.
+    /// other, and the one that takes the gate last stands. The task begins after the owner has
+    /// accepted the choice, so its first write finds its choice current.
     ///
     /// # Errors
     ///

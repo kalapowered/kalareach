@@ -328,10 +328,10 @@ impl Ending {
         //
         // Before the clear, under the choice gate, the pairing that the stopped attempt made is
         // seen, so no pass takes a pairing that the person stopped. A write that fails ends the
-        // step: the stopped file stands, which says the pairing is not owed, and the next launch
-        // does the same two steps. A mark that failed takes the same two steps with the attempt
-        // that the call read: a clear with no write of what was seen would leave the pairing to
-        // the next decision.
+        // step and the file is not cleared. Where a mark was written, the file says the pairing is
+        // not owed and the next launch does the same two steps. A mark that failed takes the same
+        // two steps with the attempt that the call read: a clear with no write of what was seen
+        // would leave the pairing to the next decision.
         //
         // The stop is protected where the second call proves the mark durable or the file durably
         // absent, or where it names the attempt that the first call proved marked: a clear that
@@ -1130,10 +1130,9 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns a local failure when the choice is unknown: the settle step's last read of the file
-    /// or of the list failed, and no later step has read them. It also returns one when a host is in
-    /// use and the records could not be read now. That says nothing about which host is in use, so
-    /// no caller reads it as none.
+    /// Returns a local failure when the choice is unknown: no settle step has read the file and the
+    /// list, or the last one could not. It also returns one when a host is in use and the records
+    /// cannot be read now. Neither says which host is in use, so no caller reads it as none.
     pub fn host_in_use(&self) -> Result<Option<PairedHost>> {
         let id = match &*lock(&self.in_use) {
             InUse::Unknown(words) => return Err(CommandError::local_failure(words.clone())),
@@ -1308,9 +1307,8 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns a local failure when the attempt, the list or the file could not be read or the file
-    /// could not be written, and then the stopped file must stand: a stop that ends so does not
-    /// clear it, and the next launch does these steps again.
+    /// Returns a local failure when the attempt, the list or the file could not be read, or the file
+    /// could not be written. The stop then does not clear the attempt file.
     fn see_stop(
         &self,
         first: Option<&AttemptKey>,

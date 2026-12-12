@@ -3,7 +3,7 @@
 //! A phone has no host of its own. It pairs with one, and from then on the commands the page calls
 //! are asked of that host over the connection this device is authorised for, with the rights its
 //! grant carries and no more. The host the person chose is remembered across runs; a connection
-//! that ends is taken up again ([`connection::keep`]) until the person chooses another.
+//! that ends is taken up again ([`connection::keep`]) until another is chosen.
 //!
 //! The application says what is true at each moment: connected, with the rights, or not connected,
 //! with why. A command made while it is not connected is refused as such, and none is sent down a
@@ -103,9 +103,10 @@ pub(crate) fn target_of(host: &PairedHost) -> Target {
 /// A local action. It reaches no host, so it works for one that no longer answers, among them one
 /// that revoked this computer. It first stops the attempt of this computer and waits for its end,
 /// so a pairing that began before the forget cannot record a host after it, and no attempt begins
-/// until the records have been written. When `host` is the one in use its connection ends and none is in use
-/// until the person chooses another; any other host's connection is left as it is. What the push
-/// desk keeps of the host goes with it, and the owner has let go of what it held of the host. The
+/// until the records have been written. When `host` is the one in use its connection ends and none
+/// is in use until another host is chosen, by the person or by the take-up of a new pairing; any
+/// other host's connection is left as it is. What the push desk keeps of the host goes with it,
+/// and the owner has let go of what it held of the host. The
 /// device's one endpoint then forgets the host: its address lookups and the relays that no other
 /// host names. That is the last step, and it runs to its end in a task of its own, so a command
 /// that stops waiting for it, or an application that ends in it, leaves nothing else of the

@@ -101,8 +101,8 @@ pub enum Choice {
     Another,
     /// To the call's host, or to none.
     NotAnother,
-    /// The choice is not known: its file or the list of pairings could not be read, and no
-    /// decision has read them since. A call is not ended on it.
+    /// The choice is not known: no settle step has read its file and the list of pairings, or the
+    /// last one could not, or the list cannot be read now. A call is not ended on it.
     Unknown,
 }
 
