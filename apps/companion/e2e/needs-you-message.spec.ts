@@ -967,7 +967,7 @@ function readScrolled(page: Page) {
  * Where the message, the top bar, Send and the field's line that holds the caret lie, whether the page holds the message
  * under the bar, and how far the place has scrolled. The caret stands at the end of the text and the field is scrolled to
  * its end, so its line is the last that the field shows: from one line's height above the foot of the field's text. `sendHit`
- * and `caretHit` say whether what lies at the centre of Send and of that line is Send and the field.
+ * and `caretHit` say whether what lies at the centre of Send and of the editable part of that line is Send and the field.
  */
 function readHeld(page: Page) {
   return page.evaluate(() => {
@@ -1006,7 +1006,12 @@ function readHeld(page: Page) {
       atEnd: field.selectionStart === field.selectionEnd && field.selectionEnd === field.value.length,
       toEnd: Math.max(0, field.scrollHeight - field.clientHeight - field.scrollTop),
       sendHit: hits(sendBox, send),
-      caretHit: hits(caret, field)
+      // The line-count button occupies the trailing padding. Keep the full line for the overlap check.
+      caretHit: hits({
+        ...caret,
+        left: caret.left + parseFloat(style.paddingLeft),
+        right: caret.right - parseFloat(style.paddingRight)
+      }, field)
     }
   })
 }
@@ -1098,7 +1103,7 @@ test("a message held under the top bar covers no part of Send or of the caret's 
     `the message covers no part of the caret's line (it lies over it by ${overCaret.width.toFixed(1)} wide and ${overCaret.height.toFixed(1)} high): ${boxes}`
   ).toBeLessThanOrEqual(0.5)
   expect(reading.sendHit, `the centre of Send is Send's: ${boxes}`).toBe(true)
-  expect(reading.caretHit, `the centre of the caret's line is the field's: ${boxes}`).toBe(true)
+  expect(reading.caretHit, `the editable centre of the caret's line is the field's: ${boxes}`).toBe(true)
 
   // A prompt that can be sent, typed and pressed as a person does, with the keyboard still up and the message held.
   expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the host has received no send yet').toBe(0)
@@ -1437,4 +1442,187 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.screenshot({ path: screenshotPath(`needs-you-place-largest-light-with-message-at-end-${info.project.name}`) })
     }
   })
+}
+
+// KR-REQ-13.19: sample the visible card on each frame, including the first and last of the fade.
+type NoticeWatch = Window & {
+  noticeWatch?: { frames: number; failures: string[]; announcements: number; finish: () => void }
+}
+
+async function watchNotice(page: Page, target: number): Promise<void> {
+  await page.evaluate((minimum) => {
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.textContent?.includes('studio needs your confirmation') === true) result.announcements++
+        }
+      }
+    })
+    for (const region of document.querySelectorAll('[data-announcements]')) observer.observe(region, { childList: true })
+    let next = 0
+    const result = {
+      frames: 0,
+      failures: [] as string[],
+      announcements: 0,
+      finish: () => {
+        cancelAnimationFrame(next)
+        observer.disconnect()
+      }
+    }
+    const watched = window as NoticeWatch
+    watched.noticeWatch = result
+    const sample = () => {
+      const toast = document.querySelector('.m-shell > .toast')
+      if (performance.now() < deadline) next = requestAnimationFrame(sample)
+      if (toast === null || result.failures.length > 0) return
+      result.frames++
+      const card = toast.getBoundingClientRect()
+      const fail = (what: string, box: DOMRect) => {
+        result.failures.push(JSON.stringify({ what, box, card }))
+      }
+      const bar = document.querySelector('.m-sessionbar')?.getBoundingClientRect()
+      if (bar === undefined) return fail('missing bar', card)
+      const controls = document.querySelectorAll('.m-sessionbar button, .m-composer :is(button, textarea, input, a[href])')
+      let end = window.visualViewport?.height ?? window.innerHeight
+      if (card.left < 0 || card.right > window.innerWidth || card.top < 0 || card.bottom > end + 0.5) fail('screen', card)
+      for (const node of controls) {
+        const box = node.getBoundingClientRect()
+        if (box.width === 0 || box.height === 0) continue
+        if (node.closest('.m-composer') !== null) end = Math.min(end, box.top)
+        if (box.left < card.right && box.right > card.left && box.top < card.bottom && box.bottom > card.top) {
+          fail(node.getAttribute('aria-label') ?? node.className, box)
+        }
+      }
+      if (toast.getAttribute('data-compact') === 'title') {
+        const title = document.querySelector('.m-sessionbar-title')?.getBoundingClientRect()
+        if (title === undefined || card.left < title.left - 0.5 || card.right > title.right + 0.5) fail('title', card)
+        if (end - bar.bottom >= minimum) fail('room below the bar', bar)
+      } else if (card.top < bar.bottom - 0.5) fail('bar', bar)
+      for (const button of toast.querySelectorAll('button')) {
+        const box = button.getBoundingClientRect()
+        if (box.width < minimum || box.height < minimum || box.left < card.left || box.right > card.right) fail('target', box)
+        for (const x of [box.left + 3, box.right - 3]) {
+          const hit = document.elementFromPoint(x, box.top + box.height / 2)
+          if (!toast.contains(hit)) fail('hit outside notice', box)
+          if (!toast.hasAttribute('data-leaving') && !button.contains(hit)) fail('missed control', box)
+        }
+      }
+    }
+    const deadline = performance.now() + 15_000
+    next = requestAnimationFrame(sample)
+  }, target)
+}
+
+for (const surface of ['ios', 'android'] as const) {
+  for (const scale of [1, LARGEST]) {
+    test(`the session notice keeps the keyboard controls clear on ${surface} at scale ${String(scale)}`, async ({ page }) => {
+      const target = surface === 'ios' ? 44 : 48
+      await page.emulateMedia({ reducedMotion: scale === LARGEST ? 'reduce' : 'no-preference' })
+      await openSessionConversation(page, surface, SCREENS[0], scale)
+      const field = page.getByLabel('Message this session')
+      await field.fill('Keep this draft')
+      await page.evaluate(() => {
+        document.documentElement.style.setProperty('--safe-top', '12px')
+        document.documentElement.style.setProperty('--safe-bottom', '16px')
+      })
+      await keyboard(page, PROBE_KEYBOARD)
+      await settle(page)
+      // Set the keyboard edge from the actual height of the row, including any wrapped controls.
+      const below = await page.evaluate(() => {
+        const line = document.querySelector('.ms-composer-line')?.getBoundingClientRect()
+        const bar = document.querySelector('.m-sessionbar')?.getBoundingClientRect()
+        if (line === undefined || bar === undefined) throw new Error('missing composer or bar')
+        return Math.floor(window.innerHeight - bar.bottom - line.height)
+      })
+      const covered = below - target + 8
+      await keyboard(page, covered)
+      await settle(page)
+      await field.evaluate((node) => {
+        const area = node as HTMLTextAreaElement
+        area.setSelectionRange(2, 5)
+        area.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: 'あ' }))
+      })
+      await watchNotice(page, target)
+      const request = (reference: string) => page.evaluate((key) => {
+        window.krTestHost?.setConfirmations({
+          ceremony: 'touch_id',
+          requests: [
+            {
+              reference: key,
+              host_name: 'studio',
+              title: 'Pair a new device',
+              detail: null,
+              value: 'f3c1 46fd',
+              facts: [],
+              notice: null,
+              statement: null,
+              placement: null,
+              reading: null,
+              expires_at_ms: Date.now() + 600_000,
+              checkable: true
+            }
+          ]
+        })
+      }, reference)
+      await request('request-1')
+      const toast = page.locator('.m-shell > .toast')
+      await expect(toast).toHaveAttribute('data-compact', 'title')
+      await expect(toast).toContainText('studio needs your confirmation')
+      await expect(page.locator('.m-sessionbar').getByRole('heading')).toHaveCount(1)
+      await toast.getByRole('button', { name: 'Review' }).click({ trial: true, timeout: PRESENTATION_DEADLINE })
+      await atRest(page)
+      const dismiss = toast.getByRole('button', { name: 'Dismiss' })
+      await dismiss.hover()
+      await keyboard(page, below - target - 4)
+      await settle(page)
+      await expect(toast).toHaveAttribute('data-compact', 'row')
+      await keyboard(page, PROBE_KEYBOARD)
+      await settle(page)
+      await page.setViewportSize({ width: 844, height: 390 })
+      await settle(page)
+      await dismiss.hover()
+      await page.setViewportSize(SCREENS[0])
+      await settle(page)
+      await keyboard(page, covered)
+      await settle(page)
+      await expect(toast).toHaveAttribute('data-compact', 'title')
+      const point = await dismiss.boundingBox()
+      if (point === null) throw new Error('missing Dismiss')
+      const x = point.x + point.width / 2
+      const y = point.y + point.height / 2
+      await page.mouse.click(x, y)
+      await page.mouse.down()
+      await expect(toast).toHaveCount(0)
+      await page.mouse.up()
+      await settle(page)
+      const report = await page.evaluate(() => {
+        const watch = (window as NoticeWatch).noticeWatch
+        if (watch === undefined) throw new Error('missing watch')
+        watch.finish()
+        return { frames: watch.frames, failures: watch.failures, announcements: watch.announcements }
+      })
+      expect(report.failures).toEqual([])
+      expect(report.frames).toBeGreaterThan(1)
+      expect(report.announcements).toBe(1)
+      await expect(field).toBeFocused()
+      await expect(field).toHaveValue('Keep this draft')
+      expect(await field.evaluate((node) => {
+        const area = node as HTMLTextAreaElement
+        return [area.selectionStart, area.selectionEnd]
+      })).toEqual([2, 5])
+      expect(await measuredKeyboard(page)).toBe(`${String(covered)}px`)
+      expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1)).toBe(0)
+      await field.dispatchEvent('compositionend', { data: 'あ' })
+      await page.mouse.click(x, y)
+      await settle(page)
+      await expect(field).toHaveValue('Keep this draft')
+      await field.focus()
+      await expect.poll(() => measuredKeyboard(page)).toBe(`${String(covered)}px`)
+      await request('request-2')
+      await expect(toast).toHaveAttribute('data-compact', 'title')
+      await toast.getByRole('button', { name: 'Review' }).click()
+      await expect(page.locator('.m-sessionbar')).toHaveCount(0)
+      expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1)).toBe(0)
+    })
+  }
 }
