@@ -82,6 +82,11 @@ class KeepAwakeArguments {
 }
 
 @InvokeArg
+class BackgroundArguments {
+    lateinit var events: Channel
+}
+
+@InvokeArg
 class CallOpenArguments {
     lateinit var call: String
     lateinit var events: Channel
@@ -116,6 +121,18 @@ class WrittenArguments {
     ],
 )
 class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
+    @Volatile private var background: Channel? = null
+
+    @Command
+    fun watchBackground(invoke: Invoke) {
+        background = invoke.parseArgs(BackgroundArguments::class.java).events
+        invoke.resolve(JSObject())
+    }
+
+    override fun onStop(activity: androidx.appcompat.app.AppCompatActivity) {
+        if (!activity.isChangingConfigurations) background?.send(JSObject())
+    }
+
     /**
      * Where a command to the voice call waits for the media engine. A command arrives on the
      * application's main thread, which must not be held, and a stop must be able to run while an

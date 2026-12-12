@@ -10,7 +10,7 @@ import type { ConfirmationRequest, OwnerView, SetupList } from '../../src/host/p
 import { AgentSetup } from '../../src/mobile/session/AgentSetup'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 
-const offer = { plugin_id: 'agent', earlier_unknown: false, previous: null, label: 'OpenCode', reference: 'offer', status: 'available' } as const
+const offer = { plugin_id: 'agent', attempt: 'offered', previous_attempt: null, earlier_unknown: false, previous: null, label: 'OpenCode', reference: 'offer', status: 'available' } as const
 const list: SetupList = { visit: 'visit', host_device_id: 'studio', environment_id: 'local', rows: [offer] }
 function owner(changes: Partial<ConfirmationRequest> = {}): OwnerView {
   return {
@@ -56,7 +56,7 @@ function setup(review = owner(), offers = list) {
 
 it('distinguishes an earlier unknown result from the new offer and review', async () => {
   const { controls, open } = setup(owner(), {
-    ...list, rows: [{ ...offer, earlier_unknown: true, reference: 'fresh' }]
+    ...list, rows: [{ ...offer, attempt: 'offered', previous_attempt: null, earlier_unknown: true, reference: 'fresh' }]
   })
   open()
   expect(await screen.findByText(/earlier setup request is unknown/)).toBeVisible()
@@ -206,17 +206,18 @@ it.each([
   ['unknown', 'completed', 'complete'],
   ['completed', 'excluded', 'unavailable'],
   ['completed', 'refused', 'refused'],
-  ['unknown', 'pending', 'pending']
+  ['unknown', 'pending', 'confirmation request']
 ] as const)('reconciles %s with %s on a fresh reading', async (answer, status, word) => {
   const { controls, open } = setup()
   open()
   await press('Set up OpenCode')
   controls.setSetup({ ...list, visit: 'next', rows: [
-    { ...offer, status, reference: null },
+    { ...offer, status, reference: null, attempt: null, previous_attempt: 'offered',
+      previous: status === 'completed' || status === 'refused' ? status : null },
     { ...offer, plugin_id: 'other', label: 'Codex', reference: 'other' }
   ] }, owner(), answer)
   await press('Confirm with Face ID')
-  expect(screen.getAllByRole('status').some((node) => node.textContent?.includes(`Setup ${word}`))).toBe(true)
+  expect(screen.getAllByRole('status').some((node) => node.textContent?.includes(word))).toBe(true)
   if (answer === 'completed') expect(document.body).toHaveTextContent('Previous request: Setup complete')
   expect(screen.getByRole('button', { name: 'Set up Codex' })).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Set up OpenCode' })).toBeNull()
@@ -256,7 +257,8 @@ it('reads a recovered receipt without repeating setup', async () => {
   await press('Confirm with Face ID')
   expect(screen.getByRole('status')).toHaveTextContent('unknown')
   controls.setSetup({
-    ...list, visit: 'read', rows: [{ ...offer, reference: null, status: 'completed' }]
+    ...list, visit: 'read', rows: [{ ...offer, reference: null, status: 'completed',
+      attempt: null, previous_attempt: 'offered', previous: 'completed' }]
   }, owner(), 'completed')
   await press('Refresh setup')
   expect(screen.getByRole('status')).toHaveTextContent('complete')
@@ -418,13 +420,48 @@ it('reports a recovered refusal beside a fresh offer without repeating setup', a
   const { open, controls } = setup()
   open()
   await press('Set up OpenCode')
-  controls.setSetup({ ...list, rows: [{ ...offer, previous: 'refused', reference: 'fresh' }] }, owner(), 'unknown')
+  controls.setSetup({ ...list, rows: [{ ...offer, previous_attempt: 'offered', attempt: 'new', previous: 'refused', reference: 'fresh' }] }, owner(), 'unknown')
   await press('Confirm with Face ID')
   expect(screen.getByRole('status')).toHaveTextContent('Previous request: Setup refused')
   await press('Refresh setup')
   expect(screen.getByRole('status')).toHaveTextContent('Previous request: Setup refused')
   expect(screen.getByRole('button', { name: 'Set up OpenCode' })).toBeVisible()
   expect(controls.reviewed).toEqual(['review'])
+})
+
+it('matches two refusals by attempt even when the second reply is lost', async () => {
+  const { open, controls } = setup()
+  open()
+  await press('Set up OpenCode')
+  const second = { ...offer, attempt: 'second', previous: 'refused', previous_attempt: 'offered', reference: 'again' } as const
+  controls.setSetup({ ...list, visit: 'second', rows: [second] }, owner(), 'refused')
+  await press('Confirm with Face ID')
+  await press('Refresh setup')
+  await press('Set up OpenCode')
+  controls.setSetup({ ...list, visit: 'third', rows: [{ ...second, attempt: 'third', previous_attempt: 'second' }] }, owner(), 'unknown')
+  await press('Confirm with Face ID')
+  expect(screen.getByRole('status')).toHaveTextContent('Setup refused')
+  expect(controls.setupCalls.filter((call) => call.startsWith('finish'))).toEqual(['finish:offer', 'finish:again'])
+})
+
+it('does not credit a different attempt with the result of a lost reply', async () => {
+  const { open, controls } = setup()
+  open()
+  await press('Set up OpenCode')
+  controls.setSetup({ ...list, rows: [{ ...offer, previous_attempt: 'other', previous: 'completed' }] }, owner(), 'unknown')
+  await press('Confirm with Face ID')
+  expect(screen.getByRole('status')).toHaveTextContent('result unknown')
+})
+
+it('distinguishes a withheld spend from a confirmation that the host still holds', async () => {
+  const { open, controls } = setup()
+  open()
+  await press('Set up OpenCode')
+  controls.setSetup({ ...list, rows: [{ ...offer, reference: null, attempt: null, status: 'pending' }] }, owner(), 'not_sent')
+  await press('Confirm with Face ID')
+  expect(document.body).toHaveTextContent('request not sent')
+  expect(document.body).toHaveTextContent('confirmation request')
+  expect(document.body).not.toHaveTextContent('Setup pending')
 })
 
 it('shows an earlier completion separately from current exclusion', async () => {

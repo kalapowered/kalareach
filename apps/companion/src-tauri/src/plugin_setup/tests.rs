@@ -670,6 +670,15 @@ fn capacity_never_evicts_an_uncertain_spend() {
     other.born.wall += RETENTION_MS - 1;
     assert!(full.begin(&other).is_err());
     other.born.wall += 1;
+    assert!(full.begin(&other).is_err());
+    other.born.elapsed += RETENTION_MS - 1;
+    assert!(full.begin(&other).is_err());
+    other.born.elapsed += 1;
+    let current = other.born;
+    other.born.boot[0] ^= 1;
+    other.born.elapsed = 1;
+    assert!(full.begin(&other).is_err());
+    other.born = current;
     full.begin(&other).expect("outside the retention period");
     let kept = open().expect("restart");
     assert_eq!(kept.journal.records.len(), JOURNAL_LIMIT);
@@ -682,6 +691,41 @@ fn capacity_never_evicts_an_uncertain_spend() {
         JOURNAL_LIMIT - 1
     );
     assert_eq!(kept.journal.records.last().expect("new").ask, other.ask);
+}
+
+#[tokio::test]
+async fn a_full_history_progresses_past_stalled_receipts() {
+    let desk = Desk::default();
+    let mut records = vec![attempt(); JOURNAL_LIMIT];
+    for record in &mut records {
+        record.status = Phase::Unknown;
+        record.ask = action();
+        record.spend = action();
+    }
+    let first = records[0].spend;
+    let mut seen = std::collections::BTreeSet::new();
+    tokio::time::pause();
+    for _ in 0..64 {
+        let before = seen.len();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            desk.reconcile(records.iter_mut().collect(), |spend| {
+                seen.insert(spend);
+                Ok(async move {
+                    if spend == first {
+                        std::future::pending::<()>().await;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    None
+                })
+            }),
+        )
+        .await;
+        assert!(matches!(result, Ok(Ok(false))));
+        assert_eq!(seen.len(), before + 4);
+    }
+    assert_eq!(seen.len(), JOURNAL_LIMIT);
+    assert!(records.iter().all(|record| record.status == Phase::Unknown));
 }
 
 #[tokio::test]

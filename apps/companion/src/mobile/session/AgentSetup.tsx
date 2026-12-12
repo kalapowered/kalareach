@@ -138,14 +138,13 @@ function enter(
     if (latest) {
       const { outcome, row } = latest
       const known = outcome === 'completed' || outcome === 'refused' || outcome === 'not_sent'
-      const recovered = currentRow?.status === 'completed' || currentRow?.status === 'refused'
-        ? currentRow.status
-        : currentRow && currentRow.previous !== row.previous ? currentRow.previous : null
+      const same = row.attempt !== null && currentRow?.previous_attempt === row.attempt
+      const recovered = same ? currentRow.previous : null
       const result = known ? outcome : recovered ?? outcome
       history.latest = { row, outcome: result }
-      const displayed = currentRow && rows.includes(currentRow) &&
+      const displayed = same && rows.includes(currentRow) &&
         (currentRow.status === result || currentRow.previous === result)
-      if (!displayed && (known || recovered || !currentRow || currentRow.status === 'available' || currentRow.status === 'excluded')) {
+      if (!displayed) {
         status = receipt(row.label, result)
       }
     }
@@ -163,7 +162,7 @@ function enter(
 
   async function ask(row: SetupRow): Promise<void> {
     const reference = row.reference
-    if (!visible() || busy || row.status !== 'available' || !reference) return
+    if (!visible() || busy || row.status !== 'available' || !reference || !row.attempt) return
     if (Date.now() >= deadline) return stop('Setup offer expired')
     busy = true
     clearTimeout(timer)
@@ -370,8 +369,9 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
         ? shown.map((row) =>
             row.status !== 'available' ? (
               <p key={row.plugin_id} role="status">
-                {receipt(row.label, row.status)}
-                {row.status === 'pending' ? <> Refresh after two minutes.</> : null}
+                {row.status === 'pending'
+                  ? `${row.label}: An earlier confirmation request may still be open. Refresh after two minutes.`
+                  : receipt(row.label, row.status)}
                 {row.earlier_unknown ? <><br />{earlierResult}</> : null}
                 {row.previous && row.previous !== row.status ? <><br />{receipt(row.label, row.previous)}</> : null}
               </p>
