@@ -3106,7 +3106,10 @@ async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_the_request_t
 
 /// The watcher of the hosts a device owns keeps the session it opened to a host through every cycle
 /// that cannot read the list of paired hosts: the list says nothing of the pairings, so the session
-/// is not let go, and no new connection is opened once the list reads again.
+/// is not let go, and the visit once the list reads again asks over it, on no connection opened
+/// anew. The case counts the connections that carried the question of what the host waits for. The
+/// watcher's attempt to get the host's checkpoint dials a connection of its own and asks another
+/// question, so it is not among them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_its_session_to_the_host() {
     let rig = Rig::start().await;
@@ -3121,7 +3124,9 @@ async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_its_session_t
     .expect("the host asks its owner");
     let watcher = owner.watcher();
     let waiting = support::listed(&watcher, |request| request.checkable).await;
-    let opened = owner.control.surfaces_opened();
+    let opened = owner
+        .control
+        .connections_that_sent(Method::OwnerConfirmationPending);
     assert!(
         opened >= 1,
         "the watcher opened a connection to read what the host waits for"
@@ -3148,7 +3153,9 @@ async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_its_session_t
         "the same request is listed"
     );
     assert_eq!(
-        owner.control.surfaces_opened(),
+        owner
+            .control
+            .connections_that_sent(Method::OwnerConfirmationPending),
         opened,
         "a cycle that could not read the list let the session go, and the next visit opened another"
     );

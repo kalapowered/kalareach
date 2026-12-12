@@ -1586,6 +1586,9 @@ struct LinkState {
     garbling_answer_to: Option<String>,
     /// How many requests and mutations of each method were sent to a host, on any connection.
     sent: std::collections::BTreeMap<String, usize>,
+    /// Which connections sent a request or a mutation of each method, each by the number it was
+    /// asked for under.
+    carriers: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
     /// The action each mutation sent to a host was sent under, by method, in the order sent.
     sent_actions: std::collections::BTreeMap<String, Vec<String>>,
     /// Whether a connection to a host whose grant answers to an organisation is held the moment its
@@ -2048,6 +2051,17 @@ impl LinkControl {
             .unwrap_or(0)
     }
 
+    /// How many connections sent a request or a mutation of `method` to a host: a session that is
+    /// kept counts once however many times it asks, and a session opened anew counts again.
+    pub fn connections_that_sent(&self, method: kr_protocol::method::Method) -> usize {
+        self.state
+            .lock()
+            .expect("the record")
+            .carriers
+            .get(method.as_str())
+            .map_or(0, std::collections::BTreeSet::len)
+    }
+
     /// Holds each connection to a host whose grant answers to an organisation, from now on, the
     /// moment its lease has been presented and before anything else is done on it, until the test
     /// releases them.
@@ -2258,13 +2272,19 @@ impl LinkControl {
             .map(|(_, refusal)| refusal.clone())
     }
 
-    /// Counts `frame` among the requests sent, and says whether its answer is to be lost.
-    fn sent_and_lost(&self, frame: &ControlFrame) -> bool {
+    /// Counts `frame`, sent on the connection asked for as number `connection`, among the requests
+    /// sent, and says whether its answer is to be lost.
+    fn sent_and_lost(&self, frame: &ControlFrame, connection: usize) -> bool {
         let Some(method) = method_of(frame) else {
             return false;
         };
         let mut state = self.state.lock().expect("the record");
         *state.sent.entry(method.to_owned()).or_default() += 1;
+        state
+            .carriers
+            .entry(method.to_owned())
+            .or_default()
+            .insert(connection);
         if let ControlFrame::Mutation(request) = frame {
             state
                 .sent_actions
@@ -2616,7 +2636,8 @@ impl ControlledLink {
             .lock()
             .expect("the record")
             .push(std::time::Instant::now());
-        self.control
+        let number = self
+            .control
             .asked
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *self
@@ -2683,6 +2704,7 @@ impl ControlledLink {
         let tapped = Arc::new(Tapped {
             inner: transport,
             control: Arc::clone(&self.control),
+            number,
             garbled: Mutex::new(Vec::new()),
             receipted: Mutex::new(Vec::new()),
             admitted: Mutex::new(Vec::new()),
@@ -2822,6 +2844,9 @@ struct Tapped {
     /// The requests on this connection whose answers are to be an admission of the action in place
     /// of the performed result.
     admitted: Mutex<Vec<kr_protocol::ids::RequestId>>,
+    /// The number this connection was asked for under: the count of connections asked for before
+    /// it.
+    number: usize,
     /// The method of each request sent on this connection that has not been answered.
     asked: Mutex<std::collections::HashMap<kr_protocol::ids::RequestId, String>>,
     /// The newest heartbeat request sent on this connection.
@@ -2969,7 +2994,7 @@ impl Tapped {
         if let Some(refusal) = self.control.refusal_of(frame) {
             return Err(kr_client::ClientError::Host(refusal));
         }
-        let lost = self.control.sent_and_lost(frame);
+        let lost = self.control.sent_and_lost(frame, self.number);
         self.note_asked(frame);
         if let Some(request) = self.control.garbled_request(frame) {
             self.garbled.lock().expect("the record").push(request);
@@ -3037,7 +3062,7 @@ impl Tapped {
         if let Some(refusal) = self.control.refusal_of(frame) {
             return Err(kr_client::ClientError::Host(refusal));
         }
-        let lost = self.control.sent_and_lost(frame);
+        let lost = self.control.sent_and_lost(frame, self.number);
         self.note_asked(frame);
         if let Some(request) = self.control.garbled_request(frame) {
             self.garbled.lock().expect("the record").push(request);
