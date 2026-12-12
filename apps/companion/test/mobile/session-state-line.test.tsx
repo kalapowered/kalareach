@@ -17,6 +17,8 @@ import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+// The most that a case waits for a sheet's leave to end, which gives the focus back.
+const LEAVE_MS = 3000
 
 function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
   const lifecycle = useLifecycle(null)
@@ -89,6 +91,20 @@ function sessionElement(): HTMLElement {
   const session = document.querySelector<HTMLElement>('.m-session')
   if (session === null) throw new Error('no session is drawn')
   return session
+}
+
+/**
+ * Makes the stand-in screen a low window: it is low when the session shows fewer lines of the field's text than the style's
+ * room says, and 40 lines of 20 pixels are more than the 610 pixels of the session.
+ */
+function putInLowRoom(): void {
+  const session = sessionElement()
+  session.style.setProperty('--composer-low-room', '40')
+  screen.getByLabelText('Message this session').style.lineHeight = '20px'
+  Object.defineProperty(session, 'clientHeight', { configurable: true, value: 610 })
+  act(() => {
+    window.dispatchEvent(new Event('resize'))
+  })
 }
 
 describe('the state line of the newest send', () => {
@@ -171,15 +187,7 @@ describe('the state line of the newest send', () => {
       await waitFor(() => {
         expect(sessionElement()).not.toHaveAttribute('data-keyboard')
       })
-      // The window is low when the session shows fewer lines of the field's text than the style's room says: 40 lines of 20
-      // pixels are more than the 610 pixels of the session.
-      const session = sessionElement()
-      session.style.setProperty('--composer-low-room', '40')
-      screen.getByLabelText('Message this session').style.lineHeight = '20px'
-      Object.defineProperty(session, 'clientHeight', { configurable: true, value: 610 })
-      act(() => {
-        window.dispatchEvent(new Event('resize'))
-      })
+      putInLowRoom()
       await waitFor(() => {
         expect(sessionElement()).toHaveAttribute('data-low-room')
       })
@@ -187,6 +195,39 @@ describe('the state line of the newest send', () => {
         expect(screen.getByTestId('send-state'), 'the low-room state puts the line away').toHaveAttribute('data-away', '')
       })
       expect(screen.getByTestId('send-state').textContent, 'its words stay in the page').not.toBe('')
+    } finally {
+      restore()
+    }
+  })
+
+  it("gives the focus to the composer's line when a sheet closes in the low-room state, where the state line is put away", async () => {
+    const restore = standInScreen()
+    try {
+      const { person } = await open()
+      putInLowRoom()
+      await waitFor(() => {
+        expect(sessionElement()).toHaveAttribute('data-low-room')
+      })
+      await person.type(screen.getByLabelText('Message this session'), 'ls')
+      await person.click(screen.getByRole('button', { name: 'More ways to send' }))
+      await person.click(screen.getByRole('button', { name: 'Queue' }))
+      // The host takes the queued text, the field empties, and Stop takes Send's place: the control that opened the sheet is gone.
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: 'More ways to send' })).toBeNull()
+      })
+      const line = await screen.findByTestId('send-state')
+      expect(line, 'the low-room state puts the line away').toHaveAttribute('data-away', '')
+      const composerLine = document.querySelector('.ms-composer-line')
+      expect(composerLine, "the composer's line is drawn").not.toBeNull()
+      // The sheet gives the focus back only when its leave has ended. A line that is put away shows no ring: the focus goes to the
+      // composer's line, never to the line that is put away.
+      await waitFor(
+        () => {
+          expect(document.activeElement).toBe(composerLine)
+        },
+        { timeout: LEAVE_MS }
+      )
+      expect(document.activeElement, 'not the state line that is put away').not.toBe(line)
     } finally {
       restore()
     }

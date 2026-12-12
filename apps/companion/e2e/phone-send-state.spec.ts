@@ -10,7 +10,7 @@ import type { Locator } from '@playwright/test'
 
 import { expect, test, type Page } from './page-errors'
 
-import { keyboard } from './keyboard'
+import { keyboard, settled } from './keyboard'
 import { SCREENS, TEXTS, readNow, withSystemTextScale } from './phone-sizes'
 import { SETTLE_MS } from '../src/mobile/session/settle'
 
@@ -407,4 +407,42 @@ test('the state line is drawn above the row in the short form where no reason st
   const row = await boxOf(page.locator(ROW), 'the field row')
   expect(drawn(where), 'the state line is drawn').toBe(true)
   expect(where.y + where.height, "the state line's foot against the top of the field's row, in pixels").toBeLessThanOrEqual(row.y + 0.5)
+})
+
+test("the field's row and the control keep their top, bottom and height in the short form with the keyboard up while the state line stands, on 390 by 844 with the default text", async ({
+  page
+}) => {
+  const place = PLACES[0]
+  if (place === undefined) throw new Error('no place')
+  await openSession(page, place)
+  const field = page.getByLabel('Message this session')
+  const session = page.locator('.m-session')
+  // The short form with a keyboard of 260 points up and a word in the field, before the send.
+  await field.focus()
+  await keyboard(page, KEYBOARD)
+  await expect(session, 'the short form').toHaveAttribute('data-composer', 'line')
+  await expect(session, 'the session is not in its low-room state under the keyboard').not.toHaveAttribute('data-low-room')
+  await writeWord(page)
+  await settled(page)
+  const before = await standOf(page)
+  const first = await tapAt(page, '.ms-send-button')
+  const line = page.getByTestId('send-state')
+  await expect(line, 'the state line of the send').toBeAttached()
+  const stop = page.getByTestId('composer-interrupt')
+  await expect(stop, 'Stop took the place of Send').toBeVisible()
+  await page.waitForTimeout(SETTLE_MS)
+  // A press on Send takes the focus from the field and the keyboard goes with it: the field holds the focus again, with
+  // the keyboard up, before the line is read.
+  await field.focus()
+  await keyboard(page, KEYBOARD)
+  await expect(session, 'the short form with the state line standing').toHaveAttribute('data-composer', 'line')
+  await expect(session, 'the session is not in its low-room state under the keyboard').not.toHaveAttribute('data-low-room')
+  await settled(page)
+  await expect(line, 'the state line is not put away').not.toHaveAttribute('data-away')
+  expect(drawn(await line.boundingBox()), 'the state line is drawn above the row').toBe(true)
+  const held = await boxOf(stop, 'Stop')
+  expect(first.x >= held.x && first.x <= held.x + held.width, 'the first point lies across Stop').toBe(true)
+  expect(first.y >= held.y && first.y <= held.y + held.height, 'the first point lies down Stop').toBe(true)
+  const after = await standOf(page)
+  expect(movedBetween(before, after), `what moved in the field's row and the control in Send's place (before ${JSON.stringify(before)}, after ${JSON.stringify(after)})`).toEqual([])
 })
