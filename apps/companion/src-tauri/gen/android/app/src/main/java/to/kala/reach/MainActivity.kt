@@ -5,20 +5,36 @@ import android.os.Bundle
 import android.os.Environment
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.ViewModel
+import app.tauri.AppPlugin
 import to.kala.reach.companion.mobile.CallBridgeHolder
 import to.kala.reach.companion.mobile.CurrentTokenHolder
 import to.kala.reach.companion.push.FirebaseCurrentToken
 import to.kala.reach.companion.voice.PeerHook
 import to.kala.reach.companion.voice.VoiceCallBridge
 
+// A replacement activity inherits this flag. A new process starts with its own Tauri setup.
+internal class BackRegistration : ViewModel() {
+  var bound = false
+}
+
 class MainActivity : TauriActivity() {
+  private val backRegistration by viewModels<BackRegistration>()
   private var page: WebView? = null
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    // Tauri installs AppPlugin once per process, but its Back callback belongs to the
+    // original activity. Replace that plugin before the new page registers its listener.
+    // Tauri attaches the WebView in onWebViewCreated after this hook.
+    if (page == null && backRegistration.bound) {
+      getPluginManager().load(null, "app", AppPlugin(this), "null")
+    }
+    backRegistration.bound = true
     page = webView
     ViewCompat.requestApplyInsets(findViewById(android.R.id.content))
   }
