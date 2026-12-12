@@ -68,6 +68,7 @@ pub mod platform;
 pub mod repository;
 pub mod search;
 pub mod seed;
+pub mod setup;
 pub mod store;
 pub mod tester;
 pub mod transport;
