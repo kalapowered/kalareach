@@ -14,7 +14,9 @@
 
 mod net_support;
 
-use kr_protocol::catalogue::{PluginListParams, PluginListResult};
+use kr_protocol::catalogue::{
+    PluginAdmission, PluginLeftOutReason, PluginListParams, PluginListResult,
+};
 use kr_protocol::hostinfo::{DoctorStatus, HostDoctorResult};
 use kr_protocol::method::Method;
 
@@ -142,7 +144,7 @@ async fn a_daemon_seeds_its_catalogue_from_the_bundle_only_when_started_with_see
         // The admissions in force let new bindings use it: a seeded package is not merely present.
         assert_eq!(
             plugin.admission.0,
-            Some(kr_protocol::catalogue::PluginAdmission::Admitted),
+            Some(PluginAdmission::Admitted),
             "{plugin:?}"
         );
     }
@@ -208,30 +210,30 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
         &program,
     );
     let first = Daemon::start(&program, &host, true);
-    let (_, plugins) = answers(&host).await;
-    let installed = plugins.plugins.len();
+    let (_, before) = answers(&host).await;
+    let installed = before.plugins.len();
     assert!(installed > 0, "the control: the first start seeded");
     drop(first);
     // The owner removes the seeded repository while the daemon is stopped, as `catalogue.remove`
     // does: what was installed from it stays installed.
-    {
-        let mut catalogue = kr_plugin_catalogue::Catalogue::open(
-            &host.environment().state_dir().join("catalogue"),
+    let directory = host.environment().state_dir().join("catalogue");
+    let open = || {
+        kr_plugin_catalogue::Catalogue::open(
+            &directory,
             std::sync::Arc::new(
                 kr_plugin_catalogue::transport::RepositoryTransport::local_only(
                     "this test reads nothing",
                 ),
             ),
         )
-        .expect("the catalogue the daemon made");
-        catalogue
-            .remove_repository(
-                &kr_plugin_catalogue::RepositoryId::new("official").expect("an identifier"),
-            )
-            .expect("the owner removes the repository");
-    }
+        .expect("the catalogue the daemon made")
+    };
+    let id = kr_plugin_catalogue::RepositoryId::new("official").expect("an identifier");
+    let removed = open()
+        .remove_repository(&id)
+        .expect("the owner removes the repository");
 
-    let _second = Daemon::start(&program, &host, true);
+    let second = Daemon::start(&program, &host, true);
     let (doctor, plugins) = answers(&host).await;
 
     assert_eq!(plugins.plugins.len(), installed, "what was installed stays");
@@ -245,4 +247,103 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
         DoctorStatus::NotApplicable,
         "no repository is enrolled again and nothing is warned about: {catalogue:?}"
     );
+
+    let tester = kr_plugin_catalogue::SeedTrust::compiled()
+        .tester()
+        .is_some();
+    for old in &before.plugins {
+        let kept = plugins
+            .plugins
+            .iter()
+            .find(|entry| entry.plugin_id == old.plugin_id)
+            .expect("the same package");
+        assert_eq!(kept.package_digest, old.package_digest);
+        assert!(kept.enabled);
+        if tester {
+            assert!(
+                matches!(
+                    &kept.admission.0,
+                    Some(PluginAdmission::LeftOut {
+                        reason: PluginLeftOutReason::NotAllowed,
+                        detail,
+                    }) if detail.contains(kr_plugin_catalogue::tester::NOT_TRUSTED)
+                ),
+                "removal must not restore trust: {kept:?}"
+            );
+        }
+    }
+    drop(second);
+
+    if tester {
+        // Without the exact removal record the same exclusions must raise a warning.
+        let change = |value: &str| {
+            let db =
+                rusqlite::Connection::open(directory.join(kr_plugin_catalogue::db::DATABASE_FILE))
+                    .expect("records");
+            assert_eq!(
+                db.execute(
+                    "UPDATE settings SET value = ?1 WHERE name GLOB 'removed:*'",
+                    [value]
+                )
+                .expect("changed the removal record"),
+                1
+            );
+        };
+        change("0");
+        let damaged = Daemon::start(&program, &host, true);
+        let (doctor, _) = answers(&host).await;
+        let check = doctor
+            .checks
+            .iter()
+            .find(|check| check.id() == "catalogue")
+            .expect("catalogue");
+        assert_eq!(
+            check.status,
+            DoctorStatus::Warning,
+            "an invalid marker cannot hide the trust warning"
+        );
+        assert_eq!(
+            check.detail().matches("[message withheld,").count(),
+            installed
+        );
+        drop(damaged);
+        change("1");
+    }
+
+    // A new enrolment with the old name has no generation. Its own warning stays.
+    open()
+        .enrol(removed, true)
+        .expect("the owner enrols the repository again");
+    let _third = Daemon::start(&program, &host, true);
+    let (doctor, plugins) = answers(&host).await;
+    let check = doctor
+        .checks
+        .iter()
+        .find(|check| check.id() == "catalogue")
+        .expect("catalogue");
+    assert_eq!(
+        check.status,
+        DoctorStatus::Warning,
+        "the new repository needs a generation"
+    );
+    assert_eq!(
+        check.detail().matches("[message withheld,").count(),
+        1,
+        "only the new enrolment has a warning: {check:?}"
+    );
+    assert_eq!(plugins.plugins.len(), installed);
+    if tester {
+        for kept in &plugins.plugins {
+            assert!(
+                matches!(
+                    &kept.admission.0,
+                    Some(PluginAdmission::LeftOut {
+                        reason: PluginLeftOutReason::NotAllowed,
+                        ..
+                    })
+                ),
+                "a new enrolment must not restore trust: {kept:?}"
+            );
+        }
+    }
 }

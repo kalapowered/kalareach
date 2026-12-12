@@ -337,6 +337,8 @@ pub struct Admissions {
     pub releases: Vec<ReleaseState>,
     /// Every installation left out of `packages`, and why.
     pub not_admitted: Vec<NotAdmitted>,
+    /// Exclusions caused by the owner's removal of the marked tester enrolment.
+    pub removed_tester_packages: BTreeSet<PluginId>,
     /// Every release whose entry the current index of an honoured enrolment would decide, where
     /// that index cannot be read. Only the cap and any end come from the host's records.
     pub withheld: BTreeSet<ReleaseKey>,
@@ -361,6 +363,7 @@ pub struct AdmissionPlan {
     policy: DisablePolicy,
     pending: Vec<Pending>,
     not_admitted: Vec<NotAdmitted>,
+    removed_tester_packages: BTreeSet<PluginId>,
     releases: Vec<ReleaseState>,
     withheld: BTreeSet<ReleaseKey>,
     unread: Vec<UnreadIndex>,
@@ -489,6 +492,7 @@ impl AdmissionPlan {
             packages,
             releases: self.releases,
             not_admitted,
+            removed_tester_packages: self.removed_tester_packages,
             withheld: self.withheld,
             unread: self.unread,
         })
@@ -543,6 +547,21 @@ fn recorded_state(key: &ReleaseKey, cap: BTreeSet<PluginCapability>, ended: bool
     }
 }
 
+// The doctor needs positive evidence from the same read as the refusal. A missing
+// root alone could also mean corruption or a change of tester root.
+fn owner_removed_tester(records: &Records<'_>, key: &EnrolmentKey) -> CatalogueResult<bool> {
+    use crate::seed::{LEFT_TESTER, PROVENANCE, REMOVED, SEEDED};
+
+    Ok(
+        records.setting(&format!("{REMOVED}{key}"))?.as_deref() == Some("1")
+            && records.setting(&format!("{SEEDED}{key}"))?.as_deref() == Some(tester::MARK)
+            && records.setting(&format!("{LEFT_TESTER}{key}"))?.is_none()
+            && records.setting(&format!("{PROVENANCE}{key}"))?.is_none()
+            && records.format()? >= crate::db::MARKED_SCHEMA_VERSION
+            && records.enrolment_by_key(key)?.is_none(),
+    )
+}
+
 /// Reads what the records and the current indexes say about one environment's admissions.
 ///
 /// An enrolment this build honours whose index cannot be read does not fail the plan: each of its
@@ -593,6 +612,7 @@ pub(crate) fn plan(
 
     let mut pending = Vec::new();
     let mut not_admitted = Vec::new();
+    let mut removed_tester_packages = BTreeSet::new();
     let mut states: BTreeMap<ReleaseKey, ReleaseState> = BTreeMap::new();
     let mut withheld: BTreeSet<ReleaseKey> = BTreeSet::new();
     for installation in &installations {
@@ -699,6 +719,12 @@ pub(crate) fn plan(
         if let Some(reason) =
             left_out_by_standing(installation, revocation, allowed, honoured, unpinned)
         {
+            if reason == NotAdmittedReason::TesterCatalogueNotTrusted
+                && permitted(&installation.plugin_id)
+                && owner_removed_tester(records, &installation.enrolment).unwrap_or(false)
+            {
+                removed_tester_packages.insert(installation.plugin_id.clone());
+            }
             not_admitted.push(refuse(reason));
             continue;
         }
@@ -811,6 +837,7 @@ pub(crate) fn plan(
         policy,
         pending,
         not_admitted,
+        removed_tester_packages,
         releases: states.into_values().collect(),
         withheld,
         unread: indexes.unread(),

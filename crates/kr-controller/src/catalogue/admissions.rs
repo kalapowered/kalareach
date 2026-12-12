@@ -88,8 +88,7 @@ pub struct Snapshot {
     pub packages: Vec<AdmittedPackage>,
     /// The state of every admitted release and of every release reported live.
     pub releases: Vec<ReleaseState>,
-    /// Every installation left out of `packages`, with why: what `plugin.list` says, and, for
-    /// every reason but being disabled, what the doctor names.
+    /// Every installation left out of `packages`, with the reason shown in `plugin.list`.
     pub left_out: Vec<LeftOut>,
     /// Every release held back because the index of the catalogue it came through cannot be read:
     /// no package is admitted, but the worker still receives the recorded cap and any end.
@@ -116,6 +115,8 @@ pub struct LeftOut {
     /// True when it is left out because this build does not honour the tester catalogue it came
     /// through: the doctor says that once for the repository and not again for each package.
     pub tester_not_trusted: bool,
+    /// The owner removed the tester enrolment that supplied this installation.
+    pub(super) tester_removed: bool,
     /// True when it is left out because the index of its catalogue cannot be read: the doctor
     /// says that once for the catalogue and not again for each package.
     pub index_unread: bool,
@@ -426,6 +427,9 @@ pub fn wire(
                 refused.reason,
                 NotAdmittedReason::TesterCatalogueNotTrusted
             ),
+            tester_removed: admissions
+                .removed_tester_packages
+                .contains(&refused.plugin_id),
             index_unread: matches!(refused.reason, NotAdmittedReason::IndexUnreadable(_)),
         })
         .collect();
@@ -438,6 +442,7 @@ pub fn wire(
                 reason: PluginLeftOutReason::Unrecordable,
                 detail: unrecordable_detail(&package.plugin_id, package.package_digest, why),
                 tester_not_trusted: false,
+                tester_removed: false,
                 index_unread: false,
             }),
         }

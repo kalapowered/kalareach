@@ -178,6 +178,128 @@ async fn a_build_without_the_tester_set_leaves_every_release_of_a_tester_enrolme
     drop(generation);
 }
 
+/// Only the owner's removal of this exact enrolment explains the refusal.
+#[tokio::test]
+async fn a_tester_removal_needs_consistent_evidence_in_the_admission_snapshot() {
+    let home = tempfile::tempdir().expect("a directory");
+    let (mut catalogue, _generation, installed) = tester_store(home.path()).await;
+    let key = &installed.enrolment;
+    let db = rusqlite::Connection::open(
+        catalogue
+            .root()
+            .join(kr_plugin_catalogue::db::DATABASE_FILE),
+    )
+    .expect("records");
+    let removal = format!("removed:{key}");
+    let record = |name: &str, value: &str| {
+        db.execute(
+            "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, ?2)",
+            [name, value],
+        )
+        .expect("recorded");
+    };
+    let forget = |name: &str| {
+        assert_eq!(
+            db.execute("DELETE FROM settings WHERE name = ?1", [name])
+                .expect("deleted"),
+            1
+        );
+    };
+    let check = |catalogue: &Catalogue, removed: bool| {
+        let admissions = catalogue
+            .admissions(environment(), &[], &this_host())
+            .expect("admissions");
+        assert!(admissions.packages.is_empty());
+        assert_eq!(admissions.not_admitted.len(), 1);
+        assert_eq!(
+            admissions.not_admitted[0].reason,
+            NotAdmittedReason::TesterCatalogueNotTrusted
+        );
+        assert!(
+            admissions.not_admitted[0]
+                .detail()
+                .contains(tester::NOT_TRUSTED)
+        );
+        assert_eq!(admissions.releases.len(), 1);
+        assert!(admissions.releases[0].ends_at_next_boundary);
+        assert!(admissions.releases[0].grant_cap.is_empty());
+        assert_eq!(
+            admissions.removed_tester_packages.contains(&plugin()),
+            removed,
+            "only proven removals are quiet"
+        );
+    };
+
+    // An untrusted enrolment still exists. A planted record cannot excuse it,
+    // even if the database cannot decode the enrolment.
+    catalogue.trust_as(no_tester_set());
+    record(&removal, "1");
+    forget(&format!("seed_provenance:{key}"));
+    check(&catalogue, false);
+    db.execute("UPDATE enrolments SET kind = 'damaged'", [])
+        .expect("corrupt");
+    check(&catalogue, false);
+    db.execute("UPDATE enrolments SET kind = 'official'", [])
+        .expect("restored");
+    forget(&removal);
+    catalogue
+        .remove_repository(&installed.repository)
+        .expect("removed");
+    check(&catalogue, true);
+
+    let before = catalogue
+        .admission_plan(environment(), &[], &this_host())
+        .expect("a plan");
+    forget(&removal);
+    record(
+        &format!(
+            "removed:{}",
+            kr_plugin_catalogue::EnrolmentKey::generate().expect("a key")
+        ),
+        "1",
+    );
+    check(&catalogue, false);
+    assert!(
+        before
+            .complete()
+            .expect("completed")
+            .removed_tester_packages
+            .contains(&plugin()),
+        "the plan keeps its own evidence"
+    );
+    record(&removal, "0");
+    check(&catalogue, false);
+    db.execute(
+        "UPDATE settings SET value = X'FF' WHERE name = ?1",
+        [&removal],
+    )
+    .expect("unreadable value");
+    check(&catalogue, false);
+    record(&removal, "1");
+    for name in [
+        format!("tester_left:{key}"),
+        format!("seed_provenance:{key}"),
+    ] {
+        record(&name, "1");
+        check(&catalogue, false);
+        forget(&name);
+    }
+    db.pragma_update(None, "user_version", 2)
+        .expect("wrong version");
+    check(&catalogue, false);
+    db.pragma_update(
+        None,
+        "user_version",
+        kr_plugin_catalogue::db::MARKED_SCHEMA_VERSION,
+    )
+    .expect("restored");
+    check(&catalogue, true);
+    catalogue
+        .set_allowed_adapters(Some(BTreeSet::new()), &Owner::acting())
+        .expect("denied by policy");
+    check(&catalogue, false);
+}
+
 /// Overwrites every index document an enrolment's store holds with bytes that are no index, or
 /// removes them, and returns how many it changed.
 fn spoil_the_index_of(catalogue: &Catalogue, id: &RepositoryId, remove: bool) -> usize {
