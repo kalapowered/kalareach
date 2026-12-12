@@ -2206,6 +2206,73 @@ async fn a_forget_ends_the_attempt_that_waits_for_the_host() {
     waited_for.stop().await;
 }
 
+/// A forget whose removal of the waiting attempt cannot be flushed ends the attempt, removes the
+/// record and does the rest of the forgetting, and says so: the host is forgotten, this computer's
+/// data for it is gone, and it may come back after a restart. The host in use is left as it is. The
+/// answer follows the code of the records' forget: with the flush of their folder refused, the
+/// removal of the attempt is not proved, the mark of the host is written with the list, the list's
+/// own flush fails after its rename, and the file that stands holds the mark and no host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_whose_removal_of_the_waiting_attempt_cannot_be_flushed_says_the_host_may_come_back()
+ {
+    let owner = DeviceKeys::generate().expect("keys");
+    let kept = Host::start(&owner).await;
+    let waited_for = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record_kept = list_without_an_application(data.path(), &kept, "Studio");
+    let record_waited_for = list_without_an_application(data.path(), &waited_for, "Desk");
+    let file = UseState {
+        in_use: Some(Mark::of(&PairingId::of(&record_kept))),
+        seen: marks_of(&[record_kept, record_waited_for.clone()]),
+    };
+    std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
+    let phone = phone_on(data, &kept).await;
+    let companion = &phone.companion;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&kept)),
+        "the first host is the one in use"
+    );
+    until_no_choice_is_under_way(companion).await;
+    let device = companion.device();
+    device
+        .pairing()
+        .hosts
+        .keep_attempt(&attempt_for(&record_waited_for))
+        .expect("an attempt waits for the second host");
+    let reference = reference_for(companion, &waited_for);
+
+    let refused_flush =
+        kr_flush::testing::refuse_flushes_of(phone.data.path().join(HOSTS_DIRECTORY));
+    let told = companion.call("hosts_forget", json!({ "reference": reference }));
+    drop(refused_flush);
+    let refusal = told.expect_err("the forget could not prove its removal");
+    assert!(
+        refusal["message"].as_str().is_some_and(|words| words
+            .contains("this computer forgot the host.")
+            && words.contains("This computer's data for the host is gone.")
+            && words.contains("The host may come back after a restart.")
+            && !words.contains("try again")),
+        "the forget says that the host is forgotten and may come back: {refusal}"
+    );
+    assert!(
+        matches!(device.pairing().hosts.waiting_attempt(), Ok(None)),
+        "the attempt that waited for the host is ended"
+    );
+    assert_eq!(
+        listed_by(companion).len(),
+        1,
+        "only the host in use stays listed"
+    );
+    assert_eq!(
+        in_use(companion),
+        Some(declared_by(&kept)),
+        "the host in use is left as it is"
+    );
+    kept.stop().await;
+    waited_for.stop().await;
+}
+
 /// A direct invitation of `host` is read into the phone's pasted slot, as a person pastes it, and
 /// no pairing starts. Says which invitation it is.
 async fn pasted_invitation_of(phone: &Phone, host: &Host, owner: &DeviceKeys) -> InvitationId {
