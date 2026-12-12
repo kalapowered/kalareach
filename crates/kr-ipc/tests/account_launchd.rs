@@ -525,6 +525,57 @@ fn the_tester_identifiers_take_nothing_from_a_block_comment() {
     );
 }
 
+/// A comment marker inside a literal starts no comment, and a real comment after such a literal is
+/// still left out. A `//` in a literal does not take the rest of its line, which holds the
+/// declaration. A `/*` in a literal, also one after an escaped quote, opens no block that takes the
+/// declaration. A literal left open ends at the end of its line, so a comment on the next line is a
+/// comment. A literal with a `/*` between two elements is the second element, which is not an
+/// identifier, and the error says which element it is.
+#[test]
+fn a_comment_marker_inside_a_literal_starts_no_comment_for_the_tester_identifiers() {
+    let (good, commented) = ("ab".repeat(32), "01".repeat(32));
+
+    let line_marker = format!(
+        "const NOTE: &str = \"// not a comment\"; pub const TESTER_ROOT_KEYS: &[&str] = &[\"{good}\"];\n"
+    );
+    assert_eq!(
+        tester_identifiers(&line_marker),
+        Ok(vec![good.clone()]),
+        "a double slash inside a literal does not take the rest of its line"
+    );
+    let block_marker = format!(
+        "const BLOCK: &str = \"/* not a comment\";\n\
+         const ESCAPED: &str = \"an escaped \\\" quote, then /* not a comment\";\n\
+         pub const TESTER_ROOT_KEYS: &[&str] = &[\n    \"{good}\", // \"{commented}\"\n    /* \"{commented}\", */\n];\n"
+    );
+    assert_eq!(
+        tester_identifiers(&block_marker),
+        Ok(vec![good.clone()]),
+        "a block opener inside a literal, one after an escaped quote, and a real comment after them"
+    );
+    let left_open = format!(
+        "const OPEN: &str = \"a quote left open\n\
+         // pub const TESTER_ROOT_KEYS: &[&str] = &[\"{commented}\"];\n\
+         pub const TESTER_ROOT_KEYS: &[&str] = &[\"{good}\"];\n"
+    );
+    assert_eq!(
+        tester_identifiers(&left_open),
+        Ok(vec![good.clone()]),
+        "a literal left open ends at its line, so a line comment on the next line is left out"
+    );
+    let between = format!(
+        "pub const TESTER_ROOT_KEYS: &[&str] = &[\n    \"{good}\",\n    \"/*\",\n    \"{commented}\",\n];\n"
+    );
+    assert_eq!(
+        tester_identifiers(&between),
+        Err(
+            "element 2 of TESTER_ROOT_KEYS is not a literal of 64 lowercase hexadecimal digits"
+                .to_owned()
+        ),
+        "a block opener inside a literal between two elements is the second element"
+    );
+}
+
 /// An element of the array that is not an identifier is an error, wherever it stands: a bad one
 /// beside a good one fails the file and does not drop out of it. Each message says which element
 /// and never says what it holds.
