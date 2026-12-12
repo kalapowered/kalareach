@@ -436,13 +436,37 @@ impl Catalogue {
         broker: Arc<dyn BrokerBridge>,
         transport: Arc<dyn tough::Transport + Send + Sync>,
     ) -> CatalogueResult<Self> {
+        Self::open_store(root, broker, transport, None)
+    }
+
+    /// Opens the environment's catalogue while the controller holds the singleton lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same storage errors as [Self::with_broker].
+    pub fn open_environment(
+        root: &Path,
+        broker: Arc<dyn BrokerBridge>,
+        transport: Arc<dyn tough::Transport + Send + Sync>,
+        environment: EnvironmentId,
+        state_root: &Path,
+    ) -> CatalogueResult<Self> {
+        Self::open_store(root, broker, transport, Some((environment, state_root)))
+    }
+
+    fn open_store(
+        root: &Path,
+        broker: Arc<dyn BrokerBridge>,
+        transport: Arc<dyn tough::Transport + Send + Sync>,
+        allocation: Option<(EnvironmentId, &Path)>,
+    ) -> CatalogueResult<Self> {
         let root = store::normal(root);
         std::fs::create_dir_all(&root).map_err(|source| CatalogueError::storage(&root, &source))?;
         // The records are written here and every repository's files under here, so a directory
         // that is a link is refused before anything is written through it.
         store::check_own(&root)?;
         Ok(Self {
-            db: Db::open(&root)?,
+            db: Db::open_reading_through(&root, db::SCHEMA_VERSION, allocation)?,
             root,
             fetches_network: true,
             broker,

@@ -899,16 +899,6 @@ fn key_set_digest(keys: &[String]) -> String {
 }
 
 impl Catalogue {
-    /// Binds the creation of this catalogue to the controller's first generation.
-    /// The caller holds the singleton lock and just created this environment's key.
-    ///
-    /// # Errors
-    ///
-    /// Returns a storage error if the connection cannot record the witness.
-    pub fn record_creation(&mut self, environment: EnvironmentId) -> CatalogueResult<()> {
-        self.db.record_creation(environment)
-    }
-
     /// Reads the history for one exact release without granting authority.
     ///
     /// # Errors

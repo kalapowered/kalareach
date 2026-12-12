@@ -180,6 +180,7 @@ pub struct Durability {
 /// The catalogue's database, and the only thing that holds a connection to it.
 #[derive(Debug)]
 pub struct Db {
+    allocation: Option<history::Allocation>,
     connection: Connection,
     path: PathBuf,
 }
@@ -200,8 +201,9 @@ impl Db {
     ///
     /// Returns [`CatalogueError::StorageUnavailable`] when the database or a file beside it is a
     /// link or not a file, or when it cannot be opened or its tables cannot be created.
+    #[cfg(test)]
     pub(crate) fn open(root: &Path) -> CatalogueResult<Self> {
-        Self::open_reading_through(root, SCHEMA_VERSION)
+        Self::open_reading_through(root, SCHEMA_VERSION, None)
     }
 
     /// Opens the database as a release that reads formats up to `newest` does, so that a case can
@@ -209,14 +211,18 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// Returns what [`Db::open`] returns, and [`CatalogueError::StorageUnavailable`] when the
+    /// Returns what opening the catalogue returns, and [`CatalogueError::StorageUnavailable`] when the
     /// database records a format above `newest`; the database is left as it was.
     #[cfg(feature = "testing")]
     pub fn open_as_an_older_release(root: &Path, newest: i64) -> CatalogueResult<Self> {
-        Self::open_reading_through(root, newest)
+        Self::open_reading_through(root, newest, None)
     }
 
-    fn open_reading_through(root: &Path, newest: i64) -> CatalogueResult<Self> {
+    pub(crate) fn open_reading_through(
+        root: &Path,
+        newest: i64,
+        allocation: Option<(EnvironmentId, &Path)>,
+    ) -> CatalogueResult<Self> {
         let path = canonical(root)?.join(DATABASE_FILE);
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut name = path.clone().into_os_string();
@@ -233,7 +239,11 @@ impl Db {
             ),
         )
         .map_err(|source| failed(&path, &source))?;
-        let mut db = Self { connection, path };
+        let mut db = Self {
+            connection,
+            path,
+            allocation: allocation.map(|(id, root)| history::Allocation::new(id, root)),
+        };
         db.connection
             .busy_timeout(BUSY_TIMEOUT)
             .map_err(|source| db.failure(&source))?;
@@ -277,35 +287,12 @@ impl Db {
             tx.pragma_update(None, "user_version", UNMARKED_SCHEMA_VERSION)
                 .map_err(error)?;
         }
-        // Only the creator can attest to an empty history. A local enrolment consumes the
-        // witness. A commit from any other connection changes data_version.
-        tx.execute_batch("CREATE TEMP TABLE creation (revision INTEGER, environment TEXT)")
-            .map_err(error)?;
-        if fresh {
-            tx.execute_batch(
-                "INSERT INTO creation(revision) SELECT data_version FROM pragma_data_version;
-                CREATE TEMP TRIGGER prior_install AFTER INSERT ON main.installations
-                BEGIN DELETE FROM creation; END;
-                CREATE TEMP TRIGGER prior_enrolment AFTER INSERT ON main.enrolments
-                BEGIN DELETE FROM creation; END;",
-            )
-            .map_err(error)?;
-        }
         if newest == SCHEMA_VERSION {
             history::reconcile(&tx).map_err(error)?;
+            history::prepare(&tx, db.allocation.as_ref(), fresh).map_err(error)?;
         }
         tx.commit().map_err(error)?;
         Ok(db)
-    }
-
-    pub(crate) fn record_creation(&mut self, environment: EnvironmentId) -> CatalogueResult<()> {
-        self.connection
-            .execute(
-                "UPDATE temp.creation SET environment = ?1 WHERE environment IS NULL",
-                [environment.to_string()],
-            )
-            .map_err(|source| self.failure(&source))?;
-        Ok(())
     }
 
     /// Returns the durability settings this connection runs under.
@@ -344,6 +331,7 @@ impl Db {
             .map_err(|source| self.failure(&source))?;
         let value = read(&Records {
             transaction: &transaction,
+            allocation: self.allocation.as_ref(),
             path: &self.path,
         })?;
         transaction
@@ -370,6 +358,7 @@ impl Db {
             .map_err(|source| failed(&self.path, &source))?;
         history::reconcile(&transaction).map_err(|source| failed(&self.path, &source))?;
         Ok(Pending {
+            allocation: self.allocation.as_ref(),
             transaction,
             path: &self.path,
         })
@@ -394,8 +383,10 @@ impl Db {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|source| failed(&path, &source))?;
+        history::reconcile(&transaction).map_err(|source| failed(&path, &source))?;
         let value = record(&ReceiptChanges(Records {
             transaction: &transaction,
+            allocation: self.allocation.as_ref(),
             path: &path,
         }))?;
         transaction
@@ -412,6 +403,7 @@ impl Db {
 /// One change to the catalogue's state, holding the write lock, not yet made.
 pub(crate) struct Pending<'a> {
     transaction: rusqlite::Transaction<'a>,
+    allocation: Option<&'a history::Allocation>,
     path: &'a Path,
 }
 
@@ -431,6 +423,7 @@ impl Pending<'_> {
     ) -> CatalogueResult<T> {
         read(&Records {
             transaction: &self.transaction,
+            allocation: self.allocation,
             path: self.path,
         })
     }
@@ -452,9 +445,12 @@ impl Pending<'_> {
     ) -> CatalogueResult<T> {
         let value = change(&Changes(Records {
             transaction: &self.transaction,
+            allocation: self.allocation,
             path: self.path,
         }))?;
         let path = self.path;
+        history::advance(&self.transaction, self.allocation)
+            .map_err(|source| failed(path, &source))?;
         self.transaction
             .commit()
             .map_err(|source| CatalogueError::PublicationUncertain {
@@ -606,6 +602,7 @@ pub struct KeptGeneration {
 /// The records, read inside one transaction.
 pub struct Records<'a> {
     transaction: &'a rusqlite::Transaction<'a>,
+    allocation: Option<&'a history::Allocation>,
     path: &'a Path,
 }
 
@@ -2118,6 +2115,9 @@ mod tests {
         ] {
             let root = tempfile::tempdir().expect("directory");
             let db = Db::open(root.path()).expect("catalogue");
+            db.connection
+                .execute("INSERT INTO temp.creation VALUES(1,'env')", [])
+                .expect("pending allocation");
             let count = || {
                 db.connection
                     .query_row("SELECT count(*) FROM temp.creation", [], |row| {

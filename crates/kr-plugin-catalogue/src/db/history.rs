@@ -72,6 +72,9 @@ fn intact(connection: &Connection) -> rusqlite::Result<bool> {
 // a second first start. Retire proof and detach only our triggers, under the write lock.
 pub(super) fn reconcile(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if !(super::OLDEST_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&version) {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     if version < SCHEMA_VERSION {
         let evidence: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name GLOB 'setup_*')
@@ -83,7 +86,7 @@ pub(super) fn reconcile(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             return Ok(());
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    } else if version != SCHEMA_VERSION || intact(tx)? {
+    } else if intact(tx)? {
         return Ok(());
     }
     for &(name, _) in &HISTORY[1..] {
@@ -108,6 +111,7 @@ impl Db {
         reconcile(&tx).map_err(error)?;
         let value = read(&Records {
             transaction: &tx,
+            allocation: self.allocation.as_ref(),
             path: &self.path,
         })?;
         tx.commit().map_err(error)?;
@@ -120,8 +124,18 @@ fn decision(environment: EnvironmentId, plugin: &PluginId) -> String {
 }
 
 impl Records<'_> {
+    fn continuous(&self, environment: EnvironmentId) -> CatalogueResult<bool> {
+        let Some(allocation) = self.allocation.filter(|a| a.id == environment) else {
+            return Ok(false);
+        };
+        allocation
+            .current(self.transaction)
+            .map_err(|source| self.failure(&source))
+    }
+
     fn tracking(&self, environment: EnvironmentId, key: &EnrolmentKey) -> CatalogueResult<bool> {
-        if self.format()? != SCHEMA_VERSION
+        if !self.continuous(environment)?
+            || self.format()? != SCHEMA_VERSION
             || !intact(self.transaction).map_err(|source| self.failure(&source))?
         {
             return Ok(false);
@@ -224,10 +238,17 @@ impl Records<'_> {
 impl Changes<'_> {
     pub(crate) fn start_history(&self, environment: EnvironmentId) -> CatalogueResult<bool> {
         let witnessed: bool = self.transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM temp.creation, pragma_data_version WHERE revision = data_version AND environment = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM temp.creation, pragma_data_version WHERE revision = data_version AND environment = ?1)
+            AND EXISTS(SELECT 1 FROM settings WHERE name='setup:pending' AND value=?1)
+            AND NOT EXISTS(SELECT 1 FROM enrolments)
+            AND NOT EXISTS(SELECT 1 FROM installations)
+            AND NOT EXISTS(SELECT 1 FROM retired_releases)
+            AND NOT EXISTS(SELECT 1 FROM receipts)
+            AND NOT EXISTS(SELECT 1 FROM settings WHERE name GLOB 'seeded:*' OR name GLOB 'removed:*'
+                OR name GLOB 'seed_installed:*' OR name GLOB 'tester_left:*' OR name='setup:origin')",
             [environment.to_string()], |row| row.get(0),
         ).map_err(|source| self.failure(&source))?;
-        if !witnessed {
+        if !witnessed || !self.continuous(environment)? {
             return Ok(false);
         }
         for &(_, sql) in HISTORY {
@@ -288,4 +309,120 @@ impl Changes<'_> {
         }
         Ok(())
     }
+}
+
+#[derive(Debug)]
+pub(super) struct Allocation {
+    id: EnvironmentId,
+    root: std::path::PathBuf,
+}
+
+impl Allocation {
+    pub(super) fn new(id: EnvironmentId, root: &std::path::Path) -> Self {
+        Self {
+            id,
+            root: root.to_owned(),
+        }
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        kr_ipc::paths::allocation_path(&self.root, self.id)
+    }
+
+    fn matches(&self, state: &str) -> bool {
+        let matches = |path: &std::path::Path, expected: String| {
+            matches!(kr_ipc::paths::read_owner_only_file(path, 128),
+                Ok(Some(bytes)) if bytes == expected.as_bytes())
+        };
+        matches(&self.root.join("environment-id"), format!("{}\n", self.id))
+            && matches(&self.path(), format!("1 {} {state}\n", self.id))
+    }
+
+    fn current(&self, tx: &Transaction<'_>) -> rusqlite::Result<bool> {
+        use rusqlite::OptionalExtension as _;
+        let nonce = tx.query_row(
+            "SELECT value FROM settings WHERE name='setup:checkpoint' AND typeof(value)='text' AND length(value)=36",
+            [], |row|row.get::<_,String>(0)).optional()?;
+        Ok(nonce.is_some_and(|value| {
+            value.parse::<kr_protocol::scalars::Uuid>().is_ok() && self.matches(&value)
+        }))
+    }
+
+    fn publish(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        let nonce = kr_ipc::new_uuid();
+        tx.execute(
+            "INSERT INTO settings VALUES ('setup:checkpoint',?1)
+            ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+            [nonce.to_string()],
+        )?;
+        kr_ipc::paths::write_owner_only_file(
+            &self.path(),
+            format!("1 {} {nonce}\n", self.id).as_bytes(),
+        )
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        Ok(())
+    }
+}
+
+// The database starts with a single pending claim. On restart the same pair can still
+// enrol. A lost catalogue cannot claim again, even if its environment directory was lost.
+pub(super) fn prepare(
+    tx: &Transaction<'_>,
+    allocation: Option<&Allocation>,
+    fresh: bool,
+) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TEMP TABLE creation (revision INTEGER, environment TEXT);
+        CREATE TEMP TRIGGER prior_install AFTER INSERT ON main.installations BEGIN
+            DELETE FROM creation;
+            DELETE FROM settings WHERE name='setup:pending';
+        END;
+        CREATE TEMP TRIGGER prior_enrolment AFTER INSERT ON main.enrolments BEGIN
+            DELETE FROM creation;
+            DELETE FROM settings WHERE name='setup:pending';
+        END;
+        CREATE TEMP TABLE changed (id INTEGER); INSERT INTO changed VALUES(0);
+        CREATE TEMP TRIGGER pending_delete AFTER DELETE ON main.settings
+        WHEN OLD.name='setup:pending'
+        BEGIN UPDATE changed SET id=1; END;
+        CREATE TEMP TRIGGER decision_insert AFTER INSERT ON main.settings
+        WHEN NEW.name GLOB 'setup:decision:*' OR NEW.name='setup:origin'
+        BEGIN UPDATE changed SET id=1; END;
+        CREATE TEMP TRIGGER decision_update AFTER UPDATE ON main.settings
+        WHEN NEW.name GLOB 'setup:decision:*' OR NEW.name='setup:origin'
+        BEGIN UPDATE changed SET id=1; END;",
+    )?;
+    let Some(allocation) = allocation else {
+        return Ok(());
+    };
+    if fresh && allocation.matches("allocated") {
+        allocation.publish(tx)?;
+        tx.execute(
+            "INSERT INTO settings VALUES ('setup:pending',?1)",
+            [allocation.id.to_string()],
+        )?;
+    }
+    if allocation.current(tx)? {
+        tx.execute(
+            "INSERT INTO temp.creation SELECT data_version,?1 FROM pragma_data_version
+            WHERE EXISTS(SELECT 1 FROM settings WHERE name='setup:pending' AND value=?1)",
+            [allocation.id.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+// Advance under SQLite's write lock, before commit. An interrupted commit leaves a
+// mismatch. Neither side may repair the other from an older snapshot.
+pub(super) fn advance(
+    tx: &Transaction<'_>,
+    allocation: Option<&Allocation>,
+) -> rusqlite::Result<()> {
+    if tx.execute("UPDATE temp.changed SET id=0 WHERE id=1", [])? != 0
+        && let Some(allocation) = allocation
+        && allocation.current(tx)?
+    {
+        allocation.publish(tx)?;
+    }
+    Ok(())
 }

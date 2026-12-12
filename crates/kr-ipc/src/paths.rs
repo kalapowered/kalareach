@@ -162,13 +162,18 @@ impl HostPaths {
         // their own identity and walk away believing different answers, and the per-environment
         // singleton lock cannot undo a split that happened before it existed. Exactly one caller
         // creates the file; every other caller reads what that one wrote.
-        match create_new_owner_only_file(
-            &path,
-            format!("{}\n", EnvironmentId::new(crate::new_uuid())).as_bytes(),
-        ) {
+        let id = EnvironmentId::new(crate::new_uuid());
+        // Only the winner's full identity can ever name a usable witness. A crash before
+        // publication can leave an inert file, never a witness for a later allocation.
+        let witness = allocation_path(&self.state_root, id);
+        create_new_owner_only_file(&witness, format!("1 {id} allocated\n").as_bytes())?;
+        match create_new_owner_only_file(&path, format!("{id}\n").as_bytes()) {
             Ok(()) => {}
             Err(IpcError::Io { source, .. })
-                if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+                if source.kind() == std::io::ErrorKind::AlreadyExists =>
+            {
+                let _ = std::fs::remove_file(witness);
+            }
             Err(error) => return Err(error),
         }
         read_environment_id(&path)?.ok_or_else(|| IpcError::IdentityUnavailable {
@@ -205,6 +210,12 @@ impl HostPaths {
             state_dir: self.state_root.join("environments").join(&prefix),
         }
     }
+}
+
+/// The allocation witness stays outside the environment's replaceable directory.
+#[must_use]
+pub fn allocation_path(state_root: &Path, id: EnvironmentId) -> PathBuf {
+    state_root.join(format!("environment-new-{id}"))
 }
 
 /// The eight hexadecimal characters that name an environment's directories.

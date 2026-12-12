@@ -11928,14 +11928,25 @@ async fn seeded_catalogue(root: &std::path::Path, host: &Host) -> std::path::Pat
     use kr_plugin_catalogue::{Catalogue, SeedBundle, SeedPoint, transport::RepositoryTransport};
     let environment = host.tree.environment_id();
     let bundle = SeedBundle::format_fixture().expect("a bundle");
-    let mut catalogue = Catalogue::open(
+    let state = tempfile::tempdir().expect("isolated allocation");
+    kr_ipc::paths::create_new_owner_only_file(
+        &state.path().join("environment-id"),
+        format!("{environment}\n").as_bytes(),
+    )
+    .expect("identity");
+    kr_ipc::paths::create_new_owner_only_file(
+        &kr_ipc::paths::allocation_path(state.path(), environment),
+        format!("1 {environment} allocated\n").as_bytes(),
+    )
+    .expect("allocation");
+    let mut catalogue = Catalogue::open_environment(
         root,
+        std::sync::Arc::new(kr_plugin_catalogue::UnboundBroker),
         std::sync::Arc::new(RepositoryTransport::local_only("offline fixture")),
+        environment,
+        state.path(),
     )
     .expect("catalogue");
-    catalogue
-        .record_creation(environment)
-        .expect("first generation");
     catalogue.set_fetches_network(false);
     // Enrolment commits every schema object. The census does not depend on metadata expiry.
     catalogue.stop_seed_at(Some(SeedPoint::AfterEnrolment));

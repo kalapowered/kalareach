@@ -50,12 +50,36 @@ fn version() -> PackageVersion {
     PackageVersion::parse("0.1.0").expect("a valid version")
 }
 
+fn allocate(home: &std::path::Path, id: EnvironmentId) {
+    kr_ipc::paths::create_new_owner_only_file(
+        &home.join("environment-id"),
+        format!("{id}\n").as_bytes(),
+    )
+    .expect("identity");
+    kr_ipc::paths::create_new_owner_only_file(
+        &kr_ipc::paths::allocation_path(home, id),
+        format!("1 {id} allocated\n").as_bytes(),
+    )
+    .expect("allocation");
+}
+
+fn legacy(home: &std::path::Path) {
+    drop(Catalogue::open(&home.join("catalogue"), local()).expect("an existing store"));
+}
+
 /// A catalogue on the internal disk that cannot reach a network, as a fresh installation with none.
 fn offline(home: &std::path::Path) -> Catalogue {
-    let mut catalogue = Catalogue::open(&home.join("catalogue"), local()).expect("a catalogue");
-    catalogue
-        .record_creation(environment())
-        .expect("first generation");
+    if !home.join("environment-id").exists() {
+        allocate(home, environment());
+    }
+    let mut catalogue = Catalogue::open_environment(
+        &home.join("catalogue"),
+        Arc::new(kr_plugin_catalogue::UnboundBroker),
+        local(),
+        environment(),
+        home,
+    )
+    .expect("a catalogue");
     catalogue.set_fetches_network(false);
     catalogue
 }
@@ -2128,7 +2152,7 @@ async fn the_seed_writes_the_mark_only_for_a_tester_root() {
     let home = tempfile::tempdir().expect("a temporary directory");
     let generation = adapter(home.path()).await;
     let bundle = seed_bundle_trusting(&generation, support::tester_trust_of(&generation));
-    drop(offline(home.path())); // An existing store predates package history.
+    legacy(home.path());
     let mut catalogue = offline(home.path());
     assert_eq!(
         recorded_format(home.path()),
@@ -2176,7 +2200,7 @@ async fn the_seed_writes_the_mark_only_for_a_tester_root() {
 
     // And the development lineage, as every store has been seeded until now.
     let development = tempfile::tempdir().expect("a temporary directory");
-    drop(offline(development.path())); // An existing store predates package history.
+    legacy(development.path());
     let mut seeded = offline(development.path());
     let outcome = seeded
         .seed(&seed_bundle(&generation), environment(), budgets())
@@ -2208,7 +2232,7 @@ async fn a_release_from_before_the_mark_refuses_a_marked_store_and_changes_nothi
     let generation = adapter(scratch.path()).await;
 
     let plain = tempfile::tempdir().expect("a temporary directory");
-    drop(offline(plain.path())); // An existing store predates package history.
+    legacy(plain.path());
     let mut unmarked = offline(plain.path());
     let outcome = unmarked
         .seed(&seed_bundle(&generation), environment(), budgets())
@@ -2221,7 +2245,7 @@ async fn a_release_from_before_the_mark_refuses_a_marked_store_and_changes_nothi
     );
 
     let marked = tempfile::tempdir().expect("a temporary directory");
-    drop(offline(marked.path())); // An existing store predates package history.
+    legacy(marked.path());
     let mut catalogue = offline(marked.path());
     let bundle = seed_bundle_trusting(&generation, support::tester_trust_of(&generation));
     let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
@@ -3297,13 +3321,13 @@ async fn setup_history_requires_creation_without_a_gap() {
     let scratch = tempfile::tempdir().expect("a directory");
     let generation = adapter(scratch.path()).await;
     let bundle = seed_bundle(&generation);
-    for legacy in [true, false] {
+    for existing in [true, false] {
         let home = tempfile::tempdir().expect("a directory");
+        if existing {
+            legacy(home.path());
+        }
         let mut catalogue = offline(home.path());
-        if legacy {
-            drop(catalogue);
-            catalogue = offline(home.path());
-        } else {
+        if !existing {
             old_connection(home.path())
                 .execute_batch("INSERT INTO settings VALUES ('old','1'); DELETE FROM settings")
                 .expect("another commit");
@@ -3542,16 +3566,25 @@ async fn an_empty_file_is_not_an_environment_witness() {
                 .execute_batch("PRAGMA user_version=2")
                 .expect("version");
         }
-        let mut catalogue = Catalogue::open(&root, local()).expect("opens");
-        catalogue.set_fetches_network(false);
         if kind != "no identity" {
-            let id = if kind == "another identity" {
-                EnvironmentId::new(Uuid::from_bytes([7; 16]))
-            } else {
-                environment()
-            };
-            catalogue.record_creation(id).expect("witness");
+            allocate(
+                home.path(),
+                if kind == "another identity" {
+                    EnvironmentId::new(Uuid::from_bytes([7; 16]))
+                } else {
+                    environment()
+                },
+            );
         }
+        let mut catalogue = Catalogue::open_environment(
+            &root,
+            Arc::new(kr_plugin_catalogue::UnboundBroker),
+            local(),
+            environment(),
+            home.path(),
+        )
+        .expect("opens");
+        catalogue.set_fetches_network(false);
         let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
         assert!(outcome.failure.is_none(), "{kind}: {}", outcome.report());
         assert_eq!(recorded_format(home.path()), 2, "{kind}");

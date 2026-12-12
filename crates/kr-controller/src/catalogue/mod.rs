@@ -623,8 +623,14 @@ impl CatalogueModule {
             detail: error.to_string(),
         };
         let transport = Arc::new(repository_transport(outbound));
-        let mut catalogue = Catalogue::with_broker(&root, broker, transport.clone() as Arc<_>)
-            .map_err(unavailable)?;
+        let mut catalogue = Catalogue::open_environment(
+            &root,
+            broker,
+            transport.clone() as Arc<_>,
+            paths.environment_id(),
+            paths.state_root(),
+        )
+        .map_err(unavailable)?;
         catalogue
             .recover_interrupted(kr_ipc::now_ms().get())
             .map_err(unavailable)?;
@@ -1483,16 +1489,6 @@ impl CatalogueModule {
             ));
         }
         Ok(())
-    }
-
-    pub(crate) async fn record_creation(&self) -> crate::Result<()> {
-        self.catalogue
-            .lock()
-            .await
-            .record_creation(self.environment_id)
-            .map_err(|error| crate::ControllerError::RegistryUnavailable {
-                detail: error.to_string(),
-            })
     }
 
     /// Returns the catalogue itself, for a caller that already holds the daemon.
