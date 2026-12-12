@@ -53,6 +53,9 @@ fn version() -> PackageVersion {
 /// A catalogue on the internal disk that cannot reach a network, as a fresh installation with none.
 fn offline(home: &std::path::Path) -> Catalogue {
     let mut catalogue = Catalogue::open(&home.join("catalogue"), local()).expect("a catalogue");
+    catalogue
+        .record_creation(environment())
+        .expect("first generation");
     catalogue.set_fetches_network(false);
     catalogue
 }
@@ -3233,7 +3236,7 @@ async fn setup_history_follows_only_the_first_seed_commit() {
     let writer = old_connection(home.path());
     writer
         .execute_batch(
-            "CREATE TRIGGER stop_seed BEFORE INSERT ON setup_history WHEN NEW.seeded = 1
+            "CREATE TRIGGER stop_seed BEFORE UPDATE ON setup_history WHEN NEW.seeded = 1
         BEGIN SELECT RAISE(ABORT, 'stop'); END;",
         )
         .expect("interrupt the seed");
@@ -3352,13 +3355,14 @@ async fn setup_history_survives_rollback_but_no_owner_reversal() {
         );
         let count = || {
             writer
-                .query_row("SELECT count(*) FROM setup_history", [], |row| {
+                .query_row("SELECT count(*) FROM settings WHERE name GLOB 'setup:decision:*' AND value GLOB '1:*'
+                    AND (SELECT value FROM settings WHERE name='setup:origin') <> 'retired'", [], |row| {
                     row.get::<_, i64>(0)
                 })
                 .expect("evidence count")
         };
         assert_eq!(count(), 0);
-        assert_eq!(history(&catalogue, digest), Some(UntouchedSeed));
+        assert!(installed(&catalogue).expect("snapshot").enabled);
         writer.execute_batch("ROLLBACK").expect("abort");
         assert_eq!(count(), 1);
         writer.execute_batch(sql).expect("owner writes");
@@ -3381,6 +3385,14 @@ async fn setup_history_rejects_damaged_evidence_without_blocking_management() {
         "UPDATE setup_history SET package_digest='bad'",
         "DELETE FROM setup_history",
         "DROP TRIGGER setup_delete",
+        "DROP TRIGGER setup_update; CREATE TRIGGER setup_update AFTER UPDATE ON installations BEGIN SELECT 1; END;
+         UPDATE installations SET enabled=0; UPDATE installations SET enabled=1",
+        "DROP TABLE setup_history",
+        "DROP TABLE setup_history; CREATE TABLE setup_history(wrong TEXT)",
+        "ALTER TABLE setup_history RENAME TO copy;
+         CREATE TABLE setup_history AS SELECT * FROM copy UNION ALL SELECT * FROM copy",
+        "DELETE FROM settings WHERE name GLOB 'setup:decision:*'",
+        "UPDATE settings SET value='left' WHERE name GLOB 'seed_installed:*'",
         "PRAGMA user_version=3",
     ] {
         let home = tempfile::tempdir().expect("a directory");
@@ -3417,7 +3429,8 @@ async fn setup_history_checks_the_installation_against_the_record() {
     writer
         .execute_batch(
             "CREATE TEMP TABLE snapshot AS SELECT * FROM installations;
-         CREATE TEMP TABLE saved AS SELECT * FROM setup_history",
+         CREATE TEMP TABLE saved AS SELECT * FROM setup_history;
+         CREATE TEMP TABLE control AS SELECT * FROM settings WHERE name GLOB 'setup:*'",
         )
         .expect("save the record");
     for sql in [
@@ -3436,7 +3449,10 @@ async fn setup_history_checks_the_installation_against_the_record() {
             .expect("hold the catalogue");
         writer.execute_batch(sql).expect("change one field");
         writer
-            .execute_batch("INSERT INTO setup_history SELECT * FROM saved; COMMIT")
+            .execute_batch(
+                "INSERT OR REPLACE INTO setup_history SELECT * FROM saved;
+            INSERT OR REPLACE INTO settings SELECT * FROM control; COMMIT",
+            )
             .expect("stale record");
         assert_eq!(history(&catalogue, digest), None, "{sql}");
         writer
@@ -3444,7 +3460,8 @@ async fn setup_history_checks_the_installation_against_the_record() {
                 "DELETE FROM installations;
             INSERT INTO installations SELECT * FROM snapshot;
             UPDATE enrolments SET pinned_generation=NULL;
-            INSERT INTO setup_history SELECT * FROM saved",
+            INSERT OR REPLACE INTO setup_history SELECT * FROM saved;
+            INSERT OR REPLACE INTO settings SELECT * FROM control",
             )
             .expect("restore the control");
     }

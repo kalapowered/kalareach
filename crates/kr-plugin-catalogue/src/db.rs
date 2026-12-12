@@ -279,11 +279,11 @@ impl Db {
         }
         // Only the creator can attest to an empty history. A local enrolment consumes the
         // witness. A commit from any other connection changes data_version.
-        tx.execute_batch("CREATE TEMP TABLE creation (revision INTEGER)")
+        tx.execute_batch("CREATE TEMP TABLE creation (revision INTEGER, environment TEXT)")
             .map_err(error)?;
         if fresh {
             tx.execute_batch(
-                "INSERT INTO creation SELECT data_version FROM pragma_data_version;
+                "INSERT INTO creation(revision) SELECT data_version FROM pragma_data_version;
                 CREATE TEMP TRIGGER prior_install AFTER INSERT ON main.installations
                 BEGIN DELETE FROM creation; END;
                 CREATE TEMP TRIGGER prior_enrolment AFTER INSERT ON main.enrolments
@@ -291,8 +291,21 @@ impl Db {
             )
             .map_err(error)?;
         }
+        if newest == SCHEMA_VERSION {
+            history::reconcile(&tx).map_err(error)?;
+        }
         tx.commit().map_err(error)?;
         Ok(db)
+    }
+
+    pub(crate) fn record_creation(&mut self, environment: EnvironmentId) -> CatalogueResult<()> {
+        self.connection
+            .execute(
+                "UPDATE temp.creation SET environment = ?1 WHERE environment IS NULL",
+                [environment.to_string()],
+            )
+            .map_err(|source| self.failure(&source))?;
+        Ok(())
     }
 
     /// Returns the durability settings this connection runs under.
@@ -355,6 +368,7 @@ impl Db {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|source| failed(&self.path, &source))?;
+        history::reconcile(&transaction).map_err(|source| failed(&self.path, &source))?;
         Ok(Pending {
             transaction,
             path: &self.path,
@@ -536,53 +550,15 @@ CREATE TABLE IF NOT EXISTS receipts (
 
 /// The package history that the host can prove for one release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i64)]
 pub enum SetupHistory {
-    /// The bundle named it when the catalogue was created. No installation followed.
-    NeverInstalled,
+    /// The tracked bundle names a release with no previous installation.
+    NeverInstalled = 0,
     /// The seed installed it and no writer has since touched it.
-    UntouchedSeed,
+    UntouchedSeed = 1,
 }
 
-/// The extra definitions that a catalogue writes only on its first seed.
-#[cfg(feature = "testing")]
-#[must_use]
-pub const fn history_schema() -> &'static str {
-    HISTORY
-}
-
-// Persistent triggers also run on connections that predate the first seed.
-const HISTORY: &str = "
-CREATE TABLE setup_history (
-    environment_id TEXT NOT NULL,
-    plugin_id TEXT NOT NULL,
-    enrolment_key TEXT NOT NULL,
-    package_digest TEXT NOT NULL,
-    seeded INTEGER NOT NULL,
-    PRIMARY KEY (environment_id, plugin_id)
-) STRICT;
-CREATE TRIGGER setup_insert AFTER INSERT ON installations BEGIN
-    DELETE FROM setup_history WHERE environment_id = NEW.environment_id AND plugin_id = NEW.plugin_id;
-END;
-CREATE TRIGGER setup_update AFTER UPDATE ON installations BEGIN
-    DELETE FROM setup_history WHERE (environment_id = OLD.environment_id AND plugin_id = OLD.plugin_id)
-        OR (environment_id = NEW.environment_id AND plugin_id = NEW.plugin_id);
-END;
-CREATE TRIGGER setup_delete AFTER DELETE ON installations BEGIN
-    DELETE FROM setup_history WHERE environment_id = OLD.environment_id AND plugin_id = OLD.plugin_id;
-END;
-CREATE TRIGGER setup_enrolment AFTER DELETE ON enrolments BEGIN
-    DELETE FROM setup_history WHERE enrolment_key = OLD.enrolment_key;
-END;
-CREATE TRIGGER setup_replacement BEFORE INSERT ON enrolments BEGIN
-    DELETE FROM setup_history WHERE enrolment_key IN
-        (SELECT enrolment_key FROM enrolments WHERE enrolment_key = NEW.enrolment_key
-         OR repository_id = NEW.repository_id);
-END;
-CREATE TRIGGER setup_change AFTER UPDATE OF enrolment_key, repository_id, pinned_generation,
-    kind, metadata_url, targets_url, ceiling, budgets, root ON enrolments BEGIN
-    DELETE FROM setup_history WHERE enrolment_key = OLD.enrolment_key;
-END;
-";
+mod history;
 
 /// A release an installation left, with the most a binding still holding it may use.
 ///
@@ -913,50 +889,6 @@ impl Records<'_> {
             .map_err(|source| self.failure(&source))
     }
 
-    /// Reads evidence only. The caller still checks trust, admission and owner authority.
-    ///
-    /// # Errors
-    ///
-    /// Returns a storage error if the catalogue format cannot be read.
-    pub fn setup_history(
-        &self,
-        environment: EnvironmentId,
-        plugin: &PluginId,
-        key: &EnrolmentKey,
-        digest: PayloadDigest,
-    ) -> CatalogueResult<Option<SetupHistory>> {
-        if self.format()? != SCHEMA_VERSION {
-            return Ok(None);
-        }
-        // A damaged or missing history record must never stand in for a new installation.
-        let state = self.transaction.query_row(
-            "SELECT h.seeded FROM setup_history AS h
-             JOIN enrolments AS e ON e.enrolment_key = h.enrolment_key
-             LEFT JOIN installations AS i USING (environment_id, plugin_id)
-             WHERE h.environment_id = ?1 AND h.plugin_id = ?2 AND h.enrolment_key = ?3
-             AND h.package_digest = ?4 AND e.pinned_generation IS NULL
-             AND ((h.seeded = 0 AND i.plugin_id IS NULL) OR
-                  (h.seeded = 1 AND i.enrolment_key = ?3 AND i.package_digest = ?4
-                   AND i.repository_id = e.repository_id AND i.enabled = 1 AND i.pinned = 0
-                   AND i.granted = '[]'))
-             AND (SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name IN
-                 ('setup_insert','setup_update','setup_delete','setup_enrolment',
-                  'setup_replacement','setup_change')) = 6",
-            params![
-                environment.to_string(),
-                plugin.as_str(),
-                key.as_str(),
-                digest.to_string()
-            ],
-            |row| row.get::<_, i64>(0),
-        );
-        Ok(match state {
-            Ok(0) => Some(SetupHistory::NeverInstalled),
-            Ok(1) => Some(SetupHistory::UntouchedSeed),
-            _ => None,
-        })
-    }
-
     /// Returns the format the database records.
     ///
     /// # Errors
@@ -1129,60 +1061,6 @@ impl Changes<'_> {
             .transaction
             .execute(sql, parameters)
             .map_err(|source| self.0.failure(&source))
-    }
-
-    pub(crate) fn start_history(
-        &self,
-        environment: EnvironmentId,
-        key: &EnrolmentKey,
-        packages: &[kr_plugin_sdk::bundle::BundledPackage],
-    ) -> CatalogueResult<()> {
-        let witnessed: bool = self.transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM temp.creation, pragma_data_version WHERE revision = data_version)",
-            [], |row| row.get(0),
-        ).map_err(|source| self.failure(&source))?;
-        if !witnessed || packages.is_empty() {
-            return Ok(());
-        }
-        self.transaction
-            .execute_batch(HISTORY)
-            .map_err(|source| self.failure(&source))?;
-        for package in packages {
-            self.execute(
-                "INSERT INTO setup_history VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT DO NOTHING",
-                params![
-                    environment.to_string(),
-                    package.plugin_id.as_str(),
-                    key.as_str(),
-                    package.manifest.digest.to_string()
-                ],
-            )?;
-        }
-        self.transaction
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(|source| self.failure(&source))
-    }
-
-    pub(crate) fn install_seed(&self, installation: &Installation) -> CatalogueResult<()> {
-        let prior = self.setup_history(
-            installation.environment_id,
-            &installation.plugin_id,
-            &installation.enrolment,
-            installation.package_digest,
-        )?;
-        self.install(installation)?;
-        if prior == Some(SetupHistory::NeverInstalled) {
-            self.execute(
-                "INSERT INTO setup_history VALUES (?1, ?2, ?3, ?4, 1)",
-                params![
-                    installation.environment_id.to_string(),
-                    installation.plugin_id.as_str(),
-                    installation.enrolment.as_str(),
-                    installation.package_digest.to_string()
-                ],
-            )?;
-        }
-        Ok(())
     }
 
     /// Records a new enrolment.

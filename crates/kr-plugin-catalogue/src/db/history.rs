@@ -1,0 +1,291 @@
+//! Optional catalogue history. The independent decision in settings survives a stale row.
+//! A trigger never needs the optional table to let an owner manage a package.
+
+use kr_plugin_sdk::bundle::BundledPackage;
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+
+use super::{Changes, Db, Records, SCHEMA_VERSION, SetupHistory, failed};
+use crate::{CatalogueResult, EnrolmentKey, EnvironmentId, Installation, PayloadDigest, PluginId};
+
+const HISTORY: &[(&str, &str)] = &[
+    ("setup_history", "CREATE TABLE setup_history (
+    environment_id TEXT NOT NULL,
+    plugin_id TEXT NOT NULL,
+    enrolment_key TEXT NOT NULL,
+    package_digest TEXT NOT NULL,
+    seeded INTEGER NOT NULL,
+    PRIMARY KEY (environment_id, plugin_id)
+) STRICT"),
+    ("setup_insert", "CREATE TRIGGER setup_insert AFTER INSERT ON installations BEGIN
+    INSERT INTO settings VALUES ('setup:decision:' || NEW.environment_id || ':' || NEW.plugin_id, 'changed')
+    ON CONFLICT(name) DO UPDATE SET value = 'changed';
+END"),
+    ("setup_update", "CREATE TRIGGER setup_update AFTER UPDATE ON installations BEGIN
+    INSERT INTO settings VALUES ('setup:decision:' || OLD.environment_id || ':' || OLD.plugin_id, 'changed'),
+        ('setup:decision:' || NEW.environment_id || ':' || NEW.plugin_id, 'changed')
+    ON CONFLICT(name) DO UPDATE SET value = 'changed';
+END"),
+    ("setup_delete", "CREATE TRIGGER setup_delete AFTER DELETE ON installations BEGIN
+    INSERT INTO settings VALUES ('setup:decision:' || OLD.environment_id || ':' || OLD.plugin_id, 'changed')
+    ON CONFLICT(name) DO UPDATE SET value = 'changed';
+END"),
+    ("setup_enrolment", "CREATE TRIGGER setup_enrolment AFTER DELETE ON enrolments
+WHEN OLD.repository_id = 'official' BEGIN
+    UPDATE settings SET value = 'retired' WHERE name = 'setup:origin';
+END"),
+    ("setup_replacement", "CREATE TRIGGER setup_replacement AFTER INSERT ON enrolments
+WHEN NEW.repository_id = 'official' OR NEW.enrolment_key = (SELECT value FROM settings WHERE name = 'setup:key') BEGIN
+    UPDATE settings SET value = 'retired' WHERE name = 'setup:origin';
+END"),
+    ("setup_change", "CREATE TRIGGER setup_change AFTER UPDATE OF enrolment_key, repository_id, pinned_generation,
+    kind, metadata_url, targets_url, ceiling, budgets, root ON enrolments
+WHEN OLD.repository_id = 'official' OR NEW.repository_id = 'official'
+    OR NEW.enrolment_key = (SELECT value FROM settings WHERE name = 'setup:key') BEGIN
+    UPDATE settings SET value = 'retired' WHERE name = 'setup:origin';
+END"),
+    ("setup_mark", "CREATE TRIGGER setup_mark AFTER INSERT ON settings
+WHEN NEW.name GLOB 'seeded:*' BEGIN
+    UPDATE settings SET value = 'retired' WHERE name = 'setup:origin';
+END"),
+    ("setup_remark", "CREATE TRIGGER setup_remark AFTER UPDATE ON settings
+WHEN OLD.name GLOB 'seeded:*' OR NEW.name GLOB 'seeded:*' BEGIN
+    UPDATE settings SET value = 'retired' WHERE name = 'setup:origin';
+END"),
+    ("setup_unmark", "CREATE TRIGGER setup_unmark AFTER DELETE ON settings
+WHEN OLD.name GLOB 'seeded:*' OR OLD.name GLOB 'setup:decision:*' BEGIN
+    UPDATE settings SET value = 'retired' WHERE name = 'setup:origin';
+END"),
+];
+
+fn intact(connection: &Connection) -> rusqlite::Result<bool> {
+    let mut statement = connection
+        .prepare("SELECT count(*) = 1 FROM main.sqlite_schema WHERE name = ?1 AND sql = ?2")?;
+    for &(name, sql) in HISTORY {
+        if !statement.query_row([name, sql], |row| row.get::<_, bool>(0))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// A downgrade by a connected old writer or damage to optional objects must not grant
+// a second first start. Retire proof and detach only our triggers, under the write lock.
+pub(super) fn reconcile(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version < SCHEMA_VERSION {
+        let evidence: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name GLOB 'setup_*')
+             OR EXISTS(SELECT 1 FROM settings WHERE name = 'setup:origin')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !evidence {
+            return Ok(());
+        }
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    } else if version != SCHEMA_VERSION || intact(tx)? {
+        return Ok(());
+    }
+    for &(name, _) in &HISTORY[1..] {
+        tx.execute_batch(&format!("DROP TRIGGER IF EXISTS main.{name}"))?;
+    }
+    tx.execute(
+        "INSERT INTO settings VALUES ('setup:origin','retired')
+        ON CONFLICT(name) DO UPDATE SET value='retired' WHERE value <> 'retired'",
+        [],
+    )?;
+    Ok(())
+}
+
+impl Db {
+    pub(crate) fn read_history<T>(
+        &self,
+        read: impl FnOnce(&Records<'_>) -> CatalogueResult<T>,
+    ) -> CatalogueResult<T> {
+        let error = |source| failed(&self.path, &source);
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+            .map_err(error)?;
+        reconcile(&tx).map_err(error)?;
+        let value = read(&Records {
+            transaction: &tx,
+            path: &self.path,
+        })?;
+        tx.commit().map_err(error)?;
+        Ok(value)
+    }
+}
+
+fn decision(environment: EnvironmentId, plugin: &PluginId) -> String {
+    format!("setup:decision:{environment}:{plugin}")
+}
+
+impl Records<'_> {
+    fn tracking(&self, environment: EnvironmentId, key: &EnrolmentKey) -> CatalogueResult<bool> {
+        if self.format()? != SCHEMA_VERSION
+            || !intact(self.transaction).map_err(|source| self.failure(&source))?
+        {
+            return Ok(false);
+        }
+        self.transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE name='setup:origin' AND value=?1)
+             AND EXISTS(SELECT 1 FROM settings WHERE name='setup:key' AND value=?2)
+             AND EXISTS(SELECT 1 FROM settings WHERE name='seeded:' || ?2
+                 AND value IN ('1','tester') AND value=(SELECT value FROM settings WHERE name='setup:lineage'))
+             AND NOT EXISTS(SELECT 1 FROM settings WHERE name='removed:' || ?2 OR name='tester_left:' || ?2)",
+             [environment.to_string(),key.to_string()],|row| row.get(0)).map_err(|source| self.failure(&source))
+    }
+
+    fn candidate(
+        &self,
+        environment: EnvironmentId,
+        key: &EnrolmentKey,
+        package: &BundledPackage,
+    ) -> CatalogueResult<bool> {
+        let plugin = &package.plugin_id;
+        if self.setting(&format!("seed_installed:{plugin}"))?.is_some()
+            || self.installation(environment, plugin)?.is_some()
+        {
+            return Ok(false);
+        }
+        match self.setting(&decision(environment,plugin))? {
+            None => self.transaction.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM setup_history WHERE environment_id=?1 AND plugin_id=?2)",
+                [environment.to_string(), plugin.to_string()], |row|row.get(0)
+            ).map_err(|source|self.failure(&source)),
+            Some(record) => {
+                let Some(previous)=record.strip_prefix("0:").and_then(|hash|PayloadDigest::parse(hash).ok()) else {return Ok(false)};
+                Ok(previous != package.manifest.digest && self.setup_history(environment,plugin,key,previous)? == Some(SetupHistory::NeverInstalled))
+            }
+        }
+    }
+
+    pub(crate) fn needs_tracking(
+        &self,
+        environment: EnvironmentId,
+        key: &EnrolmentKey,
+        packages: &[BundledPackage],
+    ) -> CatalogueResult<bool> {
+        if !self.tracking(environment, key)? {
+            return Ok(false);
+        }
+        for package in packages {
+            if self.candidate(environment, key, package)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn unmarked_history(&self) -> CatalogueResult<bool> {
+        self.transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE name='setup:lineage' AND value='1')
+             AND EXISTS(SELECT 1 FROM settings WHERE name='seeded:' || (SELECT value FROM settings WHERE name='setup:key') AND value='1')
+             AND NOT EXISTS(SELECT 1 FROM settings WHERE name GLOB 'tester_left:*'
+                 OR (name GLOB 'seeded:*' AND value NOT IN ('1','development')))", [],|row|row.get(0)).map_err(|source|self.failure(&source))
+    }
+
+    /// Reads evidence only. The caller still checks trust, admission and owner authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the catalogue cannot be read.
+    pub fn setup_history(
+        &self,
+        environment: EnvironmentId,
+        plugin: &PluginId,
+        key: &EnrolmentKey,
+        digest: PayloadDigest,
+    ) -> CatalogueResult<Option<SetupHistory>> {
+        if !self.tracking(environment, key)? {
+            return Ok(None);
+        }
+        let state = self.transaction.query_row(
+            "SELECT h.seeded FROM setup_history AS h
+             JOIN enrolments AS e ON e.enrolment_key = h.enrolment_key
+             LEFT JOIN installations AS i USING (environment_id, plugin_id)
+             JOIN settings AS d ON d.name=?5 AND d.value=h.seeded || ':' || h.package_digest
+             LEFT JOIN settings AS m ON m.name='seed_installed:' || h.plugin_id
+             WHERE h.environment_id = ?1 AND h.plugin_id = ?2 AND h.enrolment_key = ?3
+             AND h.package_digest = ?4 AND e.pinned_generation IS NULL AND e.repository_id = 'official'
+             AND ((h.seeded = 0 AND i.plugin_id IS NULL AND m.name IS NULL) OR
+                  (h.seeded = 1 AND m.value='installed' AND i.enrolment_key = ?3 AND i.package_digest = ?4
+                   AND i.repository_id = e.repository_id AND i.enabled = 1 AND i.pinned = 0
+                   AND i.granted = '[]'))",
+            params![environment.to_string(), plugin.as_str(),key.as_str(),digest.to_string(),decision(environment,plugin)],
+            |row| row.get::<_,i64>(0));
+        Ok(match state {
+            Ok(0) => Some(SetupHistory::NeverInstalled),
+            Ok(1) => Some(SetupHistory::UntouchedSeed),
+            _ => None,
+        })
+    }
+}
+
+impl Changes<'_> {
+    pub(crate) fn start_history(&self, environment: EnvironmentId) -> CatalogueResult<bool> {
+        let witnessed: bool = self.transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM temp.creation, pragma_data_version WHERE revision = data_version AND environment = ?1)",
+            [environment.to_string()], |row| row.get(0),
+        ).map_err(|source| self.failure(&source))?;
+        if !witnessed {
+            return Ok(false);
+        }
+        for &(_, sql) in HISTORY {
+            self.transaction
+                .execute_batch(sql)
+                .map_err(|source| self.failure(&source))?;
+        }
+        self.transaction
+            .pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(|source| self.failure(&source))?;
+        Ok(true)
+    }
+
+    pub(crate) fn track_packages(
+        &self,
+        environment: EnvironmentId,
+        key: &EnrolmentKey,
+        packages: &[BundledPackage],
+    ) -> CatalogueResult<()> {
+        if !self.tracking(environment, key)? {
+            return Ok(());
+        }
+        for package in packages {
+            let id = &package.plugin_id;
+            let digest = package.manifest.digest;
+            let name = decision(environment, id);
+            if !self.candidate(environment, key, package)? {
+                continue;
+            }
+            if self.execute(
+                "INSERT INTO setup_history VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(environment_id,plugin_id) DO UPDATE SET package_digest=excluded.package_digest",
+                params![
+                    environment.to_string(),
+                    id.as_str(),
+                    key.as_str(),
+                    digest.to_string()
+                ],
+            )? == 1
+            {
+                self.put_setting(&name, &format!("0:{digest}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn install_seed(&self, installation: &Installation) -> CatalogueResult<()> {
+        let env = installation.environment_id;
+        let plugin = &installation.plugin_id;
+        let digest = installation.package_digest;
+        let prior = self.setup_history(env, plugin, &installation.enrolment, digest)?;
+        self.install(installation)?;
+        if prior == Some(SetupHistory::NeverInstalled) {
+            self.execute(
+                "UPDATE setup_history SET seeded=1 WHERE environment_id=?1 AND plugin_id=?2",
+                params![env.to_string(), plugin.as_str()],
+            )?;
+            self.put_setting(&decision(env, plugin), &format!("1:{digest}"))?;
+        }
+        Ok(())
+    }
+}

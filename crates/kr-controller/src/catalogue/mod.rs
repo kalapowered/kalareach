@@ -1485,6 +1485,16 @@ impl CatalogueModule {
         Ok(())
     }
 
+    pub(crate) async fn record_creation(&self) -> crate::Result<()> {
+        self.catalogue
+            .lock()
+            .await
+            .record_creation(self.environment_id)
+            .map_err(|error| crate::ControllerError::RegistryUnavailable {
+                detail: error.to_string(),
+            })
+    }
+
     /// Returns the catalogue itself, for a caller that already holds the daemon.
     #[must_use]
     #[cfg(any(test, feature = "testing"))]

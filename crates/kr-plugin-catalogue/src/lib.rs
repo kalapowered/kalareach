@@ -522,8 +522,10 @@ impl Catalogue {
         if self.trust.tester().is_some() {
             return Ok(false);
         }
-        self.db
-            .read(|records| Ok(records.format()? < db::MARKED_SCHEMA_VERSION))
+        self.db.read(|records| match records.format()? {
+            db::SCHEMA_VERSION => records.unmarked_history(),
+            version => Ok(version < db::MARKED_SCHEMA_VERSION),
+        })
     }
 
     /// Whether the seed made the enrolment under the tester root: the mark, read in every build.

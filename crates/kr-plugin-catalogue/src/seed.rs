@@ -347,6 +347,18 @@ impl SeedBundle {
         Self::assemble(lock, files, SeedTrust::compiled())
     }
 
+    /// Uses the embedded fixture's own root for a stored format check.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the compiled bundle or its root cannot be read.
+    #[cfg(feature = "testing")]
+    pub fn format_fixture() -> CatalogueResult<Self> {
+        let mut bundle = Self::embedded()?;
+        bundle.trust = SeedTrust::trusting_root_of(bundle.highest_root())?;
+        Ok(bundle)
+    }
+
     /// A bundle made of files a test supplies, trusting what the test names.
     ///
     /// # Errors
@@ -887,6 +899,16 @@ fn key_set_digest(keys: &[String]) -> String {
 }
 
 impl Catalogue {
+    /// Binds the creation of this catalogue to the controller's first generation.
+    /// The caller holds the singleton lock and just created this environment's key.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the connection cannot record the witness.
+    pub fn record_creation(&mut self, environment: EnvironmentId) -> CatalogueResult<()> {
+        self.db.record_creation(environment)
+    }
+
     /// Reads the history for one exact release without granting authority.
     ///
     /// # Errors
@@ -900,7 +922,7 @@ impl Catalogue {
         digest: PayloadDigest,
     ) -> CatalogueResult<Option<crate::db::SetupHistory>> {
         self.db
-            .read(|records| records.setup_history(environment, plugin, key, digest))
+            .read_history(|records| records.setup_history(environment, plugin, key, digest))
     }
 
     /// Seeds this catalogue from `bundle`, in `environment_id`, enrolling with `budgets`.
@@ -1012,6 +1034,20 @@ impl Catalogue {
         };
 
         let id = enrolled.enrolment.id.clone();
+        if self.db.read(|records| {
+            records.needs_tracking(environment_id, &enrolled.key, bundle.packages())
+        })? {
+            committing(
+                &mut self.db,
+                &*self.broker,
+                &mut Change::new(&SeedAuthority),
+                |changes| {
+                    changes.track_packages(environment_id, &enrolled.key, bundle.packages())?;
+                    Ok(((), Transition::SeedRecorded))
+                },
+            )?;
+            outcome.committed = true;
+        }
 
         // A generation number names one index. A store that holds the bundle's number with another
         // index keeps the one it holds, whether or not a pin is there, and says so: the end state is
@@ -1318,7 +1354,7 @@ impl Catalogue {
             &*self.broker,
             &mut Change::new(&SeedAuthority),
             |changes| {
-                changes.start_history(environment_id, &key, bundle.packages())?;
+                let created = changes.start_history(environment_id)?;
                 changes.enrol(&key, &enrolment)?;
                 if tester {
                     // The first mark raises the catalogue's format in this same commit, so a
@@ -1326,6 +1362,15 @@ impl Catalogue {
                     changes.put_tester_mark(&format!("{SEEDED}{key}"))?;
                 } else {
                     changes.put_setting(&format!("{SEEDED}{key}"), "1")?;
+                }
+                if created {
+                    changes.put_setting("setup:origin", &environment_id.to_string())?;
+                    changes.put_setting("setup:key", key.as_str())?;
+                    changes.put_setting(
+                        "setup:lineage",
+                        if tester { crate::tester::MARK } else { "1" },
+                    )?;
+                    changes.track_packages(environment_id, &key, bundle.packages())?;
                 }
                 let view = crate::RepositoryView {
                     enrolment: enrolment.clone(),

@@ -332,6 +332,7 @@ pub const CONTROLLER_SECRET_SERVICE: &str = "KalaReach";
 /// is a documented procedure, never something that happens on its own.
 #[derive(Debug)]
 pub struct ControllerIdentity {
+    initialised: bool,
     keys: DeviceKeys,
     environment_id: EnvironmentId,
 }
@@ -360,6 +361,7 @@ impl ControllerIdentity {
         let keys = DeviceKeys::generate()?;
         store_device_keys(store, &scope, &keys)?;
         Ok(Self {
+            initialised: true,
             keys,
             environment_id,
         })
@@ -378,6 +380,7 @@ impl ControllerIdentity {
         let scope = environment_id.to_string();
         let keys = load_device_keys(store, &scope)?.ok_or(VerificationError::IdentityMissing)?;
         Ok(Self {
+            initialised: false,
             keys,
             environment_id,
         })
@@ -405,6 +408,12 @@ impl ControllerIdentity {
                 other => other,
             }
         }
+    }
+
+    /// Whether this start created the key under the singleton lock.
+    #[must_use]
+    pub const fn newly_initialised(&self) -> bool {
+        self.initialised
     }
 
     /// Returns the public key a worker records at spawn.

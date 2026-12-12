@@ -804,6 +804,12 @@ impl Controller {
             )?
             .with_off_the_network_clause(started.route_closed_network_clause()),
         );
+        if generation.get() == 1
+            && identity.newly_initialised()
+            && identity.environment_id() == setup.environment_id
+        {
+            catalogue.record_creation().await?;
+        }
         // What the host's local owner may do, as the policy loaded states it: the first value of
         // the standing that every policy put in force after it replaces.
         let local_owner_standing = arc_swap::ArcSwap::from_pointee(
