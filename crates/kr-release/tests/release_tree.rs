@@ -836,8 +836,8 @@ fn run_step(
                 match read {
                     Ok(read) => *bytes = Some(read),
                     Err(error) => {
-                        // The stream's one message is taken, so it has closed: the end of the
-                        // step must not wait for it again and say that its output stayed open.
+                        // The stream's one message is taken, so the reader has ended: the end of
+                        // the step must not wait for it again and say that its output stayed open.
                         *bytes = Some(Vec::new());
                         break 'wait Some(format!("its {name} could not be read: {error}"));
                     }
