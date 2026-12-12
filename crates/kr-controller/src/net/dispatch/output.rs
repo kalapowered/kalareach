@@ -260,6 +260,11 @@ pub(super) struct RelayGrant {
     /// still publishes the snapshot it was decided under, and neither of that snapshot's deadlines
     /// has passed. A renewal publishes a new snapshot, so the batch is decided again under it.
     pub(super) under: Vec<HeldBound>,
+    /// The privacy generation that a link relaying the rows above the live screen was made under,
+    /// or `None` for a link that relays none. The batch holds only while the generation published
+    /// is that one: a change of privacy mode in either direction ends such a link, so a frame
+    /// that was read, queued or half written before the change is never written after it.
+    pub(super) privacy_generation: Option<u64>,
 }
 
 impl RelayGrant {
@@ -268,6 +273,13 @@ impl RelayGrant {
     /// clock ([`Copied`]).
     fn holds(&self, controller: &Controller, copies: &[BoundSnapshot]) -> bool {
         if controller.authority_epoch() != self.epoch {
+            return false;
+        }
+        // One word, read without waiting for a change of privacy mode.
+        if self
+            .privacy_generation
+            .is_some_and(|made_under| controller.privacy.generation_now() != made_under)
+        {
             return false;
         }
         if self
@@ -857,6 +869,29 @@ impl RemoteOutput {
             // own expiry, which the bounds leave out, is read after that: the last ask before the
             // bytes are handed over. The copies and the grants are kept until the attempt has
             // handed its bytes over.
+            //
+            // A frame of a link that relays the rows above the live screen is held to the privacy
+            // state the same way: the read side is taken without waiting, before the check, and
+            // kept until the attempt has handed its bytes over, so a change of privacy mode is
+            // published before the check or after the write and never between them. Where the
+            // read side cannot be taken, a change is being published or waits to be, and this
+            // attempt writes nothing: the batch is decided again, up to three times. A change that
+            // publishes moves the generation, and the batch is then refused and the link ends. A
+            // change that is given up publishes nothing, so the state is what it was, the client
+            // may read as before, and the batch goes. The guard is a local of this closure, which
+            // is not async: it is dropped when the attempt returns and is never held across an
+            // await.
+            let privacy = self.authority.controller.privacy.state();
+            let _privacy_standing = match relaying
+                .as_ref()
+                .filter(|relaying| relaying.grant.privacy_generation.is_some())
+            {
+                Some(_) => match privacy.try_reading() {
+                    Some(standing) => Some(standing),
+                    None => return false,
+                },
+                None => None,
+            };
             let mut copied = None;
             let grants;
             let admitted = self.fence()

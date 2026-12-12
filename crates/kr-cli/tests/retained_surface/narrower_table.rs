@@ -653,7 +653,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_controller",
                             name: "RemoteConnection::forwarded_mutation",
-                            now: "ce739b2bc816ddc8107eb42f6065bd5150aecc46b601db0e0b73249af74febd9",
+                            now: "de4500ed93b4641b1cb22bd163ed5486a34b55bc31a987b0d5bc35f35393fce6",
                             across: &[],
                         },
                     ],

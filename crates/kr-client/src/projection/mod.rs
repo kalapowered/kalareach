@@ -154,9 +154,11 @@ pub struct Screen {
     /// Both buffers hold a row zero, so a range keyed by the row alone would let the primary
     /// buffer's link answer for a cell of the alternate buffer.
     pub hyperlinks: BTreeMap<(ProjectedBuffer, u64), Vec<HyperlinkRange>>,
-    /// The oldest row still retained anywhere.
+    /// The oldest row that the buffer that is showing still holds. For a client that is not drawn
+    /// the rows above the live screen, this is the live screen's top row.
     pub oldest_retained_row: u64,
-    /// Whether rows below `oldest_retained_row` have been evicted.
+    /// Whether rows below `oldest_retained_row` have been evicted. For a client that is not drawn
+    /// the rows above the live screen, it is always false.
     pub evicted: bool,
     /// Whether the session has had to shorten content to stay inside a resident-state bound.
     ///

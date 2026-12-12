@@ -28,7 +28,7 @@ use kr_protocol::attachment::{
     AttachMode, AttachmentCapability, AttachmentViewportParams, SessionAttachParams,
     SessionAttachResult, ViewportPosition,
 };
-use kr_protocol::envelope::ActionTarget;
+use kr_protocol::envelope::{ActionTarget, ControlFrame};
 use kr_protocol::error::ErrorCode;
 use kr_protocol::grant::SessionSelector;
 use kr_protocol::ids::{ActionId, SessionId};
@@ -37,7 +37,7 @@ use kr_protocol::pairing::ProposedGrant;
 use kr_protocol::privacy::{
     PrivacyCompletion, PrivacyReport, PrivacySetParams, PrivacyStatusParams,
 };
-use kr_protocol::recovery::{HistoryPageParams, HistoryPageResult};
+use kr_protocol::recovery::{HistoryPageParams, HistoryPageResult, OutputEvent};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{Nullable, TimestampMs, U64};
 use kr_protocol::session::Dimensions;
@@ -65,14 +65,22 @@ fn lines(label: &str, count: usize) -> Vec<u8> {
         .collect()
 }
 
-/// Waits until `holds` says it does.
+/// Waits until `holds` says it does, within [`PATIENCE`]: the bound covers each poll as well as the
+/// time between polls, so a poll that never answers fails the case at the deadline.
 async fn until<F, Fut>(what: &str, mut holds: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
     let deadline = tokio::time::Instant::now() + PATIENCE;
-    while !holds().await {
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let held = tokio::time::timeout(left, holds())
+            .await
+            .unwrap_or_else(|_| panic!("{what} did not happen"));
+        if held {
+            return;
+        }
         assert!(
             tokio::time::Instant::now() < deadline,
             "{what} did not happen"
@@ -566,18 +574,22 @@ impl Rig {
     /// Turns privacy mode on or off at the daemon's local socket, and waits until the worker holds
     /// the mode: its retained output removed when it is on.
     async fn privacy(&self, enabled: bool) {
-        self.host
-            .client()
-            .await
-            .mutate(
-                Method::PrivacySet,
-                ActionId::new(kr_ipc::new_uuid()),
-                ActionTarget::environment(self.host.environment_id),
-                &PrivacySetParams { enabled },
-            )
-            .await
-            .expect("the call reaches the daemon")
-            .expect("privacy mode is set");
+        tokio::time::timeout(PATIENCE, async {
+            self.host
+                .client()
+                .await
+                .mutate(
+                    Method::PrivacySet,
+                    ActionId::new(kr_ipc::new_uuid()),
+                    ActionTarget::environment(self.host.environment_id),
+                    &PrivacySetParams { enabled },
+                )
+                .await
+                .expect("the call reaches the daemon")
+                .expect("privacy mode is set");
+        })
+        .await
+        .expect("the daemon set privacy mode within the bound");
         until("the worker holding privacy mode", || async {
             let session = self.worker.runtime().session();
             session.privacy().is_enabled() == enabled
@@ -644,8 +656,10 @@ fn pan_up(attachment_id: kr_protocol::ids::AttachmentId) -> AttachmentViewportPa
 /// The session has written more lines than its screen holds, the first of them before the bound of
 /// the grant. The owner, attached the same way, is answered a window in the session's rows above
 /// the live screen: the rows are there. A device paired under a grant that begins after those lines
-/// is refused the same report, and so is one whose grant reaches every moment: the rows above the
-/// live screen are the owner's, and a grant is shown the screen that is showing.
+/// is refused the same report, and so is one whose grant has no bound: only a grant that reaches
+/// every moment is shown the rows above the live screen
+/// (`a_paired_device_whose_grant_reaches_every_moment_pans_above_the_live_screen`), and a grant is
+/// otherwise shown the screen that is showing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paired_device_cannot_pan_above_the_live_screen_into_output_from_before_its_grant() {
     let rig = Rig::start().await;
@@ -687,7 +701,7 @@ async fn a_paired_device_cannot_pan_above_the_live_screen_into_output_from_befor
 
     for (what, from) in [
         ("a grant that begins after the lines", Some(bound)),
-        ("a grant that reaches every moment", Some(0)),
+        ("a grant that has no bound", None),
     ] {
         let mut grant = proposal(&[ActionRight::SessionView]);
         grant.history.lower_bound_ms = Nullable(from.map(TimestampMs::new));
@@ -718,6 +732,274 @@ async fn a_paired_device_cannot_pan_above_the_live_screen_into_output_from_befor
         assert_eq!(refusal.code, ErrorCode::UnsupportedCapability, "{what}");
         connection.close();
     }
+    rig.stop().await;
+}
+
+/// KR-REQ-13.15, KR-REQ-10.49: a paired device whose grant reaches every moment, as the owner's
+/// own phone's does, is answered a window in the rows above the live screen, as the owner is, and
+/// the way back to the live screen is open to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_device_whose_grant_reaches_every_moment_pans_above_the_live_screen() {
+    let rig = Rig::start().await;
+    rig.write(&lines("before", 60)).await;
+    until_the_clock_has_moved(Duration::from_millis(150)).await;
+    rig.write(&lines("after", 5)).await;
+
+    let mut grant = proposal(&[ActionRight::SessionView]);
+    grant.history.lower_bound_ms = Nullable(Some(TimestampMs::new(0)));
+    let (device, record) = rig.pair(grant).await;
+    let connection = RawDevice::connect(&rig.host, &device, &record).await;
+    let attached: SessionAttachResult = connection
+        .mutate(
+            Method::SessionAttach,
+            ActionId::new(kr_ipc::new_uuid()),
+            rig.target(),
+            &attach_small(rig.session_id()),
+        )
+        .await
+        .expect("a grant that reaches every moment attaches")
+        .to_typed()
+        .expect("an attachment");
+    let attachment_id = attached.attachment.attachment_id;
+    let panned: kr_protocol::attachment::AttachmentViewportResult = connection
+        .mutate(
+            Method::AttachmentViewport,
+            ActionId::new(kr_ipc::new_uuid()),
+            rig.target(),
+            &pan_up(attachment_id),
+        )
+        .await
+        .expect("a grant that reaches every moment may look above the live screen")
+        .to_typed()
+        .expect("a window");
+    assert!(
+        matches!(panned.position.0, Some(ViewportPosition::Row(_))),
+        "the window is in the session's rows above the live screen: {panned:?}"
+    );
+    let back: kr_protocol::attachment::AttachmentViewportResult = connection
+        .mutate(
+            Method::AttachmentViewport,
+            ActionId::new(kr_ipc::new_uuid()),
+            rig.target(),
+            &AttachmentViewportParams {
+                attachment_id,
+                dimensions: Dimensions::new(40, 12),
+                position: Nullable(None),
+                column: U64::ZERO,
+            },
+        )
+        .await
+        .expect("the live screen is open to it")
+        .to_typed()
+        .expect("a window");
+    assert!(back.position.0.is_none(), "{back:?}");
+    connection.close();
+    rig.stop().await;
+}
+
+/// Attaches `device` to the rig's session and subscribes it to the session's output, so that the
+/// daemon relays to it what the worker sends. The whole exchange stands under [`PATIENCE`].
+async fn attached_and_subscribed(rig: &Rig, device: &RawDevice) {
+    tokio::time::timeout(PATIENCE, async {
+        let attached: SessionAttachResult = device
+            .mutate(
+                Method::SessionAttach,
+                ActionId::new(kr_ipc::new_uuid()),
+                rig.target(),
+                &attach_small(rig.session_id()),
+            )
+            .await
+            .expect("the device attaches")
+            .to_typed()
+            .expect("an attachment");
+        device
+            .read(
+                Method::EventsSubscribe,
+                &kr_protocol::recovery::EventsSubscribeParams {
+                    session_id: rig.session_id(),
+                    attachment_id: attached.attachment.attachment_id,
+                    streams: [kr_protocol::recovery::EventStream::Output]
+                        .into_iter()
+                        .collect(),
+                    from_cursor: Nullable::null(),
+                },
+            )
+            .await
+            .expect("the device subscribes");
+    })
+    .await
+    .expect("the device attached and subscribed within the bound");
+}
+
+/// The label of the lines that the application prints once privacy mode has changed: the rows from
+/// the time of the change.
+const AFTER_THE_CHANGE: &str = "during";
+
+/// What came to a device first once privacy mode had changed.
+#[derive(Debug, PartialEq, Eq)]
+enum First {
+    /// The link of the device was ended, and no row from the time of the change came to it.
+    Closed,
+    /// A row from the time of the change was written to it, whether or not its link has been ended
+    /// since.
+    Frame,
+    /// Neither, within [`PATIENCE`].
+    Neither,
+}
+
+/// The text of the output that `frame` carries, or none for a frame that carries none.
+fn output_in(frame: &ControlFrame) -> Option<String> {
+    let ControlFrame::Notification(notification) = frame else {
+        return None;
+    };
+    if notification.event_type.as_str() != "session.output" {
+        return None;
+    }
+    let event: OutputEvent = notification.payload.to_typed().ok()?;
+    Some(String::from_utf8_lossy(event.bytes.as_slice()).into_owned())
+}
+
+/// Waits, within [`PATIENCE`], for the first of two things to come to `device`: a frame that
+/// carries a row from the time of the change, or the end of its link. Only such a frame was
+/// written after the change, so the link's upkeep and a frame that was on its way before the change
+/// are passed over, however late they are read. Once the end of the link is seen, what the device
+/// still holds is read to the last, in short windows, because a row written before the link ended
+/// is still a row that came to it. The caller asserts which came.
+async fn closed_or_a_frame(device: &RawDevice) -> First {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let mut heard = String::new();
+    loop {
+        // Asked before the read, so that a window that holds nothing after the end of the link was
+        // seen is the end of what the device held.
+        let closed = device.close_reason().is_some();
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return First::Neither;
+        }
+        match device
+            .next_frame(remaining.min(Duration::from_millis(50)))
+            .await
+        {
+            Some(frame) => {
+                if let Some(text) = output_in(&frame) {
+                    heard.push_str(&text);
+                }
+                if heard.contains(AFTER_THE_CHANGE) {
+                    return First::Frame;
+                }
+            }
+            None if closed => return First::Closed,
+            None => {}
+        }
+    }
+}
+
+/// KR-REQ-13.15, KR-REQ-10.49: the daemon ends the link of a paired device that is drawn the rows
+/// above the live screen when privacy mode changes, and the link of no other device.
+///
+/// A device whose pairing reaches every moment, a device whose pairing begins later and a device
+/// that holds a share are each attached and subscribed to the session. Privacy mode goes on and
+/// the application prints. The first device's link is ended by the daemon, which recorded when it
+/// forwarded that device's attach that the device is drawn the rows above the live screen and which
+/// privacy generation it read before it did; the links of the other two stand, because the daemon
+/// recorded nothing for an attach that is drawn the live screen alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_that_relays_the_rows_above_is_ended_when_privacy_mode_changes_and_no_other_is() {
+    use std::io::Write as _;
+
+    let rig = Rig::start().await;
+    rig.write(&lines("before", 60)).await;
+    until_the_clock_has_moved(Duration::from_millis(150)).await;
+    let bound = kr_ipc::now_ms().get();
+
+    let mut every_moment = proposal(&[ActionRight::SessionView]);
+    every_moment.history.lower_bound_ms = Nullable(Some(TimestampMs::new(0)));
+    let (every_moment_device, every_moment_record) = rig.pair(every_moment).await;
+    let every_moment =
+        RawDevice::connect(&rig.host, &every_moment_device, &every_moment_record).await;
+    attached_and_subscribed(&rig, &every_moment).await;
+
+    let mut from_later = proposal(&[ActionRight::SessionView]);
+    from_later.history.lower_bound_ms = Nullable(Some(TimestampMs::new(bound)));
+    let (from_later_device, from_later_record) = rig.pair(from_later).await;
+    let from_later = RawDevice::connect(&rig.host, &from_later_device, &from_later_record).await;
+    attached_and_subscribed(&rig, &from_later).await;
+
+    // The device's pairing reaches another session, so the share is what reaches this one.
+    let mut elsewhere = proposal(&[ActionRight::SessionView]);
+    elsewhere.session_selector = SessionSelector::These {
+        session_ids: [SessionId::new(kr_ipc::new_uuid())].into_iter().collect(),
+    };
+    let (shared_device, shared_record) = rig.pair(elsewhere).await;
+    let share = share_with(
+        &rig.host,
+        rig.session_id(),
+        shared_record.device_id,
+        RoleSelection {
+            include_live_screen: true,
+            ..RoleSelection::plain(SessionRole::Viewer)
+        },
+        None,
+    )
+    .await
+    .expect("the session is shared");
+    let redeeming = RawDevice::connect(&rig.host, &shared_device, &shared_record).await;
+    redeeming
+        .mutate(
+            Method::GrantRedeem,
+            ActionId::new(kr_ipc::new_uuid()),
+            on_the_host(&rig.host),
+            &GrantRedeemParams {
+                invitation_id: share.preview.invitation_id,
+            },
+        )
+        .await
+        .expect("the share is redeemed");
+    redeeming.close();
+    let shared = RawDevice::connect(&rig.host, &shared_device, &shared_record).await;
+    attached_and_subscribed(&rig, &shared).await;
+
+    assert!(
+        every_moment.close_reason().is_none()
+            && from_later.close_reason().is_none()
+            && shared.close_reason().is_none(),
+        "every link stands before privacy mode changes"
+    );
+
+    // Nothing is retained while the mode is on, so the file is added to without waiting for the
+    // owner to read it back. What was on its way to a device before the change is not waited out:
+    // only a frame that carries one of these rows was written after the change.
+    rig.privacy(true).await;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&rig.output)
+        .and_then(|mut file| file.write_all(&lines(AFTER_THE_CHANGE, 5)))
+        .expect("the output is added to");
+    assert_eq!(
+        closed_or_a_frame(&every_moment).await,
+        First::Closed,
+        "the link of the device drawn the rows above is ended, and no row from the time of the \
+         change is written to it first"
+    );
+    // The other two links are each written a row from the time of the change, and stand.
+    assert_eq!(
+        closed_or_a_frame(&from_later).await,
+        First::Frame,
+        "the link of a pairing that begins later stands and is written to"
+    );
+    assert!(
+        from_later.close_reason().is_none(),
+        "the link of a pairing that begins later still stands"
+    );
+    assert_eq!(
+        closed_or_a_frame(&shared).await,
+        First::Frame,
+        "the link of a share stands and is written to"
+    );
+    assert!(
+        shared.close_reason().is_none(),
+        "the link of a share still stands"
+    );
     rig.stop().await;
 }
 

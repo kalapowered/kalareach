@@ -2045,7 +2045,12 @@ fn decode_record(row: &rusqlite::Row<'_>, device_id: &[u8]) -> Result<DeviceReco
     let invitation: Option<Vec<u8>> = row.get(10).map_err(ControllerError::registry)?;
     let notification_preview: Option<Vec<u8>> = row.get(11).map_err(ControllerError::registry)?;
     let stored_envelope: Option<Vec<u8>> = row.get(12).map_err(ControllerError::registry)?;
-    let paired_at_ms = TimestampMs::new(u64::try_from(paired_at_ms).unwrap_or_default());
+    // A pairing moment that is negative is an error of the registry's record: read as zero it would
+    // give a grant with no history cursor of its own the bound zero, and with it the rows above.
+    let paired_at_ms = TimestampMs::new(
+        u64::try_from(paired_at_ms)
+            .map_err(|_| ControllerError::registry("a device's pairing moment is negative"))?,
+    );
     let mut grant: Grant = kr_cbor::from_canonical_slice(&grant, &kr_cbor::Limits::DEFAULT)
         .map_err(|error| ControllerError::registry(error.to_string()))?;
     // The grant is kept as the pairing gave it, and a pairing grant with no history cursor reaches
@@ -3296,6 +3301,60 @@ mod tests {
             KeyDeclaration::Completed { .. }
         ));
         assert_eq!(keys_of(&directory, &device), Some(keys));
+    }
+
+    /// A stored pairing moment below zero is an error of the registry's record. Read as zero it
+    /// would give a grant with no history cursor of its own the bound zero, and with it the rows
+    /// above the live screen.
+    #[test]
+    fn a_stored_pairing_moment_below_zero_is_an_error_of_the_record() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("registry.sqlite");
+        let device = record(5);
+        {
+            let connection = Connection::open(&path).expect("a database");
+            connection
+                .execute_batch(
+                    "CREATE TABLE network_devices (
+                         device_id BLOB PRIMARY KEY NOT NULL,
+                         endpoint_id BLOB NOT NULL UNIQUE,
+                         device_key_revision INTEGER NOT NULL,
+                         authorisation_key BLOB NOT NULL,
+                         device_name TEXT NOT NULL,
+                         platform TEXT NOT NULL,
+                         grant_id BLOB NOT NULL,
+                         grant BLOB NOT NULL,
+                         paired_at_ms INTEGER NOT NULL,
+                         revoked_at_ms INTEGER,
+                         expired_at_ms INTEGER
+                     );",
+                )
+                .expect("the table");
+            connection
+                .execute(
+                    "INSERT INTO network_devices (device_id, endpoint_id, device_key_revision,
+                         authorisation_key, device_name, platform, grant_id, grant, paired_at_ms)
+                     VALUES (?1, ?2, 1, ?3, 'A phone', ?4, ?5, ?6, -1)",
+                    params![
+                        device.device_id.get().as_bytes().as_slice(),
+                        device.endpoint_id.as_bytes().as_slice(),
+                        device.authorisation.as_bytes().as_slice(),
+                        platform_text(device.platform).expect("a platform"),
+                        device.grant.grant_id.get().as_bytes().as_slice(),
+                        kr_cbor::to_canonical_vec(&device.grant).expect("a grant"),
+                    ],
+                )
+                .expect("a row with a pairing moment below zero");
+        }
+        let outcome = DeviceDirectory::open(&path)
+            .and_then(|directory| directory.record_for_device(device.device_id));
+        let Err(error) = outcome else {
+            panic!("the row is refused and not read as moment zero");
+        };
+        assert!(
+            error.to_string().contains("pairing moment is negative"),
+            "the refusal says why: {error}"
+        );
     }
 }
 

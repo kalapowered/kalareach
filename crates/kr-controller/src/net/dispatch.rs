@@ -127,6 +127,13 @@ pub struct RemoteConnection {
     windows: Arc<kr_transport::window::ActionWindowIssuer>,
     /// The terminal-input streams of this host, which an attachment's detach is told to.
     inputs: Arc<super::input::InputStreams>,
+    /// The privacy generation this connection read before it forwarded the attach of an
+    /// attachment that is drawn the rows above the live screen, or `None` while it holds none.
+    ///
+    /// The first one is kept for the life of the connection: a link relaying such an attachment is
+    /// ended when privacy mode changes in either direction, so what was queued for the device
+    /// before the change is never written after it.
+    rows_above_under: std::sync::Mutex<Option<u64>>,
 }
 
 impl std::fmt::Debug for RemoteConnection {
@@ -197,7 +204,25 @@ impl RemoteConnection {
             had_a_link: AtomicBool::new(false),
             windows: Arc::clone(&session.windows),
             inputs: Arc::default(),
+            rows_above_under: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Records the privacy generation read before an attach that is drawn the rows above the live
+    /// screen was forwarded. The first one stays.
+    pub(super) fn note_rows_above(&self, generation: u64) {
+        self.rows_above_under
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(generation);
+    }
+
+    /// The privacy generation a link that relays the rows above the live screen was made under.
+    pub(super) fn rows_above_under(&self) -> Option<u64> {
+        *self
+            .rows_above_under
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Has the detach of an attachment, which this connection forwards, told `inputs`.
@@ -295,6 +320,7 @@ impl RemoteConnection {
                 )),
             ),
             inputs: Arc::default(),
+            rows_above_under: std::sync::Mutex::new(None),
         }
     }
 

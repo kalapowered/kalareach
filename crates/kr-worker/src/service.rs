@@ -13104,15 +13104,18 @@ impl WorkerService {
                     )
                 };
                 // And the owner is drawn the whole screen, because it holds no grant to be
-                // narrowed by. Every other caller is drawn the live screen alone: section 10's
-                // live-screen exception never reaches the buffer that is not showing, and this
-                // build serves a grant no retained content beyond it.
-                let mut result = session.attach(&params, granted, attachment_id)?;
-                if !owner {
-                    // The one filter decides how much of the screen a pairing grant's caller is
-                    // drawn: section 10's live-screen exception, and asking the filter rather than
-                    // naming the scope here keeps that decision in one place. Which grant the
-                    // attach was decided under is the daemon's to say, below.
+                // narrowed by. Every other caller is narrowed below, and none is drawn the buffer
+                // that is not showing.
+                //
+                // The scope is chosen before the attachment is made, so that no order of failures
+                // can leave an attachment without one, which reads as the whole screen.
+                let scope = if owner {
+                    None
+                } else {
+                    // The one filter decides how much of the screen and of the history a grant's
+                    // caller is drawn: asking the filter rather than naming the scope here keeps
+                    // that decision in one place. Which grant the attach was decided under is the
+                    // daemon's to say, below.
                     let filter = caller.history_filter_for_the_screen().ok_or_else(|| {
                         WorkerError::PermissionDenied {
                             detail: "this attach carries no history scope".to_owned(),
@@ -13122,15 +13125,18 @@ impl WorkerService {
                     // one is drawn that and no title and no link target behind it. Only a daemon
                     // that says the attach was decided under a pairing grant gets the live screen:
                     // an attach that says nothing is drawn as a share's is.
-                    let scope = match caller.screen_basis {
+                    Some(match caller.screen_basis {
                         Some(kr_protocol::local::ScreenBasis::Pairing) => filter.screen_scope(),
                         Some(kr_protocol::local::ScreenBasis::Share) | None => {
                             crate::render::Scope::PreviewedScreen
                         }
-                    };
+                    })
+                };
+                let mut result = session.attach(&params, granted, attachment_id)?;
+                if let Some(scope) = scope {
                     session.narrow_content(attachment_id, scope);
-                    // The attach answered before the scope was known, and the scope decides how
-                    // the attachment is served, so what it says about that is read again.
+                    // The attach answered before the scope was applied, and the scope decides how
+                    // the attachment is served, so what the answer says about that is read again.
                     if let Some(narrowed) = session
                         .attachments()
                         .into_iter()
