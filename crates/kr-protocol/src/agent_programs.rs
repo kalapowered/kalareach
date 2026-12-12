@@ -141,6 +141,28 @@ pub struct AgentProgram {
 #[serde(deny_unknown_fields)]
 pub struct HostAgentProgramsListParams {}
 
+/// The recorded state before setup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupPrior {
+    /// No installation.
+    NeverInstalled,
+    /// No change since seeding.
+    UntouchedSeed,
+}
+
+/// A suggestion for the matching program's exact build release.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSetupOffer {
+    /// The program identifier.
+    pub plugin_id: PluginId,
+    /// The installation history.
+    pub prior: SetupPrior,
+    /// Requested capability identifiers.
+    pub grant: Vec<String>,
+}
+
 /// The result of `host.agent_programs.list`: where the host looked, and each agent package with
 /// what the look found and what stands of the package.
 ///
@@ -157,4 +179,7 @@ pub struct HostAgentProgramsListResult {
     pub trusts_a_signing_root: bool,
     /// The agent packages, in the order of their identifiers.
     pub packages: Vec<AgentProgram>,
+    /// Suggestions in command order. These grant no authority.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<AgentSetupOffer>,
 }

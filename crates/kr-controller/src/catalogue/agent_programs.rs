@@ -331,6 +331,7 @@ pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
         search_path: Nullable(record),
         trusts_a_signing_root: inputs.trusts_a_signing_root,
         packages: packages.into_values().collect(),
+        setup: Vec::new(),
     }
 }
 
