@@ -567,14 +567,28 @@ impl Session {
     /// Returns an error when the terminal cannot be created. A journal that cannot be opened is
     /// recorded rather than fatal: an authorised stop must still work without one.
     pub fn open(config: SessionConfig) -> Result<Self> {
-        Self::open_with(
-            config,
-            if cfg!(windows) {
-                kr_term::policy::Backend::ConPty
-            } else {
-                kr_term::policy::Backend::UnixPty
-            },
-        )
+        Self::open_with(config, Self::native_backend(), None)
+    }
+
+    pub(crate) fn open_for_launch(
+        config: SessionConfig,
+        launch: &kr_protocol::worker::PrivacyLaunch,
+    ) -> Result<Self> {
+        // An enabling still goes through the full transition before the shell starts.
+        let generation = if launch.enabled {
+            0
+        } else {
+            launch.generation.get()
+        };
+        Self::open_with(config, Self::native_backend(), Some(generation))
+    }
+
+    fn native_backend() -> kr_term::policy::Backend {
+        if cfg!(windows) {
+            kr_term::policy::Backend::ConPty
+        } else {
+            kr_term::policy::Backend::UnixPty
+        }
     }
 
     /// As [`Self::open`], for a session whose terminal engine follows the policy of `backend`.
@@ -591,10 +605,14 @@ impl Session {
         config: SessionConfig,
         backend: kr_term::policy::Backend,
     ) -> Result<Self> {
-        Self::open_with(config, backend)
+        Self::open_with(config, backend, None)
     }
 
-    fn open_with(mut config: SessionConfig, backend: kr_term::policy::Backend) -> Result<Self> {
+    fn open_with(
+        mut config: SessionConfig,
+        backend: kr_term::policy::Backend,
+        launch_generation: Option<u64>,
+    ) -> Result<Self> {
         // The creation geometry is admitted here rather than only inside the terminal, so a
         // request that breaks more than one of section 8's three constraints is told about all of
         // them at once instead of one refusal at a time.
@@ -605,32 +623,39 @@ impl Session {
             Arc::clone(&config.time.continuous),
             backend,
         )?;
-        let mut history = match config.spool_directory.as_ref() {
+        let (mut history, new_spool) = match config.spool_directory.as_ref() {
             Some(directory) => {
-                let history = OutputHistory::with_spool(
+                let (history, created) = OutputHistory::open_spool(
                     config.resident_bytes,
-                    directory,
+                    directory.clone(),
                     SpoolLayout::DEFAULT,
                 )?;
                 // A spool where an environment keeps one has its time index beside it.
-                match kr_ipc::paths::output_times_beside(directory) {
+                let history = match kr_ipc::paths::output_times_beside(directory) {
                     Some(times) => history.with_time_index(times),
                     None => history,
-                }
+                };
+                (history, created)
             }
-            None => OutputHistory::in_memory(config.resident_bytes),
+            None => (OutputHistory::in_memory(config.resident_bytes), true),
         };
         let boot_identity = kr_ipc::identity::boot_identity().map_err(|error| {
             WorkerError::ResourceUnavailable {
                 detail: error.to_string(),
             }
         })?;
-        let (mut journal, mut journal_failure) = match config.journal_path.as_ref() {
-            Some(path) => match Journal::open(path) {
-                Ok(journal) => (Some(journal), None),
-                Err(error) => (None, Some(error.to_string())),
+        let opened = match launch_generation {
+            Some(generation) => {
+                Journal::for_launch(config.journal_path.as_deref(), new_spool, generation)
+            }
+            None => match config.journal_path.as_ref() {
+                Some(path) => Journal::open(path),
+                None => Journal::in_memory(),
             },
-            None => (Journal::in_memory().ok(), None),
+        };
+        let (mut journal, mut journal_failure) = match opened {
+            Ok(journal) => (Some(journal), None),
+            Err(error) => (None, Some(error.to_string())),
         };
         // The host time contract, over this machine's own clocks and its own time service, built
         // from what the host wrote down before it restarted. The trust, the furthest reading it
@@ -713,36 +738,17 @@ impl Session {
                 health
             }
         };
-        // Privacy mode's own state, read back before anything is served. Three answers, and the
-        // difference between them decides what this session does next.
-        //
-        // * A row says which generation is in force and whether privacy mode is on.
-        // * No row is a host that has never enabled it, as far as this reading goes. A journal
-        //   starts with a row, so the attention sources, which need the row's heads, serve no text
-        //   for a session whose row is missing.
-        // * A read that *failed* is a host that does not know, and the safe reading of not
-        //   knowing is that privacy mode may be on: retention stays off until something can say
-        //   otherwise, because retaining under a privacy mode this host cannot see would be the
-        //   one mistake privacy mode exists to prevent.
-        let recorded = journal.as_ref().map(|journal| journal.read_privacy());
-        let (privacy, unresolved) = match recorded {
-            Some(Ok(Some(recorded))) => (
-                crate::privacy::PrivacyMode::restored(
-                    crate::privacy::PrivacyGeneration::new(recorded.generation),
-                    recorded.enabled,
-                ),
-                false,
-            ),
-            // A read that failed, and a journal this host could not open at all, are the same
-            // answer: it does not know whether privacy mode is on. Retention stays off and the
-            // cleanup is owed until something can say otherwise, because retaining under a
-            // privacy mode this host cannot see is the one mistake privacy mode exists to
-            // prevent. A session that has simply never had a journal is not that: nothing has
-            // ever been recorded for it, so there is nothing it has forgotten.
-            Some(Err(_)) => (crate::privacy::PrivacyMode::new(), true),
-            None if config.journal_path.is_some() => (crate::privacy::PrivacyMode::new(), true),
-            Some(Ok(None)) | None => (crate::privacy::PrivacyMode::new(), false),
-        };
+        // Even an untouched journal has a row. A missing row proves as little as a failed read.
+        let recorded = journal
+            .as_ref()
+            .and_then(|journal| journal.read_privacy().ok().flatten());
+        let unresolved = recorded.is_none();
+        let privacy = recorded.map_or_else(crate::privacy::PrivacyMode::new, |recorded| {
+            crate::privacy::PrivacyMode::restored(
+                crate::privacy::PrivacyGeneration::new(recorded.generation),
+                recorded.enabled,
+            )
+        });
         // The fence is part of the state, not something the enabling leaves behind in memory: a
         // session reopened with privacy mode on must not start retaining again.
         //
@@ -1551,7 +1557,11 @@ impl Session {
     /// which privacy mode was on.
     #[must_use]
     pub fn last_command_block(&self) -> Option<kr_protocol::root::RootCommandBlockParams> {
-        self.command_records.newest().cloned()
+        if self.retains_content() {
+            self.command_records.newest().cloned()
+        } else {
+            None
+        }
     }
 
     /// Returns how many launch confirmations this session is still waiting on its reader for.
@@ -2086,12 +2096,12 @@ impl Session {
         }
     }
 
-    // The privacy transaction already removed the journal row. Publish the cleared name
-    // without a second store write, even when the next foreground look is a long way off.
+    // Clear the live name without a store write. Only a committed transition removes the
+    // journal row. A retry that reads a repaired record can leave an image name there.
     fn forget_application(&mut self) {
         self.application = None;
         self.publish_summary();
-        self.published.forget_names(self.privacy.generation());
+        self.published.forget_names(self.name_generation());
     }
 
     /// Returns the summary this session last published outside its own lock, which a read that
@@ -4644,7 +4654,7 @@ impl Session {
             group: self.pty.foreground_group()?,
             root_shell,
             answered: self.answered.for_line(line),
-            generation: self.privacy.generation(),
+            generation: self.name_generation(),
             // The mark is the line's own: a program started under privacy mode is still named by
             // its image when it holds the terminal after privacy mode is off.
             private: !self.retains_content() || self.command_records.line_left_out(),
@@ -5056,6 +5066,17 @@ impl Session {
         self.privacy
     }
 
+    // A delayed foreground look from before a discrepancy must not restore its name.
+    fn name_generation(&self) -> crate::privacy::PrivacyGeneration {
+        self.privacy_cleanup
+            .expected_off
+            .unwrap_or(self.privacy.generation())
+    }
+
+    fn privacy_unresolved(&self) -> bool {
+        self.privacy_cleanup.unresolved.is_some()
+    }
+
     /// Applies the environment's privacy generation to this session, turning privacy mode on.
     ///
     /// The generation is the environment's, recorded there first; this session applies the one it
@@ -5085,6 +5106,25 @@ impl Session {
         extra: &mut [&'a mut dyn crate::privacy::PrivacySubsystem],
     ) -> Result<crate::privacy::Enabling> {
         let now = kr_ipc::now_ms();
+        if self
+            .privacy_cleanup
+            .expected_off
+            .is_some_and(|off| generation <= off)
+        {
+            return Err(WorkerError::PreconditionFailed {
+                detail: "the enabling must follow the latest reported privacy release".to_owned(),
+            });
+        }
+        // A repair can precede maintenance. An older notice must not overwrite the evidence.
+        if self.privacy_unresolved()
+            && let Some(Ok(Some(record))) = self.journal.as_ref().map(Journal::read_privacy)
+            && (record.generation > generation.get()
+                || (record.generation == generation.get() && !record.enabled))
+        {
+            return Err(WorkerError::PreconditionFailed {
+                detail: "the enabling conflicts with the recovered privacy record".to_owned(),
+            });
+        }
         let mut privacy = self.privacy;
         match privacy.enter(generation, now) {
             crate::privacy::Standing::Refused => {
@@ -5113,6 +5153,7 @@ impl Session {
                 };
                 journal.record_privacy(generation.get(), true, now)?;
                 self.privacy = privacy;
+                self.privacy_cleanup.expected_off = None;
                 self.forget_application();
                 // What the shell's questions named for the line that ran before is the line's own
                 // content, and goes with the records.
@@ -5154,6 +5195,7 @@ impl Session {
         self.privacy_cleanup = PrivacyCleanup {
             // The state was written down before any of this ran, so it is not in doubt.
             unresolved: None,
+            expected_off: None,
             history: owed("history"),
             receipts: owed("receipts"),
         };
@@ -5175,41 +5217,56 @@ impl Session {
     /// which finds it already holding it ([`Self::enable_privacy`]); what that notice adds is the
     /// attention store's part, which has nothing to fence before the session is served.
     ///
-    /// A launch that says privacy mode is off needs nothing here. A session starts retaining from
-    /// its first byte, and the generation a later change gives it arrives with the daemon's notice.
+    /// A fresh journal already holds the launch generation when privacy is off. Recovery
+    /// respects a matching record and finishes any recorded enabling before release.
     ///
     /// # Errors
     ///
-    /// Returns [`WorkerError::JournalUnavailable`] when privacy mode is on and its generation
-    /// cannot be recorded, and [`WorkerError::PreconditionFailed`] for a launch that says it is on
-    /// at the generation of an environment that has never turned it on. Either way nothing has
-    /// been fenced, and the shell is not started: a privacy mode this host cannot write down is
-    /// one it must not claim to be in.
+    /// Refuses a contradictory record, an unfinished release or an enabling that cannot be
+    /// recorded. An unreadable journal permits an off launch with content withheld.
     pub fn take_launch_privacy(
         &mut self,
         launched: &kr_protocol::worker::PrivacyLaunch,
     ) -> Result<()> {
-        if !launched.enabled {
-            return Ok(());
-        }
         let generation = crate::privacy::PrivacyGeneration::new(launched.generation.get());
-        self.enable_privacy(generation, &mut []).map(|_| ())
+        if launched.enabled {
+            self.enable_privacy(generation, &mut []).map(|_| ())
+        } else if self.privacy_unresolved() && self.privacy_cleanup.expected_off.is_none() {
+            self.privacy_cleanup.expected_off = Some(generation);
+            self.published.forget_names(generation);
+            Ok(())
+        } else if !self.privacy_unresolved()
+            && !self.privacy.is_enabled()
+            && self.privacy.generation() == generation
+        {
+            Ok(())
+        } else {
+            self.disable_privacy(generation).map(|_| ())
+        }
     }
 
     /// Asks whether privacy mode's cleanup has finished.
     ///
-    /// Two halves, and completion needs both. The session's own cleanup is local and synchronous,
-    /// so it is finished when `enable_privacy` returns - unless it *failed*, and a failure is
-    /// cleanup this host still owes, reported as unavailable with its store's reason rather than
-    /// something the return hid. The other half is the caller's subsystems, whose work can still be
-    /// in flight.
+    /// A failed removal remains unavailable until its store accepts a retry. A batch in
+    /// the observation pump can outlive the removal of every retained window, so count
+    /// that work alongside the subsystems the caller owns.
     #[must_use]
     pub fn reconcile_privacy(
         &self,
         extra: &[&dyn crate::privacy::PrivacySubsystem],
     ) -> crate::privacy::Completion {
-        let (outstanding, mut unavailable) =
+        let (mut outstanding, mut unavailable) =
             crate::privacy::PrivacyMode::reconcile(extra).into_parts();
+        if self.privacy.is_enabled()
+            && let Some(lane) = &self.observation
+        {
+            let observation =
+                crate::broker::observation::ObservationPrivacy::over(Arc::clone(lane));
+            let (batches, errors) =
+                crate::privacy::PrivacyMode::reconcile(&[&observation]).into_parts();
+            outstanding.extend(batches);
+            unavailable.extend(errors);
+        }
         unavailable.extend(self.privacy_cleanup.unavailable());
         crate::privacy::Completion::from_parts(outstanding, unavailable)
     }
@@ -5232,14 +5289,24 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns [`WorkerError::PreconditionFailed`] for an older generation, or for the generation
-    /// in force while privacy mode is on, and [`WorkerError::JournalUnavailable`] while this
+    /// Returns [`WorkerError::PreconditionFailed`] for an older generation, a conflict at the
+    /// current one or an unexplained release, and [`WorkerError::JournalUnavailable`] while this
     /// session's own cleanup is unfinished or when the change cannot be recorded.
     pub fn disable_privacy(
         &mut self,
         generation: crate::privacy::PrivacyGeneration,
     ) -> Result<Option<crate::privacy::Resumed>> {
         let now = kr_ipc::now_ms();
+        // Never let the retry release content on evidence older than this notice.
+        if self.privacy_unresolved()
+            && self
+                .privacy_cleanup
+                .expected_off
+                .is_none_or(|off| generation > off)
+        {
+            self.privacy_cleanup.expected_off = Some(generation);
+            self.forget_application();
+        }
         // A cleanup this host still owes is tried once more before privacy mode is turned off: a
         // cleanup that finishes now is one fewer reason to refuse.
         self.retry_privacy_cleanup();
@@ -5277,14 +5344,42 @@ impl Session {
         if standing == crate::privacy::Standing::Current {
             return Ok(None);
         }
+        if !self.privacy.is_enabled() {
+            // The controller cannot release a live worker that still owes an enabling. Do not
+            // invent that enabling or purge the stores on the strength of a gap.
+            let detail = format!(
+                "privacy is already off at generation {}. Verify the record for generation {} or enable privacy again before resuming retention",
+                self.privacy.generation().get(),
+                generation.get()
+            );
+            self.privacy_cleanup = PrivacyCleanup::unresolved(&detail);
+            self.privacy_cleanup.expected_off = Some(generation);
+            self.history.stop_retaining();
+            self.history.set_discard_owed(true);
+            self.engine.set_history_kept(false);
+            self.settle_receipt_fence();
+            self.description_facts.fence(self.privacy.generation());
+            if let Some(lane) = &self.observation {
+                lane.set_private(true);
+            }
+            self.answered = Answered::default();
+            self.forget_application();
+            return Err(WorkerError::PreconditionFailed { detail });
+        }
+        if self
+            .observation
+            .as_ref()
+            .is_some_and(|lane| lane.batches_in_flight() > 0)
+        {
+            return Err(WorkerError::JournalUnavailable {
+                detail: "an observation batch is still in flight. Retry the privacy release"
+                    .to_owned(),
+            });
+        }
         // Recorded before retention starts again, for the reason enabling records first: a
         // boundary this host could not write down is one a restart cannot see.
         if let Some(journal) = self.journal.as_mut() {
             journal.record_privacy(generation.get(), false, now)?;
-        }
-        if !self.privacy.is_enabled() {
-            // Two off notices can span an on notice this session missed.
-            self.answered = Answered::default();
         }
         self.privacy = privacy;
         self.forget_application();
@@ -5329,21 +5424,25 @@ impl Session {
         // The state first, because what the other two owe depends on it. A journal this host
         // still cannot open leaves every obligation where it is rather than clearing one of them
         // on the strength of work it could not do.
-        if self.privacy_cleanup.unresolved.is_some() {
+        if self.privacy_unresolved() {
             match self
                 .journal
                 .as_ref()
                 .map(crate::journal::Journal::read_privacy)
             {
-                Some(Ok(recorded)) => {
+                Some(Ok(Some(recorded))) => {
+                    let generation = crate::privacy::PrivacyGeneration::new(recorded.generation);
+                    if self
+                        .privacy_cleanup
+                        .expected_off
+                        .is_some_and(|expected| recorded.enabled || generation != expected)
+                    {
+                        return;
+                    }
                     self.privacy =
-                        recorded.map_or_else(crate::privacy::PrivacyMode::new, |recorded| {
-                            crate::privacy::PrivacyMode::restored(
-                                crate::privacy::PrivacyGeneration::new(recorded.generation),
-                                recorded.enabled,
-                            )
-                        });
+                        crate::privacy::PrivacyMode::restored(generation, recorded.enabled);
                     self.privacy_cleanup.unresolved = None;
+                    self.privacy_cleanup.expected_off = None;
                     self.forget_application();
                     if let Some(lane) = self.observation.as_ref() {
                         lane.set_private(self.privacy.is_enabled());
@@ -5365,7 +5464,7 @@ impl Session {
                     }
                 }
                 // Still unreadable, or still no journal to read. Nothing below runs.
-                Some(Err(_)) | None => return,
+                Some(Ok(None) | Err(_)) | None => return,
             }
         }
         self.discard_history_if_owed();
@@ -6248,6 +6347,8 @@ struct PrivacyCleanup {
     /// cleanup as unfinished and does not let privacy mode be turned off, because turning off
     /// something it cannot see would be a claim rather than a change.
     unresolved: Option<String>,
+    /// The launch or notice that an unreadable or contradictory record must account for.
+    expected_off: Option<crate::privacy::PrivacyGeneration>,
     /// Why the retained output is still there, when it is.
     history: Option<String>,
     /// Why a settled receipt's content is still there, when it is.
@@ -6264,6 +6365,7 @@ impl PrivacyCleanup {
                            run again before it is called complete";
         Self {
             unresolved: None,
+            expected_off: None,
             history: Some(WHY.to_owned()),
             receipts: Some(WHY.to_owned()),
         }
@@ -6273,6 +6375,7 @@ impl PrivacyCleanup {
     fn unresolved(why: &str) -> Self {
         Self {
             unresolved: Some(why.to_owned()),
+            expected_off: None,
             history: Some(why.to_owned()),
             receipts: Some(why.to_owned()),
         }

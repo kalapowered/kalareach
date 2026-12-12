@@ -478,7 +478,7 @@ impl Journal {
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
         let connection =
             kr_flush::release::open_connection(path.as_ref(), None).map_err(unavailable)?;
-        Self::prepare(connection)
+        Self::prepare(connection, 0)
     }
 
     /// Opens a journal that already exists, for reading and writing, creating nothing.
@@ -532,7 +532,7 @@ impl Journal {
                 )));
             }
         }
-        Self::prepare(connection)
+        Self::prepare(connection, 0)
     }
 
     /// Opens a journal that exists only for the life of this process.
@@ -541,10 +541,43 @@ impl Journal {
     ///
     /// Returns [`WorkerError::JournalUnavailable`] when the database cannot be created.
     pub fn in_memory() -> Result<Self> {
-        Self::prepare(Connection::open_in_memory().map_err(unavailable)?)
+        Self::prepare(Connection::open_in_memory().map_err(unavailable)?, 0)
     }
 
-    fn prepare(connection: Connection) -> Result<Self> {
+    /// Only creation of both stores proves there was no earlier session content.
+    /// A missing journal beside an old spool cannot authorise access to the spool.
+    pub(crate) fn for_launch(
+        path: Option<&std::path::Path>,
+        new_spool: bool,
+        generation: u64,
+    ) -> Result<Self> {
+        let connection = match path {
+            Some(path) if new_spool => {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                match options.open(path) {
+                    Ok(file) => drop(file),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return Self::open_existing(path);
+                    }
+                    Err(error) => return Err(unavailable_detail_owned(error.to_string())),
+                }
+                kr_flush::release::open_connection(path, None).map_err(unavailable)?
+            }
+            Some(path) => return Self::open_existing(path),
+            None if new_spool => Connection::open_in_memory().map_err(unavailable)?,
+            None => {
+                return Err(unavailable_detail(
+                    "no journal for the existing output spool",
+                ));
+            }
+        };
+        Self::prepare(connection, generation)
+    }
+
+    fn prepare(connection: Connection, generation: u64) -> Result<Self> {
         // Write-ahead logging with full synchronisation. Section 24 permits exactly this and
         // forbids weakening it to reach a latency number; nothing on the keystroke path writes
         // here, so the cost falls only on durable mutations.
@@ -587,7 +620,7 @@ impl Journal {
             #[cfg(feature = "testing")]
             evidence_page_names: None,
         };
-        journal.migrate()?;
+        journal.migrate(generation)?;
         // The mark describes the store rather than this process, so it starts at the highest
         // sequence the store has ever allocated. Starting at nought would make the first fault of
         // a restarted host claim a gap back to the beginning of the session, and starting at what
@@ -605,7 +638,7 @@ impl Journal {
     /// would leave the old shape in place and then fail on the first index that names a new
     /// column. The migrations run first, and only then does the current schema get created for a
     /// database that has none.
-    fn migrate(&self) -> Result<()> {
+    fn migrate(&self, generation: u64) -> Result<()> {
         self.connection
             .execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);")
             .map_err(|error| faulted(&self.health, error))?;
@@ -617,7 +650,8 @@ impl Journal {
         match recorded {
             None => {
                 self.create_current_schema()?;
-                self.create_starting_privacy(kr_ipc::now_ms())?;
+                write_initial_privacy(&self.connection, kr_ipc::now_ms(), generation)
+                    .map_err(|error| faulted(&self.health, error))?;
                 self.register_attention_consumer()?;
                 self.connection
                     .execute(
@@ -663,18 +697,6 @@ impl Journal {
         self.add_delivery_generation()?;
         self.add_channel_provenance()?;
         self.add_production_evidence()?;
-        Ok(())
-    }
-
-    /// Writes the privacy record a journal starts with: privacy mode off at the first generation,
-    /// with nothing before it.
-    ///
-    /// Only a journal being created, or brought to the version that introduced the record's heads,
-    /// gets it. A journal that later loses its privacy record serves no attention text rather than
-    /// being given a fresh one, which would read as a session that never changed privacy mode.
-    fn create_starting_privacy(&self, now_ms: TimestampMs) -> Result<()> {
-        write_starting_privacy(&self.connection, now_ms)
-            .map_err(|error| faulted(&self.health, error))?;
         Ok(())
     }
 
@@ -2160,9 +2182,8 @@ impl Journal {
             )
             .map_err(|error| faulted(&self.health, error))?;
         // Read once the write lock is held, so the record is the one this settlement commits
-        // against. The record is written before a session says privacy mode is on, and a session
-        // writes both under its own lock, so it never says less than the session does.
-        if withholds_content(&self.health, &transaction, receipt.state)? {
+        // against. The session also fences settlements while the record is unresolved.
+        if withholds_content(&self.health, &transaction, self.content_owed, receipt.state)? {
             withhold_content(&self.health, &transaction, &receipt)?;
         } else if let Some(result) = result {
             transaction
@@ -2397,14 +2418,16 @@ fn privacy_mode_is_on(
 
 /// Whether a receipt that reaches `state` in this transaction is committed without its content.
 ///
-/// This is the content policy of a single transition. It is read from the privacy record the
-/// transaction sees, so the answer is the one the transition commits against.
+/// The session can withhold content while it verifies a disputed record. Otherwise use
+/// the privacy record the transaction commits against.
 fn withholds_content(
     health: &crate::persistence::fault::JournalHealth,
     transaction: &rusqlite::Transaction<'_>,
+    content_owed: bool,
     state: ReceiptState,
 ) -> Result<bool> {
-    Ok(CONTENT_WITHHELD_STATES.contains(&state) && privacy_mode_is_on(health, transaction)?)
+    Ok(CONTENT_WITHHELD_STATES.contains(&state)
+        && (content_owed || privacy_mode_is_on(health, transaction)?))
 }
 
 /// Removes the content one receipt carries, keeping its metadata.
@@ -2649,7 +2672,7 @@ impl Journal {
         }
         // A rejection is a settlement: what the caller sent is committed with the receipt only
         // where privacy mode does not withhold it. Read once the write lock is held.
-        if withholds_content(&self.health, &transaction, state)? {
+        if withholds_content(&self.health, &transaction, self.content_owed, state)? {
             withhold_content(&self.health, &transaction, &receipt)?;
         }
         let sequence = append_event(&self.health, &transaction, &receipt)?;
@@ -3683,7 +3706,7 @@ impl Journal {
             receipt.updated_at_ms = observation.observed_at_ms;
             // The observation's insert holds the write lock, so the privacy record read here is
             // the one this settlement commits against.
-            let withheld = withholds_content(&self.health, &transaction, state)?;
+            let withheld = withholds_content(&self.health, &transaction, self.content_owed, state)?;
             // Only a settlement that sets an error, or clears it, writes the error columns. Any other
             // leaves the code and message as they were stored: the error held here is what this
             // build makes of them, and a word that this build does not define is kept as it is.
@@ -3892,7 +3915,7 @@ impl Journal {
         // A recovered receipt settles here, so what it holds beyond its metadata goes with it
         // where privacy mode is on. The update holds the write lock, so the record read here is
         // the one this commit is made against.
-        let withheld = withholds_content(&self.health, &transaction, to)?;
+        let withheld = withholds_content(&self.health, &transaction, self.content_owed, to)?;
         let mut sequence = 0;
         for (actor_id, action_id) in &moving {
             let revision: i64 = transaction
@@ -4627,7 +4650,9 @@ impl Journal {
                      questions_head = excluded.questions_head,
                      host_events_head = excluded.host_events_head",
                 params![
-                    i64::try_from(generation).unwrap_or(i64::MAX),
+                    i64::try_from(generation).map_err(|_| unavailable_detail(
+                        "privacy generation exceeds the journal limit"
+                    ))?,
                     i64::from(enabled),
                     i64::try_from(now_ms.get()).unwrap_or(i64::MAX),
                     questions_head,
@@ -4683,14 +4708,19 @@ impl Journal {
             )
             .optional()
             .map_err(|error| faulted(&self.health, error))?;
-        Ok(row.map(
-            |(generation, enabled, questions_head, host_events_head)| PrivacyRecord {
-                generation: u64::try_from(generation).unwrap_or(0),
-                enabled: enabled != 0,
-                questions_head: u64::try_from(questions_head).unwrap_or(u64::MAX),
-                host_events_head: u64::try_from(host_events_head).unwrap_or(u64::MAX),
-            },
-        ))
+        let Some((generation, enabled, questions_head, host_events_head)) = row else {
+            return Ok(None);
+        };
+        if !matches!(enabled, 0 | 1) || (enabled == 1 && generation == 0) {
+            return Err(unavailable_detail("invalid recorded privacy state"));
+        }
+        Ok(Some(PrivacyRecord {
+            generation: u64::try_from(generation)
+                .map_err(|_| unavailable_detail("invalid recorded privacy generation"))?,
+            enabled: enabled != 0,
+            questions_head: u64::try_from(questions_head).unwrap_or(u64::MAX),
+            host_events_head: u64::try_from(host_events_head).unwrap_or(u64::MAX),
+        }))
     }
 
     /// Says that the removal of settled receipts' content is owed, or no longer is.
@@ -5924,11 +5954,23 @@ pub(crate) fn write_starting_privacy(
     connection: &Connection,
     now_ms: TimestampMs,
 ) -> rusqlite::Result<usize> {
+    write_initial_privacy(connection, now_ms, 0)
+}
+
+fn write_initial_privacy(
+    connection: &Connection,
+    now_ms: TimestampMs,
+    generation: u64,
+) -> rusqlite::Result<usize> {
     connection.execute(
         "INSERT OR IGNORE INTO privacy
              (id, generation, enabled, recorded_at_ms, questions_head, host_events_head)
-         VALUES (1, 0, 0, ?1, 0, 0)",
-        params![i64::try_from(now_ms.get()).unwrap_or(i64::MAX)],
+         VALUES (1, ?2, 0, ?1, 0, 0)",
+        params![
+            i64::try_from(now_ms.get()).unwrap_or(i64::MAX),
+            i64::try_from(generation)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?
+        ],
     )
 }
 

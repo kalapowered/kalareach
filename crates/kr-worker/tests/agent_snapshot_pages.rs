@@ -730,3 +730,28 @@ async fn two_readers_on_one_connection_each_spend_a_total_of_their_own() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unexplained_release_withholds_retained_agent_text() {
+    let host = host().await;
+    converse(&host, &[("earlier text", 1000)]);
+    let mut reader = owner(&host, smallest()).await;
+    let first = part(&mut reader, &host, None).await;
+    assert_eq!(first.entries[0].text, "earlier text");
+    host.service
+        .runtime()
+        .session()
+        .disable_privacy(kr_worker::privacy::PrivacyGeneration::new(2))
+        .expect_err("unexplained release");
+    let error = within(
+        "the refusal",
+        reader.request(Method::AgentSnapshot, &params(&host, None)),
+    )
+    .await
+    .expect("the worker answers")
+    .expect_err("unresolved agent text visible");
+    assert_eq!(
+        error.code,
+        kr_protocol::error::ErrorCode::StorageUnavailable
+    );
+}

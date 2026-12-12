@@ -1194,8 +1194,8 @@ async fn a_session_launched_under_privacy_mode_retains_none_of_what_its_shell_fi
 }
 
 /// A launch that says privacy mode is on is applied or it fails the start: a worker that cannot
-/// write the boundary down does not run a shell it cannot say is private. A launch that says it is
-/// off needs nothing written, so an unreadable journal does not stop it.
+/// write the boundary down does not run a shell it cannot say is private. An off launch can
+/// still start with retention fenced when the worker cannot read its journal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_launch_under_privacy_mode_that_cannot_be_recorded_does_not_start_a_shell() {
     let blocked = |temp: &kr_ipc::testing::TempHost, session_id: SessionId| {
@@ -2451,6 +2451,17 @@ async fn a_fresh_off_launch_owns_its_first_command_before_the_first_notice() {
         let facts = session.description_facts();
         assert_eq!(facts.read(0, None).privacy_generation, 2);
         report(&mut session, 1, "assistant", None);
+        session.feed_command_resolve(kr_protocol::root::RootCommandResolveParams {
+            session_id: id,
+            prompt_generation: kr_protocol::root::PromptGeneration::new(1),
+            argv: vec!["assistant".to_owned()],
+            executable: "/bin/sh".to_owned(),
+            interactive: true,
+            cwd: "/".to_owned(),
+            cwd_revision: kr_protocol::root::CwdRevision::new(1),
+        });
+        #[cfg(unix)]
+        let foreground = session.foreground().expect("foreground before the notice");
         session.set_application(Some("assistant".to_owned()));
         let before = facts.read(0, None);
         assert_eq!(
@@ -2466,6 +2477,14 @@ async fn a_fresh_off_launch_owns_its_first_command_before_the_first_notice() {
         );
         assert_eq!(last_command(&session), Some(("assistant".to_owned(), None)));
         assert_eq!(session.summary().application.as_deref(), Some("assistant"));
+        #[cfg(unix)]
+        {
+            let again = session.foreground().expect("foreground after the notice");
+            assert!(!foreground.answered.is_empty());
+            assert_eq!(again.answered, foreground.answered);
+            assert_eq!(again.generation.get(), 2);
+            assert!(!again.private);
+        }
         assert_eq!(facts.read(0, None), before);
         assert_eq!(
             session.journal().unwrap().read_privacy().unwrap(),
@@ -2585,6 +2604,13 @@ fn a_repaired_off_record_must_match_the_unreadable_launch() {
     );
     assert!(session.disable_privacy(PrivacyGeneration::new(2)).is_err());
     assert!(segments(&temp, id) > 0);
+    settle_two_receipts(&mut session);
+    let stored = what_the_store_holds(&temp, id);
+    assert!(
+        stored.result_of_the_applied.is_none(),
+        "unresolved settlement retained content"
+    );
+    assert!(stored.intent_of_the_unknown.is_none());
     put_the_privacy_record_right(&temp, id, 2, 0);
     session.collect_expired();
     assert_eq!(session.privacy().generation().get(), 2);
@@ -2673,4 +2699,35 @@ fn a_private_recovery_finishes_cleanup_before_recording_the_launch_release() {
         .expect("release after cleanup");
     assert!(!session.privacy().is_enabled());
     assert_eq!(segments(&temp, id), 0);
+}
+
+#[test]
+fn a_late_enable_does_not_overwrite_a_repaired_newer_record() {
+    let (temp, mut session, id) = reopened_with_an_unreadable_privacy_record(true);
+    session
+        .take_launch_privacy(&launched(2, false))
+        .expect("degraded launch");
+    put_the_privacy_record_right(&temp, id, 4, 0);
+    assert!(
+        session
+            .enable_privacy(PrivacyGeneration::new(3), &mut [])
+            .is_err(),
+        "late enable replaced the recovered record"
+    );
+    assert_eq!(
+        session
+            .journal()
+            .unwrap()
+            .read_privacy()
+            .unwrap()
+            .unwrap()
+            .generation,
+        4
+    );
+    session.collect_expired();
+    assert_eq!(session.retained_output_bytes(), 0);
+    session
+        .disable_privacy(PrivacyGeneration::new(4))
+        .expect("matching notice");
+    assert_eq!(session.retained_output_bytes(), 4096);
 }

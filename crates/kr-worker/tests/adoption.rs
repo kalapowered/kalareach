@@ -3717,12 +3717,13 @@ async fn privacy_forgets_a_script_while_it_still_holds_the_terminal() {
     following.look(Some(&fresh));
     producer.settle();
     assert_eq!(producer.application().name.as_deref(), Some("assistant"));
-    // The worker missed the notice that enabled privacy at generation five.
+    // No enabling accounts for this release. Refuse it and withhold the earlier name.
     typing
         .runtime
         .session()
         .disable_privacy(PrivacyGeneration::new(6))
-        .expect("new generation");
+        .expect_err("unexplained release");
+    assert_eq!(typing.runtime.session().privacy().generation().get(), 4);
     let resumed = the_sessions_foreground(&typing, &started);
     assert!(resumed.answered.is_empty());
     following.look(Some(&fresh));

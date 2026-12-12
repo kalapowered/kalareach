@@ -595,6 +595,13 @@ async fn a_privacy_answer_counts_the_observation_batch_until_the_pump_drops_it()
         "ack omitted in-flight observation"
     );
     assert!(!lane.unchanged_since(mark));
+    assert!(
+        host.runtime
+            .session()
+            .disable_privacy(PrivacyGeneration::new(2))
+            .is_err(),
+        "release passed in-flight observation"
+    );
     drop(batch);
     let again = tell_privacy(&host, &mut authority, 1, true).await;
     assert_eq!(outstanding(again), None);

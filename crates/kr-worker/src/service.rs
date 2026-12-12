@@ -6050,12 +6050,18 @@ impl WorkerService {
                 Err(error) => return failure(request.request_id, &error.to_protocol_error()),
             };
         if answer.texts.iter().any(|text| text.text.0.is_some()) {
-            let leased = self.attention_fence.lease(
-                noted,
-                state.facts.generation.map_or(0, ControllerGeneration::get),
-                answer.privacy_generation.0.map(U64::get),
-                recorded,
-            );
+            // The journal can still read as off while the session disputes a later release.
+            // The lane follows the session's fence without taking the session lock here.
+            let leased = if self.broker.observation().is_private() {
+                None
+            } else {
+                self.attention_fence.lease(
+                    noted,
+                    state.facts.generation.map_or(0, ControllerGeneration::get),
+                    answer.privacy_generation.0.map(U64::get),
+                    recorded,
+                )
+            };
             match leased {
                 Some(until) => answer.release_until_boot_ms = U64::new(until),
                 None => {
@@ -6354,6 +6360,8 @@ impl WorkerService {
                 .as_ref()
                 .map(|changes| changes.notified());
             let built_at = self.shared_clock.boot_elapsed_ms();
+            let lane = self.broker.observation();
+            let mark = lane.privacy_mark();
             let mut page =
                 match self.read_attention_page(&request, built_at, pending.max_bytes, acknowledged)
                 {
@@ -6388,6 +6396,14 @@ impl WorkerService {
             if answer {
                 if replaced(cancelled) {
                     return None;
+                }
+                if !lane.unchanged_since(mark) {
+                    for record in &mut page.questions.records {
+                        record.text = Nullable::null();
+                    }
+                    for record in &mut page.host_events.records {
+                        record.text = Nullable::null();
+                    }
                 }
                 // What does not fit the frame is left for the next page; only a page that cannot
                 // carry even one record is refused.
@@ -7555,12 +7571,22 @@ impl WorkerService {
         let mut semantic =
             crate::broker::semantic::SemanticPrivacy::over(Arc::clone(self.broker()));
         let applied = if !notice.enabled {
-            off_the_executor(|| {
+            // A contradictory release fences reads too. Drain leases issued on the old record.
+            let transition = if !held.is_enabled() && generation > held.generation() {
+                Some(self.raise_privacy_transition().await)
+            } else {
+                None
+            };
+            let result = off_the_executor(|| {
                 self.runtime
                     .session()
                     .disable_privacy(generation)
                     .map(|_| None)
-            })
+            });
+            if let Some(transition) = transition {
+                transition.settle().await;
+            }
+            result
         } else if held.generation() == generation && held.is_enabled() {
             // Committed already, so there is no transition to raise: the cleanup is taken again.
             off_the_executor(|| {
@@ -12556,6 +12582,8 @@ impl WorkerService {
     ) -> Result<ParamsValue> {
         let params: kr_protocol::agent::AgentSnapshotParams = parse(params)?;
         let filter = Self::history_of(caller, Method::AgentSnapshot, "an agent snapshot")?;
+        let lane = self.broker.observation();
+        let mark = lane.privacy_mark();
         let reading = SnapshotReading {
             reader: SnapshotReader::of(caller),
             application_instance_id: params.subject.application_instance_id,
@@ -12566,6 +12594,12 @@ impl WorkerService {
         let part =
             self.broker
                 .agent_snapshot_part(&params, &filter, Self::frame_bytes(state), carried)?;
+        if !part.result.entries.is_empty() && !lane.unchanged_since(mark) {
+            return Err(WorkerError::JournalUnavailable {
+                detail: "privacy changed or remains unresolved. Retry the agent snapshot after reconciliation"
+                    .to_owned(),
+            });
+        }
         state.semantic_snapshots.after(reading, &part);
         encode(&part.result)
     }
