@@ -5147,7 +5147,9 @@ async fn an_inbox_visit_over_a_choice_that_is_not_known_is_refused_and_not_empty
 
 /// A stop whose first mark is refused names the attempt that it read. The task that ends clears its
 /// own file, so the second read finds none; the pairing of the attempt that the first read named is
-/// seen all the same, before the stop answers.
+/// seen all the same, before the stop answers. A decision that the case then asks for takes nothing:
+/// the file still names no host in use, so a stop that saw nothing cannot pass for one that did,
+/// whether or not a decision took the pairing between the stop and the first read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_whose_first_mark_is_refused_sees_the_pairing_though_the_second_read_finds_no_file()
 {
@@ -5187,12 +5189,25 @@ async fn a_stop_whose_first_mark_is_refused_sees_the_pairing_though_the_second_r
         is_seen(companion, &record),
         "the pairing of the attempt that the first read named is seen"
     );
+    taken_up(companion).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(std::slice::from_ref(&record)),
+        }),
+        "the stop saw the pairing, so the decision that follows takes nothing"
+    );
     host.stop().await;
 }
 
 /// A stop whose first mark is durable keeps that attempt's host in what it sees, and reads the file
 /// again after the task has ended: a newer attempt that took the marked file in between is marked,
-/// and its pairing is seen too, before the stop clears the file.
+/// and its pairing is seen too, before the stop clears the file. A decision that the case then asks
+/// for takes neither pairing: the file names no host in use and holds both as seen, so a stop that
+/// saw only one of the two cannot pass for one that saw both, whether or not a decision took the
+/// other pairing between the stop and the first read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_sees_the_pairing_it_marked_and_the_pairing_of_the_attempt_that_replaced_it() {
     let owner = DeviceKeys::generate().expect("keys");
@@ -5238,6 +5253,16 @@ async fn a_stop_sees_the_pairing_it_marked_and_the_pairing_of_the_attempt_that_r
     assert!(
         is_seen(companion, &later),
         "the pairing of the attempt that stood at the second read is seen"
+    );
+    taken_up(companion).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(&[earlier, later]),
+        }),
+        "the stop saw both pairings, so the decision that follows takes neither"
     );
     assert!(
         !matches!(records.resumable_attempt(), Resumable::Attempt(_)),
