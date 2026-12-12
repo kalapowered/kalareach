@@ -11,6 +11,7 @@ import type { Locator } from '@playwright/test'
 
 import { expect, test, type Page } from './page-errors'
 
+import { androidWindow } from './keyboard'
 import { overrunning } from './layout'
 import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
@@ -178,5 +179,41 @@ for (const size of CASES) {
       await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
       await expect(page.getByRole('textbox', { name: 'Type to the program' })).toBeFocused()
     })
+  })
+}
+
+for (const [height, ime] of [[300, false], [560, true]] as const) {
+  test(`Tab reaches Close session in a terminal at height ${String(height)} before the window grows`, async ({ page }) => {
+    await openInControl(page, 'android', SIZES[1], 2)
+    await androidWindow(page, height, ime)
+    const actions = page.getByTestId('session-actions')
+    const terminal = page.getByRole('tab', { name: 'Terminal' })
+    await expect.poll(async () => (await reach(actions)).reached).toBe(false)
+    await terminal.focus()
+    await page.keyboard.press('Tab')
+    await expect(actions, 'Tab reaches the session actions').toBeFocused()
+    await expect(actions).toHaveCSS('clip-path', 'none')
+    await expect.poll(async () => (await reach(actions)).reached).toBe(true)
+    await page.keyboard.press('Enter')
+    const sheet = page.getByTestId('sheet')
+    await expect(sheet).toHaveAttribute('data-presentation', 'here')
+    await page.keyboard.press('Tab')
+    const close = page.getByTestId('close-session-action')
+    await expect(close).toBeFocused()
+    await page.keyboard.press('Enter')
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true })
+    await expect(cancel).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(sheet).toHaveCount(0)
+    await expect(actions).toBeFocused()
+    await expect(actions).toHaveCSS('clip-path', 'none')
+    await expect(terminal).toHaveAttribute('aria-selected', 'true')
+    expect(await page.evaluate(() => window.krTestHost?.standings.carried.filter((c) => c.command === 'sessionClose')))
+      .toEqual([])
+    await page.keyboard.press('Shift+Tab')
+    await expect(terminal).toBeFocused()
+    await expect(actions).toHaveCSS('clip-path', 'inset(50%)')
+    await androidWindow(page, 568, false)
+    await expectReached(actions, TARGET.android)
   })
 }
