@@ -10890,6 +10890,19 @@
         },
         {
           "additionalProperties": false,
+          "description": "The exact release, authority and effects of setup.",
+          "properties": {
+            "plugin_setup": {
+              "$ref": "#/$defs/PluginSetupPlan"
+            }
+          },
+          "required": [
+            "plugin_setup"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Installing this release with this grant.",
           "properties": {
             "plugin_install": {
@@ -11107,6 +11120,19 @@
           },
           "required": [
             "plugin_install"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Granting a bundled release its requested capabilities and enabling it.",
+          "properties": {
+            "plugin_setup": {
+              "$ref": "#/$defs/PluginSetupParams"
+            }
+          },
+          "required": [
+            "plugin_setup"
           ],
           "type": "object"
         },
@@ -24510,6 +24536,11 @@
           "type": "string"
         },
         {
+          "const": "plugin.setup",
+          "description": "Set up a verified bundled plugin with the initiating owner's confirmation.",
+          "type": "string"
+        },
+        {
           "const": "plugin.remove",
           "description": "Remove an installed plugin from an environment.",
           "type": "string"
@@ -27563,6 +27594,12 @@
     "OwnerConfirmationPendingParams": {
       "additionalProperties": false,
       "description": "The parameters of `owner.confirmation.pending`.",
+      "properties": {
+        "setup": {
+          "description": "This device understands the setup display.",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "OwnerConfirmationPendingResult": {
@@ -30252,6 +30289,168 @@
       },
       "required": [
         "session_id"
+      ],
+      "type": "object"
+    },
+    "PluginSetupParams": {
+      "additionalProperties": false,
+      "description": "The exact bundled release and action the owner requests.",
+      "properties": {
+        "action_id": {
+          "$ref": "#/$defs/ActionId",
+          "description": "The action that will spend the answer."
+        },
+        "catalogue_id": {
+          "description": "The enrolled catalogue.",
+          "type": "string"
+        },
+        "device_id": {
+          "$ref": "#/$defs/DeviceId",
+          "description": "The paired device that must sign."
+        },
+        "environment_id": {
+          "$ref": "#/$defs/EnvironmentId",
+          "description": "The target environment."
+        },
+        "grant": {
+          "description": "The exact grant in canonical order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "grant_id": {
+          "$ref": "#/$defs/GrantId",
+          "description": "The device's live grant."
+        },
+        "package_digest": {
+          "description": "The verified manifest hash.",
+          "type": "string"
+        },
+        "plugin_id": {
+          "$ref": "#/$defs/PluginId",
+          "description": "The plugin."
+        },
+        "prior": {
+          "$ref": "#/$defs/SetupPrior",
+          "description": "The expected installation history."
+        },
+        "version": {
+          "description": "The exact release.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action_id",
+        "device_id",
+        "grant_id",
+        "environment_id",
+        "catalogue_id",
+        "plugin_id",
+        "version",
+        "package_digest",
+        "prior",
+        "grant"
+      ],
+      "type": "object"
+    },
+    "PluginSetupPlan": {
+      "additionalProperties": false,
+      "description": "A snapshot of the local release and the authority for this action.\nThe host signs the expiry and nonce in the enclosing challenge.",
+      "properties": {
+        "actor_id": {
+          "$ref": "#/$defs/ActorId",
+          "description": "The authenticated principal."
+        },
+        "admission_revision": {
+          "$ref": "#/$defs/U64",
+          "description": "The catalogue revision that established the prior state."
+        },
+        "ceiling": {
+          "description": "The repository's additional permissions.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "The final enabled state.",
+          "type": "boolean"
+        },
+        "enrolment": {
+          "description": "The repository instance.",
+          "type": "string"
+        },
+        "generation": {
+          "$ref": "#/$defs/U64",
+          "description": "The signed index generation."
+        },
+        "grant_statement": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Publisher statements and host readings."
+        },
+        "host_device_id": {
+          "$ref": "#/$defs/DeviceId",
+          "description": "The host that issued the challenge."
+        },
+        "index_digest": {
+          "description": "The hash of that index.",
+          "type": "string"
+        },
+        "notices": {
+          "description": "What the grant can do.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pairing_digest": {
+          "$ref": "#/$defs/Digest256",
+          "description": "Hash of the complete pairing grant, including issuer and revision."
+        },
+        "params": {
+          "$ref": "#/$defs/PluginSetupParams",
+          "description": "The request that can spend the answer."
+        },
+        "publisher_id": {
+          "description": "The publisher of the verified release.",
+          "type": "string"
+        },
+        "requested": {
+          "description": "All requested capabilities.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "root_digest": {
+          "description": "The accepted root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "params",
+        "host_device_id",
+        "actor_id",
+        "pairing_digest",
+        "enrolment",
+        "root_digest",
+        "generation",
+        "index_digest",
+        "admission_revision",
+        "publisher_id",
+        "ceiling",
+        "requested",
+        "grant_statement",
+        "notices",
+        "enabled"
       ],
       "type": "object"
     },
@@ -49656,6 +49855,12 @@
     },
     "plugin_remove_result": {
       "$ref": "#/$defs/PluginRemoveResult"
+    },
+    "plugin_setup_params": {
+      "$ref": "#/$defs/PluginSetupParams"
+    },
+    "plugin_setup_result": {
+      "$ref": "#/$defs/PluginInstallResult"
     },
     "plugin_summary": {
       "$ref": "#/$defs/PluginSummary"

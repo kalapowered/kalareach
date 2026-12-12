@@ -103,6 +103,7 @@ document.
 | --- | --- | --- | --- | --- |
 | `plugin.list` | read | `local_ipc`, `paired_device` | Installed plugins, their pinned packages and their enabled state. | [Host: The plugin catalogue](../host/README.md) |
 | `plugin.install` | write | `local_ipc`, `paired_device` | Install a verified package inside the repository's trust ceiling. | [Plugin catalogue: Two activations, each atomic on its own](../plugins/catalogue.md) |
+| `plugin.setup` | write | `paired_device` | Set up a verified bundled plugin with the initiating owner's confirmation. | [Plugin catalogue: Two activations, each atomic on its own](../plugins/catalogue.md) |
 | `plugin.remove` | write | `local_ipc`, `paired_device` | Remove an installed plugin from an environment. | [Host: The plugin catalogue](../host/README.md) |
 | `plugin.pin` | write | `local_ipc`, `paired_device` | Pin a plugin to an exact package hash. | [Method reference: Pinning a repository or a package](method-reference.md) |
 | `plugin.enable` | write | `local_ipc`, `paired_device` | Enable an installed plugin in an environment. | [Plugin catalogue: Matching, enabling and binding](../plugins/catalogue.md) |

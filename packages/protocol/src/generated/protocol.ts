@@ -3912,6 +3912,8 @@ export interface KalaReachProtocol {
   plugin_pin_result?: PluginPinResult
   plugin_remove_params?: PluginRemoveParams
   plugin_remove_result?: PluginRemoveResult
+  plugin_setup_params?: PluginSetupParams1
+  plugin_setup_result?: PluginInstallResult
   plugin_summary?: PluginSummary4
   policy_authority?: PolicyAuthority
   prepared_effect?: PreparedEffect
@@ -21582,6 +21584,7 @@ export interface MethodEntry {
     | 'catalogue.remove'
     | 'plugin.list'
     | 'plugin.install'
+    | 'plugin.setup'
     | 'plugin.remove'
     | 'plugin.pin'
     | 'plugin.enable'
@@ -22627,7 +22630,12 @@ export interface OwnerConfirmationCompleteResult {
 /**
  * The parameters of `owner.confirmation.pending`.
  */
-export interface OwnerConfirmationPendingParams {}
+export interface OwnerConfirmationPendingParams {
+  /**
+   * This device understands the setup display.
+   */
+  setup?: boolean
+}
 /**
  * The result of `owner.confirmation.pending`.
  */
@@ -22739,6 +22747,9 @@ export interface PendingConfirmation {
            */
           targets_url: string
         }
+      }
+    | {
+        plugin_setup: PluginSetupPlan
       }
     | {
         plugin_install: {
@@ -23209,6 +23220,114 @@ export interface CatalogueBudgets4 {
   retained_metadata_bytes: string
 }
 /**
+ * A snapshot of the local release and the authority for this action.
+ * The host signs the expiry and nonce in the enclosing challenge.
+ */
+export interface PluginSetupPlan {
+  /**
+   * A stable host-issued principal for one verified actor. The caller cannot assert it.
+   */
+  actor_id: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  admission_revision: string
+  /**
+   * The repository's additional permissions.
+   */
+  ceiling: string[]
+  /**
+   * The final enabled state.
+   */
+  enabled: boolean
+  /**
+   * The repository instance.
+   */
+  enrolment: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  generation: string
+  /**
+   * Publisher statements and host readings.
+   */
+  grant_statement: string | null
+  /**
+   * One paired device.
+   */
+  host_device_id: string
+  /**
+   * The hash of that index.
+   */
+  index_digest: string
+  /**
+   * What the grant can do.
+   */
+  notices: string[]
+  /**
+   * A 32-byte SHA-256 digest. On the wire it is a CBOR byte string; in JSON it is unpadded base64url.
+   */
+  pairing_digest: string
+  params: PluginSetupParams
+  /**
+   * The publisher of the verified release.
+   */
+  publisher_id: string
+  /**
+   * All requested capabilities.
+   */
+  requested: string[]
+  /**
+   * The accepted root.
+   */
+  root_digest: string
+}
+/**
+ * The request that can spend the answer.
+ */
+export interface PluginSetupParams {
+  /**
+   * One submitted intent and its receipt, generated as a UUIDv4.
+   */
+  action_id: string
+  /**
+   * The enrolled catalogue.
+   */
+  catalogue_id: string
+  /**
+   * One paired device.
+   */
+  device_id: string
+  /**
+   * One installed OS, distribution or container environment and OS user.
+   */
+  environment_id: string
+  /**
+   * The exact grant in canonical order.
+   */
+  grant: string[]
+  /**
+   * One host-issued authority object.
+   */
+  grant_id: string
+  /**
+   * The verified manifest hash.
+   */
+  package_digest: string
+  /**
+   * A plugin identifier from its manifest.
+   */
+  plugin_id: string
+  /**
+   * The expected installation history.
+   */
+  prior: 'never_installed' | 'untouched_seed'
+  /**
+   * The exact release.
+   */
+  version: string
+}
+/**
  * A security key that the owner enrols as a presence signer: what the owner confirms when it
  * enrols one, and what the host stores.
  */
@@ -23392,6 +23511,9 @@ export interface OwnerConfirmationRequestParams {
     | {
         plugin_install: PluginInstallParams
       }
+    | {
+        plugin_setup: PluginSetupParams1
+      }
     | 'establish_clock'
     | {
         transfer_control: TransferControlSubject
@@ -23516,6 +23638,51 @@ export interface PluginInstallParams {
   plugin_id: string
   /**
    * The release.
+   */
+  version: string
+}
+/**
+ * The exact bundled release and action the owner requests.
+ */
+export interface PluginSetupParams1 {
+  /**
+   * One submitted intent and its receipt, generated as a UUIDv4.
+   */
+  action_id: string
+  /**
+   * The enrolled catalogue.
+   */
+  catalogue_id: string
+  /**
+   * One paired device.
+   */
+  device_id: string
+  /**
+   * One installed OS, distribution or container environment and OS user.
+   */
+  environment_id: string
+  /**
+   * The exact grant in canonical order.
+   */
+  grant: string[]
+  /**
+   * One host-issued authority object.
+   */
+  grant_id: string
+  /**
+   * The verified manifest hash.
+   */
+  package_digest: string
+  /**
+   * A plugin identifier from its manifest.
+   */
+  plugin_id: string
+  /**
+   * The expected installation history.
+   */
+  prior: 'never_installed' | 'untouched_seed'
+  /**
+   * The exact release.
    */
   version: string
 }
@@ -31145,6 +31312,7 @@ export interface ServiceRequestPayload {
     | 'catalogue.remove'
     | 'plugin.list'
     | 'plugin.install'
+    | 'plugin.setup'
     | 'plugin.remove'
     | 'plugin.pin'
     | 'plugin.enable'

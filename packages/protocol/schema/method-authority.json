@@ -1,6 +1,6 @@
 {
   "description": "One exhaustive authority entry per method. Anything not listed is denied. Generated from crates/kr-protocol; do not edit by hand.",
-  "method_count": 220,
+  "method_count": 221,
   "methods": [
     {
       "capability": "none",
@@ -1975,6 +1975,42 @@
         "environment"
       ],
       "summary": "Install a verified package inside the repository's trust ceiling.",
+      "version": 1
+    },
+    {
+      "capability": {
+        "required": {
+          "capability_id": "plugin.package",
+          "revision": "package_hash"
+        }
+      },
+      "confirmation": "always",
+      "effect": "write",
+      "freshness": "action_window",
+      "group": "plugins",
+      "history_filter": "not_applicable",
+      "idempotency": "action_deduplicated",
+      "ingress": [
+        "paired_device"
+      ],
+      "method": "plugin.setup",
+      "name": "plugin.setup",
+      "required_rights": [
+        {
+          "authority": {
+            "right": {
+              "right": "host.manage"
+            }
+          },
+          "when": "always"
+        }
+      ],
+      "resource_selectors": [
+        "plugin",
+        "catalogue",
+        "environment"
+      ],
+      "summary": "Set up a verified bundled plugin with the initiating owner's confirmation.",
       "version": 1
     },
     {
