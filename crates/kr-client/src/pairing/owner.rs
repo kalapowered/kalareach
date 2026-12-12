@@ -172,7 +172,7 @@ pub fn setup_decisions(
     plan: &kr_protocol::confirmation::PluginSetupPlan,
 ) -> Option<Vec<(&str, kr_protocol::catalogue::PluginGrantRequirement)>> {
     use kr_plugin_sdk::capability::PluginCapability;
-    use kr_protocol::catalogue::PluginGrantRequirement as Requirement;
+    use kr_protocol::catalogue::PluginGrantRequirement;
 
     plan.requested
         .iter()
@@ -181,15 +181,16 @@ pub fn setup_decisions(
                 .iter()
                 .find(|cap| cap.as_str() == name)?;
             let requirement = if cap.confirmed_on_every_release() {
-                Requirement::ConfirmedInstallationGrant
+                PluginGrantRequirement::ConfirmedInstallationGrant
             } else if cap.requires_installation_grant() {
-                Requirement::InstallationGrant
+                PluginGrantRequirement::InstallationGrant
             } else if cap.within_default_ceiling() || plan.ceiling.contains(name) {
-                Requirement::WithinCeiling
+                PluginGrantRequirement::WithinCeiling
             } else {
-                Requirement::RepositoryGrant
+                PluginGrantRequirement::RepositoryGrant
             };
-            (plan.params.grant.contains(name) == (requirement != Requirement::WithinCeiling))
+            (plan.params.grant.contains(name)
+                == (requirement != PluginGrantRequirement::WithinCeiling))
                 .then_some((name.as_str(), requirement))
         })
         .collect()
