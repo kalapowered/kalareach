@@ -810,7 +810,7 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
                     ceremony.clone(),
                     phone.paste.clone(),
                 );
-                companion_tauri::hosts::resume(restarted.app.handle());
+                support::took_up(restarted.app.handle()).await;
                 support::connected(&restarted).await;
                 restarted
                     .call(
