@@ -8,6 +8,8 @@
  * at the largest and keeps a picture of the palette in its state, except the scroll scenes, which run at one size.
  */
 
+import { platform } from 'node:os'
+
 import { expect, test, type Locator, type Page } from './page-errors'
 
 import { SETTLE_MS } from '../src/mobile/session/settle'
@@ -58,6 +60,11 @@ const STILL_MS = 5000
 
 /** The most real time that the end of the animations, or two frames of the page, get. */
 const WAIT_MS = 5000
+
+/** On macOS, WebKit needs Option+Tab to reach a button. */
+function buttonTab(browserName: string): string {
+  return browserName === 'webkit' && platform() === 'darwin' ? 'Alt+Tab' : 'Tab'
+}
 
 /** Brings one start to the middle of every scroller that holds it. The only scroll of a measure. */
 async function bringToCentre(button: Locator): Promise<void> {
@@ -458,7 +465,8 @@ for (const surface of ['ios', 'android'] as const) {
 for (const phone of PHONES) {
   for (const text of TEXTS) {
     for (const colorScheme of ['light', 'dark'] as const) {
-      test(`launcher order and keyboard, ${phone.label}, ${text.label}, ${colorScheme}`, async ({ page }) => {
+      test(`launcher order and keyboard, ${phone.label}, ${text.label}, ${colorScheme}`, async ({ page, browserName }) => {
+        const tab = buttonTab(browserName)
         await page.emulateMedia({ colorScheme, reducedMotion: colorScheme === 'dark' ? 'reduce' : 'no-preference' })
         await openSession(page, phone, text, 'lit', test.info().project.name === 'webkit' ? 'ios' : 'android')
         const starts = page.getByRole('group', { name: 'Start an agent' }).getByRole('button')
@@ -487,12 +495,12 @@ for (const phone of PHONES) {
         await toast.hover()
         await expect(starts.first()).toBeFocused()
         await expectNoticeRoom(page)
-        await page.keyboard.press('Tab')
+        await page.keyboard.press(tab)
         await expect(starts.last()).toBeFocused()
         expect(await standsStill(starts.last())).toBe(true)
         await expectNoticeRoom(page)
         await picture(page, `launcher-notice-${colorScheme}`, phone, text)
-        await page.keyboard.press('Tab')
+        await page.keyboard.press(tab)
         await expect(pictures).toBeFocused()
         await page.keyboard.press('Enter')
         await expect(pictures).toHaveAttribute('aria-expanded', 'true')
@@ -508,7 +516,8 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
   const landscape = phone.width > phone.height
   for (const text of TEXTS) {
     for (const colorScheme of ['light', 'dark'] as const) {
-      test(`setup review and keyboard, ${phone.label}, ${text.label}, ${colorScheme}`, async ({ page }) => {
+      test(`setup review and keyboard, ${phone.label}, ${text.label}, ${colorScheme}`, async ({ page, browserName }) => {
+        const tab = buttonTab(browserName)
         const surface = test.info().project.name === 'webkit' ? 'ios' : 'android'
         await page.emulateMedia({ colorScheme, reducedMotion: colorScheme === 'dark' ? 'reduce' : 'no-preference' })
         await page.setViewportSize({ width: phone.width, height: phone.height })
@@ -565,7 +574,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
               const starts = page.getByRole('group', { name: 'Start an agent' }).getByRole('button')
               await expect(starts).toHaveCount(2)
               await starts.last().focus()
-              await page.keyboard.press('Tab')
+              await page.keyboard.press(tab)
             } else {
               await expect(page.getByTestId('palette')).toBeHidden()
               await setup.focus()
@@ -588,7 +597,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
             await expect(review.getByText('Command 14', { exact: true })).toBeVisible()
             expect(await review.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
             await picture(page, `terms-${colorScheme}`, phone, text)
-            await page.keyboard.press('Tab')
+            await page.keyboard.press(tab)
             await expect(confirm).toBeFocused()
           }
           await expect(button).toBeFocused()
@@ -623,7 +632,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
             if (state === 'setup') await setup.focus()
             else {
               await page.getByRole('heading', { name: 'Review setup on Studio' }).focus()
-              await page.keyboard.press('Tab')
+              await page.keyboard.press(tab)
             }
           }
           await expect(button).toBeFocused()
