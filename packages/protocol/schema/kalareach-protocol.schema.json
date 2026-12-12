@@ -2687,17 +2687,17 @@
       "oneOf": [
         {
           "const": "listed",
-          "description": "The package declares commands and the installed build qualifies.",
+          "description": "The live package declares commands. A signed record matches the executable digest,\nits version qualifies and the instance has no image hold.",
           "type": "string"
         },
         {
           "const": "build_not_qualified",
-          "description": "The package declares commands but the binding has a hold, the build is unknown,\nor the version is missing, invalid or outside the qualified range. The list is empty.",
+          "description": "The package declares commands but the instance has an image hold, the build is unknown,\nor the version is missing, invalid or outside the qualified range. The list is empty.",
           "type": "string"
         },
         {
           "const": "none_declared",
-          "description": "No declaration or live binding. Ending and revoked bindings do not count. The list is empty.",
+          "description": "No declaration or live binding. Ending bindings and those disabled by revocation\ndo not count. A warning alone leaves the binding live. The list is empty.",
           "type": "string"
         }
       ]
