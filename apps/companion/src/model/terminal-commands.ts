@@ -38,10 +38,7 @@ export interface TerminalCommandsReading {
 export interface TerminalCommandsRead {
   /** The instance that was read. */
   readonly instance: string
-  /** The binding revision that the read was made under: another revision reads again. */
-  readonly revision: string
-  /** What the reader kept, or null where the host did not answer the read or the document was outside the shape. */
-  readonly reading: TerminalCommandsReading | null
+  readonly reading: TerminalCommandsReading
 }
 
 const STATES: readonly string[] = ['listed', 'build_not_qualified', 'none_declared']

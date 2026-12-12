@@ -1115,7 +1115,11 @@ export function MobileSession({
   // agent's name is the one its start control shows.
   const terminalRead = session.agent.terminalCommands
   const terminalCommands =
-    terminalRead !== null && terminalRead.instance === liveInstance ? terminalRead.reading : null
+    terminalRead !== null &&
+    terminalRead.instance === liveInstance &&
+    terminalRead.reading.revision === liveBinding?.binding_revision
+      ? terminalRead.reading
+      : null
   const agentName = useAgentLabel(
     port,
     sessionId,

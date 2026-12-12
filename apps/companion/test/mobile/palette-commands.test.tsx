@@ -101,6 +101,15 @@ describe("a bound agent's terminal commands in the conversation", () => {
     expect(inputsTaken(controls), 'what the terminal took').toEqual([])
   })
 
+  it('withdraws the list when the host changes qualification at the same revision', async () => {
+    const { controls } = openWith('listed')
+    expect(await screen.findByTestId('palette-commands', {}, { timeout: 8000 })).toBeInTheDocument()
+    controls.records.setTerminalCommands(SESSION_MAIN, 'build_not_qualified')
+    expect(await screen.findByText(UNLISTED_WORDS, {}, { timeout: 8000 })).toBeInTheDocument()
+    expect(screen.queryByTestId('palette-commands')).toBeNull()
+    expect(inputsTaken(controls)).toEqual([])
+  }, 20000)
+
   it('says the entry shows the terminal, to assistive technology', async () => {
     openWith('listed')
     const list = await screen.findByTestId('palette-commands', {}, { timeout: 8000 })
@@ -137,6 +146,7 @@ describe("a bound agent's terminal commands in the conversation", () => {
   })
 
   it.each<readonly [string, TerminalCommandsAnswer]>([
+    ['a list from another revision', { raw: { ...listed, binding: { ...listed.binding, binding_revision: '3' } } }],
     ['a package that declares none', 'none_declared'],
     ['a worker of an earlier release', 'older-worker'],
     ['a host that does not allow the read', 'refused'],

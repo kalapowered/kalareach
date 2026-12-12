@@ -60,13 +60,14 @@ async function terminalCommandsOf(
   token: string | undefined,
   instance: string,
   revision: string
-): Promise<TerminalCommandsRead> {
+): Promise<TerminalCommandsRead | null> {
   try {
     const document = await port.agentTerminalCommands({ subject }, token)
-    return { instance, revision, reading: readTerminalCommands(document) }
+    const reading = readTerminalCommands(document)
+    return reading?.revision === revision ? { instance, reading } : null
   } catch (failure) {
     const code = failureCode(failure)
-    if (code === 'UNKNOWN_METHOD' || code === 'PERMISSION_DENIED') return { instance, revision, reading: null }
+    if (code === 'UNKNOWN_METHOD' || code === 'PERMISSION_DENIED') return null
     throw failure
   }
 }
@@ -86,7 +87,7 @@ interface Read {
   readonly agents: SessionAgents
   readonly instance: string | null
   readonly facts: AgentCapabilitiesResult | null
-  /** What this read found of the instance's terminal commands, or null where the held read still stands. */
+  /** What this read found of the instance's terminal commands, or null if unavailable. */
   readonly terminal: TerminalCommandsRead | null
   /** Where the first part started. */
   readonly start: string | null
@@ -154,14 +155,8 @@ export function useSessionAgent(
       const subject = subjectOf(sessionId, instance)
       const facts = await port.agentCapabilities({ subject }, token)
       const known = sessions.get(sessionId).agent
-      // The agent's own terminal commands are read again only where the binding moved: the host derives
-      // them from the binding's current build.
-      const revision = facts.binding.binding_revision
-      const held = known.terminalCommands
-      const terminal =
-        held?.instance === instance && held.revision === revision
-          ? null
-          : await terminalCommandsOf(port, subject, token, instance, revision)
+      // A hold can change the list without changing the binding revision.
+      const terminal = await terminalCommandsOf(port, subject, token, instance, facts.binding.binding_revision)
       const start = known.nextNode.get(instance) ?? null
       let from = start
       const parts: AgentSnapshotResult[] = []
@@ -225,7 +220,7 @@ export function useSessionAgent(
             // The newest read's: the snapshot is read after the capabilities.
             binding: parts.at(-1)?.binding ?? facts.binding,
             capabilities: capabilityRecords(facts.capabilities.records),
-            terminalCommands: terminal ?? state.agent.terminalCommands,
+            terminalCommands: terminal,
             nextNode,
             withheld,
             gap: state.agent.gap || parts.some((part) => part.history_gap),
