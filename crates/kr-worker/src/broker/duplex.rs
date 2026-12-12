@@ -2396,12 +2396,13 @@ impl Duplex {
         // A request names a method and a response does not, which is the one distinction the
         // qualified table guarantees. Asking the broker to correlate a request would resolve a
         // resource on the strength of a matching identifier alone.
-        let arrival = match self.broker.receive_upstream(
+        let arrival = match self.broker.receive_marked_upstream(
             self.connection,
             frame,
             self.site,
             &self.os_user,
             now,
+            privacy,
         ) {
             Ok(arrival) => arrival,
             Err(_) => return self.upstream_response(frame, now),

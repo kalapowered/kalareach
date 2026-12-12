@@ -2240,6 +2240,7 @@ impl Broker {
         frame: &[u8],
         now: TimestampMs,
     ) -> Result<(Forwarded, Option<PendingResource>)> {
+        let privacy = self.observation.privacy_mark();
         let state = self.state();
         let forwarded = state.gateway.forward_native(connection, frame)?;
         if let Some(operation) = state.reverse_operation(connection, &forwarded.method) {
@@ -2249,7 +2250,8 @@ impl Broker {
                 forwarded.method
             )));
         }
-        let resource = self.record_and_offer_native(state, connection, &forwarded, frame, now)?;
+        let resource =
+            self.record_and_offer_native(state, connection, &forwarded, frame, now, privacy)?;
         Ok((forwarded, resource))
     }
 
@@ -2267,19 +2269,26 @@ impl Broker {
         forwarded: &Forwarded,
         frame: &[u8],
         now: TimestampMs,
+        privacy: observation::PrivacyMark,
     ) -> Result<Option<PendingResource>> {
         let resource = state.record_native(
             connection,
             forwarded,
             frame,
             now,
-            self.observation.is_private(),
+            !self.observation.unchanged_since(privacy),
         )?;
         let tap = self
             .observation
             .wants_native()
             .then(|| {
-                state.observation_tap(connection, forwarded, resource.as_ref(), &self.observation)
+                state.observation_tap(
+                    connection,
+                    forwarded,
+                    resource.as_ref(),
+                    &self.observation,
+                    privacy,
+                )
             })
             .flatten();
         drop(state);
@@ -2319,11 +2328,30 @@ impl Broker {
         os_user: &str,
         now: TimestampMs,
     ) -> Result<UpstreamArrival> {
+        self.receive_marked_upstream(
+            connection,
+            frame,
+            site,
+            os_user,
+            now,
+            self.observation.privacy_mark(),
+        )
+    }
+
+    fn receive_marked_upstream(
+        &self,
+        connection: GatewayConnectionId,
+        frame: &[u8],
+        site: kr_protocol::ids::EnvironmentId,
+        os_user: &str,
+        now: TimestampMs,
+        privacy: observation::PrivacyMark,
+    ) -> Result<UpstreamArrival> {
         let mut state = self.state();
         let forwarded = state.gateway.forward_native(connection, frame)?;
         let Some(operation) = state.reverse_operation(connection, &forwarded.method) else {
             let resource =
-                self.record_and_offer_native(state, connection, &forwarded, frame, now)?;
+                self.record_and_offer_native(state, connection, &forwarded, frame, now, privacy)?;
             return Ok(UpstreamArrival::Forward {
                 forwarded,
                 resource,
