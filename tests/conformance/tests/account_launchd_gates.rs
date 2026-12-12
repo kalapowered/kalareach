@@ -401,7 +401,7 @@ fn names_plain_daemon(value: &str) -> bool {
 /// why none of them starts the plain daemon: the held build is placed under the installed name, and
 /// a fixture or a message holds the name without running anything. A string in any other function,
 /// or beyond a listed count, is refused.
-const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 22] = [
+const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 23] = [
     (
         "crates/kr-cli/tests/bridged_session.rs",
         &[
@@ -762,6 +762,14 @@ const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 22] = [
                 "the package whose teardown step the case looks for among the workflow's steps; it reads workflow text and starts nothing",
             ),
         ],
+    ),
+    (
+        "tests/conformance/tests/plan_cut.rs",
+        &[(
+            "the_macos_plan_cuts_its_long_step_by_the_legs_of_the_gate_division",
+            3,
+            "the controller's package name in the sets that the case takes away from the landing workflow's lists or compares with the packages of the macOS plan's steps; it reads the plan and the workflow as text and starts nothing",
+        )],
     ),
 ];
 
