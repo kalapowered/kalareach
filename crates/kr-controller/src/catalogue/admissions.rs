@@ -116,7 +116,7 @@ pub struct LeftOut {
     /// through: the doctor says that once for the repository and not again for each package.
     pub tester_not_trusted: bool,
     /// The owner removed the tester enrolment that supplied this installation.
-    pub(super) tester_removed: bool,
+    pub(crate) tester_removed: bool,
     /// True when it is left out because the index of its catalogue cannot be read: the doctor
     /// says that once for the catalogue and not again for each package.
     pub index_unread: bool,
