@@ -1366,14 +1366,13 @@
           "type": "array"
         },
         "terminal_commands": {
-          "description": "The commands the package's agent takes at its own terminal, each a name and a summary,\nfor the build the table is qualified for.\n\nThe list describes commands. It registers no operation and grants nothing, and no host\nwrites a command to a terminal from it. A table that does not state it leaves the member\nout and declares no commands, so a connector written before the member existed reads and\nhashes exactly as it did. The member arrived at SDK 0.1.14: a package that states it\ndeclares an `sdk_range` written in release versions only that admits no SDK version\nbefore the one the contract's `arrivals` table lists for it. A member that lists no\ncommand is refused: a table that declares none leaves it out.",
+          "description": "Slash commands for the qualified build, in display order. From SDK 0.1.14,\nlist 1 to 64 commands in at most 65,536 bytes of compact JSON or omit this member.",
           "items": {
             "$ref": "#/$defs/TerminalCommand"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
         },
         "transport": {
           "$ref": "#/$defs/BrokerTransport",
@@ -5360,7 +5359,10 @@
       "description": "One command that an agent takes at its own terminal.",
       "properties": {
         "name": {
-          "description": "The command's name, without its marker: one token of at most 64 characters, with no marker\n(`/` or `$`), no white space and no control character.",
+          "description": "Use 1 to 64 printable ASCII characters. Exclude spaces, slashes and dollar signs.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[!-#%-.0-~]+$",
           "type": "string"
         },
         "summary": {
