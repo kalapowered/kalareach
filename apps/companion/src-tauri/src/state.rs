@@ -1346,6 +1346,24 @@ pub mod testing {
 mod tests {
     use super::*;
 
+    /// How long a thread or a task of a case is given to reach its place or to end once what held
+    /// it is let go.
+    const ENDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Joins `thread` once it has ended, within [`ENDS_WITHIN`]. A thread that stays held fails the
+    /// case at the bound and never hangs it.
+    fn joined_within<T>(thread: std::thread::JoinHandle<T>, name: &str) -> T {
+        let until = std::time::Instant::now() + ENDS_WITHIN;
+        while !thread.is_finished() {
+            assert!(
+                std::time::Instant::now() < until,
+                "{name} ended within its bound"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        thread.join().unwrap_or_else(|_| panic!("{name} ended"))
+    }
+
     #[test]
     fn a_new_application_is_unconnected_and_says_why() {
         let state = AppState::new();
@@ -1496,7 +1514,11 @@ mod tests {
                     })
                 }
             });
-            hold.reached().await;
+            tokio::time::timeout(ENDS_WITHIN, hold.reached())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("leg {leg}: the choice reached its hold within its bound")
+                });
             let waiting = tokio::spawn({
                 let state = Arc::clone(&state);
                 async move {
@@ -1532,8 +1554,11 @@ mod tests {
                 "leg {leg}: a task that waits for the choice gate keeps the runtime's only worker from its other tasks"
             );
             hold.release();
-            assert!(choosing.join().expect("the choice ended").is_err());
-            waiting.await.expect("the task took the gate");
+            assert!(joined_within(choosing, "the choice").is_err());
+            tokio::time::timeout(ENDS_WITHIN, waiting)
+                .await
+                .unwrap_or_else(|_| panic!("leg {leg}: the task took the gate within its bound"))
+                .expect("the task took the gate");
         }
     }
 
@@ -1591,7 +1616,7 @@ mod tests {
             "the decision chose nothing"
         );
         for writer in waiting {
-            writer.join().expect("the writer that waited went on");
+            joined_within(writer, "the writer that waited");
         }
         assert_eq!(
             state.contact_owner().snapshot().reason,
