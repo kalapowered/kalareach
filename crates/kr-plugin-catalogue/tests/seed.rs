@@ -2626,6 +2626,23 @@ async fn the_committed_tester_bundle_seeds_both_agents_with_no_grant() {
             .expect("records"),
         "the seed went through the tester root"
     );
+    let eligible = suggestions(&catalogue);
+    assert_eq!(eligible.len(), 1);
+    assert_eq!(eligible[0].offer.plugin_id.as_str(), "kalareach/codex");
+    assert_eq!(
+        eligible[0]
+            .offer
+            .grant
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "upstream.action",
+            "command_integration.launch",
+            "approval.decode",
+            "approval.respond"
+        ])
+    );
     none_is_granted(&catalogue, "after the seed");
     drop(catalogue);
 
@@ -3863,5 +3880,168 @@ async fn an_old_seed_writer_cannot_hide_a_change_to_the_mark() {
             )
             .expect("decision");
         assert_eq!(retired, "retired", "{sql}");
+    }
+}
+
+fn suggestions(catalogue: &Catalogue) -> Vec<kr_plugin_catalogue::setup::Candidate> {
+    let revision = catalogue.admission_revision().expect("revision");
+    catalogue
+        .discovery(environment(), Some(revision))
+        .expect("discovery")
+        .candidates
+}
+
+#[tokio::test]
+async fn setup_uses_the_signed_targets_and_only_the_outstanding_grant() {
+    use kr_protocol::agent_programs::SetupPrior;
+
+    let home = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(home.path(), agent_spec(1)).await;
+    let trust = support::tester_trust_of(&generation);
+    let bundle = seed_bundle_trusting(&generation, trust.clone());
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(trust.clone());
+    catalogue.stop_seed_at(Some(SeedPoint::AfterActivation));
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    assert!(installed(&catalogue).is_none());
+    let check = |catalogue: &Catalogue, prior| {
+        let found = suggestions(catalogue);
+        assert_eq!(found.len(), 1);
+        let candidate = &found[0];
+        assert_eq!(candidate.version, version().to_string());
+        assert_eq!(
+            candidate.digest,
+            bundle.packages()[0].manifest.digest.to_string()
+        );
+        assert_eq!(candidate.offer.plugin_id, plugin());
+        assert_eq!(candidate.offer.prior, prior);
+        assert_eq!(candidate.offer.grant.len(), 2);
+        assert!(candidate.offer.grant.contains(&"terminal.input".to_owned()));
+        assert!(
+            candidate
+                .offer
+                .grant
+                .contains(&"terminal.transcript_tail".to_owned())
+        );
+    };
+    check(&catalogue, SetupPrior::NeverInstalled);
+    catalogue.stop_seed_at(None);
+    catalogue.seed(&bundle, environment(), budgets()).await;
+    let revision = catalogue.admission_revision().expect("revision");
+    let before = records(&catalogue);
+    check(&catalogue, SetupPrior::UntouchedSeed);
+    assert_eq!(records(&catalogue), before);
+    assert_eq!(catalogue.admission_revision().expect("revision"), revision);
+    assert!(
+        installed(&catalogue)
+            .expect("seed")
+            .grant
+            .capabilities()
+            .is_empty()
+    );
+    for stale in [None, Some(revision + 1)] {
+        assert!(
+            catalogue
+                .discovery(environment(), stale)
+                .expect("discovery")
+                .candidates
+                .is_empty()
+        );
+    }
+    catalogue.trust_as(SeedTrust::named(Vec::new(), 1, None));
+    assert!(suggestions(&catalogue).is_empty());
+    let keys = trust.tester().expect("tester").keys().to_vec();
+    catalogue.trust_as(SeedTrust::named(Vec::new(), 1, None).with_tester(
+        kr_plugin_catalogue::tester::TesterSet::new(
+            keys,
+            1,
+            kr_plugin_catalogue::tester::TesterPin::new(Vec::new()),
+        ),
+    ));
+    assert!(suggestions(&catalogue).is_empty());
+    catalogue.trust_as(trust);
+    catalogue
+        .set_allowed_adapters(Some(BTreeSet::new()), &Owner::acting())
+        .expect("exclude");
+    assert!(suggestions(&catalogue).is_empty());
+    catalogue
+        .set_allowed_adapters(None, &Owner::acting())
+        .expect("allow");
+    let limits = catalogue.limits_in_force().get();
+    let mut small = limits;
+    small.package.package_bytes = 1;
+    catalogue.limits_in_force().put(small);
+    assert!(suggestions(&catalogue).is_empty());
+    catalogue.limits_in_force().put(limits);
+    let writer = old_connection(home.path());
+    for change in [
+        "UPDATE accepted_targets SET length = length+1 WHERE target LIKE '%/plugin.json'",
+        "UPDATE accepted_targets SET digest = printf('%064d',0) WHERE target LIKE 'packages/%' AND target NOT LIKE '%/plugin.json'",
+        "DELETE FROM accepted_targets",
+    ] {
+        writer
+            .execute_batch("CREATE TEMP TABLE saved_targets AS SELECT * FROM accepted_targets")
+            .expect("save");
+        writer
+            .execute_batch(change)
+            .expect("damage the accepted targets");
+        assert!(suggestions(&catalogue).is_empty(), "{change}");
+        writer.execute_batch("DELETE FROM accepted_targets; INSERT INTO accepted_targets SELECT * FROM saved_targets; DROP TABLE saved_targets").expect("restore");
+        check(&catalogue, SetupPrior::UntouchedSeed);
+    }
+    catalogue
+        .set_enabled(environment(), &plugin(), false)
+        .await
+        .expect("disable");
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enable");
+    assert!(suggestions(&catalogue).is_empty());
+}
+
+#[tokio::test]
+async fn setup_excludes_native_bridge_grants() {
+    let home = tempfile::tempdir().expect("directory");
+    let bundle = seed_bundle(&adapter(home.path()).await);
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(bundle.trust().clone());
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert_eq!(outcome.installed, [plugin()]);
+    assert!(suggestions(&catalogue).is_empty());
+}
+
+#[tokio::test]
+async fn setup_excludes_revoked_unsupported_and_satisfied_releases() {
+    use kr_plugin_sdk::matching::{Architecture, OperatingSystem, PlatformSupport};
+    let mut revoked_spec = agent_spec(1);
+    revoked_spec.edit_entry = Some(revoked);
+    let mut unsupported = agent_spec(1);
+    unsupported.platforms = Some(vec![PlatformSupport {
+        os: if cfg!(windows) {
+            OperatingSystem::Linux
+        } else {
+            OperatingSystem::Windows
+        },
+        architectures: vec![Architecture::X86_64],
+    }]);
+    let mut satisfied = agent_spec(1);
+    satisfied
+        .capabilities
+        .retain(|cap| cap.within_default_ceiling());
+    for spec in [revoked_spec, unsupported, satisfied] {
+        let home = tempfile::tempdir().expect("directory");
+        let generation = Generation::build(home.path(), spec).await;
+        let bundle = seed_bundle(&generation);
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(bundle.trust().clone());
+        let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+        assert_eq!(
+            outcome.activated,
+            Some(bundle.generation()),
+            "{}",
+            outcome.report()
+        );
+        assert!(suggestions(&catalogue).is_empty());
     }
 }
