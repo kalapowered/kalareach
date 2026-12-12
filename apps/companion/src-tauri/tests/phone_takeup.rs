@@ -1688,6 +1688,83 @@ async fn a_connection_for_the_earlier_pairing_of_a_host_ends_when_the_file_names
     host.stop().await;
 }
 
+/// A decision that moves the choice to the newest pairing of its host and cannot write the file
+/// starts no keeper: the file names no listed pairing, so no dial reaches the host for the newer
+/// pairing. A directory stands where the choice is staged, so the write fails before its rename
+/// and the file is as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_to_the_newest_pairing_whose_write_fails_before_the_rename_starts_no_keeper() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let control = LinkControl::new();
+    let phone = unpaired_phone_controlled(&host, &control);
+    let companion = &phone.companion;
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the first pairing is taken up"
+    );
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        until_connected(companion, TAKEN_WITHIN).await,
+        "the connection for the first pairing is up"
+    );
+    let mut again = listed_by(companion)
+        .pop()
+        .expect("the first pairing is listed");
+    again.device_id = DeviceId::new(kr_ipc::new_uuid());
+    let new = PairingId::of(&again);
+    let file = companion.device().use_read();
+    let dialled = control.dialled();
+
+    // The decision that the new pairing wakes reaches the point after the owner took the choice
+    // only where it makes a keeper ready.
+    let state = companion.app.state::<companion_tauri::AppState>();
+    std::fs::create_dir(phone.data.path().join("command-host.new"))
+        .expect("the staged file's place is taken");
+    let mut made_ready = state.hold_the_choice_at(ChoicePoint::BeforeCleanup);
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(again)
+        .expect("the host is paired with again");
+    assert_eq!(
+        listed_by(companion)
+            .iter()
+            .map(PairingId::of)
+            .collect::<Vec<_>>(),
+        [new],
+        "the newer pairing replaces the first in the list"
+    );
+    let handle = companion.app.handle().clone();
+    let asked = tokio::spawn(async move { companion_tauri::hosts::take_up_now(&handle).await });
+    let reached = tokio::time::timeout(QUIET, made_ready.reached())
+        .await
+        .is_ok();
+    assert!(
+        !reached,
+        "a keeper was made ready for the newer pairing whose choice could not be written"
+    );
+    tokio::time::timeout(TAKEN_WITHIN, asked)
+        .await
+        .expect("the decision ends within its bound")
+        .expect("the decision's ask ran");
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        control.dialled(),
+        dialled,
+        "a dial reached the host after the write failed"
+    );
+    assert_eq!(
+        companion.device().use_read(),
+        file,
+        "the failed write left the file as it was"
+    );
+    host.stop().await;
+}
+
 /// A list of hosts that cannot be read, where the step reads it, makes the choice not known and ends
 /// the connection: nothing reads that as none, and no command is routed. The host in use comes back
 /// with the list.
