@@ -676,6 +676,7 @@ async fn an_owners_uninstall_and_disable_are_never_undone() {
     assert!(installed(&catalogue).is_none(), "the uninstall stays");
 }
 
+/// Installs from the owner's repository with the grants the owner confirms.
 async fn install_from_owner(catalogue: &mut Catalogue, mine: &Generation, name: &str) {
     let id = kr_plugin_catalogue::RepositoryId::new(name).expect("an identifier");
     catalogue
@@ -714,6 +715,48 @@ async fn install_from_owner(catalogue: &mut Catalogue, mine: &Generation, name: 
         .expect("the owner installs it");
 }
 
+/// The retirement, removal, revision and installation must agree if the decision cannot commit.
+#[tokio::test]
+async fn a_failed_decision_write_rolls_back_the_uninstall() {
+    let home = tempfile::tempdir().expect("a directory");
+    let mine = adapter(home.path()).await;
+    let mut catalogue = offline(home.path());
+    install_from_owner(&mut catalogue, &mine, "mine").await;
+    let before = installed(&catalogue).expect("installed");
+    let revision = catalogue.admission_revision().expect("revision");
+    let db = rusqlite::Connection::open(
+        catalogue
+            .root()
+            .join(kr_plugin_catalogue::db::DATABASE_FILE),
+    )
+    .expect("opens");
+    db.execute_batch(
+        "CREATE TRIGGER refuse_decision BEFORE INSERT ON settings
+        WHEN NEW.name GLOB 'seed_installed:*' BEGIN SELECT RAISE(ABORT, 'decision refused'); END;",
+    )
+    .expect("a failed write");
+    let result = catalogue.uninstall(environment(), &plugin());
+    assert!(
+        matches!(result, Err(CatalogueError::StorageUnavailable { .. })),
+        "the failed write stops the removal"
+    );
+    assert_eq!(installed(&catalogue), Some(before));
+    assert_eq!(catalogue.admission_revision().expect("revision"), revision);
+    assert_eq!(recorded_format(home.path()), 2);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM retired_releases", [], |row| row
+            .get::<_, i64>(0))
+            .expect("count"),
+        0
+    );
+    db.execute_batch("DROP TRIGGER refuse_decision")
+        .expect("writes work again");
+    catalogue
+        .uninstall(environment(), &plugin())
+        .expect("removed");
+}
+
+/// A shared catalogue keeps an owner's removal across upgrades without blocking another environment.
 #[tokio::test]
 async fn an_uninstall_before_the_first_seed_survives_restart_and_a_new_tester_root() {
     let home = tempfile::tempdir().expect("a temporary directory");
@@ -732,6 +775,22 @@ async fn an_uninstall_before_the_first_seed_survives_restart_and_a_new_tester_ro
     catalogue
         .uninstall(environment(), &plugin())
         .expect("removed");
+    assert_eq!(
+        recorded_format(home.path()),
+        3,
+        "a scoped removal requires format three"
+    );
+    assert!(
+        kr_plugin_catalogue::db::Db::open_as_an_older_release(&home.path().join("catalogue"), 2)
+            .is_err()
+    );
+    assert!(
+        records(&catalogue).contains(&(
+            format!("seed_installed:{}:{}", environment(), plugin()),
+            "left".to_owned()
+        )),
+        "a scoped removal commits before any seed"
+    );
     drop(catalogue);
 
     let elsewhere = EnvironmentId::new(Uuid::from_bytes([1; 16]));
@@ -749,13 +808,20 @@ async fn an_uninstall_before_the_first_seed_survives_restart_and_a_new_tester_ro
             if start == 0 {
                 assert_eq!(outcome.activated, Some(bundle.generation()));
             }
-            assert!(outcome.installed.is_empty(), "{}", outcome.report());
+            assert!(
+                outcome.installed.is_empty(),
+                "a later seed respects the scoped removal"
+            );
             assert!(outcome.skipped.is_empty(), "{}", outcome.report());
             assert!(installed(&catalogue).is_none(), "the uninstall stays");
             assert!(catalogue.repositories().expect("records").contains(&owner));
             if round == 0 && start == 1 {
                 let control = catalogue.seed(&bundle, elsewhere, budgets()).await;
-                assert_eq!(control.installed, [plugin()], "{}", control.report());
+                assert_eq!(
+                    control.installed,
+                    [plugin()],
+                    "another environment still installs"
+                );
                 let there = catalogue
                     .installation(elsewhere, &plugin())
                     .expect("records")
@@ -766,6 +832,7 @@ async fn an_uninstall_before_the_first_seed_survives_restart_and_a_new_tester_ro
     }
 }
 
+/// A retained release proves removal only in the absence of a current installation.
 #[tokio::test]
 async fn an_upgrade_recovers_a_retired_uninstall_but_not_a_replacement() {
     let other = tempfile::tempdir().expect("a temporary directory");
@@ -819,14 +886,24 @@ async fn an_upgrade_recovers_a_retired_uninstall_but_not_a_replacement() {
             [],
         )
         .expect("older records");
+        db.pragma_update(None, "user_version", 2)
+            .expect("the older format");
         drop(db);
 
         let mut catalogue = offline(home.path());
+        let key = format!("seed_installed:{}:{}", environment(), plugin());
+        assert_eq!(
+            records(&catalogue).contains(&(key, "left".to_owned())),
+            removed,
+            "recover exactly the retired removal"
+        );
+        assert_eq!(recorded_format(home.path()), if removed { 3 } else { 2 });
         let bundle = seed_bundle(&adapter(home.path()).await);
         let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
         assert!(outcome.failure.is_none(), "{}", outcome.report());
         assert_eq!(outcome.activated, Some(bundle.generation()));
         assert!(outcome.installed.is_empty(), "{}", outcome.report());
+        assert!(outcome.skipped.is_empty(), "{}", outcome.report());
         assert_eq!(outcome.left.contains(&plugin()), !removed);
         assert_eq!(installed(&catalogue), before);
     }
@@ -883,8 +960,7 @@ async fn an_installation_made_before_the_seed_is_left_as_it_is() {
 }
 
 /// A seed that stopped after its enrolment, before it reached a package the owner had installed,
-/// cannot undo the owner's uninstall of it: once the seed has made its enrolment, an uninstall
-/// settles the package in its own commit.
+/// cannot undo the owner's uninstall of it. The uninstall settles the package in its own commit.
 #[tokio::test]
 async fn an_uninstall_after_a_seed_that_stopped_is_never_undone() {
     let home = tempfile::tempdir().expect("a temporary directory");

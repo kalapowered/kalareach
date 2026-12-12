@@ -380,6 +380,8 @@ impl<'a> Change<'a> {
 #[derive(Debug)]
 pub struct Catalogue {
     root: PathBuf,
+    // Only the controller knows which environment owns the whole database and its receipts.
+    environment: Option<EnvironmentId>,
     db: Db,
     fetches_network: bool,
     broker: Arc<dyn BrokerBridge>,
@@ -400,6 +402,8 @@ pub struct Catalogue {
     /// Where a test stops the next seed.
     #[cfg(any(test, feature = "testing"))]
     seed_stop: Option<seed::SeedPoint>,
+    #[cfg(test)]
+    before_seed_commit: Option<fn(&Path, EnvironmentId, &PluginId)>,
 }
 
 impl Catalogue {
@@ -413,7 +417,8 @@ impl Catalogue {
     /// # Errors
     ///
     /// Returns [`CatalogueError::StorageUnavailable`] when the directory or its database cannot be
-    /// opened.
+    /// opened, or an earlier removal cannot be recorded. Returns
+    /// [`CatalogueError::PublicationUncertain`] if the recovery commit cannot be confirmed.
     pub fn open(
         root: &Path,
         transport: Arc<dyn tough::Transport + Send + Sync>,
@@ -430,7 +435,8 @@ impl Catalogue {
     /// # Errors
     ///
     /// Returns [`CatalogueError::StorageUnavailable`] when the directory or its database cannot be
-    /// opened, or `root` is a link or not a directory.
+    /// opened, an earlier removal cannot be recorded, or `root` is a link or not a directory.
+    /// Returns [`CatalogueError::PublicationUncertain`] if the recovery commit cannot be confirmed.
     pub fn with_broker(
         root: &Path,
         broker: Arc<dyn BrokerBridge>,
@@ -465,8 +471,12 @@ impl Catalogue {
         // The records are written here and every repository's files under here, so a directory
         // that is a link is refused before anything is written through it.
         store::check_own(&root)?;
+        let environment = allocation.map(|(id, _)| id);
+        let mut db = Db::open_reading_through(&root, db::SCHEMA_VERSION, allocation)?;
+        db.recover_uninstalls(environment)?;
         Ok(Self {
-            db: Db::open_reading_through(&root, db::SCHEMA_VERSION, allocation)?,
+            db,
+            environment,
             root,
             fetches_network: true,
             broker,
@@ -477,6 +487,8 @@ impl Catalogue {
             trust: SeedTrust::compiled(),
             #[cfg(any(test, feature = "testing"))]
             seed_stop: None,
+            #[cfg(test)]
+            before_seed_commit: None,
         })
     }
 
@@ -3359,7 +3371,7 @@ impl Catalogue {
             changes.retire_release(&retired_from(&current, honoured))?;
             changes.uninstall(environment_id, plugin_id)?;
             // The first bundle to carry this plugin may arrive after the retirement is collected.
-            changes.put_setting(&seed::uninstalled(environment_id, plugin_id), "left")?;
+            changes.record_uninstall(self.environment, environment_id, plugin_id)?;
             Ok((
                 affected_bindings,
                 Transition::Uninstalled {
@@ -3929,6 +3941,41 @@ mod tests {
         Arc::new(transport::RepositoryTransport::local_only(
             "a test reads its repositories from disk",
         ))
+    }
+
+    /// Another writer settles the plugin after the seed has prepared the package.
+    #[tokio::test]
+    async fn the_seed_checks_for_a_removal_again_at_commit() {
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let generation = crate::test_support::Generation::build(
+            home.path(),
+            crate::test_support::GenerationSpec::default(),
+        )
+        .await;
+        let bundle = crate::test_support::seed_bundle(&generation);
+        let mut catalogue =
+            Catalogue::open(&home.path().join("catalogue"), local()).expect("opens");
+        let environment = EnvironmentId::new(kr_protocol::scalars::Uuid::NIL);
+        catalogue.before_seed_commit = Some(|root, environment, plugin| {
+            let mut db = Db::open(root).expect("another connection");
+            let pending = db.begin().expect("a change");
+            committed(&Owner::acting(), &Effect::Records, |permit| {
+                pending.run(permit, |changes| {
+                    changes.record_uninstall(None, environment, plugin)
+                })
+            })
+            .expect("the owner's decision commits");
+        });
+        let outcome = catalogue
+            .seed(&bundle, environment, RepositoryBudgets::defaults())
+            .await;
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
+        assert!(catalogue.before_seed_commit.is_none());
+        assert!(outcome.skipped.is_empty());
+        assert!(
+            outcome.installed.is_empty(),
+            "the commit respects the intervening removal"
+        );
     }
 
     /// Copies the published development generation onto the internal disk and enrols it.

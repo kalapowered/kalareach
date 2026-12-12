@@ -1135,8 +1135,9 @@ What the seed leaves alone is as much of its work. A store that holds the bundle
 with another index keeps the index it holds, pinned or not, and the seed's outcome says so with the
 number and both digests. It never replaces an installation that is already
 there, whatever repository it came from and in whatever state, and it records that it left it.
-An uninstall records the owner's decision for that plugin and environment in the same commit,
-even before the first seed. An upgrade cannot recover an earlier removal if no record survives.
+An uninstall records the decision atomically, even before seeding. Upgrades can recover a
+removal from a retired release or the controller's applied removal receipt. Without evidence,
+the seed can reinstall the plugin with an empty grant.
 Removing the repository the seed made keeps the record that it made it, so the seed
 never enrols again. A pin on the repository stops the sync and not the installs. A store a network
 sync has moved past the bundle gets any package it lacks from the active index and the bundle's
@@ -1167,6 +1168,7 @@ enrolment with `tester`, increasing the format from 2 to 3 if it was 2. When the
 creates a new catalogue with proof of environment allocation, it records the pending claim at format
 4, even before the enrolment takes place. An older release that cannot understand the new catalogue
 format will refuse the new format, leaving the catalogue, sessions and pairings unchanged.
+A shared catalogue needs at least format 3 to record a removal for one environment.
 The tester mark stays when its enrolment is removed, so what came
 through that enrolment stays left out; only a change of root deletes it.
 If the catalogue records tester lineage for an enrolment but its mark is missing or damaged,
@@ -1185,8 +1187,7 @@ catalogue is consistent with the record kept in the state root. If these records
 host will not offer to perform a setup. Restoring both records to an earlier value can restore the
 offer to perform an earlier setup. The host cannot detect every direct edit to the database. Being
 offered a setup does not grant any permissions.
-If the seed marker is missing, it is allowed for the normal seed to install the
-package, even though there will be no proof for the offer to be setup.
+If the seed marker disappears, a recorded removal still prevents reinstallation.
 
 **What a build leaves out.** A build does not honour the mark where it knows no tester set, where
 its set does not permit the enrolment's root, and, in a build that has a tester set, for an

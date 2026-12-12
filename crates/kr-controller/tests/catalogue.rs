@@ -2709,6 +2709,164 @@ async fn installed(host: &Host) -> String {
     digest
 }
 
+/// A release that collected the retired package kept the controller's applied receipt.
+/// Only a recognised principal and an unambiguous result can establish a removal.
+#[tokio::test]
+async fn the_first_seed_recovers_a_collected_removal_from_an_applied_receipt() {
+    let generation_home = tempfile::tempdir().expect("a directory");
+    let generation = generations::Generation::build(
+        generation_home.path(),
+        generations::GenerationSpec::default(),
+    )
+    .await;
+    let bundle = generations::seed_bundle(&generation);
+    for mode in ["local", "device", "uncertain", "reinstalled"] {
+        let mut host = host();
+        let digest = installed(&host).await;
+        let actor = if mode == "device" {
+            kr_transport::listener::device_principal(&host.ceremony.device_id)
+        } else {
+            kr_protocol::sharing::local_actor(501)
+        };
+        let request = mutation(
+            Method::PluginRemove,
+            host.environment_id,
+            &wire::PluginRemoveParams {
+                environment_id: host.environment_id,
+                plugin_id: plugin(),
+            },
+        );
+        let removed: wire::PluginRemoveResult = ok(host
+            .module
+            .write_frame(
+                &actor,
+                &request,
+                Method::PluginRemove,
+                Some(host.confirmations()),
+                Arc::new(Owner::acting()),
+                None,
+            )
+            .await);
+        assert_eq!(removed.plugin_id, plugin());
+        let database = database_of(&host).await;
+        let db = rusqlite::Connection::open(&database).expect("opens");
+        let name = format!("seed_installed:{}", plugin());
+        let setting = || {
+            db.query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [&name],
+                |row| row.get::<_, String>(0),
+            )
+            .expect("the removal decision")
+        };
+        assert_eq!(setting(), "left", "the controller records the removal");
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM retired_releases", [], |row| row
+                .get::<_, i64>(0))
+                .expect("count"),
+            0
+        );
+        drop(
+            kr_plugin_catalogue::db::Db::open_as_an_older_release(
+                database.parent().expect("a directory"),
+                2,
+            )
+            .expect("the old writer understands the decision"),
+        );
+        assert_eq!(setting(), "left");
+        assert_eq!(
+            db.execute("DELETE FROM settings WHERE name = ?1", [&name])
+                .expect("the earlier store"),
+            1
+        );
+        if mode == "uncertain" {
+            // Keep each other field of a real receipt intact while varying just one.
+            for field in [
+                "state = 'unknown'",
+                "method = 'plugin.pin'",
+                "method_version = 2",
+                "actor = 'other:501'",
+                "result = x'ff'",
+                "revision = 1",
+                "error = 'unknown'",
+                "digest = x'01'",
+            ] {
+                let action = kr_ipc::new_uuid().to_string();
+                let copied = db
+                    .execute(
+                        "INSERT INTO receipts SELECT actor, ?1, digest, method, method_version,
+                         deadline_ms, state, revision, result, error, updated_at_ms
+                     FROM receipts WHERE action = ?2",
+                        rusqlite::params![action, request.action_id.to_string()],
+                    )
+                    .expect("copy");
+                assert_eq!(copied, 1);
+                db.execute(
+                    &format!("UPDATE receipts SET {field} WHERE action = ?1"),
+                    [&action],
+                )
+                .expect("an uncertain receipt");
+            }
+            db.execute(
+                "DELETE FROM receipts WHERE action = ?1",
+                [request.action_id.to_string()],
+            )
+            .expect("only uncertain evidence");
+        }
+        if mode == "reinstalled" {
+            let _: wire::PluginInstallResult = ok(host
+                .module
+                .write_frame_admitted(
+                    &mutation(
+                        Method::PluginInstall,
+                        host.environment_id,
+                        &install_params(&host, &digest),
+                    ),
+                    Method::PluginInstall,
+                    Some(host.confirmations()),
+                )
+                .await);
+        }
+        drop(host.module);
+        host.module = CatalogueModule::open(
+            &host._temp.environment(),
+            &kr_controller::config::Outbound::Direct,
+            Arc::new(kr_plugin_catalogue::UnboundBroker),
+            kr_protocol::hostinfo::configuration::EnrolmentBudgets::default(),
+            None,
+            None,
+        )
+        .expect("the controller restarts");
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            host.module.seed(&bundle),
+        )
+        .await
+        .expect("seed finishes");
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
+        assert_eq!(outcome.activated, Some(bundle.generation()));
+        assert!(outcome.skipped.is_empty(), "{}", outcome.report());
+        if mode == "uncertain" {
+            assert_eq!(
+                outcome.installed.len(),
+                1,
+                "uncertain receipts cannot block the seed"
+            );
+        } else {
+            assert!(
+                outcome.installed.is_empty(),
+                "the applied removal survives collection"
+            );
+            assert_eq!(
+                outcome.left.len(),
+                usize::from(mode == "reinstalled"),
+                "a current installation takes precedence"
+            );
+            assert_eq!(setting(), "left");
+        }
+    }
+}
+
 /// The parameters that install the example package at `digest`, with no grant.
 fn install_params(host: &Host, digest: &str) -> wire::PluginInstallParams {
     wire::PluginInstallParams {

@@ -63,8 +63,7 @@ pub const SETUP_SCHEMA_VERSION: i64 = 4;
 /// The base format before a tester mark or package history.
 pub const UNMARKED_SCHEMA_VERSION: i64 = 2;
 
-/// The first format that holds a tester mark: a value a release from before it does not
-/// read, so that release does not open the database.
+/// The first format that can hold a tester mark or an environment-specific removal.
 pub const MARKED_SCHEMA_VERSION: i64 = 3;
 
 /// The oldest format this build opens. A database that records none, as every one written before
@@ -295,28 +294,33 @@ impl Db {
             history::prepare(&tx, db.allocation.as_ref(), fresh).map_err(error)?;
         }
         tx.commit().map_err(error)?;
-        db.recover_uninstalls()?;
         Ok(db)
     }
 
-    // Older catalogues could retain only a retired release for an uninstall before the first
-    // seed. Recover it before any commit can collect it. A replacement leaves an installation.
+    // A retired release can be the only evidence of an uninstall before the first seed.
+    // Recover it before any commit can collect it. A replacement leaves an installation.
     // Drop this check when no supported upgrade can bring such a catalogue.
-    fn recover_uninstalls(&mut self) -> CatalogueResult<()> {
+    pub(crate) fn recover_uninstalls(
+        &mut self,
+        environment: Option<EnvironmentId>,
+    ) -> CatalogueResult<()> {
         use crate::authority::{Effect, committed};
         use crate::seed::SeedAuthority;
 
-        let missing = "SELECT ?1 || r.environment_id || ':' || r.plugin_id, 'left'
-                       FROM retired_releases r
-                       WHERE NOT EXISTS (SELECT 1 FROM installations i
-                                         WHERE i.environment_id = r.environment_id
-                                           AND i.plugin_id = r.plugin_id)
-                         AND NOT EXISTS (SELECT 1 FROM settings
-                                         WHERE name = ?1 || r.environment_id || ':' || r.plugin_id)";
-        let prefix = [crate::seed::SEED_INSTALLED];
+        let missing = "SELECT decision, 'left' FROM (
+                           SELECT ?1 || CASE WHEN ?2 IS NULL THEN r.environment_id || ':' ELSE '' END
+                                     || r.plugin_id AS decision
+                           FROM retired_releases r
+                           WHERE (?2 IS NULL OR r.environment_id = ?2)
+                             AND NOT EXISTS (SELECT 1 FROM installations i
+                                             WHERE i.environment_id = r.environment_id
+                                               AND i.plugin_id = r.plugin_id)
+                       ) WHERE NOT EXISTS (SELECT 1 FROM settings WHERE name = decision)";
+        let owner = environment.map(|id| id.to_string());
+        let values = params![crate::seed::SEED_INSTALLED, owner];
         let needed: bool = self
             .connection
-            .query_row(&format!("SELECT EXISTS ({missing})"), prefix, |row| {
+            .query_row(&format!("SELECT EXISTS ({missing})"), values, |row| {
                 row.get(0)
             })
             .map_err(|source| self.failure(&source))?;
@@ -324,10 +328,14 @@ impl Db {
             let pending = self.begin()?;
             committed(&SeedAuthority, &Effect::Records, |permit| {
                 pending.run(permit, |changes| {
-                    changes.execute(
+                    let recovered = changes.execute(
                         &format!("INSERT OR IGNORE INTO settings (name, value) {missing}"),
-                        prefix,
-                    )
+                        values,
+                    )?;
+                    if recovered != 0 && environment.is_none() {
+                        changes.require_current_format()?;
+                    }
+                    Ok(())
                 })
             })?;
         }
@@ -1579,6 +1587,90 @@ impl Changes<'_> {
         Ok(())
     }
 
+    pub(crate) fn record_uninstall(
+        &self,
+        owner: Option<EnvironmentId>,
+        environment: EnvironmentId,
+        plugin: &PluginId,
+    ) -> CatalogueResult<()> {
+        match owner {
+            Some(id) if id != environment => Err(CatalogueError::InvalidArgument {
+                detail: "the catalogue belongs to another environment".to_owned(),
+            }),
+            Some(_) => {
+                self.put_setting(&format!("{}{plugin}", crate::seed::SEED_INSTALLED), "left")
+            }
+            None => {
+                self.put_setting(&crate::seed::uninstalled(environment, plugin), "left")?;
+                self.require_current_format()
+            }
+        }
+    }
+
+    // Only a controller's receipts have a known environment. Read them once at enrolment,
+    // before the first package, and keep valid removals even for plugins in a later bundle.
+    // Remove this recovery when upgrades from hosts that omitted the decision end.
+    pub(crate) fn recover_removal_receipts(
+        &self,
+        environment: EnvironmentId,
+    ) -> CatalogueResult<()> {
+        use kr_protocol::catalogue::PluginRemoveResult;
+        use kr_protocol::frame::StreamKind;
+        use kr_protocol::ids::ActionId;
+        use kr_protocol::method::{Method, MethodVersion};
+
+        let mut statement = self
+            .transaction
+            .prepare(
+                "SELECT actor, action, result FROM receipts
+                 WHERE state = ?1 AND method = ?2 AND method_version = ?3 AND revision = 2
+                   AND error IS NULL AND typeof(result) = 'blob' AND length(result) <= ?4
+                   AND length(actor) <= 256 AND length(action) = 36
+                   AND updated_at_ms >= 0 AND (deadline_ms IS NULL OR deadline_ms >= 0)
+                   AND typeof(digest) = 'blob' AND length(digest) = 32",
+            )
+            .map_err(|source| self.failure(&source))?;
+        let mut rows = statement
+            .query(params![
+                ReceiptState::Applied.as_str(),
+                Method::PluginRemove.as_str(),
+                MethodVersion::V1.0,
+                number(StreamKind::Control.max_payload_len() as u64)?
+            ])
+            .map_err(|source| self.failure(&source))?;
+        while let Some(row) = rows.next().map_err(|source| self.failure(&source))? {
+            let (Ok(actor), Ok(action), Ok(bytes)) = (
+                row.get::<_, String>(0),
+                row.get::<_, String>(1),
+                row.get::<_, Vec<u8>>(2),
+            ) else {
+                continue;
+            };
+            if !removal_actor(&actor)
+                || !action
+                    .parse::<ActionId>()
+                    .is_ok_and(|id| id.to_string() == action)
+            {
+                continue;
+            }
+            let Ok(result) = kr_protocol::wire::decode::<PluginRemoveResult>(
+                &bytes,
+                &StreamKind::Control.cbor_limits(),
+            ) else {
+                continue;
+            };
+            let Ok(plugin) = PluginId::new(result.plugin_id.as_str()) else {
+                continue;
+            };
+            let name = format!("{}{plugin}", crate::seed::SEED_INSTALLED);
+            if self.setting(&name)?.is_none() && self.installation(environment, &plugin)?.is_none()
+            {
+                self.put_setting(&name, "left")?;
+            }
+        }
+        Ok(())
+    }
+
     /// Writes the tester mark without lowering a newer format.
     ///
     /// # Errors
@@ -1586,6 +1678,10 @@ impl Changes<'_> {
     /// Returns [`CatalogueError::StorageUnavailable`] when it cannot be written.
     pub fn put_tester_mark(&self, name: &str) -> CatalogueResult<()> {
         self.put_setting(name, crate::tester::MARK)?;
+        self.require_current_format()
+    }
+
+    fn require_current_format(&self) -> CatalogueResult<()> {
         if self.format()? >= MARKED_SCHEMA_VERSION {
             return Ok(());
         }
@@ -1970,6 +2066,20 @@ impl InstallationRow {
             ceiling: CapabilityCeiling::with(capabilities_from(&self.ceiling)?),
         })
     }
+}
+
+fn removal_actor(actor: &str) -> bool {
+    use kr_protocol::scalars::from_base64url;
+    use kr_protocol::sharing::{LOCAL_PRINCIPAL_PREFIX, local_actor};
+
+    if let Some(uid) = actor.strip_prefix(LOCAL_PRINCIPAL_PREFIX) {
+        return uid
+            .parse::<u64>()
+            .is_ok_and(|id| local_actor(id).as_str() == actor);
+    }
+    actor
+        .strip_prefix("device:")
+        .is_some_and(|id| id.len() == 22 && from_base64url(id).is_ok_and(|bytes| bytes.len() == 16))
 }
 
 /// One receipt row as SQLite returns it.

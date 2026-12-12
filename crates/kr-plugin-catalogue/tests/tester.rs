@@ -685,6 +685,12 @@ async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_canno
         .expect("records")
         .expect("installed");
     catalogue.trust_as(no_tester_set());
+    assert!(
+        !catalogue
+            .effective_capabilities(environment(), &plugin())
+            .expect("capabilities")
+            .is_empty()
+    );
     let intact = states(&catalogue, &[]);
     assert!(
         intact[0]
