@@ -70,7 +70,7 @@ fn claude_code() -> PluginId {
 }
 
 /// The directory of the claude-code package the repository bundles: the one release it holds.
-fn claude_code_package() -> PathBuf {
+pub(super) fn claude_code_package() -> PathBuf {
     let versions = kr_e2e_m1b::catalogue::workspace()
         .join("bundled-plugins/targets/packages/kalareach/claude-code");
     let mut releases: Vec<PathBuf> = std::fs::read_dir(&versions)
@@ -310,7 +310,7 @@ fn narrow_claude_code(environment: &EnvironmentPaths, grants: Vec<PluginCapabili
 
 /// The program as a leg places it for the host: the directory below the run's home where the
 /// recipe is written and the program the daemon finds by its name.
-fn claude_application() -> Application {
+pub(super) fn claude_application() -> Application {
     Application {
         program: PathBuf::from(CLAUDE_PLACE),
         configuration: PathBuf::from(CLAUDE_CONFIGURATION),

@@ -207,6 +207,10 @@ mod claude_first_start;
 #[path = "gateway/gateway_turn.rs"]
 mod gateway_turn;
 
+#[cfg(target_os = "linux")]
+#[path = "gateway/paired_commands.rs"]
+mod paired_commands;
+
 /// The variable naming the build list entry of a real agent; without it the agent is the stand-in.
 const BUILD_VARIABLE: &str = "KR_AGENTS_GATEWAY_BUILD";
 
