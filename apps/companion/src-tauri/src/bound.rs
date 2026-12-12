@@ -205,6 +205,10 @@ impl Drop for BoundTransport {
 }
 
 impl ControlTransport for BoundTransport {
+    fn supports_plugin_setup(&self) -> bool {
+        self.binding.inner.supports_plugin_setup()
+    }
+
     fn host_states_placement_reading(&self) -> bool {
         self.binding.inner.host_states_placement_reading()
     }

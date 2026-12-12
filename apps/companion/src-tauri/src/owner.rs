@@ -728,6 +728,7 @@ fn describe(reference: &str, host_name: &str, listed: &Listed, now_ms: u64) -> R
         Subject::EstablishClock => "Trust this host's clock again",
         Subject::CatalogueAdd(_) => "Trust a plugin repository",
         Subject::PluginInstall(_) => "Install a plugin",
+        Subject::PluginSetup(_) => "Set up a plugin",
         Subject::TransferControl(_) => "Hand control of a session to another device",
         Subject::EnrolOrganisation(_) => "Enrol this host in an organisation",
         Subject::SetExclusiveManagement(plan) => {
@@ -804,6 +805,56 @@ fn particulars(subject: &Subject, host_states_placement_reading: bool) -> Option
             placement: None,
             reading: None,
         }),
+        Subject::PluginSetup(plan) => {
+            let params = &plan.params;
+            let installation = Subject::PluginInstall(PluginInstallPlan {
+                environment_id: params.environment_id,
+                catalogue_id: params.catalogue_id.clone(),
+                ceiling: plan.ceiling.iter().cloned().collect(),
+                plugin_id: params.plugin_id.clone(),
+                version: params.version.clone(),
+                package_digest: params.package_digest.clone(),
+                grant: params.grant.iter().cloned().collect(),
+                grant_statement: plan.grant_statement.0.clone(),
+            });
+            let mut details = particulars(&installation, host_states_placement_reading)?;
+            let effect = match params.prior {
+                kr_protocol::agent_programs::SetupPrior::NeverInstalled => {
+                    "Install and enable this plugin."
+                }
+                kr_protocol::agent_programs::SetupPrior::UntouchedSeed => {
+                    "Grant permissions to the enabled bundled plugin."
+                }
+            };
+            details.facts.insert(0, words("Change", effect.to_owned()));
+            details.facts.extend([
+                words(
+                    "Settings",
+                    "Existing settings can take effect. Setup starts no program.".to_owned(),
+                ),
+                exact("Publisher", plain(&plan.publisher_id, FIELD_CHARS)?),
+                exact("Requested", names(plan.requested.iter())?),
+                exact("Environment", params.environment_id.to_string()),
+                exact("Repository", plain(&plan.enrolment, FIELD_CHARS)?),
+                exact("Root hash", grouped(&plan.root_digest)?),
+                exact("Index generation", plan.generation.get().to_string()),
+                exact("Index hash", grouped(&plan.index_digest)?),
+                exact(
+                    "Catalogue revision",
+                    plan.admission_revision.get().to_string(),
+                ),
+                exact("Action", params.action_id.to_string()),
+                exact("Host", plan.host_device_id.to_string()),
+                exact("Device", params.device_id.to_string()),
+                exact("Actor", plain(plan.actor_id.as_str(), FIELD_CHARS)?),
+                exact("Grant", params.grant_id.to_string()),
+                exact(
+                    "Grant hash",
+                    kr_protocol::scalars::to_base64url(plan.pairing_digest.as_bytes()),
+                ),
+            ]);
+            Some(details)
+        }
         Subject::PluginInstall(plan) => {
             // The host's own notice for each capability in the grant that it describes, apart from
             // the statement the release makes.

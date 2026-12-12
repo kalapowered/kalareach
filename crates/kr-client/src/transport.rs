@@ -236,6 +236,11 @@ pub trait ControlTransport: Send + Sync + std::fmt::Debug {
     /// wraps another says what the transport it wraps says.
     fn host_states_placement_reading(&self) -> bool;
 
+    /// Both peers selected the setup contract on this connection.
+    fn supports_plugin_setup(&self) -> bool {
+        false
+    }
+
     /// Ends the connection.
     fn close(&self);
 
@@ -283,6 +288,7 @@ pub struct NetworkTransport {
     reach: Reach,
     /// Whether the host selected the capability that says it writes the placement reading.
     host_states_placement_reading: bool,
+    supports_plugin_setup: bool,
 }
 
 crate::debug_fields!(NetworkTransport { connection_id });
@@ -340,6 +346,11 @@ impl NetworkTransport {
                 host: format!("host:{}", host_record.device_id),
                 actor: format!("device:{}", identity.device_id),
             },
+            supports_plugin_setup: authorised
+                .selection
+                .capabilities
+                .iter()
+                .any(|name| name.as_str() == kr_protocol::confirmation::SETUP_CAPABILITY),
             host_states_placement_reading: kr_protocol::confirmation::states_placement_reading(
                 &authorised.selection.capabilities,
             ),
@@ -512,6 +523,10 @@ impl ControlTransport for NetworkTransport {
 
     fn limits(&self) -> ReceiveLimits {
         self.limits
+    }
+
+    fn supports_plugin_setup(&self) -> bool {
+        self.supports_plugin_setup
     }
 
     fn host_states_placement_reading(&self) -> bool {

@@ -1781,7 +1781,7 @@ pub async fn transfer_answered(state: &AppState, reference: &str) -> Result<Hand
     let pending: OwnerConfirmationPendingResult = read(
         &connection,
         Method::OwnerConfirmationPending,
-        &OwnerConfirmationPendingParams {},
+        &OwnerConfirmationPendingParams::default(),
     )
     .await?;
     let expires_at_ms = handover.challenge.expires_at_ms;

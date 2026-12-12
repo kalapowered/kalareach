@@ -431,6 +431,10 @@ impl Placed {
 }
 
 impl ControlTransport for Placed {
+    fn supports_plugin_setup(&self) -> bool {
+        self.inner.supports_plugin_setup()
+    }
+
     fn host_states_placement_reading(&self) -> bool {
         self.inner.host_states_placement_reading()
     }

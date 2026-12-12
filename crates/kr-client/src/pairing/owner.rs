@@ -130,7 +130,9 @@ impl OwnerChannel for SessionChannel {
             self.session
                 .read(
                     Method::OwnerConfirmationPending,
-                    &OwnerConfirmationPendingParams {},
+                    &OwnerConfirmationPendingParams {
+                        setup: self.session.transport().supports_plugin_setup(),
+                    },
                 )
                 .await
         })
@@ -232,6 +234,8 @@ pub enum Subject {
     /// Installing a release with a grant, as the host's catalogue described the installation: the
     /// plan whose digest this device recomputed from what it shows.
     PluginInstall(PluginInstallPlan),
+    /// An exact setup request from this paired device.
+    PluginSetup(Box<kr_protocol::confirmation::PluginSetupPlan>),
     /// Handing a session's control to another device, as the host described the transfer: the
     /// plan whose digest this device recomputed from what it shows.
     TransferControl(Box<TransferControlPlan>),
@@ -263,6 +267,7 @@ impl std::fmt::Debug for Subject {
                 .finish_non_exhaustive(),
             Self::EstablishClock => formatter.write_str("EstablishClock"),
             Self::CatalogueAdd(_) => formatter.write_str("CatalogueAdd(..)"),
+            Self::PluginSetup(_) => formatter.write_str("PluginSetup(..)"),
             Self::PluginInstall(_) => formatter.write_str("PluginInstall(..)"),
             Self::TransferControl(_) => formatter.write_str("TransferControl(..)"),
             Self::EnrolOrganisation(_) => formatter.write_str("EnrolOrganisation(..)"),
@@ -429,6 +434,39 @@ pub fn check(pending: &PendingConfirmation, host: &PairedHost) -> Result<Subject
             }
             rights(&plan.actions)?;
             Ok(Subject::TransferControl(plan.clone()))
+        }
+        ConfirmationDisplay::PluginSetup(plan) => {
+            expect(SensitiveAction::GrantExecutableCapability)?;
+            no_destination()?;
+            rights(&kr_protocol::scalars::CanonicalSet::new())?;
+            let params = &plan.params;
+            if plan.host_device_id != host.host_device_id
+                || params.device_id != host.device_id
+                || params.grant_id != host.grant_id
+                || plan.actor_id != kr_transport::listener::device_principal(&host.device_id)
+                || !plan.enabled
+                || plan.notices != kr_protocol::confirmation::install_notices(&params.grant)
+                || !plan.requested.windows(2).all(|pair| pair[0] < pair[1])
+                || !plan.ceiling.windows(2).all(|pair| pair[0] < pair[1])
+                || params
+                    .grant
+                    .iter()
+                    .any(|cap| cap == "native_bridge.install" || !plan.requested.contains(cap))
+                || params
+                    .grant
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != params.grant.len()
+                || (params.prior == kr_protocol::agent_programs::SetupPrior::UntouchedSeed
+                    && params.grant.is_empty())
+            {
+                return Err(CannotCheck::Unreadable);
+            }
+            if plan.action_digest().map_err(|_| CannotCheck::Unreadable)? != request.action_digest {
+                return Err(CannotCheck::DigestMismatch);
+            }
+            Ok(Subject::PluginSetup(plan.clone()))
         }
         ConfirmationDisplay::PluginInstall { .. } => {
             expect(SensitiveAction::GrantExecutableCapability)?;
@@ -849,6 +887,21 @@ pub fn reason(subject: &Subject, host_name: &str, now_ms: u64) -> Result<String,
                     shown(&plan.catalogue_id, names)
                 )
             }
+            Subject::PluginSetup(plan) => {
+                let params = &plan.params;
+                let effect = match params.prior {
+                    kr_protocol::agent_programs::SetupPrior::NeverInstalled => "install and enable",
+                    kr_protocol::agent_programs::SetupPrior::UntouchedSeed => {
+                        "grant permissions to"
+                    }
+                };
+                format!(
+                    "{effect} {} {} on {host} with {} additional permissions",
+                    shown(params.plugin_id.as_str(), names),
+                    shown(&params.version, names),
+                    params.grant.len()
+                )
+            }
             Subject::PluginInstall(plan) => {
                 let package = hash_start(&plan.package_digest).ok_or(CannotCheck::CannotShow)?;
                 // What the grant lets the package do that the host describes in its own words. A
@@ -1067,6 +1120,28 @@ fn is_showable(subject: &Subject) -> bool {
                 && plan.root_key_ids.iter().all(|key| line(key))
                 && plan.ceiling.iter().all(|capability| line(capability))
         }
+        Subject::PluginSetup(plan) => {
+            let params = &plan.params;
+            line(params.plugin_id.as_str())
+                && line(&params.version)
+                && line(&params.catalogue_id)
+                && line(&params.package_digest)
+                && line(&plan.publisher_id)
+                && line(&plan.enrolment)
+                && line(&plan.root_digest)
+                && line(&plan.index_digest)
+                && plan
+                    .requested
+                    .iter()
+                    .chain(&plan.ceiling)
+                    .chain(&params.grant)
+                    .all(|name| line(name))
+                && plan.grant_statement.as_ref().is_none_or(|text| {
+                    !text.is_empty()
+                        && text.chars().count() <= STATEMENT_CHARS
+                        && is_plain_text(text)
+                })
+        }
         Subject::PluginInstall(plan) => {
             line(plan.plugin_id.as_str())
                 && line(&plan.version)
@@ -1239,6 +1314,9 @@ impl OwnerConfirmations {
             return ReviewOutcome::CannotCheck;
         };
         if listed.answered {
+            if matches!(subject, Subject::PluginSetup(_)) {
+                return ReviewOutcome::CannotCheck;
+            }
             return ReviewOutcome::Confirmed;
         }
         let expires_at_ms = listed.request.expires_at_ms.get();
@@ -2761,6 +2839,142 @@ mod tests {
         let outcome = confirmations.review(&listed[0], &asked).await;
         let asked = asked.0.lock().expect("the record").len();
         (outcome, asked, listing.completions.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn setup_requires_the_exact_display_and_a_fresh_local_ceremony() {
+        use kr_protocol::agent_programs::SetupPrior;
+        use kr_protocol::catalogue::PluginSetupParams;
+        use kr_protocol::confirmation::PluginSetupPlan;
+        use kr_protocol::ids::{ActionId, ActorId, PluginId};
+        use kr_protocol::scalars::U64;
+        let host = paired_host();
+        let params = PluginSetupParams {
+            action_id: ActionId::new(Uuid::from_bytes([19; 16])),
+            device_id: host.device_id,
+            grant_id: host.grant_id,
+            environment_id: environment(),
+            catalogue_id: "official".to_owned(),
+            plugin_id: PluginId::new("kalareach/example").expect("plugin"),
+            version: "1.0.0".to_owned(),
+            package_digest: "1".repeat(64),
+            prior: SetupPrior::UntouchedSeed,
+            grant: vec!["terminal.input".to_owned()],
+        };
+        let plan = PluginSetupPlan {
+            notices: kr_protocol::confirmation::install_notices(&params.grant)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            params,
+            pairing_digest: Digest256::from_bytes([1; 32]),
+            host_device_id: host.host_device_id,
+            actor_id: kr_transport::listener::device_principal(&host.device_id),
+            enrolment: "2".repeat(32),
+            root_digest: "3".repeat(64),
+            generation: U64::new(4),
+            index_digest: "5".repeat(64),
+            admission_revision: U64::new(6),
+            publisher_id: "example".to_owned(),
+            ceiling: vec![],
+            requested: vec!["terminal.input".to_owned()],
+            grant_statement: Nullable::null(),
+            enabled: true,
+        };
+        let pending = |shown| {
+            pending_for(
+                &host,
+                SensitiveAction::GrantExecutableCapability,
+                plan.action_digest().expect("digest"),
+                ConfirmationDisplay::PluginSetup(Box::new(shown)),
+            )
+        };
+        let edits: Edits<PluginSetupPlan> = vec![
+            (
+                "action",
+                Box::new(|p| p.params.action_id = ActionId::new(Uuid::NIL)),
+            ),
+            (
+                "device",
+                Box::new(|p| p.params.device_id = DeviceId::new(Uuid::NIL)),
+            ),
+            (
+                "grant id",
+                Box::new(|p| p.params.grant_id = GrantId::new(Uuid::NIL)),
+            ),
+            (
+                "environment",
+                Box::new(|p| p.params.environment_id = EnvironmentId::new(Uuid::NIL)),
+            ),
+            ("catalogue", Box::new(|p| p.params.catalogue_id.push('x'))),
+            (
+                "plugin",
+                Box::new(|p| p.params.plugin_id = PluginId::new("another").expect("id")),
+            ),
+            ("version", Box::new(|p| p.params.version.push('1'))),
+            ("package", Box::new(|p| p.params.package_digest.push('1'))),
+            (
+                "history",
+                Box::new(|p| p.params.prior = SetupPrior::NeverInstalled),
+            ),
+            ("grant", Box::new(|p| p.params.grant.clear())),
+            (
+                "host",
+                Box::new(|p| p.host_device_id = DeviceId::new(Uuid::NIL)),
+            ),
+            (
+                "actor",
+                Box::new(|p| p.actor_id = ActorId::new("another").expect("actor")),
+            ),
+            (
+                "pairing",
+                Box::new(|p| p.pairing_digest = Digest256::from_bytes([0; 32])),
+            ),
+            ("enrolment", Box::new(|p| p.enrolment.push('x'))),
+            ("root", Box::new(|p| p.root_digest.push('x'))),
+            ("generation", Box::new(|p| p.generation = U64::new(12))),
+            ("index", Box::new(|p| p.index_digest.push('x'))),
+            (
+                "revision",
+                Box::new(|p| p.admission_revision = U64::new(12)),
+            ),
+            ("publisher", Box::new(|p| p.publisher_id.push('x'))),
+            ("ceiling", Box::new(|p| p.ceiling.push("x".to_owned()))),
+            ("requests", Box::new(|p| p.requested.push("x".to_owned()))),
+            (
+                "statement",
+                Box::new(|p| p.grant_statement = Nullable::some("changed".to_owned())),
+            ),
+            ("notice", Box::new(|p| p.notices.push("x".to_owned()))),
+            ("enabled", Box::new(|p| p.enabled = false)),
+        ];
+        for (name, edit) in edits {
+            let mut altered = plan.clone();
+            edit(&mut altered);
+            assert_ne!(
+                plan.action_digest().expect("digest"),
+                altered.action_digest().expect("changed digest"),
+                "{name}"
+            );
+            assert!(check(&pending(altered), &host).is_err(), "{name}");
+        }
+        let good = pending(plan.clone());
+        let mut answered = good.clone();
+        answered.answered = true;
+        assert_eq!(
+            reviewed(&host, answered).await,
+            (ReviewOutcome::CannotCheck, 0, 0)
+        );
+        let mut expired = good.clone();
+        expired.request.expires_at_ms = TimestampMs::new(NOW);
+        assert_eq!(
+            reviewed(&host, expired).await,
+            (ReviewOutcome::Expired, 0, 0)
+        );
+        assert_eq!(
+            reviewed(&host, good).await,
+            (ReviewOutcome::Confirmed, 1, 1)
+        );
     }
 
     /// KR-REQ-11.42: a request whose text cannot be shown as written never reaches the ceremony,
