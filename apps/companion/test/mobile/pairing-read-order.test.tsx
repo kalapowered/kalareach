@@ -143,4 +143,44 @@ describe.each(HOLDERS)('$name, with the read and the events around it', (holder)
     expect(holder.eventDrawn(), 'the event stands over the older read').toBe(true)
     expect(holder.readDrawn(), 'the read that began before the event is let go').toBe(false)
   })
+
+  it.each(['before', 'after'])('rejects a read with an event %s its start', async (order) => {
+    const { port, controls } = fakeHost()
+    controls.setPairing(READ)
+    const paired = await port.pairingView()
+    const flow = holder.name === 'the pairing flow'
+    const places = holder.name === 'the data of the places'
+    const event = flow ? { unavailable: 'Event failure' } : paired
+    let publish!: () => void
+    let reject!: () => void
+    render(holder.tree({
+      ...port,
+      onPairing: (listener) => {
+        publish = () => listener(event)
+        if (order === 'before') publish()
+        return port.onPairing(listener)
+      },
+      pairingView: () => new Promise((_, fail) => {
+        reject = () => fail(new Error('Read failure'))
+      })
+    }))
+    await settle()
+    expect(reject).toBeDefined()
+    if (order === 'after') act(publish)
+    if (flow) expect(screen.getByTestId('records-failure')).toHaveTextContent('Event failure')
+    else expect(holder.readDrawn()).toBe(true)
+    await act(async () => {
+      reject()
+    })
+    if (flow) {
+      expect(screen.getByTestId('records-failure')).toHaveTextContent(
+        order === 'before' ? 'Read failure' : 'Event failure'
+      )
+    } else if (places && order === 'before') {
+      expect(screen.getByTestId('probe')).toHaveTextContent('unavailable / waiting')
+    } else {
+      // First launch keeps a list it has already read, even on a current failure.
+      expect(holder.readDrawn()).toBe(true)
+    }
+  })
 })

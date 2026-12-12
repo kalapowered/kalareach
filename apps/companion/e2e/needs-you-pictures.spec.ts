@@ -133,6 +133,7 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.evaluate(() => {
         const records = window.krTestHost?.records
         if (records === undefined) throw new Error('the page holds no scripted host')
+        window.krTestHost?.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
         const other = records.attentionItem('attention.command_failed').session_id
         if (other === null) throw new Error('the failed action names no session')
         for (const rule of [

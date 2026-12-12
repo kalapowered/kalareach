@@ -6,13 +6,14 @@
  * The scripted host stands in for native code and gives the owner's view native code would give.
  */
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort, OwnerView } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { NeedsYouReader, useNeedsYouCount } from '../../src/mobile/model/needs-you-reader'
 
 afterEach(() => {
   cleanup()
@@ -46,6 +47,28 @@ async function untilTheInboxIsRead(read: Promise<void>): Promise<void> {
 }
 
 describe('the needs you place of a phone while the owner visit could not read the list of hosts', () => {
+  it('distinguishes an unknown count from a known zero', async () => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({})
+    const { result } = renderHook(useNeedsYouCount, {
+      wrapper: ({ children }) => (
+        <AppProvider port={port}>
+          <NeedsYouReader>{children}</NeedsYouReader>
+        </AppProvider>
+      )
+    })
+    expect(result.current).toBeNull()
+    const update = (hosts_known: boolean) => {
+      controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known })
+    }
+    await act(async () => update(true))
+    expect(result.current).toBe(0)
+    act(() => update(false))
+    expect(result.current).toBeNull()
+    act(() => update(true))
+    expect(result.current).toBe(0)
+  })
+
   it('does not say that nothing needs the person, and says it again once the list is read', async () => {
     const { port, controls } = fakeHost()
     controls.reachAsPhone({})

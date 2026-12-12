@@ -88,6 +88,7 @@ function placeOf(port: HostPort, onOpenTerminal: (sessionId: string) => void = (
 describe('an agent that finished a turn is one card with the way to its terminal', () => {
   it('lists_the_card_with_open_terminal_after_the_card_of_an_agent_that_waits', async () => {
     const { port, controls } = fakeHost()
+    controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
     const [first, second] = twoSessions(controls)
     const number = (await port.sessionNumbers()).value.sessions.find(
       (each) => each.session_id === second
@@ -140,6 +141,7 @@ describe('an agent that finished a turn is one card with the way to its terminal
 
   it('has_the_one_strong_control_when_it_is_the_only_card', async () => {
     const { port, controls } = fakeHost()
+    controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
     const [session] = twoSessions(controls)
     placeOf(holding(port, (items) => [raised(items, 'attention.review_ready', 'one', session, AGENT_DONE)]))
 
@@ -255,6 +257,7 @@ describe('an agent that finished a turn is one card with the way to its terminal
 
   it('opens_the_place_that_shows_the_card_where_a_tap_on_a_push_lands', async () => {
     const { port, controls } = fakeHost()
+    controls.setConfirmations({ ceremony: 'touch_id', requests: [], hosts_known: true })
     const [session] = twoSessions(controls)
     const shown = holding(port, (items) => [raised(items, 'attention.review_ready', 'one', session, CODEX_DONE)])
     render(

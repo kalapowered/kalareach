@@ -90,4 +90,57 @@ describe('the confirmations store, with the read and the events around it', () =
     expect(shownBy(store), 'the event stands over the older read').toEqual(['from-the-event'])
     unsubscribe()
   })
+
+  it.each([EVENT, { ...EVENT, requests: [] }])(
+    'keeps the requests but withdraws certainty when the read after an event fails ($requests)',
+    async (view) => {
+      const { port, controls } = fakeHost()
+      const store = new ConfirmationStore({
+        ...port,
+        onConfirmations: (listener) => {
+          listener(view)
+          return port.onConfirmations(listener)
+        },
+        ownerConfirmations: () => Promise.reject(new Error('Read failed'))
+      }, () => undefined)
+      const unsubscribe = store.subscribe(() => undefined)
+      expect(store.current().view?.hosts_known).toBe(true)
+      await settle()
+      expect(store.current().view).toEqual({ ...view, hosts_known: false })
+      expect(store.current().shown).toEqual(view.requests)
+      controls.setConfirmations(READ)
+      expect(store.current().view).toEqual(READ)
+      unsubscribe()
+    }
+  )
+
+  it.each(['event', 'watch'])('ignores a rejection after a newer %s', async (replacement) => {
+    const { port, controls } = fakeHost()
+    let reject!: () => void
+    let reads = 0
+    const store = new ConfirmationStore({
+      ...port,
+      ownerConfirmations: () => {
+        if (++reads > 1) return Promise.resolve(EVENT)
+        return new Promise((_, fail) => {
+          reject = () => fail(new Error('Read failed'))
+        })
+      }
+    }, () => undefined)
+    let unsubscribe = store.subscribe(() => undefined)
+    await settle()
+    expect(reads).toBe(1)
+    if (replacement === 'watch') {
+      unsubscribe()
+      unsubscribe = store.subscribe(() => undefined)
+      await settle()
+    } else {
+      controls.setConfirmations(EVENT)
+    }
+    expect(store.current().view).toEqual(EVENT)
+    reject()
+    await settle()
+    expect(store.current().view).toEqual(EVENT)
+    unsubscribe()
+  })
 })
