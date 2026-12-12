@@ -333,7 +333,7 @@ pub async fn pending(
     read(
         client,
         Method::OwnerConfirmationPending,
-        &OwnerConfirmationPendingParams {},
+        &OwnerConfirmationPendingParams::default(),
     )
     .await
 }

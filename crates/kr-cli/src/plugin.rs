@@ -434,7 +434,7 @@ async fn still_listed(
     challenge_listed(
         daemon.read::<_, OwnerConfirmationPendingResult>(
             Method::OwnerConfirmationPending,
-            &OwnerConfirmationPendingParams {},
+            &OwnerConfirmationPendingParams::default(),
         ),
         request,
     )
@@ -507,7 +507,7 @@ where
             deadline,
             daemon.read::<_, OwnerConfirmationPendingResult>(
                 Method::OwnerConfirmationPending,
-                &OwnerConfirmationPendingParams {},
+                &OwnerConfirmationPendingParams::default(),
             ),
             &challenge.request,
         )

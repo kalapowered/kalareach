@@ -35,6 +35,7 @@ use crate::error::{ControllerError, Result};
 /// stops a confirmation for one action being carried to another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConfirmedAction {
+    pub(crate) signer: kr_protocol::scalars::KeyId,
     action_digest: Digest256,
     /// The host the challenge was verified against. Evidence accepted for one host says nothing
     /// about another, so this travels with it and is checked where the effect happens.
@@ -99,6 +100,7 @@ impl ConfirmedAction {
             boot,
             expires_at_monotonic_ms,
             channel: proof.channel,
+            signer: proof.signer_key_id,
         })
     }
 
@@ -181,6 +183,11 @@ pub struct ExactAction<'a> {
 /// this rather than through the network host directly, so the check is the same one whether a host
 /// is on a network or not and a test can drive a real ceremony without one.
 pub trait OwnerConfirmations: Send + Sync {
+    /// Only the live pairing service can spend a setup answer.
+    fn setup_owner(&self) -> Option<&crate::service::net::owner::OwnerAuthority> {
+        None
+    }
+
     /// Accepts the owner's confirmation of one exact action and consumes its challenge.
     ///
     /// # Errors

@@ -715,7 +715,7 @@ async fn an_owner_device_approves_what_the_local_owner_asked() {
     let pending: OwnerConfirmationPendingResult = session
         .read(
             Method::OwnerConfirmationPending,
-            &OwnerConfirmationPendingParams {},
+            &OwnerConfirmationPendingParams::default(),
         )
         .await
         .expect("the owner device reads what is outstanding");
@@ -775,7 +775,7 @@ async fn an_owner_device_approves_what_the_local_owner_asked() {
     let refused = viewer_session
         .read::<_, OwnerConfirmationPendingResult>(
             Method::OwnerConfirmationPending,
-            &OwnerConfirmationPendingParams {},
+            &OwnerConfirmationPendingParams::default(),
         )
         .await;
     assert!(
@@ -1029,7 +1029,7 @@ async fn an_owner_device_the_host_decides_by_the_clock_can_still_establish_the_c
     let pending = || async {
         raw.read(
             Method::OwnerConfirmationPending,
-            &OwnerConfirmationPendingParams {},
+            &OwnerConfirmationPendingParams::default(),
         )
         .await
         .map(|value| {

@@ -1288,9 +1288,12 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
         );
     }
 
-    // Two methods section 23's table does not list: the report by which the person's own terminal
-    // tells the host its search path, and the read of the agent programs the host found on it.
-    let agent_programs = ["host.search_path.report", "host.agent_programs.list"];
+    // The terminal reports its search path. A paired owner can set up a program found there.
+    let agent_programs = [
+        "host.search_path.report",
+        "host.agent_programs.list",
+        "plugin.setup",
+    ];
     for name in agent_programs {
         assert!(
             lookup(name).is_some(),
@@ -1694,6 +1697,7 @@ fn host_management_methods_require_the_host_manage_right() {
         "catalogue.sync",
         "catalogue.pin",
         "catalogue.remove",
+        "plugin.setup",
         "plugin.install",
         "plugin.remove",
         "plugin.pin",
@@ -2173,4 +2177,19 @@ fn the_agent_programs_are_read_under_host_manage_and_by_nobody_else() {
             "{ingress:?} cannot read what was found"
         );
     }
+}
+
+#[test]
+fn setup_only_accepts_a_confirmed_paired_manager_action() {
+    let entry = Method::PluginSetup.entry();
+    assert_eq!(entry.effect, EffectClass::Write);
+    assert_eq!(entry.ingress, &[ActorIngress::PairedDevice]);
+    assert_eq!(
+        entry.required_rights,
+        &[RequiredRight::right(ActionRight::HostManage)]
+    );
+    assert_eq!(entry.freshness, FreshnessRequirement::ActionWindow);
+    assert_eq!(entry.confirmation, ConfirmationRequirement::Always);
+    assert_eq!(entry.idempotency, Method::PluginInstall.entry().idempotency);
+    assert_eq!(entry.capability, Method::PluginInstall.entry().capability);
 }

@@ -619,7 +619,7 @@ async fn confirmed(
             bind::read(
                 client,
                 Method::OwnerConfirmationPending,
-                &OwnerConfirmationPendingParams {},
+                &OwnerConfirmationPendingParams::default(),
             )
             .await
         },
@@ -690,7 +690,7 @@ async fn confirmed(
                 bind::read(
                     &mut **client.lock().await,
                     Method::OwnerConfirmationPending,
-                    &OwnerConfirmationPendingParams {},
+                    &OwnerConfirmationPendingParams::default(),
                 ),
                 &challenge.request,
             )

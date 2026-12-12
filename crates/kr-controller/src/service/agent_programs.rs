@@ -103,6 +103,32 @@ impl Controller {
         // The parameters are checked before anything is read: a member the list does not take is
         // refused, and no look starts for it.
         let HostAgentProgramsListParams {} = parse(params)?;
+        let (answer, _) = self.agent_programs(device_manages_host).await?;
+        encode(&answer)
+    }
+
+    pub(crate) async fn setup_winner(
+        self: &Arc<Self>,
+        params: &kr_protocol::catalogue::PluginSetupParams,
+    ) -> Result<u64> {
+        let (answer, revision) = self.agent_programs(true).await?;
+        revision
+            .filter(|_| {
+                answer.setup.iter().any(|offer| {
+                    offer.plugin_id == params.plugin_id
+                        && offer.prior == params.prior
+                        && offer.grant == params.grant
+                })
+            })
+            .ok_or_else(|| ControllerError::PermissionDenied {
+                detail: "this agent has no matching setup offer".to_owned(),
+            })
+    }
+
+    async fn agent_programs(
+        self: &Arc<Self>,
+        device_manages_host: bool,
+    ) -> Result<(HostAgentProgramsListResult, Option<u64>)> {
         // One look at a time. The blocking thread of the look holds the permit until it ends, so a
         // look whose caller gave up leaves no room for a second one on a stalled disk.
         let permit = Arc::clone(&self.agent_program_look)
@@ -114,12 +140,10 @@ impl Controller {
             })?;
         let start = tokio::time::Instant::now();
         let snapshot = self.current_snapshot(start).await;
+        let revision = setup_revision(snapshot.as_ref(), device_manages_host);
         let (standings, candidates) = self
             .catalogue
-            .standings_within(
-                start + WORKER_EXCHANGE,
-                setup_revision(snapshot.as_ref(), device_manages_host),
-            )
+            .standings_within(start + WORKER_EXCHANGE, revision)
             .await
             .map_err(|error| {
                 // A busy catalogue gives the code that a busy look gives.
@@ -193,7 +217,7 @@ impl Controller {
                 ));
             }
         };
-        encode(&answer)
+        Ok((answer, revision))
     }
 }
 

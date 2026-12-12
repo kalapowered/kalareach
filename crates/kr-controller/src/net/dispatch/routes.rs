@@ -616,6 +616,7 @@ impl RemoteConnection {
             }
             DeviceRead::Pairing => {
                 let caller = super::super::owner::Caller::device(self.device.clone())
+                    .with_setup(self.setup_negotiated)
                     .confirming_the_clock_only(
                         decided.decision.decided.permitted.confirms_the_clock_only,
                     )
@@ -1468,8 +1469,15 @@ impl RemoteConnection {
                     let confirmations = pairing
                         .as_deref()
                         .map(|host| host as &dyn crate::sharing::OwnerConfirmations);
-                    let admission: Arc<dyn crate::catalogue::Admission> =
-                        Arc::new(crate::catalogue::DaemonAdmission::new(admitting, carried));
+                    let mut admission = crate::catalogue::DaemonAdmission::new(admitting, carried);
+                    if method == Method::PluginSetup
+                        && let Ok(params) = mutation
+                            .params
+                            .to_typed::<kr_protocol::catalogue::PluginSetupParams>()
+                    {
+                        admission.setup_revision = controller.setup_winner(&params).await.ok();
+                    }
+                    let admission: Arc<dyn crate::catalogue::Admission> = Arc::new(admission);
                     controller
                         .catalogue_write(&actor_id, &mutation, method, confirmations, admission)
                         .await
@@ -2014,6 +2022,7 @@ impl RemoteConnection {
                     ));
                 }
                 let caller = super::super::owner::Caller::device(self.device.clone())
+                    .with_setup(self.setup_negotiated)
                     .confirming_the_clock_only(
                         decided.decision.decided.permitted.confirms_the_clock_only,
                     )

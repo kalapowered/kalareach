@@ -1717,7 +1717,7 @@ async fn transfer(
     answered_by_an_owner_device(deadline, POLL_EVERY, &challenge.request, async || {
         host.read(
             Method::OwnerConfirmationPending,
-            &OwnerConfirmationPendingParams {},
+            &OwnerConfirmationPendingParams::default(),
         )
         .await
     })

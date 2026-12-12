@@ -515,7 +515,9 @@ impl PairingHost {
                         .to_owned(),
                 });
             }
-            ConfirmationSubject::CatalogueAdd(_) | ConfirmationSubject::PluginInstall(_) => {
+            ConfirmationSubject::CatalogueAdd(_)
+            | ConfirmationSubject::PluginInstall(_)
+            | ConfirmationSubject::PluginSetup(_) => {
                 // These two are the catalogue's to describe: what an owner is shown comes from
                 // the repository's own records and its verified release, which only the daemon's
                 // catalogue module reads, so the daemon resolves them and asks through
@@ -1815,6 +1817,10 @@ impl PairingHost {
 /// anything but an owner device authorise nothing, and each is refused as the catalogue refuses
 /// every confirmation that does not stand, `PERMISSION_DENIED`.
 impl crate::sharing::OwnerConfirmations for PairingHost {
+    fn setup_owner(&self) -> Option<&OwnerAuthority> {
+        Some(&self.owner)
+    }
+
     fn accept(
         &self,
         what: &crate::sharing::ExactAction<'_>,

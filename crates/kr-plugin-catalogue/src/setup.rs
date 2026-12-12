@@ -360,11 +360,17 @@ impl Catalogue {
         let params = &plan.params;
         let key = crate::ReceiptKey::new(plan.actor_id.as_str(), params.action_id.to_string());
         if !authority.owner_confirmed()
+            || authority.setup_digest() != Some(plan.action_digest().map_err(|_| changed())?)
             || change
                 .settlement
                 .as_ref()
                 .is_none_or(|item| item.key != key)
-            || self.setup_plan(params, plan.host_device_id, &plan.actor_id, plan.pairing_digest)? != *plan
+            || self.setup_plan(
+                params,
+                plan.host_device_id,
+                &plan.actor_id,
+                plan.pairing_digest,
+            )? != *plan
         {
             return Err(changed());
         }
@@ -403,7 +409,17 @@ impl Catalogue {
             &*self.broker,
             change,
             |records| {
-                if source.plan(records, params, plan.host_device_id, &plan.actor_id, plan.pairing_digest)? != *plan {
+                if !records.receipt(&key)?.is_some_and(|record| {
+                    record.claim.method == "plugin.setup"
+                        && record.state == kr_protocol::receipt::ReceiptState::Dispatching
+                }) || source.plan(
+                    records,
+                    params,
+                    plan.host_device_id,
+                    &plan.actor_id,
+                    plan.pairing_digest,
+                )? != *plan
+                {
                     return Err(changed());
                 }
                 Ok(())

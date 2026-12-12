@@ -933,7 +933,7 @@ async fn recover_by_a_confirmed_ending(fixture: &Fixture) {
     let pending: OwnerConfirmationPendingResult = raw
         .read(
             Method::OwnerConfirmationPending,
-            &OwnerConfirmationPendingParams {},
+            &OwnerConfirmationPendingParams::default(),
         )
         .await
         .expect("the challenge is listed")
@@ -2012,7 +2012,7 @@ async fn a_paired_device_does_not_reach_withdrawal_or_exclusive_management() {
 async fn pending_on(raw: &RawDevice) -> OwnerConfirmationPendingResult {
     raw.read(
         Method::OwnerConfirmationPending,
-        &OwnerConfirmationPendingParams {},
+        &OwnerConfirmationPendingParams::default(),
     )
     .await
     .expect("the list of challenges is read")

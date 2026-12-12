@@ -1019,21 +1019,26 @@ impl DeviceDirectory {
     ///
     /// Returns an error when the row cannot be read.
     pub fn record_for_device(&self, device_id: DeviceId) -> Result<Option<DeviceRecord>> {
+        self.with(|connection| Self::record_in(connection, device_id))?
+            .transpose()
+    }
+
+    pub(super) fn record_in(
+        connection: &Connection,
+        device_id: DeviceId,
+    ) -> rusqlite::Result<Option<Result<DeviceRecord>>> {
         let bytes = device_id.get().as_bytes().to_vec();
-        self.with(|connection| {
-            connection
-                .query_row(
-                    "SELECT device_id, endpoint_id, device_key_revision, authorisation_key,
+        connection
+            .query_row(
+                "SELECT device_id, endpoint_id, device_key_revision, authorisation_key,
                             device_name, platform, grant, paired_at_ms, revoked_at_ms,
                             expired_at_ms, committed_invitation_id, notification_preview,
                             stored_envelope_key
                      FROM network_devices WHERE device_id = ?1",
-                    params![bytes],
-                    |row| Ok(read_record(row)),
-                )
-                .optional()
-        })?
-        .transpose()
+                params![bytes],
+                |row| Ok(read_record(row)),
+            )
+            .optional()
     }
 
     /// Returns every device, in pairing order.

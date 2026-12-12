@@ -275,7 +275,7 @@ impl Controller {
             return (respond(request.request_id, Err(error)), None);
         }
         let caller = self.local_caller(actor_id);
-        let listed = match self.pairing_pending(caller).await {
+        let listed = match self.pairing_pending(caller, false).await {
             Ok(listed) => listed,
             Err(error) => return (respond(request.request_id, Err(error)), None),
         };

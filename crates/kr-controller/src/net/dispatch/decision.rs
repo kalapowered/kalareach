@@ -694,6 +694,12 @@ impl RemoteConnection {
         // producing a receipt against something the effect never touched, and the environment in
         // the parameters has to be the one the target names. Its own subject check is the one the
         // local ingress makes.
+        if entry.method == Method::PluginSetup && !self.setup_negotiated {
+            return Err(ProtocolError::new(
+                ErrorCode::PermissionDenied,
+                "this connection did not negotiate plugin setup",
+            ));
+        }
         if crate::catalogue::CatalogueModule::serves(entry.method) {
             crate::catalogue::CatalogueModule::check_subject(entry.method, mutation)
                 .map_err(|error| error.to_protocol_error())?;

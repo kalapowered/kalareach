@@ -152,7 +152,7 @@ impl Host {
         let pending: OwnerConfirmationPendingResult = kr_cli::bind::read(
             &mut client,
             Method::OwnerConfirmationPending,
-            &OwnerConfirmationPendingParams {},
+            &OwnerConfirmationPendingParams::default(),
         )
         .await
         .expect("the host lists what is pending");

@@ -1030,7 +1030,7 @@ impl Remote {
             let pending: OwnerConfirmationPendingResult = self
                 .read(
                     Method::OwnerConfirmationPending,
-                    &OwnerConfirmationPendingParams {},
+                    &OwnerConfirmationPendingParams::default(),
                 )
                 .await
                 .map_err(|error| format!("owner.confirmation.pending: {error}"))?;

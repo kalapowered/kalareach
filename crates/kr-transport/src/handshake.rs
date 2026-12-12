@@ -88,7 +88,7 @@ pub struct LocalIdentity {
 
 impl LocalIdentity {
     /// Builds an identity that offers exactly this build's protocol version, capabilities,
-    /// extensions and default limits. The one capability it offers is the statement of the
+    /// extensions and default limits. It offers plugin setup and the statement of the
     /// placement reading: a host built from this identity writes the reading under its own label
     /// and refuses the label in a publisher's words, and a device that is told so on a link takes
     /// the label as the host's ([`kr_protocol::confirmation::PLACEMENT_READING_CAPABILITY`]).
@@ -110,6 +110,9 @@ impl LocalIdentity {
                 kr_protocol::confirmation::PLACEMENT_READING_CAPABILITY,
             )
             .into_iter()
+            .chain(CapabilityId::new(
+                kr_protocol::confirmation::SETUP_CAPABILITY,
+            ))
             .collect(),
             max_receive: ReceiveLimits::default(),
             control_floor: crate::scheduler::MIN_CONTROL_FRAME_LEN,

@@ -220,6 +220,7 @@ pub const fn result_content(method: Method) -> ResultContent {
         | Method::CatalogueSync
         | Method::CataloguePin
         | Method::CatalogueRemove
+        | Method::PluginSetup
         | Method::PluginInstall
         | Method::PluginRemove
         | Method::PluginPin

@@ -171,7 +171,7 @@ async fn staged() -> Staged {
         request_id: REQUEST,
         method: Method::OwnerConfirmationPending.into(),
         method_version: MethodVersion::V1,
-        params: ParamsValue::from_typed(&OwnerConfirmationPendingParams {})
+        params: ParamsValue::from_typed(&OwnerConfirmationPendingParams::default())
             .expect("the parameters encode"),
     };
     let (answer, instead) = controller.local_read(door.actor_id(), &request).await;
@@ -305,7 +305,8 @@ async fn a_list_asked_for_with_an_unknown_member_is_refused_as_the_devices_door_
         .local_read(door.actor_id(), &asked(unknown))
         .await;
     assert_eq!(answer, crate::service::respond(REQUEST, Err(error)));
-    let none = ParamsValue::from_typed(&OwnerConfirmationPendingParams {}).expect("encodes");
+    let none =
+        ParamsValue::from_typed(&OwnerConfirmationPendingParams::default()).expect("encodes");
     let (answer, _) = controller.local_read(door.actor_id(), &asked(none)).await;
     assert_eq!(
         answer,

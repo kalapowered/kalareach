@@ -66,6 +66,11 @@ pub trait Authority: Send + Sync {
     /// the daemon's authority answers yes only when it was built from a confirmation its own
     /// ceremony accepted, and it checks that confirmation again inside [`Self::commit`].
     fn owner_confirmed(&self) -> bool;
+
+    /// The one setup plan this device's recorded answer covers.
+    fn setup_digest(&self) -> Option<kr_protocol::scalars::Digest256> {
+        None
+    }
 }
 
 /// The owner's own authority on this host, with no admission window to lapse.

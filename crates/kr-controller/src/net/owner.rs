@@ -64,6 +64,7 @@ use crate::sharing::ConfirmedAction;
 /// Who is asking, as the host authenticated them.
 #[derive(Clone, Debug)]
 pub struct Caller {
+    pub(super) setup_negotiated: bool,
     /// The host-issued principal.
     pub actor_id: ActorId,
     /// How the caller reached the host.
@@ -196,6 +197,23 @@ impl std::fmt::Debug for ScopeNow {
 }
 
 impl Caller {
+    pub(crate) const fn with_setup(mut self, negotiated: bool) -> Self {
+        self.setup_negotiated = negotiated;
+        self
+    }
+
+    fn initiated_setup(&self, plan: &kr_protocol::confirmation::PluginSetupPlan) -> bool {
+        self.ingress == ActorIngress::PairedDevice
+            && self.actor_id == plan.actor_id
+            && self.device.as_ref().is_some_and(|device| {
+                device.device_id == plan.params.device_id
+                    && device.grant.grant_id == plan.params.grant_id
+                    && kr_protocol::confirmation::PluginSetupPlan::pairing_digest(&device.grant)
+                        .ok()
+                        == Some(plan.pairing_digest)
+            })
+    }
+
     /// Describes a local caller authenticated by its operating-system identity.
     #[must_use]
     pub const fn local(actor_id: ActorId) -> Self {
@@ -203,6 +221,7 @@ impl Caller {
             actor_id,
             ingress: ActorIngress::LocalIpc,
             device: None,
+            setup_negotiated: false,
             confirms_the_clock_only: false,
             confirms_recovery_only: false,
             scope_now: None,
@@ -217,6 +236,7 @@ impl Caller {
             actor_id: record.principal(),
             ingress: ActorIngress::PairedDevice,
             device: Some(record),
+            setup_negotiated: false,
             confirms_the_clock_only: false,
             confirms_recovery_only: false,
             scope_now: None,
@@ -1313,6 +1333,10 @@ impl OwnerAuthority {
     ///
     /// Returns `PERMISSION_DENIED` for a caller without owner authority.
     pub fn pending(&self, caller: &Caller) -> Result<Listed> {
+        self.pending_for(caller, false)
+    }
+
+    pub(crate) fn pending_for(&self, caller: &Caller, setup: bool) -> Result<Listed> {
         if !caller.is_owner(self.rows.lifetimes())? {
             return Err(ControllerError::PermissionDenied {
                 detail: "only this host's owner reads its outstanding confirmations".to_owned(),
@@ -1326,6 +1350,12 @@ impl OwnerAuthority {
         let mut entries: Vec<(u64, PendingConfirmation)> = state
             .entries
             .values()
+            .filter(|entry| match &entry.display {
+                ConfirmationDisplay::PluginSetup(plan) => {
+                    setup && caller.setup_negotiated && caller.initiated_setup(plan)
+                }
+                _ => true,
+            })
             .map(|entry| {
                 (
                     entry.order,
@@ -1399,6 +1429,15 @@ impl OwnerAuthority {
         if entry.request != proof.request {
             return Err(confirmation_required(
                 "the proof answers a challenge this host did not issue",
+            ));
+        }
+        if let ConfirmationDisplay::PluginSetup(plan) = &entry.display
+            && (!caller.setup_negotiated
+                || !caller.initiated_setup(plan)
+                || proof.channel != ConfirmationChannel::OwnerDevicePresence)
+        {
+            return Err(confirmation_required(
+                "only the initiating owner can confirm setup on this device",
             ));
         }
         if !caller.may_confirm_display(&entry.display) {
@@ -1872,6 +1911,56 @@ impl OwnerAuthority {
             }
         }
         Ok(owners)
+    }
+
+    pub(crate) fn setup_pairing(
+        &self,
+        params: &kr_protocol::catalogue::PluginSetupParams,
+        actor: &ActorId,
+    ) -> Result<Digest256> {
+        let record = self
+            .devices()
+            .record_for_device(params.device_id)?
+            .ok_or_else(|| confirmation_required("this device has no pairing"))?;
+        if record.principal() != *actor
+            || record.grant.grant_id != params.grant_id
+            || record.grant.recipient_device_id != params.device_id
+            || !Caller::device(record.clone()).is_owner(self.rows.lifetimes())?
+        {
+            return Err(confirmation_required(
+                "setup requires the initiating owner's grant",
+            ));
+        }
+        kr_protocol::confirmation::PluginSetupPlan::pairing_digest(&record.grant)
+            .map_err(ControllerError::registry)
+    }
+
+    pub(crate) fn under_setup_owner<T>(
+        &self,
+        plan: &kr_protocol::confirmation::PluginSetupPlan,
+        confirmed: &ConfirmedAction,
+        commit: impl FnOnce(&dyn Fn() -> bool) -> T,
+    ) -> Result<T> {
+        self.devices().transaction(|transaction| {
+            let record = DeviceDirectory::record_in(transaction, plan.params.device_id)
+                .map_err(ControllerError::registry)?
+                .transpose()?
+                .ok_or_else(|| confirmation_required("this device has no pairing"))?;
+            if confirmed.channel() != ConfirmationChannel::OwnerDevicePresence
+                || key_id(&record.authorisation) != confirmed.signer
+            {
+                return Err(confirmation_required(
+                    "setup requires this device's presence proof",
+                ));
+            }
+            let caller = Caller::device(record);
+            if !caller.initiated_setup(plan) || !caller.is_owner_now(self.rows.lifetimes()) {
+                return Err(confirmation_required(
+                    "the owner's setup grant has changed or expired",
+                ));
+            }
+            Ok(commit(&|| caller.is_owner_now(self.rows.lifetimes())))
+        })
     }
 
     fn devices(&self) -> &DeviceDirectory {

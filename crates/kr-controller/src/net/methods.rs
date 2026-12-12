@@ -171,8 +171,8 @@ impl Controller {
             }
             // The challenges are the daemon's, networked or not.
             Method::OwnerConfirmationPending => {
-                decode_pending_params(params)?;
-                let listed = self.pairing_pending(caller).await?;
+                let setup = decode_pending_params(params)?.setup;
+                let listed = self.pairing_pending(caller, setup).await?;
                 encode(&listed.full)
             }
             Method::OwnerSignerList => Err(no_presence_signer()),
@@ -189,9 +189,13 @@ impl Controller {
     /// # Errors
     ///
     /// Returns the refusal of a caller without owner authority.
-    pub(crate) async fn pairing_pending(self: &Arc<Self>, caller: Caller) -> Result<Listed> {
+    pub(crate) async fn pairing_pending(
+        self: &Arc<Self>,
+        caller: Caller,
+        setup: bool,
+    ) -> Result<Listed> {
         let owner = Arc::clone(&self.owner);
-        tokio::task::spawn_blocking(move || owner.pending(&caller))
+        tokio::task::spawn_blocking(move || owner.pending_for(&caller, setup))
             .await
             .map_err(|_| ControllerError::Uncertain {
                 detail: "the pairing step stopped before it answered".to_owned(),
@@ -458,6 +462,47 @@ impl Controller {
                     })
                     .await;
                 }
+                if let ConfirmationSubject::PluginSetup(request) = &params.subject {
+                    use crate::sharing::OwnerConfirmations;
+                    if !caller.setup_negotiated
+                        || caller.device.as_ref().map(|device| device.device_id)
+                            != Some(request.device_id)
+                        || mutation.grant_id.0 != Some(request.grant_id)
+                        || request.action_id == mutation.action_id
+                    {
+                        return Err(ControllerError::PermissionDenied {
+                            detail: "setup requires a separate action from this paired device"
+                                .to_owned(),
+                        });
+                    }
+                    let owner = Arc::clone(&pairing);
+                    let asker = caller.clone();
+                    let target = request.clone();
+                    let digest = tokio::task::spawn_blocking(move || {
+                        owner.require_owner(&asker)?;
+                        owner.owner().setup_pairing(&target, &asker.actor_id)
+                    })
+                    .await
+                    .map_err(|_| ControllerError::Uncertain {
+                        detail: "setup authority could not be read".to_owned(),
+                    })??;
+                    let revision = self.setup_winner(request).await?;
+                    let resolved = self
+                        .catalogue
+                        .resolve_setup(
+                            *request.clone(),
+                            caller.actor_id.clone(),
+                            pairing.host_device_id(),
+                            digest,
+                            revision,
+                        )
+                        .await
+                        .map_err(|error| ControllerError::refused(&error))?;
+                    return blocking(move || {
+                        pairing.request_resolved(&caller, resolved, action, &copied)
+                    })
+                    .await;
+                }
                 // A repository's root and an installation are described by the catalogue, from
                 // the exact request and the records it holds, and the pairing service issues the
                 // challenge for what it resolved.
@@ -575,15 +620,16 @@ where
         .map_err(|error| ControllerError::InvalidArgument(error.to_string()))
 }
 
-/// Decodes the parameters of the owner's list of outstanding confirmations, which carry no member:
+/// Decodes the parameters of the owner's list of outstanding confirmations:
 /// the one decode that every door of that read makes.
 ///
 /// # Errors
 ///
-/// Returns the refusal of parameters that name a member.
-pub(crate) fn decode_pending_params(params: &ParamsValue) -> Result<()> {
-    let _: OwnerConfirmationPendingParams = decode(params)?;
-    Ok(())
+/// Returns the refusal of parameters that name an unknown member.
+pub(crate) fn decode_pending_params(
+    params: &ParamsValue,
+) -> Result<OwnerConfirmationPendingParams> {
+    decode(params)
 }
 
 fn encode<T: serde::Serialize>(value: &T) -> Result<ParamsValue> {
