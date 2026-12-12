@@ -292,12 +292,13 @@ fn cargo_configurations(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// No cargo configuration file and no line of a workflow sets the tester feature in a way the build
-/// line does not show: a configuration file never names it, and the one workflow line that names it
-/// is the assignment of the controller's build step, so no flags variable (`RUSTFLAGS` with a
-/// `--cfg`, `CARGO_ENCODED_RUSTFLAGS`) turns it on.
+/// The feature's name, read as text, stands in no cargo configuration file of the repository and in
+/// one workflow line only: the line of the controller's build step that adds it to the build's
+/// arguments. So no configuration file and no line of a workflow names it elsewhere, in a flags
+/// variable among them. The case evaluates no variable and reads none from outside: a value that a
+/// run is given by the forge's own settings is not read here.
 #[test]
-fn no_cargo_configuration_and_no_flags_variable_sets_the_tester_feature() {
+fn the_tester_feature_is_named_in_no_cargo_configuration_and_in_one_workflow_line_only() {
     let mut configurations = Vec::new();
     cargo_configurations(&repository(), &mut configurations);
     assert!(
@@ -335,7 +336,10 @@ fn no_cargo_configuration_and_no_flags_variable_sets_the_tester_feature() {
 /// line's link the catalogue the feature belongs to, and no other does: the command line links it
 /// through the controller's library, without the feature, and the feature rides only the
 /// controller's own build line, which the workflow's case above holds. The question is asked for
-/// every target.
+/// every target, of the workspace's default features and the normal and build edges of the graph
+/// (not the development edges), and the packages that it is asked about are the programs that
+/// `scripts/release-programs.json` lists. It reads one dependency graph and not what each program
+/// holds after linking.
 #[test]
 fn only_the_controller_and_the_command_line_of_the_release_programs_link_the_catalogue() {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -352,8 +356,10 @@ fn only_the_controller_and_the_command_line_of_the_release_programs_link_the_cat
     .args(["--invert", "kr-plugin-catalogue", "--edges", "normal,build"])
     .args(["--prefix", "none", "--format", "{p}"]);
     StartedEnvironment::within(root.path()).apply_keeping(&mut tree, &CARGO_ENVIRONMENT);
-    // The home folder is the case's own now, so where cargo and the toolchain keep what they need
-    // under the person's home is named, when no variable names it.
+    // On Unix the started environment gives the program a home folder of the case's own and clears
+    // the rest, so where cargo and the toolchain keep what they need under the person's home is
+    // named here, when no variable names it. On Windows the started environment leaves the test
+    // program's own as it is, and this block names a place only where `HOME` is set.
     if let Some(home) = std::env::var_os("HOME") {
         for (name, folder) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
             if std::env::var_os(name).is_none() {

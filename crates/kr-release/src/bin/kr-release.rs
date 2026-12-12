@@ -20,11 +20,13 @@
 //! prints the commit of the plugins repository that the bundled catalogue of that kind was taken
 //! from. `record`, `manifest` and `channel` read the kind the same way from their `--target`, and
 //! `check` and `sign` from the target that the tree's manifest names; `verify`, `dev-keys`,
-//! `terminal`, `notice-gaps` and `companion-notice` do not read it. `check` and `sign` also refuse a production tree that holds a key identifier of the
-//! tester catalogue root, its manifest included, and a tester tree whose controller lacks one.
-//! `channel` refuses a tree whose update root is a root that the checkout commits for a channel
-//! other than the cut's own; a checkout carries one channel folder, so only a Windows tree can meet
-//! this, and a root that the checkout does not commit is not judged.
+//! `terminal`, `notice-gaps` and `companion-notice` do not read it. `check` and `sign` also refuse a
+//! production tree that holds a key identifier of the tester catalogue root, its manifest included,
+//! and a tester tree whose controller lacks one. `channel` refuses a tree whose update root is a root
+//! that the checkout commits for a channel other than the cut's own. The cut that `Cut::of` makes for
+//! a target that is not a Windows one has exactly one channel folder in its checkout, so only a
+//! Windows tree can meet this there; `channel` itself takes any cut. A root that the checkout does
+//! not commit is not judged.
 //!
 //! `manifest` writes `release.json` with no signature. `sign` assembles the manifest again, refuses
 //! to sign a `release.json` that is not what the tree now makes, and signs it with each key. For a

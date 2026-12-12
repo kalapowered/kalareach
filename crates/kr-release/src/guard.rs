@@ -134,9 +134,10 @@ fn holds_some(needles: usize, holding: &[String]) -> Refusal {
 }
 
 /// Holds the update root a tree carries to the cut that made it: a root that the checkout commits
-/// for a channel other than the cut's own is refused. A checkout carries one channel folder, so only
-/// a Windows tree can meet this. A root that the checkout does not commit is not judged: it may be a
-/// root of the run's own.
+/// for a channel other than the cut's own is refused. A cut that `Cut::of` makes for a target that
+/// is not a Windows one has exactly one channel folder in its checkout, so only a Windows tree can
+/// meet this there; the function itself takes any cut. A root that the checkout does not commit is
+/// not judged: it may be a root of the run's own.
 ///
 /// # Errors
 ///
