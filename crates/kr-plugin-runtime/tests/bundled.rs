@@ -1068,11 +1068,18 @@ impl TesterBundle {
     /// and the lock's account of them (the digest and the key identifiers), so that the one thing
     /// that differs from a valid bundle is what `change` does to the member.
     fn change_roles(&self, change: impl FnOnce(&mut serde_json::Value)) {
+        self.change_signed(|signed| change(&mut signed["roles"]));
+    }
+
+    /// Changes the `signed` member of the root the bundle ships, in both files that hold that root,
+    /// and the lock's account of them (the digest and the key identifiers), so that the one thing
+    /// that differs from a valid bundle is what `change` does to the member.
+    fn change_signed(&self, change: impl FnOnce(&mut serde_json::Value)) {
         let mut root: serde_json::Value = serde_json::from_slice(
             &std::fs::read(self.bundle_root.join("metadata/1.root.json")).expect("a root"),
         )
         .expect("a root document");
-        change(&mut root["signed"]["roles"]);
+        change(&mut root["signed"]);
         let bytes = serde_json::to_vec(&root).expect("a root");
         for path in ["metadata/1.root.json", "metadata/root.json"] {
             self.replace(path, &bytes);
@@ -1080,9 +1087,9 @@ impl TesterBundle {
         let mut lock = self.lock_value();
         lock["trust_root"]["digest"] =
             serde_json::json!(kr_plugin_sdk::digest::PayloadDigest::of(&bytes).to_string());
-        // A `roles` member or a role that is no object, and a role whose `keyids` is absent or no
-        // list, has none for the lock to copy: the lock names none, and what a case reads is the
-        // script's own finding about the member.
+        // A `signed` or `roles` member or a role that is no object, and a role whose `keyids` is
+        // absent or no list, has none for the lock to copy: the lock names none, and what a case
+        // reads is the script's own finding about the member.
         lock["trust_root"]["key_ids"] = match &root["signed"]["roles"]["root"]["keyids"] {
             keys @ serde_json::Value::Array(_) => keys.clone(),
             _ => serde_json::json!([]),
@@ -1780,6 +1787,41 @@ fn a_tester_root_whose_root_role_is_a_list_is_refused() {
         said_lines(&generated),
         bundle.findings(&findings),
         "the generation refuses it for those and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "a refused generation leaves both generated files as they were"
+    );
+}
+
+/// A root whose `signed` member is null is no root document: it is refused with the finding that any
+/// document which is no root gets, and the script ends with that finding and not with a traceback or
+/// a pass. The verification and the generation both refuse it for that finding alone, and the
+/// generation leaves both generated files as they were. A root that the host cannot parse as a root
+/// is one that the script refuses, as the host does.
+#[cfg(unix)]
+#[test]
+fn a_tester_root_whose_signed_member_is_null_is_refused() {
+    require_script_programs();
+    let finding = "metadata/1.root.json is not a root document: its signed member is no object";
+    let bundle = prepared_tester_bundle();
+    let before = bundle.generated();
+    bundle.change_signed(|signed| *signed = serde_json::Value::Null);
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(!verified.status.success(), "{}", said(&verified));
+    assert_eq!(
+        said_lines(&verified),
+        bundle.findings(&[finding]),
+        "the verification refuses it for that and for nothing else"
+    );
+    let generated = bundle.run(&["--generate"]);
+    assert!(!generated.status.success(), "{}", said(&generated));
+    assert_eq!(
+        said_lines(&generated),
+        bundle.findings(&[finding]),
+        "the generation refuses it for that and for nothing else"
     );
     assert_eq!(
         bundle.generated(),
