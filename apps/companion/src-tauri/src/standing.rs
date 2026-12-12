@@ -507,7 +507,6 @@ struct Opened {
 pub struct Admitted {
     attempt: u64,
     superseded: Arc<Notify>,
-    replaced: Option<Opened>,
 }
 
 #[derive(Default)]
@@ -673,10 +672,16 @@ impl PairedLinks {
         ) {
             earlier.superseded.notify_one();
         }
+        let replaced = inner.opened.remove(&session_id);
+        drop(inner);
+        // The earlier opening is over now: its commands are refused, its watch stops and its link
+        // and views close, before the caller lets go of the choice gate.
+        if let Some(old) = replaced {
+            old.end_now();
+        }
         Ok(Admitted {
             attempt,
             superseded,
-            replaced: inner.opened.remove(&session_id),
         })
     }
 
@@ -701,13 +706,7 @@ impl PairedLinks {
         let Admitted {
             attempt,
             superseded,
-            replaced,
         } = admitted;
-        // The earlier opening is over now, not when this one has answered: its commands are
-        // refused, its watch stops and its link and views close.
-        if let Some(old) = replaced {
-            old.end_now();
-        }
         // A dial that another opening or a leave has made no longer wanted stops here, and what it
         // held of the host's places goes back with it.
         let reached = tokio::select! {
