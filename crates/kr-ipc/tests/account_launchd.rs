@@ -164,31 +164,70 @@ fn holds(path: &str, needle: &str) -> bool {
         .any(|window| window == needle.as_bytes())
 }
 
+/// The text without its comments, each outside a literal: a line comment from `//` to the end of
+/// its line, which keeps the line break, and a block comment from `/*` to its matching `*/`, which
+/// nests as Rust's do and is replaced by one space. A literal ends at the end of its line. A block
+/// comment that does not end takes the rest of the text, so a declaration after it is not read.
+fn without_comments(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let mut code = String::new();
+    let mut depth = 0_usize;
+    let mut quoted = false;
+    let mut at = 0;
+    while at < characters.len() {
+        let here = characters[at];
+        let next = characters.get(at + 1).copied();
+        if depth > 0 {
+            match (here, next) {
+                ('/', Some('*')) => {
+                    depth += 1;
+                    at += 2;
+                }
+                ('*', Some('/')) => {
+                    depth -= 1;
+                    at += 2;
+                    if depth == 0 {
+                        code.push(' ');
+                    }
+                }
+                _ => at += 1,
+            }
+        } else if quoted {
+            code.push(here);
+            at += 1;
+            if here == '\\' {
+                if let Some(escaped) = next {
+                    code.push(escaped);
+                    at += 1;
+                }
+            } else if here == '"' || here == '\n' {
+                quoted = false;
+            }
+        } else if here == '/' && next == Some('/') {
+            while at < characters.len() && characters[at] != '\n' {
+                at += 1;
+            }
+        } else if here == '/' && next == Some('*') {
+            depth = 1;
+            at += 2;
+        } else {
+            quoted = here == '"';
+            code.push(here);
+            at += 1;
+        }
+    }
+    code
+}
+
 /// The key identifiers that the generated trust file of the tester set holds: the elements of the
 /// array of its one constant `TESTER_ROOT_KEYS`, each a literal of exactly 64 lowercase
-/// hexadecimal digits between double quotes. Nothing of a comment is read, and nothing outside the
+/// hexadecimal digits between double quotes. Nothing of a line or a block comment is read, and
+/// nothing outside the
 /// array. An element that is not such a literal is an error, and so is an array with none: a
 /// search with nothing to look for finds nothing in every program, so a file that names no
 /// identifier never passes. No message says an identifier or an element, only where it stands.
 fn tester_identifiers(text: &str) -> Result<Vec<String>, String> {
-    // The file without its line comments: a `//` that stands outside a literal ends its line.
-    let mut code = String::new();
-    for line in text.lines() {
-        let mut quoted = false;
-        let mut previous = ' ';
-        for character in line.chars() {
-            if character == '"' {
-                quoted = !quoted;
-            }
-            if !quoted && character == '/' && previous == '/' {
-                code.pop();
-                break;
-            }
-            code.push(character);
-            previous = character;
-        }
-        code.push('\n');
-    }
+    let code = without_comments(text);
     if code.matches("TESTER_ROOT_KEYS").count() != 1 {
         return Err("the file does not name TESTER_ROOT_KEYS exactly once".to_owned());
     }
