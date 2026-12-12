@@ -204,6 +204,7 @@ const SHEETS: readonly PhoneSheet[] = [
         frame(
           <AttachControl
             session="session-one"
+            drawn={true}
             disabled={false}
             target={48}
             onPress={noop}
