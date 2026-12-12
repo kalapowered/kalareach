@@ -6780,26 +6780,54 @@ mod native_bridges {
         (caller, params)
     }
 
+    #[cfg(unix)]
+    #[derive(Debug)]
+    struct PromptAfterWithdrawal {
+        restarted: bool,
+        held: Option<kr_worker::broker::Binding>,
+        refusal: Option<kr_worker::broker::BrokerError>,
+        covered: bool,
+    }
+
+    #[cfg(unix)]
+    impl PromptAfterWithdrawal {
+        fn refused_by_grant(&self, digest: Digest256) -> bool {
+            use kr_protocol::broker::BrokerGrant;
+            self.covered
+                && matches!(
+                    &self.refusal,
+                    Some(kr_worker::broker::BrokerError::Grant(_))
+                )
+                && self.held.as_ref().is_some_and(|held| {
+                    held.package_digest == digest
+                        && !held.grants.holds(BrokerGrant::UpstreamAction)
+                        && held.grants.holds(BrokerGrant::ApprovalInterpreter)
+                        && !held.ending
+                        && held.rich_disabled.is_none()
+                })
+        }
+    }
+
     /// Each worker starts from the full grant. Damage occurs only after the change committed.
     #[cfg(unix)]
-    async fn check_committed_withdrawal(
+    async fn prompts_after_withdrawal(
         host: &Host,
         site: &Site,
         trust: kr_plugin_catalogue::SeedTrust,
         documents: &[(PathBuf, Vec<u8>)],
         before: &kr_controller::catalogue::admissions::Snapshot,
         live: &[kr_protocol::admission::LiveRelease],
-    ) {
+    ) -> Vec<PromptAfterWithdrawal> {
         use kr_protocol::admission::FrameId;
-        use kr_protocol::broker::{BrokerGrant, IntegrationMode};
+        use kr_protocol::broker::IntegrationMode;
         use kr_protocol::ids::{
             ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
         };
         use kr_protocol::scalars::Uuid;
+        use kr_worker::broker::Broker;
         use kr_worker::broker::binder::MatchedExecutable;
         use kr_worker::broker::catalogue::Admissions;
         use kr_worker::broker::connectors::ConnectorSources;
-        use kr_worker::broker::{Broker, BrokerError};
         use std::time::Duration;
 
         let later = || tokio::time::Instant::now() + Duration::from_secs(30);
@@ -6808,6 +6836,7 @@ mod native_bridges {
             .iter()
             .find(|package| package.plugin_id == claude_code())
             .expect("admitted");
+        let mut attempts = Vec::new();
         spoil_documents(documents);
         for restart in [false, true] {
             let broker = Broker::open(
@@ -6891,22 +6920,15 @@ mod native_bridges {
                     .all(|admitted| admitted.package_digest != package.package_digest)
             );
             deliver(&partial, if restart { 2 } else { 1 }, 2);
-            let held = broker
-                .binding_record(binding)
-                .expect("the binding stays live");
-            let attempt = prompt();
-            assert!(
-                matches!(&attempt, Err(BrokerError::Grant(_))),
-                "the committed withdrawal must refuse a fresh prompt, restart={restart}: {:?}, {held:?}",
-                attempt.as_ref().err()
-            );
-            assert_eq!(held.package_digest, package.package_digest);
-            assert!(!held.grants.holds(BrokerGrant::UpstreamAction));
-            assert!(held.grants.holds(BrokerGrant::ApprovalInterpreter));
-            assert!(!held.ending && held.rich_disabled.is_none());
-            assert!(partial.covered().is_superset(&partial.withheld));
+            attempts.push(PromptAfterWithdrawal {
+                restarted: restart,
+                held: broker.binding_record(binding),
+                refusal: prompt().err(),
+                covered: partial.covered().is_superset(&partial.withheld),
+            });
         }
         put_indexes_back(documents);
+        attempts
     }
 
     /// A person's withdrawal of a capability that is made while the index of the installation's
@@ -7115,7 +7137,15 @@ mod native_bridges {
         .await
         .expect("enabled");
         let _: wire::PluginGrantResult = ok(grant_call(narrower).await);
-        check_committed_withdrawal(&host, &site, trust, &kept, &before, &[]).await;
+        let attempts = prompts_after_withdrawal(&host, &site, trust, &kept, &before, &[]).await;
+        assert_eq!(attempts.len(), 2);
+        for (restart, attempt) in [false, true].into_iter().zip(attempts) {
+            assert_eq!(attempt.restarted, restart);
+            assert!(
+                attempt.refused_by_grant(package.package_digest),
+                "the committed withdrawal must refuse a fresh prompt, restart={restart}: {attempt:?}"
+            );
+        }
         let after = host
             .module
             .snapshot_within(&[], later())
@@ -7413,7 +7443,7 @@ mod native_bridges {
         // binding on the first catalogue's release holds the narrower grant.
         put_indexes_back(&official_documents);
         let _: wire::PluginGrantResult = ok(grant_call().await);
-        check_committed_withdrawal(
+        let attempts = prompts_after_withdrawal(
             &host,
             &site,
             trust,
@@ -7422,6 +7452,14 @@ mod native_bridges {
             std::slice::from_ref(&left_behind),
         )
         .await;
+        assert_eq!(attempts.len(), 2);
+        for (restart, attempt) in [false, true].into_iter().zip(attempts) {
+            assert_eq!(attempt.restarted, restart);
+            assert!(
+                attempt.refused_by_grant(package.package_digest),
+                "the committed withdrawal must refuse a fresh prompt, restart={restart}: {attempt:?}"
+            );
+        }
         let after = host
             .module
             .snapshot_within(std::slice::from_ref(&left_behind), later())
