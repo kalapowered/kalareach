@@ -32,12 +32,12 @@ type Hosts = readonly HostRow[] | 'unread' | null
 
 /**
  * What `held` becomes when native code answers with `next`. A list that was read stays where a later
- * answer cannot read it. Records that cannot be opened say nothing of the hosts: a phone that knew
- * nothing starts from pairing, which says why it cannot pair. A list that could not be read, where
- * none was read before, is not a phone with no host: the first launch says so and waits for a read.
+ * answer cannot read it. An answer that says the records cannot be opened, or that the list could
+ * not be read, says nothing of the hosts: where none was read before, the phone is not a phone with
+ * no host, and the first launch says so and waits for a read.
  */
 function afterAnswer(held: Hosts, next: PairingView | PairingUnavailable): Hosts {
-  if ('unavailable' in next) return held ?? []
+  if ('unavailable' in next) return held ?? 'unread'
   if (next.hosts_known) return next.hosts
   return held ?? 'unread'
 }
@@ -67,7 +67,7 @@ function usePairedHosts(): Hosts {
         if (watching && !heard) setHosts((held) => afterAnswer(held, current))
       })
       .catch(() => {
-        if (watching && !heard) setHosts((held) => held ?? [])
+        if (watching && !heard) setHosts((held) => held ?? 'unread')
       })
     return () => {
       watching = false
