@@ -1782,15 +1782,114 @@ fn a_viewing_pairing(
     byte: u8,
     bound: u64,
 ) -> super::RemoteConnection {
-    let device = paired(controller, byte, |grant| {
+    super::RemoteConnection::for_test(controller, a_viewing_device(controller, byte, bound))
+}
+
+/// As [`a_viewing_pairing`], for a connection that writes to `sink`.
+fn a_viewing_pairing_writing_to(
+    controller: &std::sync::Arc<crate::service::Controller>,
+    byte: u8,
+    bound: u64,
+    sink: Box<dyn super::output::FrameSink>,
+) -> super::RemoteConnection {
+    super::RemoteConnection::for_test_writing_to(
+        controller,
+        a_viewing_device(controller, byte, bound),
+        sink,
+    )
+}
+
+/// A device paired to view sessions, whose history begins at `bound` and which has the live screen.
+fn a_viewing_device(
+    controller: &std::sync::Arc<crate::service::Controller>,
+    byte: u8,
+    bound: u64,
+) -> crate::service::net::devices::DeviceRecord {
+    paired(controller, byte, |grant| {
         grant.actions = [kr_protocol::rights::ActionRight::SessionView]
             .into_iter()
             .collect();
         grant.history.lower_bound_ms =
             Nullable::some(kr_protocol::scalars::TimestampMs::new(bound));
         grant.history.include_live_screen = true;
-    });
-    super::RemoteConnection::for_test(controller, device)
+    })
+}
+
+/// A control stream that keeps every frame it is handed over, and whose first attempt after
+/// [`Self::a_change_is_under_way_at_the_next_attempt`] finds a change of privacy mode under way that
+/// is then given up: the attempt asks to be admitted while the change holds the state, so it is not
+/// admitted, and the change ends with nothing published before the next attempt.
+#[derive(Debug)]
+struct MeetsAChangeGivenUp {
+    state: crate::privacy::PrivacyState,
+    under_way: std::sync::atomic::AtomicBool,
+    refused_for_it: std::sync::atomic::AtomicUsize,
+    frames: std::sync::Mutex<Vec<kr_protocol::envelope::ControlFrame>>,
+}
+
+impl MeetsAChangeGivenUp {
+    fn new(state: crate::privacy::PrivacyState) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            state,
+            under_way: std::sync::atomic::AtomicBool::new(false),
+            refused_for_it: std::sync::atomic::AtomicUsize::new(0),
+            frames: std::sync::Mutex::default(),
+        })
+    }
+
+    fn a_change_is_under_way_at_the_next_attempt(&self) {
+        self.under_way
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn refused_for_the_change(&self) -> usize {
+        self.refused_for_it
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn frames(&self) -> Vec<kr_protocol::envelope::ControlFrame> {
+        self.frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl super::output::FrameSink for std::sync::Arc<MeetsAChangeGivenUp> {
+    fn send_while<'a>(
+        &'a self,
+        frame: &'a kr_protocol::envelope::ControlFrame,
+        admits: kr_transport::codec::Admission<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = kr_transport::Result<bool>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            // Nothing in this body waits, so the hold of the change is never kept across a wait.
+            let change = self
+                .under_way
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+                .then(|| self.state.change_to_give_up());
+            let admitted = admits(&mut || {
+                self.frames
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(frame.clone());
+            });
+            if change.is_some() && !admitted {
+                self.refused_for_it
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(admitted)
+        })
+    }
+
+    fn close(&self) {}
+}
+
+/// Runs `step` and fails the test when it has not ended within thirty seconds.
+async fn within_the_bound<T>(step: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(30), step)
+        .await
+        .expect("the step ended within its bound")
 }
 
 /// A share of the fake worker's session that the device of `connection` has redeemed. A share never
@@ -2056,15 +2155,21 @@ async fn an_attach_with_rows_above_records_the_generation_its_check_read() {
 
     let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
     let controller = &world.controller;
-    let connection = a_viewing_pairing(controller, 36, 0);
+    let sink = MeetsAChangeGivenUp::new(controller.privacy.state());
+    let connection =
+        a_viewing_pairing_writing_to(controller, 36, 0, Box::new(std::sync::Arc::clone(&sink)));
     let read_by_the_check = controller.privacy.generation_now();
     let (arrived, release) = controller.pause_after_the_privacy_check();
     let attaching = a_pairing_attaches(&world, &connection, 1);
     tokio::pin!(attaching);
-    tokio::select! {
-        _ = &mut attaching => panic!("the attach was stopped once its check had read the state"),
-        reached = arrived => reached.expect("the attach reaches the place it is stopped at"),
-    }
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::select! {
+            _ = &mut attaching => panic!("the attach was stopped once its check had read the state"),
+            reached = arrived => reached.expect("the attach reaches the place it is stopped at"),
+        }
+    })
+    .await
+    .expect("the attach reaches the place it is stopped at within the bound");
     privacy_mode_is_turned_on(controller).await;
     let in_force = controller.privacy.generation_now();
     assert_ne!(
@@ -2072,7 +2177,7 @@ async fn an_attach_with_rows_above_records_the_generation_its_check_read() {
         "privacy mode went on while the attach was stopped"
     );
     release.send(()).expect("the attach goes on");
-    let answer = attaching.await;
+    let answer = within_the_bound(attaching).await;
     assert!(
         !the_attach_waits_for_privacy_mode(&answer),
         "the attach's check read the mode off, and it is forwarded: {answer:?}"
@@ -2086,6 +2191,70 @@ async fn an_attach_with_rows_above_records_the_generation_its_check_read() {
         connection.rows_above_under(),
         Some(controller.privacy.generation_now()),
         "so the relay finds the generation in force changed"
+    );
+    // The first frame the worker sends after the paused attach is refused: the relay decides it
+    // again, finds the generation moved, and says the link ends, which the connection's handler
+    // answers by withdrawing it. Nothing of it is delivered.
+    let batch =
+        kr_protocol::envelope::ControlFrame::Event(kr_protocol::envelope::ControlEvent::Keepalive);
+    assert!(
+        !within_the_bound(connection.relay(&batch)).await,
+        "the first frame after the paused attach is refused and the link ends"
+    );
+    assert!(
+        sink.frames().is_empty(),
+        "no frame of the worker was delivered to the device"
+    );
+    world.serving.abort();
+}
+
+/// A change of privacy mode that is under way when a batch of rows above is handed over and is then
+/// given up publishes nothing: the state is what it was, so the client may read as before, and the
+/// batch goes. The first attempt finds the change holding the state and writes nothing; the relay
+/// decides the batch again under the same recorded generation, and the second attempt writes it.
+/// Before the change a batch goes as it does after, which shows the refusal below is the change's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_of_privacy_mode_given_up_while_a_batch_is_handed_over_lets_the_batch_go() {
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let controller = &world.controller;
+    let sink = MeetsAChangeGivenUp::new(controller.privacy.state());
+    let connection =
+        a_viewing_pairing_writing_to(controller, 38, 0, Box::new(std::sync::Arc::clone(&sink)));
+    let answer = within_the_bound(a_pairing_attaches(&world, &connection, 1)).await;
+    assert!(
+        !the_attach_waits_for_privacy_mode(&answer),
+        "privacy mode is off, and the attach is forwarded: {answer:?}"
+    );
+    let in_force = controller.privacy.generation_now();
+    assert_eq!(
+        connection.rows_above_under(),
+        Some(in_force),
+        "the link is made under the generation in force"
+    );
+    let batch =
+        kr_protocol::envelope::ControlFrame::Event(kr_protocol::envelope::ControlEvent::Keepalive);
+    assert!(
+        within_the_bound(connection.relay(&batch)).await,
+        "a batch goes while nothing changes"
+    );
+    assert_eq!(sink.frames().len(), 1);
+    sink.a_change_is_under_way_at_the_next_attempt();
+    assert!(
+        within_the_bound(connection.relay(&batch)).await,
+        "a batch goes once the change that was under way is given up"
+    );
+    assert_eq!(
+        sink.refused_for_the_change(),
+        1,
+        "the first attempt found the change under way and wrote nothing"
+    );
+    assert_eq!(sink.frames().len(), 2, "and the batch was written once");
+    assert_eq!(
+        controller.privacy.generation_now(),
+        in_force,
+        "the change that was given up published nothing"
     );
     world.serving.abort();
 }
@@ -2108,6 +2277,46 @@ async fn an_attach_with_rows_above_is_refused_while_the_answer_on_record_is_for_
     assert!(
         the_attach_waits_for_privacy_mode(&answer),
         "the answer on record is for an earlier generation, so the attach waits: {answer:?}"
+    );
+    world.serving.abort();
+}
+
+/// A worker's answer for the generation in force, with the other state, is not an answer for the
+/// mode as it stands: privacy mode is on, and the answer on record says the worker holds the same
+/// generation with the mode off, so an attach with rows above is still refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_with_rows_above_is_refused_while_the_answer_on_record_is_for_the_other_state() {
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let controller = &world.controller;
+    let connection = a_viewing_pairing(controller, 39, 0);
+    privacy_mode_is_turned_on(controller).await;
+    controller
+        .privacy
+        .note_session_live(
+            world.session_id,
+            kr_protocol::scalars::TimestampMs::new(kr_ipc::now_ms().get()),
+        )
+        .expect("the session is live");
+    controller
+        .privacy
+        .note_answer(&kr_protocol::privacy::PrivacyGenerationAck {
+            session_id: world.session_id,
+            generation: kr_protocol::scalars::U64::new(controller.privacy.generation_now()),
+            enabled: false,
+            completion: kr_protocol::privacy::PrivacyCompletion::Complete,
+        })
+        .expect("the worker's answer is noted");
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        a_pairing_attaches(&world, &connection, 1),
+    )
+    .await
+    .expect("the attach is answered within the bound");
+    assert!(
+        the_attach_waits_for_privacy_mode(&answer),
+        "the answer on record is for the other state, so the attach waits: {answer:?}"
     );
     world.serving.abort();
 }

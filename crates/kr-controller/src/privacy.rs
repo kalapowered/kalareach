@@ -253,6 +253,15 @@ impl PrivacyState {
         self.publish(published);
     }
 
+    /// Takes the write side as a change of state does, and gives the change up when the returned
+    /// hold is dropped, with nothing published, as a change whose record was refused is given up.
+    /// It is for this crate's own tests of what a reader that may not wait does while a change is
+    /// under way and then given up.
+    #[cfg(test)]
+    pub(crate) fn change_to_give_up(&self) -> impl Sized + '_ {
+        self.change()
+    }
+
     /// Returns where privacy mode stands as a report tells it: the state the last change
     /// published, and whether a change is queued or a panic stopped one part way.
     ///
