@@ -1,6 +1,6 @@
 {
   "description": "One exhaustive authority entry per method. Anything not listed is denied. Generated from crates/kr-protocol; do not edit by hand.",
-  "method_count": 218,
+  "method_count": 220,
   "methods": [
     {
       "capability": "none",
@@ -976,6 +976,69 @@
         "host"
       ],
       "summary": "Stops this control daemon. It is served on the daemon's local socket alone. It closes the gate to new sessions, waits up to ten seconds for creates that are under way, answers the daemon's process identifier, the count of creates that did not settle and how the daemon was started, and then ends the daemon. No session stops. With `launch_only` set it stops nothing, closes no gate and answers only how the daemon was started. A request states `launch_only`. While the host owes a fence the answer is withheld, and a stop still ends the daemon. It is served while the local owner's membership lease has lapsed, and it keeps no record of the request.",
+      "version": 1
+    },
+    {
+      "capability": "none",
+      "confirmation": "none",
+      "effect": "write",
+      "freshness": "action_window",
+      "group": "host_and_environment",
+      "history_filter": "not_applicable",
+      "idempotency": {
+        "keyed": {
+          "key": "the daemon keeps no record of the request; a report replaces the one before it whole"
+        }
+      },
+      "ingress": [
+        "local_ipc"
+      ],
+      "method": "host.search_path.report",
+      "name": "host.search_path.report",
+      "required_rights": [
+        {
+          "authority": {
+            "right": {
+              "right": "host.manage"
+            }
+          },
+          "when": "always"
+        }
+      ],
+      "resource_selectors": [
+        "host"
+      ],
+      "summary": "Tell the daemon the search path of a `kr` command that the user ran, at the host itself, so that it looks for agent programs where that command does. The request holds the directories and nothing else: at most 256 of them and 16,384 bytes in all, an empty or relative entry is dropped, and a report over either bound is refused whole. The daemon keeps the report in its memory alone, replaces the earlier one with it, and writes nothing to disk.",
+      "version": 1
+    },
+    {
+      "capability": "none",
+      "confirmation": "none",
+      "effect": "read",
+      "freshness": "current_authority",
+      "group": "host_and_environment",
+      "history_filter": "not_applicable",
+      "idempotency": "idempotent_read",
+      "ingress": [
+        "local_ipc",
+        "paired_device"
+      ],
+      "method": "host.agent_programs.list",
+      "name": "host.agent_programs.list",
+      "required_rights": [
+        {
+          "authority": {
+            "right": {
+              "right": "host.manage"
+            }
+          },
+          "when": "always"
+        }
+      ],
+      "resource_selectors": [
+        "host"
+      ],
+      "summary": "For each agent package this host holds or its build carries, whether a program of the package is found in the known search paths, and what stands of the package: installed, enabled, admitted, the grant its command integration needs, the integration's state and whether this build's compiled generation holds it, with the catalogue id, version and package hash of this build's release of it, which `plugin.install` takes. The look never runs a program, and the answer holds no path of any file or directory.",
       "version": 1
     },
     {
