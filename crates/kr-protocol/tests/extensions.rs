@@ -734,6 +734,27 @@ fn agent_setup_is_optional_and_its_entries_are_closed() {
     wire["setup"] =
         json!([{"plugin_id":"k/one","prior":"untouched_seed","grant":["terminal.input"]}]);
     let read: HostAgentProgramsListResult = serde_json::from_value(wire.clone()).expect("setup");
+    #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+    #[schemars(extend("x-kalareach-read-only-metadata" = true))]
+    struct EarlierPrograms {
+        search_path: Nullable<kr_protocol::agent_programs::SearchPathRecord>,
+        trusts_a_signing_root: bool,
+        packages: Vec<kr_protocol::agent_programs::AgentProgram>,
+    }
+    let canonical = ParamsValue::from_typed(&read).expect("canonical reply");
+    assert_eq!(
+        canonical
+            .to_typed::<HostAgentProgramsListResult>()
+            .expect("new reader"),
+        read
+    );
+    let earlier = canonical.to_typed::<EarlierPrograms>().expect("old reader");
+    assert!(earlier.trusts_a_signing_root);
+    let absent = ParamsValue::from_typed(&earlier)
+        .expect("older reply")
+        .to_typed::<HostAgentProgramsListResult>()
+        .expect("new reader");
+    assert!(absent.setup.is_empty());
     assert_eq!(serde_json::to_value(read).expect("encode"), wire);
     wire["setup"][0]["path"] = json!("private");
     assert!(serde_json::from_value::<HostAgentProgramsListResult>(wire).is_err());
