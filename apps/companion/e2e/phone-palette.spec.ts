@@ -575,6 +575,8 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
             await expect(review).toContainText('The result of an earlier setup request is unknown. This is a new request.')
             const heading = review.getByRole('heading')
             await expect(heading).toBeFocused()
+            // The sheet moves on animation frames, outside document.getAnimations().
+            await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here')
             await expect(heading).toBeInViewport()
             await expect(page.locator('body > .sheet-layer .sheet')).toHaveCSS('padding-bottom', '34px')
             const digest = review.getByText('ab'.repeat(32), { exact: true })

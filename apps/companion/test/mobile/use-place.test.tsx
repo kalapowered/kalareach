@@ -69,6 +69,7 @@ function mounted(props: Props) {
   )
   return {
     hook,
+    pane,
     stream,
     /** Where the pane stands. */
     top: () => top,
@@ -85,6 +86,24 @@ function mounted(props: Props) {
     }
   }
 }
+
+describe('a scroll event before the pane reports its new height', () => {
+  for (const distance of [8, 9]) {
+    it(`keeps the reader’s choice ${String(distance)} px from the previous end`, () => {
+      const log = { ids: ['first'], rowsKey: 'first', scope: 'opening-a' }
+      const stage = mounted(log)
+      const top = SCROLL - CLIENT - distance
+      stage.moveTo(top)
+      Object.defineProperty(stage.pane, 'clientHeight', { get: () => CLIENT - 60 })
+      act(() => {
+        stage.pane.dispatchEvent(new Event('scroll'))
+      })
+      expect(stage.hook.result.current.keeper.view.pinned).toBe(distance === 8 ? null : 'first')
+      stage.hook.rerender({ ...log, ids: ['first', 'next'], rowsKey: 'next' })
+      expect(stage.top()).toBe(distance === 8 ? SCROLL : top)
+    })
+  }
+})
 
 describe('the place of a reader who has left the end of an empty log', () => {
   const empty = { ids: [], rowsKey: 'none', scope: 'opening-a' }

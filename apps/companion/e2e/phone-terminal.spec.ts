@@ -560,6 +560,12 @@ test.describe("the composer's short form in the terminal view", () => {
       await mark.click()
       await expect(page.locator('.m-session')).not.toHaveAttribute('data-composer', 'line')
       await expect(page.getByRole('button', { name: 'Show less of the composer' })).toHaveAttribute('aria-expanded', 'true')
+      if (keyboardUp) {
+        await expectKeyboardDown(page, 'the mark closes the keyboard')
+        await expect(page.locator('.m-session')).not.toHaveAttribute('data-typing', /./)
+      }
+      await expect(field).toBeVisible()
+      await expect(field).toHaveValue('one\ntwo\nthree\nfour')
       const whole = await page.getByLabel('Message this session').evaluate((node) => ({
         height: node.getBoundingClientRect().height,
         shown: node.scrollHeight - node.clientHeight

@@ -197,6 +197,9 @@ async function typeKeys(page: Page, perFrame: number): Promise<void> {
   } else {
     expect(read.sent, 'the host was given no entry while the keys were typed').toBe(0)
   }
+  expect(await page.getByRole('button', { name: 'New messages' }).count(), 'typing kept the live stream in view').toBe(0)
+  const gap = await page.locator('.m-pane').evaluate((pane) => pane.scrollHeight - pane.clientHeight - pane.scrollTop)
+  expect(gap, 'typing kept the reader at the end').toBeLessThanOrEqual(1)
 
   const middle = median(read.times)
   const how = perFrame > 0 ? 'streaming' : 'still'
@@ -215,4 +218,44 @@ test('a key reaches the composer over a full window of 400 rows that stands stil
   test.setTimeout(180_000)
   await openFullWindow(page)
   await typeKeys(page, 0)
+})
+
+test('editing a multiline draft keeps the reader at the live end or at their chosen row', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await openFullWindow(page)
+  const field = page.getByLabel('Message this session')
+  const pane = page.locator('.m-pane')
+  // Allow the browser to deliver scroll and resize events before reading the result of each edit.
+  const position = () => pane.evaluate(async (node) => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => { resolve() })))
+    return { top: node.scrollTop, gap: node.scrollHeight - node.clientHeight - node.scrollTop }
+  })
+  const start = await position()
+  expect(start.gap).toBeLessThanOrEqual(1)
+  const oneLine = await field.evaluate((node) => node.clientHeight)
+  expect(oneLine).toBeGreaterThan(0)
+  await field.fill('one\ntwo\nthree\nfour')
+  await expect(field).toHaveValue('one\ntwo\nthree\nfour')
+  expect(await field.evaluate((node) => node.clientHeight)).toBeGreaterThan(oneLine)
+  const grown = await position()
+  expect(grown.top).toBeGreaterThan(start.top)
+  expect(grown.gap).toBeLessThanOrEqual(1)
+
+  // The edit changes the value without changing the number of lines.
+  await field.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(4, 7))
+  await page.keyboard.press('x')
+  await expect(field).toHaveValue('one\nx\nthree\nfour')
+  await expect(field).toBeFocused()
+  expect((await position()).gap, 'editing keeps the live end in view').toBeLessThanOrEqual(1)
+
+  await pane.evaluate((node) => { node.scrollTop -= 24 })
+  const held = await position()
+  expect(held.gap).toBeGreaterThan(8)
+  expect(Math.abs(held.gap - 24)).toBeLessThanOrEqual(1)
+  await page.keyboard.press('y')
+  await expect(field).toHaveValue('one\nxy\nthree\nfour')
+  await expect(field).toBeFocused()
+  const edited = await position()
+  expect(Math.abs(edited.top - held.top), 'editing preserves a manual scroll').toBeLessThanOrEqual(1)
+  expect(Math.abs(edited.gap - held.gap), 'editing preserves the gap below the reader').toBeLessThanOrEqual(1)
 })
