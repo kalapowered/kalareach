@@ -3350,9 +3350,10 @@ export function watch(
  *
  * `listen` registers for its changes and `read` asks for it once that registration is complete,
  * so no change falls between the two. `show` is given every change heard, and the read's answer
- * only when no change was heard first: a change heard before the answer is at least as new as it.
- * `failed` is given a failure to register or to read, on the same terms. The returned function
- * stops following, including a registration that completes after it was called.
+ * only when no change was heard after the read began: a change heard after that is newer than the
+ * answer, and one heard before it is older, so the answer stands over it. `failed` is given a
+ * failure to read on the same terms, and a failure to register where no change was heard. The
+ * returned function stops following, including a registration that completes after it was called.
  */
 export function follow<T>(
   listen: (listener: (value: T) => void) => Promise<() => void>,
@@ -3361,20 +3362,22 @@ export function follow<T>(
   failed: (failure: unknown) => void
 ): () => void {
   let stopped = false
-  let heard = false
+  let events = 0
   const following: Watch = watch(
     [
       listen((value) => {
         if (stopped) return
-        heard = true
+        events += 1
         show(value)
       })
     ],
     () => {
       const current = following.read()
       if (current === null) return
+      // The count of changes is taken as the read begins.
+      const began = events
       const answered = (settle: () => void) => {
-        if (current() && !heard) settle()
+        if (current() && events === began) settle()
       }
       // A port can refuse before it returns a promise; that refusal is an answer like any other.
       void (async () => {
@@ -3391,7 +3394,7 @@ export function follow<T>(
       })()
     },
     (failure) => {
-      if (!heard) failed(failure)
+      if (events === 0) failed(failure)
     }
   )
   return () => {
