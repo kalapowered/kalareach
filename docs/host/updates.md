@@ -743,6 +743,28 @@ kr: the switch to 0.1.0+aaaaaaaaaaaa was not made, and no store was brought forw
 - A release whose manifest names no `organisation-policy` store ignores the file in which the host keeps the policies applied for organisations, so a switch to it would lift every adapter list those policies state. The check reads the file in each environment it surveyed, with the daemons stopped and the environment locked, and refuses the switch, in the same way as a store that cannot be read, when the file states an adapter list for an organisation. The refusal names the environment, the file and each organisation. The way through is `kr organisation withdraw <id>` for each of them, after `kr organisation exclusive off` on a host that is exclusively organisation-managed; a policy that states no list lifts nothing. A file that cannot be read is refused, because the lists it states are not known. The check names an entry of an enrolment the host no longer holds as well, because it reads the file and not the enrolment: such an entry is not listed by `kr organisation list`, and starting the control daemon of that environment drops it, after which the rollback goes on. An environment the survey could not reach is not read, and a control daemon that starts there later from the release the host went back to applies no list.
 - A workflows journal is made and kept at schema version 8. One that holds a revision with an `apply_diff` node when a daemon of this release first opens it, or that is given one later, is raised to version 9. The first re-arm that moves a chain's budget to its next generation raises the journal to version 10, in the transaction of the re-arm. The re-arm writes the record that ends the chain's attention item, and a release that does not know that record cannot read it. Version 10 has no table or column that version 9 lacks. A refused re-arm, a repeat and a re-arm that fails later leave the version as it is. When a re-arm raises a journal from below version 9, the hold on its stored `apply_diff` nodes is made first, in the same transaction, so version 10 says the hold was made, as version 9 does. The hold leaves a journal at version 9 or 10 as it is. A journal in which no re-arm of this release moved a chain stays below version 10. The release before writes version 7 and lists no read-through for the store, so it reads none of these versions: a rollback to it is refused for a workflows journal at version 8, 9 or 10, naming the workflows store.
 
+### Agent installations and rollback
+
+If you have already attempted to connect to the agent at least once, the host may refuse a
+rollback even if you do not remove the integration. The host checks two different stores
+separately for each environment. If the target release lists either store and can only read it up
+to version 2, a version 3 file in that store prevents the switch to that release.
+
+The `agent-tools` store records your removal at version 3 if you remove an integration at user
+scope even if it has not been installed. Version 3 also applies during removal and an explicit
+reinstall at user scope. If the reinstall completes successfully, the installation record can
+still be at version 3. An ordinary first installation uses version 2 for this record.
+
+The `agent-tool-actions` store uses version 3 to store the result of a new user installation
+request from either setup or the explicit install command. This includes leaving a removed agent
+off and reporting an unfinished installation with unresolved changes. It is used at version 2 to
+store the dispatch markers, the result of removing an integration and the result of installing an
+integration at project scope.
+
+Make sure you are using a release that can read both stores. You can use
+`kr host update --archive <file>` to update the host with a compatible archive. Keep the records
+and receipts. Without them, the host can mistake a removal for a first installation.
+
 ### A package that needs a newer SDK
 
 The check of the stores does not look at installed packages, so a rollback can leave a package installed that the release it goes to will not run.
