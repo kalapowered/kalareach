@@ -39,6 +39,8 @@ dependencies {
     // own version.
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.browser:browser:1.9.0")
+    // The type of the framework's current activity, which the leave command reads; compile only.
+    compileOnly("androidx.appcompat:appcompat:1.6.0")
     // The camera behind the scanner that reads a pairing code. The application's Kotlin is 1.9, which
     // reads library metadata up to 2.0, and CameraX 1.5 and later carry 2.1: this is the newest of
     // the line that fits. The library with the native code is pinned by version here and by bytes in
