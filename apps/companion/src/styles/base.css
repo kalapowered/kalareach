@@ -313,6 +313,7 @@ html[data-input='keyboard'] *::after {
   .nav-item:active,
   .session-row:active,
   .switch-control:active,
+  [role='switch']:enabled:active > .switch-control,
   .segmented button:active,
   .filter:active {
     transform: none !important;
@@ -324,7 +325,8 @@ html[data-input='keyboard'] *::after {
   .icon-btn:active:not(:disabled),
   .nav-item:active:not(:disabled),
   .session-row:active:not(:disabled),
-  .switch-control:active:not([aria-disabled='true']) {
+  .switch-control:active:not([aria-disabled='true']),
+  [role='switch']:enabled:active > .switch-control {
     background-image: linear-gradient(
       color-mix(in srgb, currentColor var(--press-tint), transparent),
       color-mix(in srgb, currentColor var(--press-tint), transparent)

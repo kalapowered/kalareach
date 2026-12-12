@@ -120,7 +120,7 @@ export function TerminalDock({
   /** What the tray holds besides the rest of the keys. */
   readonly tray: ReactNode
 }): ReactNode {
-  const labelId = `${control.id}-label`
+  const label = 'Take control'
   const more = useRef<HTMLButtonElement | null>(null)
   const dock = useRef<HTMLDivElement | null>(null)
   const trayBox = useRef<HTMLDivElement | null>(null)
@@ -307,29 +307,27 @@ export function TerminalDock({
             </button>
           }
         />
-        <div className="ms-take">
-          {/* One control whose state changes, so the focus stays on it through the take. */}
-          <button
-            type="button"
-            role="switch"
-            id={control.id}
-            className="switch-control ms-take-switch"
-            aria-checked={control.held}
-            aria-labelledby={labelId}
-            aria-describedby={control.reason === null ? undefined : control.reasonId}
-            aria-busy={control.asking || undefined}
-            disabled={control.disabled}
-            onClick={() => {
-              if (control.held || control.asking) control.onRelease()
-              else control.onTake()
-            }}
-          >
+        {/* The whole cell is one switch, including the caption and the space around its track. */}
+        <button
+          type="button"
+          role="switch"
+          id={control.id}
+          className="ms-take"
+          aria-checked={control.held}
+          aria-label={label}
+          aria-describedby={control.reason === null ? undefined : control.reasonId}
+          aria-busy={control.asking || undefined}
+          disabled={control.disabled}
+          onClick={() => {
+            if (control.held || control.asking) control.onRelease()
+            else control.onTake()
+          }}
+        >
+          <span className="switch-control ms-take-switch" aria-hidden="true">
             <span className="switch-thumb" />
-          </button>
-          <label id={labelId} htmlFor={control.id} className="ms-take-label">
-            Take control
-          </label>
-        </div>
+          </span>
+          <span className="ms-take-label" aria-hidden="true">{label}</span>
+        </button>
       </div>
       {/* After the control that opens it in the page, so Tab and a screen reader meet that control first; the style puts it above. */}
       {trayOpen ? (

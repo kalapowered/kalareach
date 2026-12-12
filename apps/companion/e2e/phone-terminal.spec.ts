@@ -9,7 +9,8 @@ import { expect, test, type Page } from './page-errors'
 
 import { bringAboveKeyboard, keyboard, expectKeyboardDown } from './keyboard'
 import { expectGivingWay, roomSums } from './layout'
-import { LARGEST, SCREENS, withSystemTextScale } from './phone-sizes'
+import { screenshotPath } from './evidence'
+import { LARGEST, SCREENS, TARGET, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -671,6 +672,76 @@ test.describe('the tray under a finger', () => {
     await expect(page.locator('.ms-tray')).toBeVisible()
     await expect(page.locator('.ms-tray-body button').first()).toHaveAttribute('data-testid', 'tray-hide-keyboard')
   })
+})
+
+test.describe('terminal dock targets', () => {
+  test.use({ hasTouch: true })
+  for (const surface of ['android', 'ios'] as const) {
+    for (const scale of [1, LARGEST]) {
+      const size = scale === 1 ? 'default' : 'largest'
+      for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+        test(`one switch and More on ${surface}, ${size} text, motion ${reducedMotion}`, async ({ page }) => {
+          await page.emulateMedia({ reducedMotion })
+          await withSystemTextScale(page, scale)
+          await page.setViewportSize(scale === 1 ? { width: 412, height: 842 } : { width: 320, height: 568 })
+          await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+          await page.getByRole('tab', { name: 'Terminal' }).click()
+          await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+          const row = page.locator('.ms-keyrow')
+          const take = row.getByRole('switch', { name: 'Take control', exact: true })
+          const more = row.getByRole('button', { name: 'More keys and options' })
+          await expect(take).toBeEnabled()
+          await expect(row.getByRole('switch')).toHaveCount(1)
+          await expect(take.locator('.ms-take-label')).toHaveAttribute('aria-hidden', 'true')
+          const track = take.locator('.ms-take-switch')
+          await expect(track).toHaveCSS('width', '52px')
+          await expect(track).toHaveCSS('height', '32px')
+          for (const control of [take, more]) {
+            await expect(control).toBeInViewport({ ratio: 1 })
+            const box = await control.evaluate((node) => {
+              const r = node.getBoundingClientRect()
+              const cx = r.left + r.width / 2
+              const cy = r.top + r.height / 2
+              // Test the edges to one pixel and stay inside the rounded corners.
+              const hits = [r.left + 1, cx, r.right - 1].flatMap((x) =>
+                [r.top + 1, cy, r.bottom - 1].map((y) => {
+                  const corner = x !== cx && y !== cy
+                  const px = corner ? x + Math.sign(cx - x) * 4 : x
+                  const py = corner ? y + Math.sign(cy - y) * 4 : y
+                  return node.contains(document.elementFromPoint(px, py))
+                }))
+              return { hits, least: Math.min(r.width, r.height), clearance: innerHeight - r.bottom }
+            })
+            expect(box.least, 'the accessible box is a full target').toBeGreaterThanOrEqual(TARGET[surface])
+            expect(box.hits, 'the centre, edges and corners take a press').toEqual(Array<boolean>(9).fill(true))
+            if (surface === 'android') expect(box.clearance, 'room for native rounding').toBeGreaterThanOrEqual(2)
+          }
+          await more.focus()
+          await page.keyboard.press('Tab')
+          await expect(take).toBeFocused()
+          await page.screenshot({ path: screenshotPath(`dock-${surface}-${size}-${reducedMotion}-${test.info().project.name}`) })
+          const point = await take.evaluate((node) => {
+            const box = node.getBoundingClientRect()
+            return { x: box.left + box.width / 2, y: box.bottom - 4 }
+          })
+          await page.touchscreen.tap(point.x, point.y)
+          await expect(take).toHaveAttribute('aria-checked', 'true')
+          const thumb = track.locator('.switch-thumb')
+          await expect.poll(() => thumb.evaluate((node) => new DOMMatrix(getComputedStyle(node).transform).m41)).toBe(20)
+          if (reducedMotion === 'reduce') await expect(thumb).toHaveCSS('transition-duration', '0s')
+          await take.focus()
+          await page.keyboard.press('Space')
+          await expect(take).toHaveAttribute('aria-checked', 'false')
+          await expect(take).toBeFocused()
+          await more.tap()
+          await expect(more).toHaveAttribute('aria-expanded', 'true')
+          await page.keyboard.press('Escape')
+          await expect(more).toHaveAttribute('aria-expanded', 'false')
+          expect(await inputs(page)).toEqual(['take', 'release'])
+        })
+      }
+    }
+  }
 })
 
 // A label that is cut or that overlaps at the largest text is a fault of the screen that draws it: the keys keep their

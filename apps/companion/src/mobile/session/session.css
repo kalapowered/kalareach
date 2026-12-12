@@ -920,6 +920,12 @@
   padding-block-start: var(--gap-2);
 }
 
+/* Android rounds accessible bounds outwards. Move two pixels of the dock's
+   top padding below the keys without resizing the terminal or its tray. */
+:root[data-surface='android'] .m-session[data-pane='terminal']:not([data-keyboard]) .ms-dock {
+  padding-block: calc(var(--gap-2) - 2px) 2px;
+}
+
 /*
  * The status row: the one status line and, over it while a person composes, what they compose. Both lie in the one cell,
  * so the row is as high as the line alone and a composition changes nothing in the foot, which the host sizes the
@@ -1126,6 +1132,11 @@
  * above zero, for a scale that is not below three).
  */
 .ms-take {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
   display: grid;
   flex: none;
   justify-items: center;
@@ -1133,6 +1144,10 @@
   gap: 2px;
   min-inline-size: clamp(52px, calc((3 - var(--text-scale, 1)) * 1000px), 64px);
   min-block-size: var(--target);
+}
+
+.ms-take:focus-visible {
+  outline-offset: -2px;
 }
 
 .ms-take-label {

@@ -603,7 +603,8 @@ main .sheet * {
     border-color var(--state) ease;
 }
 
-.switch-control:not([aria-disabled='true']):active {
+.switch-control:not([aria-disabled='true']):active,
+[role='switch']:enabled:active > .switch-control {
   transform: scale(0.97);
 }
 
@@ -612,7 +613,7 @@ main .sheet * {
  * area is placed against the switch's padding box, which is 50 by 30 px inside its border, so a press
  * anywhere across a target centred on the switch lands on it; it never reaches in from an edge.
  */
-.switch-control::after {
+button.switch-control::after {
   content: '';
   position: absolute;
   inset: min(0px, calc((30px - var(--target)) / 2)) min(0px, calc((50px - var(--target)) / 2));
@@ -624,7 +625,8 @@ main .sheet * {
   opacity: 0.6;
 }
 
-.switch-control[aria-checked='true'] {
+.switch-control[aria-checked='true'],
+[role='switch'][aria-checked='true'] > .switch-control {
   background: var(--accent);
   border-color: var(--accent);
 }
@@ -638,7 +640,7 @@ main .sheet * {
   transition: transform var(--state) var(--ease-out);
 }
 
-.switch-control[aria-checked='true'] .switch-thumb {
+[role='switch'][aria-checked='true'] .switch-thumb {
   transform: translateX(20px);
   background: var(--on-accent);
 }
