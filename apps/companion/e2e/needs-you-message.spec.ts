@@ -1598,17 +1598,11 @@ for (const surface of ['ios', 'android'] as const) {
         await settle(page)
         await checkDraftFocus(page, 'first keyboard')
         // Set the keyboard edge from the actual height of the row, including any wrapped controls.
-        const { below, switchHeight } = await page.evaluate(() => {
+        const below = await page.evaluate(() => {
           const line = document.querySelector('.ms-composer-line')?.getBoundingClientRect()
           const bar = document.querySelector('.m-sessionbar')?.getBoundingClientRect()
           if (line === undefined || bar === undefined) throw new Error('missing composer or bar')
-          const tab = document.querySelector('.ms-switch button')?.getBoundingClientRect()
-          if (tab === undefined) throw new Error('no view switch')
-          const scrolled = document.querySelector('.m-main')?.scrollTop ?? 0
-          return {
-            below: Math.floor(window.innerHeight - bar.bottom - line.height),
-            switchHeight: Math.ceil(tab.bottom + scrolled - bar.bottom)
-          }
+          return Math.floor(window.innerHeight - bar.bottom - line.height)
         })
         const covered = below - target + 8
         await keyboard(page, covered)
@@ -1639,10 +1633,24 @@ for (const surface of ['ios', 'android'] as const) {
         const dismiss = toast.getByRole('button', { name: 'Dismiss' })
         await dismiss.hover()
         await checkDraftFocus(page, 'notice entry')
-        const rowKeyboard = below - switchHeight - target - 4
-        await keyboard(page, rowKeyboard)
-        await settle(page)
-        await expect(toast).toHaveAttribute('data-compact', 'row')
+        // The last tool control can occupy part of the space below the switch.
+        // Lower the keyboard by the measured deficit until a full target fits.
+        let rowKeyboard = covered
+        const readings = []
+        for (let step = 0; step < 10; step++) {
+          const space = await page.evaluate(() => {
+            window.checkNoticeRoom()
+            return window.noticeSpace
+          })
+          readings.push({ keyboard: rowKeyboard, ...space })
+          if (space.height >= target || step === 9) break
+          rowKeyboard -= Math.ceil(target - space.height) + 4
+          expect(rowKeyboard, JSON.stringify(readings)).toBeGreaterThan(0)
+          await keyboard(page, rowKeyboard)
+          await settle(page)
+        }
+        expect(readings.at(-1)?.height, JSON.stringify(readings)).toBeGreaterThanOrEqual(target)
+        await expect(toast, JSON.stringify(readings)).toHaveAttribute('data-compact', 'row')
         await capture('row')
         await checkDraftFocus(page, 'compact row')
         await keyboard(page, PROBE_KEYBOARD)

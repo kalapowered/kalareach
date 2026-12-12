@@ -3,6 +3,7 @@ import { expect, type Page } from './page-errors'
 declare global {
   interface Window {
     checkNoticeRoom: () => string[]
+    noticeSpace: { height: number; obstacles: number[][] }
   }
 }
 
@@ -58,16 +59,21 @@ export async function installNoticeCheck(page: Page): Promise<void> {
         if (toast.contains(document.elementFromPoint((x1 + x2) / 2, (y1 + y2) / 2))) fail('blocked ' + name, visible)
         if (!bar.contains(node) && x2 > left + gutter && x1 < right - gutter) obstacles.push(visible)
       }
+      // A fitting row can always slide up to the bar or to another control's bottom.
+      let height = 0
+      for (const y of [boundary, ...obstacles.map((box) => box.bottom)]) {
+        if (y < boundary || y > edge) continue
+        let next = edge
+        for (const box of obstacles) {
+          if (box.bottom > y) next = Math.min(next, box.top)
+        }
+        height = Math.max(height, next - y)
+      }
+      window.noticeSpace = { height, obstacles: obstacles.slice(0, 24).map((box) => [box.top, box.bottom]) }
       if (rect.top < boundary - 0.5) {
         const title = bar.querySelector('.m-sessionbar-title')?.getBoundingClientRect()
         if (title === undefined || rect.left < title.left || rect.right > title.right || rect.bottom > boundary) fail('title', rect)
-        // A fitting row can always slide up to the bar or to another control's bottom.
-        for (const y of [boundary, ...obstacles.map((box) => box.bottom)]) {
-          if (y >= boundary && y + target <= edge && !obstacles.some((box) => box.top < y + target && box.bottom > y)) {
-            fail('available row', new DOMRect(left + gutter, y, right - left - 2 * gutter, target))
-            break
-          }
-        }
+        if (height >= target) fail('available row', rect)
       }
       return failures
     }
