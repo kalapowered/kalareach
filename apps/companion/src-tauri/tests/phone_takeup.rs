@@ -64,6 +64,19 @@ fn declared_by(host: &Host) -> DeviceId {
     host.network().pairing().identity().device_id
 }
 
+/// A live connection to the host on this machine, over the host's own socket, as the application
+/// makes one.
+async fn local_connection(host: &Host) -> companion_tauri::connection::Connection {
+    let transport = kr_client::ipc::IpcTransport::connect_app(
+        host.endpoint(),
+        companion_tauri::connection::build_id().expect("a build identity"),
+    )
+    .await
+    .expect("connects to the control endpoint");
+    companion_tauri::connection::Connection::over(transport)
+        .unwrap_or_else(|_| panic!("a connection over the control endpoint"))
+}
+
 /// Waits until a host is in use, for at most `within`.
 async fn until_in_use(companion: &Companion, within: Duration) -> Option<DeviceId> {
     tokio::time::timeout(within, async {
@@ -143,21 +156,47 @@ async fn until_no_choice_is_under_way(companion: &Companion) {
     .expect("the gate is taken once the choices are over");
 }
 
-/// What every view of the choice says at one moment: the file, what the device remembers of it,
-/// the keeper, the session links, the connection and the words.
+/// The number of the choice in force, read inside the choice gate, so that no choice, forget or
+/// settle step is half done in what it reads. The wait for the gate has its own bound.
+async fn choice_under_the_gate(companion: &Companion) -> u64 {
+    let handle = companion.app.handle().clone();
+    tokio::time::timeout(
+        TASK_ENDS_WITHIN,
+        tokio::task::spawn_blocking(move || {
+            let state = handle.state::<companion_tauri::AppState>();
+            state.under_the_choice_gate(|| state.contact_owner().stand().choice)
+        }),
+    )
+    .await
+    .expect("the gate is free within its bound")
+    .expect("the number of the choice is read under the gate")
+}
+
+/// What the views of the choice said, each read after the one before it: the file, what the device
+/// remembers of it, whether the choice is known, the number of the choice, whether the keeper's
+/// task still runs, whether a connection is held, what the connection state says, the generation of
+/// the session links, how many opened and ambient links stand, and the words.
 #[derive(Debug)]
 struct Views {
     file: UseRead,
     remembered: Option<PairingId>,
     known: bool,
     choice: u64,
+    /// The keeper's own state, as the owner keeps it, and not a connection that is held.
     keeper: bool,
+    /// A connection is held in the owner's slot.
+    held: bool,
     connected: bool,
     links: u64,
+    opened: usize,
+    ambient: usize,
     words: String,
 }
 
-/// Reads every view at once.
+/// Reads the views one after another with no lock over them all. Two of them can differ in what
+/// they say where a choice, a forget or a settle step comes between two reads: a case that needs
+/// them to agree holds the decision that follows its act, as `after_a_choice` does, and a baseline
+/// is compared with [`unmoved_since`] inside that hold.
 fn views_of(companion: &Companion) -> Views {
     let state = companion.app.state::<companion_tauri::AppState>();
     let stand = state.contact_owner().stand();
@@ -167,21 +206,40 @@ fn views_of(companion: &Companion) -> Views {
         remembered: device.remembered_in_use(),
         known: device.host_in_use().is_ok(),
         choice: stand.choice,
-        keeper: stand.held.is_some(),
+        keeper: state.contact_owner().keeper_runs_now(),
+        held: stand.held.is_some(),
         connected: companion
             .call("connection_state", json!({}))
             .is_ok_and(|state| state["connected"] == true),
         links: state.paired_links().generation(),
+        opened: state.paired_links().opened(),
+        ambient: state.paired_links().ambient(),
         words: reason_of(companion),
     }
+}
+
+/// Fails where a choice, a forget or a settle step moved the choice, the keeper or the session links
+/// between the read of `before` and now. A baseline that moved before the act is no baseline: the
+/// case fails there and never passes on a move that the act did not make.
+fn unmoved_since(before: &Views, now: &Views) {
+    assert!(
+        now.choice == before.choice
+            && now.keeper == before.keeper
+            && now.links == before.links
+            && now.known == before.known,
+        "a decision came between the baseline and the act: {before:?} then {now:?}"
+    );
 }
 
 /// Starts a choice with `start` and answers what it told and what every view said the moment it
 /// was told, before the decision that its end wakes can choose: that decision waits at the gate
 /// until the hold that is answered is released. The choice itself is let through the gate once the
-/// second hold stands.
+/// second hold stands. The baseline `before` is read again while the choice waits at the first
+/// hold, and the case fails where the views moved since: the comparisons of the caller are made
+/// against a baseline that stood.
 async fn after_a_choice<T: Send + 'static>(
     companion: &Companion,
+    before: &Views,
     start: impl FnOnce() -> tokio::task::JoinHandle<T>,
 ) -> (T, Views, Hold) {
     let state = companion.app.state::<companion_tauri::AppState>();
@@ -190,6 +248,7 @@ async fn after_a_choice<T: Send + 'static>(
     tokio::time::timeout(TAKEN_WITHIN, at_the_gate.reached())
         .await
         .expect("the choice reaches the gate");
+    unmoved_since(before, &views_of(companion));
     let later = state.hold_the_choice_at(ChoicePoint::BeforeGate);
     at_the_gate.release();
     let told = tokio::time::timeout(TAKEN_WITHIN, choosing)
@@ -202,9 +261,10 @@ async fn after_a_choice<T: Send + 'static>(
 /// A choice by hand of `reference`, as `after_a_choice` makes it.
 async fn chosen_by_hand(
     companion: &Companion,
+    before: &Views,
     reference: &str,
 ) -> (Result<serde_json::Value, serde_json::Value>, Views, Hold) {
-    after_a_choice(companion, || {
+    after_a_choice(companion, before, || {
         companion.start_call("hosts_use", json!({ "reference": reference }))
     })
     .await
@@ -212,9 +272,13 @@ async fn chosen_by_hand(
 
 /// A choice of `stale`, a record that is no longer the pairing that this computer holds with its
 /// host, which the choice refuses before it writes anything; as `after_a_choice` makes it.
-async fn refused_choice(companion: &Companion, stale: PairedHost) -> (bool, Views, Hold) {
+async fn refused_choice(
+    companion: &Companion,
+    before: &Views,
+    stale: PairedHost,
+) -> (bool, Views, Hold) {
     let handle = companion.app.handle().clone();
-    after_a_choice(companion, move || {
+    after_a_choice(companion, before, move || {
         tokio::spawn(async move {
             companion_tauri::hosts::use_host(&handle, stale)
                 .await
@@ -225,13 +289,16 @@ async fn refused_choice(companion: &Companion, stale: PairedHost) -> (bool, View
 }
 
 /// A forget of `reference` with the decision that its end wakes held at the gate: answers what the
-/// forget told, every view the moment it was told and the hold.
+/// forget told, every view the moment it was told and the hold. The baseline `before` is read
+/// again once the hold stands, and the case fails where the views moved since.
 fn forgotten_by_hand(
     companion: &Companion,
+    before: &Views,
     reference: &str,
 ) -> (Result<serde_json::Value, serde_json::Value>, Views, Hold) {
     let state = companion.app.state::<companion_tauri::AppState>();
     let later = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    unmoved_since(before, &views_of(companion));
     let told = companion.call("hosts_forget", json!({ "reference": reference }));
     (told, views_of(companion), later)
 }
@@ -1101,7 +1168,7 @@ async fn a_forget_whose_first_write_fails_at_the_flush_leaves_the_file_as_it_sta
         "the connection to the host in use is up"
     );
     let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
-    let (answered, after, decision) = forgotten_by_hand(companion, &reference);
+    let (answered, after, decision) = forgotten_by_hand(companion, &before, &reference);
     drop(refused_flush);
     let refused = answered.expect_err("the forget is refused");
     assert!(
@@ -1200,7 +1267,7 @@ async fn a_choice_by_hand_whose_write_fails_at_the_flush_leaves_the_file_as_it_s
     );
     let before = views_of(companion);
     let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
-    let (answered, after, decision) = chosen_by_hand(companion, &reference).await;
+    let (answered, after, decision) = chosen_by_hand(companion, &before, &reference).await;
     drop(refused_flush);
     let refused = answered.expect_err("the choice is refused");
     assert!(
@@ -1285,7 +1352,7 @@ async fn a_forget_whose_records_cannot_be_read_again_ends_the_connection_and_lea
     let hosts = &device.pairing().hosts;
     let flush = hosts.fail_hosts_flush();
     let reread = hosts.fail_the_read_after_a_failed_write();
-    let (answered, after, waiting) = forgotten_by_hand(companion, &reference);
+    let (answered, after, waiting) = forgotten_by_hand(companion, &before, &reference);
     drop(reread);
     drop(flush);
     assert!(answered.is_err(), "the failure is told");
@@ -1361,7 +1428,7 @@ async fn a_choice_by_hand_whose_flush_fails_over_an_invalid_file_is_remembered_a
         .expect("the list is read")
         .expect("the second host is listed");
     let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
-    let (answered, after, decision) = chosen_by_hand(companion, &reference).await;
+    let (answered, after, decision) = chosen_by_hand(companion, &before, &reference).await;
     drop(refused_flush);
     answered.expect_err("the choice is refused");
     assert!(
@@ -1440,7 +1507,7 @@ async fn a_refused_choice_still_ends_the_connection_that_the_file_does_not_name(
 
     let mut stale = record;
     stale.device_id = DeviceId::new(kr_ipc::new_uuid());
-    let (refused, after, decision) = refused_choice(companion, stale).await;
+    let (refused, after, decision) = refused_choice(companion, &before, stale).await;
     assert!(refused, "the choice is refused");
     assert_eq!(
         after.file,
@@ -1531,7 +1598,7 @@ async fn a_connection_for_the_earlier_pairing_of_a_host_ends_when_the_file_names
 
     let mut stale = again;
     stale.device_id = DeviceId::new(kr_ipc::new_uuid());
-    let (refused, after, decision) = refused_choice(companion, stale).await;
+    let (refused, after, decision) = refused_choice(companion, &before, stale).await;
     assert!(refused, "the choice is refused");
     assert_eq!(
         after.remembered,
@@ -1586,7 +1653,7 @@ async fn a_list_that_cannot_be_read_at_the_step_ends_the_connection_and_leaves_t
 
     let mut stale = record;
     stale.device_id = DeviceId::new(kr_ipc::new_uuid());
-    let (refused, after, decision) = refused_choice(companion, stale).await;
+    let (refused, after, decision) = refused_choice(companion, &before, stale).await;
     assert!(refused, "the choice is refused");
     assert!(
         !after.known && after.remembered.is_none(),
@@ -1645,11 +1712,24 @@ async fn a_list_that_fails_only_at_the_step_after_a_choice_ended_leaves_the_choi
     );
     let state = companion.app.state::<companion_tauri::AppState>();
     let reference = reference_for(companion, &host);
-    let before = views_of(companion);
     let list = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
+    let before = views_of(companion);
+    assert!(
+        before.keeper && before.held && before.connected,
+        "a keeper runs and holds the live connection before the act: {before:?}"
+    );
 
-    let mut cleanup = state.hold_the_choice_at(ChoicePoint::BeforeCleanup);
+    // The choice waits before the gate; the baseline is read again there, and the decision that its
+    // end wakes is held from before the first hold is let go until the last assertion.
+    let mut at_the_gate = state.hold_the_choice_at(ChoicePoint::BeforeGate);
     let choosing = companion.start_call("hosts_use", json!({ "reference": reference }));
+    tokio::time::timeout(TAKEN_WITHIN, at_the_gate.reached())
+        .await
+        .expect("the choice reaches the gate");
+    unmoved_since(&before, &views_of(companion));
+    let mut cleanup = state.hold_the_choice_at(ChoicePoint::BeforeCleanup);
+    let decision = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    at_the_gate.release();
     tokio::time::timeout(TAKEN_WITHIN, cleanup.reached())
         .await
         .expect("the choice reaches its cleanup, having read and written what it needs");
@@ -1666,8 +1746,8 @@ async fn a_list_that_fails_only_at_the_step_after_a_choice_ended_leaves_the_choi
         "a list that cannot be read at the step is not none: {after:?}"
     );
     assert!(
-        !after.keeper && !after.connected,
-        "the connection ends where nothing says which host is in use: {after:?}"
+        !after.keeper && !after.held && !after.connected,
+        "the keeper ends and no connection stays where nothing says which host is in use: {after:?}"
     );
     assert!(
         after.choice > before.choice + 1,
@@ -1675,9 +1755,17 @@ async fn a_list_that_fails_only_at_the_step_after_a_choice_ended_leaves_the_choi
         before.choice,
         after.choice
     );
+    // The act's own choice lets the links go once; a second let-go is the step's.
     assert!(
-        after.links > before.links,
-        "the session links were let go with the host"
+        after.links >= before.links + 2,
+        "the session links were let go by the act and again by the step: {} then {}",
+        before.links,
+        after.links
+    );
+    assert_eq!(
+        (after.opened, after.ambient),
+        (0, 0),
+        "no link of the earlier host stands: {after:?}"
     );
     assert!(
         state.paired_context().is_err(),
@@ -1685,6 +1773,7 @@ async fn a_list_that_fails_only_at_the_step_after_a_choice_ended_leaves_the_choi
     );
 
     mend_the_list(&list, &aside);
+    decision.release();
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
@@ -2219,7 +2308,9 @@ async fn a_start_is_refused_while_a_forget_is_under_way_and_allowed_when_it_is_d
             .state::<companion_tauri::AppState>()
             .under_the_choice_gate(|| {
                 let _ = gate_taken.send(());
-                let _ = waiting.recv_timeout(TASK_ENDS_WITHIN);
+                // The hold lasts through the case's own polls and is let go by the case; its own
+                // bound is longer than every wait that stands under it, and it is finite.
+                let _ = waiting.recv_timeout(TAKEN_WITHIN * 2);
             });
     });
     tokio::time::timeout(TAKEN_WITHIN, taken)
@@ -3053,8 +3144,11 @@ async fn a_stop_over_a_damaged_use_file_sees_every_pairing_and_no_decision_takes
 
 /// The stop's step ends the keeper of a host that the file no longer names. The file is damaged under
 /// a running keeper, and the stop replaces it as an absent file is made (none in use, every pairing
-/// seen): the step that ends the stop reads that and ends the keeper, its sessions' links and its
-/// words, before any decision can take a host, and the choice is known to be none.
+/// seen): the step that ends the stop reads that and ends the keeper, the generation of the session
+/// links and its words, before any decision can take a host, and the choice is known to be none.
+/// The records of the hosts are made with the records' own functions, so the keeper tries the host
+/// and holds no connection: the case claims the keeper, the links' generation and the words, and no
+/// connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_over_a_damaged_use_file_ends_the_keeper_of_the_host_that_the_file_no_longer_names()
 {
@@ -3071,13 +3165,22 @@ async fn a_stop_over_a_damaged_use_file_ends_the_keeper_of_the_host_that_the_fil
         state.contact_owner().keeps_pairing(&id),
         "a keeper tries the host in use"
     );
+    // The decision that the stop's end wakes is held before the file is damaged and the baseline is
+    // read, and it is held through every assertion.
+    let later = state.hold_the_choice_at(ChoicePoint::BeforeGate);
     std::fs::write(before.phone.data.path().join("command-host"), "not a host")
         .expect("the file is damaged");
     let at = views_of(companion);
-
-    let later = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    assert!(
+        at.keeper,
+        "the keeper of the host in use runs before the stop: {at:?}"
+    );
     let stopped = companion.call("pairing_stop", json!({}));
     let after = views_of(companion);
+    assert!(
+        !after.keeper,
+        "no keeper runs once the stop's step has read the file: {after:?}"
+    );
     assert!(stopped.is_ok(), "the stop ends the attempt: {stopped:?}");
     assert_eq!(
         after.file,
@@ -3765,8 +3868,7 @@ async fn two_decisions_asked_for_at_once_start_one_keeper() {
         .hosts
         .record(paired_with(&host, "Studio"))
         .expect("the host is listed");
-    let state = companion.app.state::<companion_tauri::AppState>();
-    let before = state.contact_owner().stand().choice;
+    let before = choice_under_the_gate(companion).await;
 
     let (first, second) = (
         companion.app.handle().clone(),
@@ -3785,7 +3887,7 @@ async fn two_decisions_asked_for_at_once_start_one_keeper() {
         Some(declared_by(&host))
     );
     until_no_choice_is_under_way(companion).await;
-    let made = state.contact_owner().stand().choice - before;
+    let made = choice_under_the_gate(companion).await - before;
     assert_eq!(
         made, 1,
         "exactly one keeper was made for the two decisions: {made}"
@@ -4158,7 +4260,8 @@ async fn a_computer_that_reaches_its_own_host_sees_a_pairing_that_arrives_and_ta
     host.stop().await;
 }
 
-/// A host in use that the file names, on a computer that reaches its own host, starts no keeper.
+/// A host in use that the file names, on a computer that reaches its own host over a live
+/// connection, starts no keeper, and the connection to its own host stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_computer_that_reaches_its_own_host_starts_no_keeper_for_a_stored_host() {
     let owner = DeviceKeys::generate().expect("keys");
@@ -4177,7 +4280,13 @@ async fn a_computer_that_reaches_its_own_host_starts_no_keeper_for_a_stored_host
         &companion_tauri::contact::Target::Local,
         "the host on this machine",
     ));
+    state.connected(local_connection(&host).await);
     let chosen = state.contact_owner().stand().choice;
+    let before = views_of(companion);
+    assert!(
+        before.held && before.connected && state.contact_owner().keeps_own_host(),
+        "the connection to the host on this machine is up before the decision: {before:?}"
+    );
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     until_no_choice_is_under_way(companion).await;
@@ -4190,9 +4299,10 @@ async fn a_computer_that_reaches_its_own_host_starts_no_keeper_for_a_stored_host
         chosen,
         "no choice was made"
     );
+    let after = views_of(companion);
     assert!(
-        state.contact_owner().keeps_own_host(),
-        "the host on this machine stays the choice after the decision and its settle step"
+        state.contact_owner().keeps_own_host() && after.held && after.connected,
+        "the host on this machine stays the choice and stays connected after the decision and its settle step: {after:?}"
     );
     host.stop().await;
 }
@@ -4417,9 +4527,14 @@ async fn the_step_that_ends_a_choice_takes_the_hidden_sentence_of_a_failed_decis
     };
     std::fs::write(phone.data.path().join("command-host"), none.to_bytes())
         .expect("the earlier file is back");
+    let before = views_of(companion);
+    assert!(
+        before.keeper && !before.held,
+        "the keeper of the host that does not answer runs and holds no connection: {before:?}"
+    );
     let mut stale = record;
     stale.device_id = DeviceId::new(kr_ipc::new_uuid());
-    let (refused, after, decision) = refused_choice(companion, stale).await;
+    let (refused, after, decision) = refused_choice(companion, &before, stale).await;
     assert!(refused, "the choice is refused");
     assert!(
         !after.keeper && after.remembered.is_none(),

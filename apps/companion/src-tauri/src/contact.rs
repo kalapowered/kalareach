@@ -2452,6 +2452,14 @@ pub mod testing {
             Some(task)
         }
 
+        /// Whether the keeper of the choice in force still runs: its own state, as the owner keeps
+        /// it, and not whether a connection is held, which a keeper that has ended may still show
+        /// for a moment and a keeper that is still trying does not yet show.
+        #[must_use]
+        pub fn keeper_runs_now(&self) -> bool {
+            self.lock().keeper_runs()
+        }
+
         /// Whether the record of `host` holds a read or a retained connection.
         #[must_use]
         pub fn holds_resources_of(&self, host: kr_protocol::ids::DeviceId) -> bool {
