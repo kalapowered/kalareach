@@ -1534,6 +1534,44 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
                     &params,
                 )
             };
+            // Even an answered setup remains usable when a concurrent look is busy.
+            let (reached, waiting) = tokio::sync::oneshot::channel();
+            let reached = std::sync::Mutex::new(Some(reached));
+            let (release, held) = std::sync::mpsc::channel();
+            let held = std::sync::Mutex::new(held);
+            host.controller()
+                .catalogue()
+                .at_testing_point(move |point| {
+                    if point == kr_controller::catalogue::TestingPoint::Look
+                        && let Some(reached) = reached.lock().expect("signal").take()
+                    {
+                        let _ = reached.send(());
+                        let _ = held
+                            .lock()
+                            .expect("hold")
+                            .recv_timeout(std::time::Duration::from_secs(35));
+                    }
+                });
+            let list_params = HostAgentProgramsListParams {};
+            let (look, busy) = tokio::join!(
+                legacy.read(Method::HostAgentProgramsList, &list_params),
+                async {
+                    tokio::time::timeout(std::time::Duration::from_secs(20), waiting)
+                        .await
+                        .expect("look started")
+                        .expect("permit held");
+                    let response =
+                        tokio::time::timeout(std::time::Duration::from_secs(20), send()).await;
+                    let _ = release.send(());
+                    response
+                }
+            );
+            assert!(look.is_ok(), "{look:?}");
+            assert!(
+                matches!(busy,Ok(Err(ref error)) if error.code==ErrorCode::ResourceUnavailable),
+                "{busy:?}"
+            );
+            assert!(pending(true).await.pending[0].answered);
             let confirmed = send().await;
             assert!(confirmed.is_ok(), "{confirmed:?}");
             let first = confirmed.expect("checked");
@@ -1579,4 +1617,210 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
     })
     .await
     .expect("bounded network setup");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
+    use kr_controller::catalogue::TestingPoint;
+    use kr_protocol::agent_programs::{HostAgentProgramsListParams, HostAgentProgramsListResult};
+    use kr_protocol::confirmation::{
+        ConfirmationSubject, OwnerConfirmationCompleteParams, OwnerConfirmationRequestParams,
+        OwnerConfirmationRequestResult,
+    };
+    use kr_protocol::ids::ActionId;
+    use kr_protocol::pairing::ConfirmationChannel;
+    use kr_protocol::receipt::ReceiptState;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+    let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("compiled release");
+    if std::env::var_os("KR_REQUIRE_PAIRED_SETUP").is_none() {
+        assert_eq!(
+            bundle.trust().tester().is_some(),
+            kr_plugin_catalogue::SeedTrust::compiled()
+                .tester()
+                .is_some()
+        );
+        return;
+    }
+    assert!(bundle.trust().tester().is_some());
+    for race in ["program", "report", "utc", "boot", "revoked"] {
+        tokio::time::timeout(Duration::from_secs(180), async {
+            let keys = DeviceKeys::generate().expect("keys");
+            let host = Host::start(&keys).await;
+            let seeded = host.controller().seed_catalogue(&bundle).await;
+            assert!(seeded.failure.is_none(), "{}", seeded.report());
+            let record = host.owner.as_ref().expect("owner");
+            let raw = net_support::RawDevice::connect(
+                &host,
+                host.owner_device.as_ref().expect("device"),
+                record,
+            )
+            .await;
+            raw.claim();
+            let bin = host.work().join("codex");
+            kr_ipc::testing::place_script(&bin, "#!/bin/sh\nexit 1\n");
+            let path = host.controller().catalogue().search_path();
+            let directories = [host.work().display().to_string()];
+            path.report_at(&directories, std::time::Instant::now())
+                .expect("path");
+            let list: HostAgentProgramsListResult = typed(
+                &raw.read(
+                    Method::HostAgentProgramsList,
+                    &HostAgentProgramsListParams {},
+                )
+                .await
+                .expect("list"),
+            );
+            assert_eq!(list.setup.len(), 1, "{list:?}");
+            let offer = &list.setup[0];
+            let release = list
+                .packages
+                .iter()
+                .find(|row| row.plugin_id == offer.plugin_id)
+                .expect("package");
+            let id = || ActionId::new(kr_ipc::new_uuid());
+            let grant = record.grant.grant_id;
+            let device_id = record.device_id;
+            let params = wire::PluginSetupParams {
+                action_id: id(),
+                grant_id: grant,
+                device_id,
+                environment_id: host.environment_id,
+                catalogue_id: release.build_catalogue_id.0.clone().expect("repo"),
+                plugin_id: offer.plugin_id.clone(),
+                version: release.build_version.0.clone().expect("version"),
+                package_digest: release.build_package_digest.0.clone().expect("digest"),
+                prior: offer.prior,
+                grant: offer.grant.clone(),
+            };
+            let target = ActionTarget::environment(host.environment_id);
+            let challenge: OwnerConfirmationRequestResult = typed(
+                &raw.mutate_naming_in(
+                    grant,
+                    raw.action_window_id(),
+                    Method::OwnerConfirmationRequest,
+                    id(),
+                    target.clone(),
+                    &OwnerConfirmationRequestParams {
+                        subject: ConfirmationSubject::PluginSetup(Box::new(params.clone())),
+                    },
+                )
+                .await
+                .expect("request"),
+            );
+            let proof = kr_pairing::confirm::sign_confirmation(
+                &keys.authorisation,
+                &challenge.request,
+                ConfirmationChannel::OwnerDevicePresence,
+            )
+            .expect("signed");
+            raw.mutate(
+                Method::OwnerConfirmationComplete,
+                id(),
+                target.clone(),
+                &OwnerConfirmationCompleteParams {
+                    proof,
+                    bootstrap_signer: Nullable::null(),
+                },
+            )
+            .await
+            .expect("answer");
+            let revision = host
+                .controller()
+                .catalogue()
+                .admission_revision()
+                .await
+                .expect("revision");
+            let owner = Arc::clone(host.controller().owner_authority());
+            let directory = Arc::clone(host.controller().devices());
+            let ran = Arc::new(AtomicBool::new(false));
+            let signalled = Arc::clone(&ran);
+            let looked = AtomicBool::new(false);
+            host.controller()
+                .catalogue()
+                .at_testing_point(move |point| {
+                    if point == TestingPoint::Look {
+                        looked.store(true, Ordering::SeqCst);
+                    }
+                    let when = match race {
+                        "program" | "report" => TestingPoint::Held,
+                        _ => TestingPoint::Commit,
+                    };
+                    if point == when
+                        && looked.load(Ordering::SeqCst)
+                        && !signalled.swap(true, Ordering::SeqCst)
+                    {
+                        match race {
+                            "program" => {
+                                std::fs::rename(&bin, bin.with_extension("moved")).expect("move")
+                            }
+                            "report" => {
+                                path.report_at(&directories, std::time::Instant::now())
+                                    .expect("replace");
+                            }
+                            "utc" => owner.pass_the_wall(Duration::from_secs(600)),
+                            "boot" => owner.pass(Duration::from_secs(600)),
+                            _ => assert!(
+                                directory
+                                    .revoke(device_id, kr_ipc::now_ms())
+                                    .expect("revoke")
+                            ),
+                        }
+                    }
+                });
+            let _ = raw
+                .try_answer_in(
+                    Some(grant),
+                    raw.action_window_id(),
+                    Method::PluginSetup,
+                    params.action_id,
+                    target,
+                    &params,
+                )
+                .await;
+            assert!(ran.load(Ordering::SeqCst), "{race}");
+            let receipt = host
+                .controller()
+                .catalogue()
+                .action_read(&record.principal(), params.action_id)
+                .await
+                .expect("read");
+            assert_eq!(
+                receipt.as_ref().map(|read| read.receipt.state),
+                Some(ReceiptState::Refused),
+                "{race}: {receipt:?}"
+            );
+            let expected = if race == "revoked" {
+                ErrorCode::OwnerConfirmationRequired
+            } else {
+                ErrorCode::PermissionDenied
+            };
+            assert_eq!(
+                receipt.as_ref().and_then(|read| read
+                    .receipt
+                    .error
+                    .as_ref()
+                    .map(|error| error.code)),
+                Some(expected),
+                "{race}: {receipt:?}"
+            );
+            assert_eq!(
+                host.controller()
+                    .catalogue()
+                    .admission_revision()
+                    .await
+                    .expect("current"),
+                revision,
+                "{race}"
+            );
+            drop(raw);
+            host.stop().await;
+        })
+        .await
+        .expect("bounded setup");
+    }
 }
