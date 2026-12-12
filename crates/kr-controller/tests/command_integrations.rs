@@ -1040,18 +1040,27 @@ async fn kr_req_07_45_the_list_of_agent_programs_puts_no_edited_document_into_fo
 
 /// KR-REQ-07.45: the list looks for an installed package by the rules of the release the
 /// installation holds, whatever the admissions say of it. An installation that is left disabled and
-/// whose own rule names `tadgemini` is not found by a program called `gemini`, which the compiled
-/// release's rule names, standing in a reported directory; and where the installation's stored
-/// manifest is gone the look is unknown, and the compiled release's rule is not used in its place.
+/// whose own rule names `own-rules-gemini` is not found by a program called `gemini`, which the
+/// compiled release's rule names, standing in a reported directory; and where the installation's
+/// stored manifest is gone the look is unknown, and the compiled release's rule is not used in its
+/// place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kr_req_07_45_the_list_of_agent_programs_looks_for_an_installed_release_by_its_own_rules() {
     use kr_protocol::agent_programs::{AgentProgram, ProgramLookup};
 
+    // The package contract has the integration's command be the executable name of one of the
+    // package's rules, so the package's one rule and its integration's command change together.
+    let mut shape = fixture::Shape {
+        executable: "own-rules-gemini",
+        ..fixture::Shape::gemini_cli(&[])
+    };
+    shape
+        .integration
+        .as_mut()
+        .expect("the shape declares an integration")["command"] =
+        serde_json::json!(shape.executable);
     let daemon = daemon_of(
-        &fixture::Shape {
-            executable: "tadgemini",
-            ..fixture::Shape::gemini_cli(&[])
-        },
+        &shape,
         &gemini(),
         Install::GrantedLeftDisabled(INTEGRATION_GRANT),
         None,
