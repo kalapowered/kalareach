@@ -295,7 +295,43 @@ impl Db {
             history::prepare(&tx, db.allocation.as_ref(), fresh).map_err(error)?;
         }
         tx.commit().map_err(error)?;
+        db.recover_uninstalls()?;
         Ok(db)
+    }
+
+    // Older catalogues could retain only a retired release for an uninstall before the first
+    // seed. Recover it before any commit can collect it. A replacement leaves an installation.
+    // Drop this check when no supported upgrade can bring such a catalogue.
+    fn recover_uninstalls(&mut self) -> CatalogueResult<()> {
+        use crate::authority::{Effect, committed};
+        use crate::seed::SeedAuthority;
+
+        let missing = "SELECT ?1 || r.environment_id || ':' || r.plugin_id, 'left'
+                       FROM retired_releases r
+                       WHERE NOT EXISTS (SELECT 1 FROM installations i
+                                         WHERE i.environment_id = r.environment_id
+                                           AND i.plugin_id = r.plugin_id)
+                         AND NOT EXISTS (SELECT 1 FROM settings
+                                         WHERE name = ?1 || r.environment_id || ':' || r.plugin_id)";
+        let prefix = [crate::seed::SEED_INSTALLED];
+        let needed: bool = self
+            .connection
+            .query_row(&format!("SELECT EXISTS ({missing})"), prefix, |row| {
+                row.get(0)
+            })
+            .map_err(|source| self.failure(&source))?;
+        if needed {
+            let pending = self.begin()?;
+            committed(&SeedAuthority, &Effect::Records, |permit| {
+                pending.run(permit, |changes| {
+                    changes.execute(
+                        &format!("INSERT OR IGNORE INTO settings (name, value) {missing}"),
+                        prefix,
+                    )
+                })
+            })?;
+        }
+        Ok(())
     }
 
     /// Returns the durability settings this connection runs under.

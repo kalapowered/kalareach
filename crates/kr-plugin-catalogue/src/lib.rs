@@ -3358,15 +3358,8 @@ impl Catalogue {
             let honoured = replaced_is_honoured(trust, changes, Some(&current)).unwrap_or(false);
             changes.retire_release(&retired_from(&current, honoured))?;
             changes.uninstall(environment_id, plugin_id)?;
-            // Once the seed has made its enrolment here, an owner's uninstall of a plugin the seed
-            // has not yet settled settles it, in the same commit: a seed that stopped part way, or
-            // a package it has not reached, never installs what the owner took out.
-            let record = format!("{}{plugin_id}", seed::SEED_INSTALLED);
-            if !changes.settings_with_prefix(seed::SEEDED)?.is_empty()
-                && changes.setting(&record)?.is_none()
-            {
-                changes.put_setting(&record, "left")?;
-            }
+            // The first bundle to carry this plugin may arrive after the retirement is collected.
+            changes.put_setting(&seed::uninstalled(environment_id, plugin_id), "left")?;
             Ok((
                 affected_bindings,
                 Transition::Uninstalled {

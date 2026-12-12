@@ -676,21 +676,12 @@ async fn an_owners_uninstall_and_disable_are_never_undone() {
     assert!(installed(&catalogue).is_none(), "the uninstall stays");
 }
 
-/// An installation the owner made before the first seed, from another repository, with a grant and
-/// in any state, is left as it is, whatever the seed's bundle carries; and removing it later
-/// installs nothing.
-#[tokio::test]
-async fn an_installation_made_before_the_seed_is_left_as_it_is() {
-    let home = tempfile::tempdir().expect("a temporary directory");
-    let other = tempfile::tempdir().expect("a temporary directory");
-    let mine = adapter(other.path()).await;
-    let bundle = seed_bundle(&adapter(home.path()).await);
-    let mut catalogue = offline(home.path());
-    // The owner's own repository, which holds the same plugin under other keys.
+async fn install_from_owner(catalogue: &mut Catalogue, mine: &Generation, name: &str) {
+    let id = kr_plugin_catalogue::RepositoryId::new(name).expect("an identifier");
     catalogue
         .enrol(
             Enrolment::new(
-                kr_plugin_catalogue::RepositoryId::new("mine").expect("an identifier"),
+                id.clone(),
                 RepositoryKind::Community,
                 mine.metadata_url(),
                 mine.targets_url(),
@@ -702,7 +693,6 @@ async fn an_installation_made_before_the_seed_is_left_as_it_is() {
             true,
         )
         .expect("the owner adopts the root");
-    let id = kr_plugin_catalogue::RepositoryId::new("mine").expect("an identifier");
     catalogue.sync(&id).await.expect("the owner syncs");
     let grant = InstallationGrant::with([
         PluginCapability::TerminalInput,
@@ -722,6 +712,137 @@ async fn an_installation_made_before_the_seed_is_left_as_it_is() {
         )
         .await
         .expect("the owner installs it");
+}
+
+#[tokio::test]
+async fn an_uninstall_before_the_first_seed_survives_restart_and_a_new_tester_root() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let other = tempfile::tempdir().expect("a temporary directory");
+    let mine = adapter(other.path()).await;
+    let mut catalogue = offline(home.path());
+    install_from_owner(&mut catalogue, &mine, "mine").await;
+    let owner = catalogue.repositories().expect("records")[0].clone();
+    assert!(
+        !installed(&catalogue)
+            .expect("installed")
+            .grant
+            .capabilities()
+            .is_empty()
+    );
+    catalogue
+        .uninstall(environment(), &plugin())
+        .expect("removed");
+    drop(catalogue);
+
+    let elsewhere = EnvironmentId::new(Uuid::from_bytes([1; 16]));
+    for round in 0..2 {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let generation = Generation::build(directory.path(), agent_spec(1)).await;
+        let trust = support::tester_trust_of(&generation);
+        let bundle = seed_bundle_trusting(&generation, trust.clone());
+        for start in 0..2 {
+            let mut catalogue = offline(home.path());
+            catalogue.trust_as(trust.clone());
+            let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+            assert!(outcome.failure.is_none(), "{}", outcome.report());
+            assert_eq!(outcome.enrolled, start == 0);
+            if start == 0 {
+                assert_eq!(outcome.activated, Some(bundle.generation()));
+            }
+            assert!(outcome.installed.is_empty(), "{}", outcome.report());
+            assert!(outcome.skipped.is_empty(), "{}", outcome.report());
+            assert!(installed(&catalogue).is_none(), "the uninstall stays");
+            assert!(catalogue.repositories().expect("records").contains(&owner));
+            if round == 0 && start == 1 {
+                let control = catalogue.seed(&bundle, elsewhere, budgets()).await;
+                assert_eq!(control.installed, [plugin()], "{}", control.report());
+                let there = catalogue
+                    .installation(elsewhere, &plugin())
+                    .expect("records")
+                    .expect("installed");
+                assert!(there.enabled && there.grant.capabilities().is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_upgrade_recovers_a_retired_uninstall_but_not_a_replacement() {
+    let other = tempfile::tempdir().expect("a temporary directory");
+    let mine = adapter(other.path()).await;
+    let replacement = tempfile::tempdir().expect("a temporary directory");
+    let next = Generation::build(
+        replacement.path(),
+        GenerationSpec {
+            keys: Some(mine.keys()),
+            ..adapter_spec(1)
+        },
+    )
+    .await;
+    for removed in [true, false] {
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let broker = Arc::new(support::HoldingBroker::default());
+        let mut catalogue = Catalogue::with_broker(
+            &home.path().join("catalogue"),
+            Arc::clone(&broker) as Arc<dyn BrokerBridge>,
+            local(),
+        )
+        .expect("a catalogue");
+        install_from_owner(&mut catalogue, &mine, "mine").await;
+        broker.hold(vec![live_release(
+            &installed(&catalogue).expect("installed"),
+        )]);
+        if removed {
+            catalogue
+                .uninstall(environment(), &plugin())
+                .expect("removed");
+        } else {
+            install_from_owner(&mut catalogue, &next, "next").await;
+        }
+        let before = installed(&catalogue);
+        drop(catalogue);
+        // The older format retained the live release but no pre-seed decision.
+        let db = rusqlite::Connection::open(
+            home.path()
+                .join("catalogue")
+                .join(kr_plugin_catalogue::db::DATABASE_FILE),
+        )
+        .expect("opens");
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM retired_releases", [], |row| row
+                .get::<_, i64>(0))
+                .expect("retirements"),
+            1
+        );
+        db.execute(
+            "DELETE FROM settings WHERE name LIKE 'seed_installed:%'",
+            [],
+        )
+        .expect("older records");
+        drop(db);
+
+        let mut catalogue = offline(home.path());
+        let bundle = seed_bundle(&adapter(home.path()).await);
+        let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
+        assert_eq!(outcome.activated, Some(bundle.generation()));
+        assert!(outcome.installed.is_empty(), "{}", outcome.report());
+        assert_eq!(outcome.left.contains(&plugin()), !removed);
+        assert_eq!(installed(&catalogue), before);
+    }
+}
+
+/// An installation the owner made before the first seed, from another repository, with a grant and
+/// in any state, is left as it is, whatever the seed's bundle carries; and removing it later
+/// installs nothing.
+#[tokio::test]
+async fn an_installation_made_before_the_seed_is_left_as_it_is() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let other = tempfile::tempdir().expect("a temporary directory");
+    let mine = adapter(other.path()).await;
+    let bundle = seed_bundle(&adapter(home.path()).await);
+    let mut catalogue = offline(home.path());
+    install_from_owner(&mut catalogue, &mine, "mine").await;
     catalogue
         .set_enabled(environment(), &plugin(), false)
         .await

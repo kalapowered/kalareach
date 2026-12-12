@@ -57,6 +57,12 @@ pub const DECLINED: &str = "declined:";
 /// The prefix of the record that says what the seed did with one bundled package.
 pub const SEED_INSTALLED: &str = "seed_installed:";
 
+// The owner removes one installation. Replacing a root clears the seed's own per-plugin
+// decision but must keep the owner's decision in each environment.
+pub(crate) fn uninstalled(environment_id: EnvironmentId, plugin_id: &PluginId) -> String {
+    format!("{SEED_INSTALLED}{environment_id}:{plugin_id}")
+}
+
 /// The prefix of the record that says where the seeded generation came from.
 pub const PROVENANCE: &str = "seed_provenance:";
 
@@ -1389,13 +1395,14 @@ impl Catalogue {
     ) -> CatalogueResult<Seeded> {
         let plugin_id = &package.plugin_id;
         let record = format!("{SEED_INSTALLED}{plugin_id}");
+        let removal = uninstalled(environment_id, plugin_id);
         let (existing, recorded) = self.db.read(|records| {
             Ok((
                 records.installation(environment_id, plugin_id)?,
-                records.setting(&record)?,
+                records.setting(&record)?.is_some() || records.setting(&removal)?.is_some(),
             ))
         })?;
-        if recorded.is_some() {
+        if recorded {
             return Ok(Seeded::Settled);
         }
         if existing.is_some() {
@@ -1469,7 +1476,7 @@ impl Catalogue {
                     .ok_or_else(|| CatalogueError::NotFound {
                         detail: format!("{id} was removed while the seed installed {plugin_id}"),
                     })?;
-                if changes.setting(&record)?.is_some() {
+                if changes.setting(&record)?.is_some() || changes.setting(&removal)?.is_some() {
                     return Ok((Seeded::Settled, Transition::SeedRecorded));
                 }
                 if let Some(existing) = changes.installation(environment_id, plugin_id)? {
