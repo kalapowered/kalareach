@@ -189,8 +189,7 @@ async fn a_root_marked_production_is_trusted_for_its_keys_and_never_as_productio
     assert!(release.permit(&generation.root_bytes_highest()).is_err());
 }
 
-/// A build names a signing root when it holds a production key or a development key, and a build
-/// with neither names none, so installs nothing from the generation it was compiled with.
+/// A production, development or tester key names a root. The bundle can have a different root.
 #[test]
 fn a_build_names_a_signing_root_only_where_it_holds_a_key() {
     assert!(!SeedTrust::named(Vec::new(), 1, None).names_a_root());
@@ -199,6 +198,22 @@ fn a_build_names_a_signing_root_only_where_it_holds_a_key() {
     assert!(
         SeedTrust::named(Vec::new(), 1, Some(vec!["a-development-key".to_owned()])).names_a_root()
     );
+    let bundle = SeedBundle::embedded().expect("a bundle");
+    let tester = |keys| {
+        SeedTrust::named(Vec::new(), 1, None).with_tester(
+            kr_plugin_catalogue::tester::TesterSet::new(
+                keys,
+                1,
+                kr_plugin_catalogue::tester::TesterPin::new(Vec::new()),
+            ),
+        )
+    };
+    let empty = tester(Vec::new());
+    assert!(!empty.names_a_root());
+    assert!(empty.permit(bundle.highest_root()).is_err());
+    let unrelated = tester(vec!["an-unrelated-key".to_owned()]);
+    assert!(unrelated.names_a_root());
+    assert!(unrelated.permit(bundle.highest_root()).is_err());
 }
 
 /// The development lineage's key identifiers this repository commits are the ones the published
@@ -220,6 +235,7 @@ fn the_committed_development_keys_are_the_ones_the_phrase_derives() {
 
     let bundle = SeedBundle::embedded().expect("the committed bundle is whole");
     let trust = SeedTrust::compiled();
+    // The production key set is empty at this revision.
     assert_eq!(trust.names_a_root(), cfg!(debug_assertions));
     // The committed root's role key is the derived one, so a build with debug assertions trusts it.
     let root = bundle.highest_root();
@@ -266,13 +282,11 @@ fn the_embedded_tester_root_is_the_one_the_build_trusts_as_the_tester_root() {
     );
 }
 
-/// A release trusts no bundled root until the production root exists: with this build's trust
-/// narrowed to a release's, the committed bundle is refused and nothing is written.
+/// Empty trust refuses the ordinary bundle and writes nothing.
 #[tokio::test]
-async fn a_release_refuses_every_bundle_and_writes_nothing() {
+async fn empty_trust_refuses_the_ordinary_bundle_and_writes_nothing() {
     let home = tempfile::tempdir().expect("a temporary directory");
     let mut catalogue = offline(home.path());
-    // A release's trust: no production keys committed, and no development set.
     let (lock, files) = {
         let committed = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bundled-plugins.lock"),

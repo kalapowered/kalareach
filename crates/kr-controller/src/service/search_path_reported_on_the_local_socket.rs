@@ -420,24 +420,44 @@ async fn with_a_record_and_nothing_installed_each_package_is_not_found_and_the_a
         kr_plugin_catalogue::SeedTrust::compiled().names_a_root()
     );
     let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("the bundled generation");
-    assert_eq!(
-        answer.trusts_a_signing_root,
-        bundle.trust().permit(bundle.highest_root()).is_ok()
-    );
+    if !answer.trusts_a_signing_root {
+        assert!(bundle.trust().permit(bundle.highest_root()).is_err());
+    }
+    if bundle
+        .trust()
+        .tester()
+        .is_some_and(|set| !set.keys().is_empty())
+    {
+        assert!(answer.trusts_a_signing_root);
+    }
+    let held: BTreeSet<_> = bundle
+        .packages()
+        .iter()
+        .map(|package| package.plugin_id.as_str())
+        .collect();
+    let listed_ids: BTreeSet<_> = answer
+        .packages
+        .iter()
+        .map(|package| package.plugin_id.as_str())
+        .collect();
     assert!(!answer.packages.is_empty());
-    let lists = |id| {
-        answer
-            .packages
-            .iter()
-            .any(|package| package.plugin_id.as_str() == id)
-    };
-    assert!(lists("kalareach/codex"));
-    assert!(lists("kalareach/claude-code"));
-    if bundle.trust().tester().is_some() {
-        assert_eq!(answer.packages.len(), 2);
-        assert!(!lists("kalareach/opencode"));
+    assert_eq!(answer.packages.len(), held.len());
+    assert_eq!(listed_ids, held);
+    assert!(held.contains("kalareach/codex"));
+    assert!(held.contains("kalareach/claude-code"));
+    let tester_lock = kr_plugin_sdk::bundle::BundleLock::from_slice(
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bundled-plugins-tester.lock"
+        )),
+        "tester lock",
+    )
+    .expect("the tester lock");
+    if bundle.lock() == &tester_lock {
+        assert_eq!(held.len(), 2);
+        assert!(!held.contains("kalareach/opencode"));
     } else {
-        assert!(lists("kalareach/opencode"));
+        assert!(held.contains("kalareach/opencode"));
     }
     let first = reported.display().to_string();
     for package in &answer.packages {
