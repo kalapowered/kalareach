@@ -19,6 +19,9 @@ const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 /** How long a case waits for the page to read the host's log again. */
 const READ = 20_000
 
+/** What the screen says of a press that landed on a control that had just taken the place. */
+const DROPPED = 'That press did nothing: the button had just changed.'
+
 /** What a software keyboard covers, in points: a common one. */
 const KEYBOARD = 260
 
@@ -235,6 +238,50 @@ for (const place of PLACES.filter((each) => each.text.scale === 1)) {
         expect(row.across > 0.5 && row.down > 0.5, `the state line lies over the last row (${String(row.across)} across, ${String(row.down)} down)`).toBe(false)
       }
     }
+  })
+}
+
+for (const place of PLACES) {
+  test(`a second tap on Stop inside its settle time is dropped and says so, and the state line stays where it was, on ${place.label}`, async ({
+    page
+  }) => {
+    await openSession(page, place)
+    const low = await lowRoomOf(page)
+    await writeWord(page)
+    const first = await tapAt(page, '.ms-send-button')
+    const line = page.getByTestId('send-state')
+    const stop = page.getByTestId('composer-interrupt')
+    await expect(stop, 'Stop took the place of Send').toBeVisible()
+    // The second tap of the double tap lands on the point of the first, which Stop now holds and has held for less than the
+    // settle time: it is the next call.
+    await page.touchscreen.tap(first.x, first.y)
+    const held = await boxOf(stop, 'Stop')
+    expect(first.x >= held.x && first.x <= held.x + held.width, 'the first point lies across Stop').toBe(true)
+    expect(first.y >= held.y && first.y <= held.y + held.height, 'the first point lies down Stop').toBe(true)
+    const dropped = page.getByTestId('press-dropped')
+    await expect(dropped).toHaveText(DROPPED)
+    await expect.poll(() => page.evaluate(() => window.krTestHost?.interrupts ?? -1), { message: 'the stops the host received' }).toBe(0)
+    // Nothing is held back for the dropped line: the state line is drawn where the session has room, and its words stand.
+    expect(drawn(await line.boundingBox()), `the state line is drawn where the session has room (low room: ${String(low)})`).toBe(!low)
+    expect((await line.textContent()) ?? '', 'the words of the state line stand in the page').not.toBe('')
+    // The words of the dropped press stand on the composer's top edge: they lie over neither the field nor the control.
+    const words = await dropped.boundingBox()
+    if (words !== null && drawn(words)) {
+      for (const [name, selector] of [
+        ['the field', '.m-session textarea[id^="composer-"]'],
+        ['the control in the place of Send', CONTROL]
+      ] as const) {
+        const other = await page.locator(selector).boundingBox()
+        if (other === null) continue
+        const over = overlap(words, other)
+        expect(over.across > 0.5 && over.down > 0.5, `the words of the dropped press lie over ${name} (${String(over.across)} across, ${String(over.down)} down)`).toBe(false)
+      }
+    }
+    // A tap after the settle time is a tap on Stop: the turn is stopped once, and the dropped words go.
+    await page.waitForTimeout(SETTLE_MS + 150)
+    await tapAt(page, '[data-testid="composer-interrupt"]')
+    await expect(dropped, 'the dropped words have gone').toHaveText('')
+    await expect.poll(() => page.evaluate(() => window.krTestHost?.interrupts ?? -1), { message: 'the stops the host received' }).toBe(1)
   })
 }
 
