@@ -3710,14 +3710,17 @@ test.describe("the phone's room for its terminal", () => {
             if (up === scroller || clips(up)) room = cut(room, up)
           }
           for (const along of [0.5, 0.15, 0.85, 0.3, 0.7]) {
-            for (const across of [0.5, 0.15, 0.85]) {
+            // Include the page margins beside a pane that spans the content width.
+            for (const across of [0.5, 0.15, 0.85, 0.05, 0.95]) {
               const x = room.left + (room.right - room.left) * across
               const y = room.top + (room.bottom - room.top) * along
               const met = document.elementFromPoint(x, y)
               if (met === null || !scroller.contains(met)) continue
               let free = true
               for (let each: Element | null = met; each !== null && each !== scroller; each = each.parentElement) {
-                if (moves(each, toward === 'down')) free = false
+                // A pane at its limit can still stop the turn from reaching the page.
+                const overscroll = getComputedStyle(each).overscrollBehaviorY
+                if (moves(each, toward === 'down') || overscroll === 'contain' || overscroll === 'none') free = false
               }
               if (free) return { x, y, step: Math.max(24, Math.round((room.bottom - room.top) / 3)) }
             }
