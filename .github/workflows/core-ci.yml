@@ -700,9 +700,11 @@ jobs:
 
       # The catalogue crate's cases that stand only with the feature of the tester set: the cases of
       # the compiled tester set and of the embedded tester bundle, and the twins of the cases that
-      # run without it. No other step builds the crate with the feature, and the Test step above
-      # builds it without. The default profile, as the Test step runs; the same cases in the release
-      # profile run on the build host. The Clippy step lints the crate with the feature.
+      # run without it. Three steps set the feature: a tester cut's build step, the held tester
+      # build of the shipped-hold gate, and this step with the second line of the Clippy step. No
+      # other step of this job builds the crate with it, and the Test step above builds it without.
+      # The default profile, as the Test step runs; the same cases in the release profile run on
+      # the build host.
       - name: The catalogue crate's cases with the tester feature
         timeout-minutes: 20
         run: cargo test --locked -p kr-plugin-catalogue --features tester-trust
@@ -1409,9 +1411,9 @@ jobs:
   # The programs a release ships hold none of the refusal that test builds carry for the account's
   # own launchd: each is built alone, in a target directory of its own, as a release tree builds
   # it, and the whole workspace is built in the release profile too, and the bytes of both are
-  # searched, after the test programs that carry the refusal are shown to hold it. A fourth build,
-  # the control daemon with the tester set, is shown to hold the key identifiers of the tester
-  # root, which no shipped program may hold. The check was
+  # searched, after the test programs that carry the refusal are shown to hold it. A second build
+  # (in the script's order), the control daemon with the tester set, is shown to hold the key
+  # identifiers of the tester root, which no shipped program may hold. The check was
   # the last step of the rust job and began after that job's tests: 67 of the 236 minutes the job
   # took in its last passing run. It reads nothing the other steps made:
   # `scripts/shipped-hold-gate.sh` builds from nothing, in a new temporary directory, and compiles
