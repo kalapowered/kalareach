@@ -748,7 +748,8 @@ impl PairedHosts {
     /// Returns it too when the attempt cannot be written, and when the marks of forgotten computers
     /// cannot be ended after it was: the attempt is then written, and the marks stand or have ended
     /// without proof. Where the write that ends the marks fails, the new attempt file stands and its
-    /// run fails; the next launch resumes it.
+    /// run fails. A launch resumes it, except where the marks stand and one of them names its host:
+    /// the launch then ends it.
     pub fn keep_attempt(&self, attempt: &PendingAttempt) -> Result<(), PairingFailure> {
         let _writing = self.lock();
         // Before anything is written, so a file that cannot be read stops the keep with the earlier
