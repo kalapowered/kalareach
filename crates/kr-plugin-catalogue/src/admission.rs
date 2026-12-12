@@ -623,7 +623,9 @@ pub(crate) fn plan(
             // the records and the build's pin alone decide still reaches a worker: the end of a
             // release that is disabled, that the allowlist leaves out, or whose identity the
             // pin refuses. A release that is the pinned one and whose build records cannot be
-            // shown is held back with its index.
+            // shown is held back with its index. The package's line gives the index's reason
+            // whichever of these holds it: the index's own remedy is said once for the
+            // catalogue, and installing the package again would read the same index.
             Lookup::Unreadable(error) => {
                 let key = (
                     installation.plugin_id.clone(),
@@ -647,8 +649,6 @@ pub(crate) fn plan(
                 withheld.insert(key);
                 let reason = if !installation.enabled {
                     NotAdmittedReason::Disabled
-                } else if let Some(refusal) = unpinned {
-                    NotAdmittedReason::TesterPackageNotPinned(refusal)
                 } else if !permitted(&installation.plugin_id) {
                     NotAdmittedReason::NotAllowed
                 } else {
