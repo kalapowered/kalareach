@@ -55,7 +55,7 @@ import type {
   OpenRequest,
   OtherHost,
   SetupList,
-  SetupStatus,
+  SetupFinish,
   OwnerView,
   PairingOrigin,
   PairingUnavailable,
@@ -718,7 +718,7 @@ export function tauriPort(): HostPort {
     setupList: (sessionId, opening) =>
       call<SetupList>('setup_list', { request: { session_id: sessionId, opening } }),
     setupAsk: (reference) => call<OwnerView>('setup_ask', { request: { reference } }),
-    setupFinish: (reference) => call<SetupStatus>('setup_finish', { request: { reference } }),
+    setupFinish: (reference) => call<SetupFinish>('setup_finish', { request: { reference } }),
     setupCancel: (visit) => call<void>('setup_cancel', { request: { visit } }),
     ownerConfirmations: () => call<OwnerView>('owner_confirmations', {}),
     ownerConfirmationReview: (reference) =>

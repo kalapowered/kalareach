@@ -1168,9 +1168,12 @@ export function MobileSession({
     showsLiveScreen &&
     rights?.includes('host.manage') &&
     start.armed === null &&
-    !chips.flying &&
-    (palette.kind === 'no-offer' || (palette.kind === 'starts' && palette.lit))
-      ? setupPrompt(paletteReads.reading)
+    !chips.flying
+      ? paletteReads.reading === null && paletteReads.unread !== null
+        ? undefined
+        : (palette.kind === 'no-offer' || (palette.kind === 'starts' && palette.lit))
+          ? setupPrompt(paletteReads.reading)
+          : null
       : null
 
   const send = useCallback(
@@ -2035,9 +2038,10 @@ export function MobileSession({
       {fileOffer.reason}
     </p>
   )
-  const setupChoices = setup !== null && token ? (
+  const setupChoices = token ? (
     <AgentSetup
-      key={JSON.stringify([sessionId, token, visit.number, setup])}
+      key={JSON.stringify([sessionId, token, visit.number])}
+      prompt={setup}
       port={port}
       session={sessionId}
       opening={token}

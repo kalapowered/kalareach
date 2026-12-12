@@ -90,7 +90,7 @@ import type {
   OpenRequest,
   OtherHost,
   SetupList,
-  SetupStatus,
+  SetupFinish,
   OwnerView,
   PairingUnavailable,
   PairingSources,
@@ -1215,7 +1215,7 @@ export interface FakeHostControls {
   setConfirmations(view: OwnerView): void
   /** What the next review answers. */
   setReviewOutcome(outcome: ReviewOutcome): void
-  setSetup(list: SetupList, review: OwnerView, result: SetupStatus): void
+  setSetup(list: SetupList, review: OwnerView, result: SetupFinish): void
   readonly setupCalls: string[]
   /** The references the page asked to review, in order. */
   readonly reviewed: string[]
@@ -1607,7 +1607,7 @@ export function fakeHost(
   const setupCalls: string[] = []
   let setup: SetupList = { visit: 'empty', host_device_id: 'studio', environment_id: 'local', rows: [] }
   let setupReview: OwnerView = { ceremony: 'none', requests: [] }
-  let setupResult: SetupStatus = 'refused'
+  let setupResult: SetupFinish = 'refused'
   const reviewed: string[] = []
   let registering: Promise<void> = Promise.resolve()
   /** Adds `listener` to `set` once registration completes, and resolves then with its stop. */
@@ -3626,7 +3626,12 @@ export function fakeHost(
         ...setup,
         visit: `${setup.visit}-next`,
         rows: setup.rows.map((row) =>
-          row.reference === reference ? { ...row, reference: null, status: setupResult } : row
+          row.reference === reference && setupResult !== 'not_sent'
+            ? {
+                ...row, reference: null, status: setupResult,
+                previous: setupResult === 'completed' || setupResult === 'refused' ? setupResult : row.previous
+              }
+            : row
         )
       }
       return Promise.resolve(setupResult)
