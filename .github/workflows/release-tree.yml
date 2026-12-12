@@ -254,7 +254,7 @@ jobs:
           for executable in $EXECUTABLES; do
             build=(cargo build --locked --release --target "$TARGET" -p "${executable%/*}" --bin "${executable#*/}")
             if [ "$CUT" = tester ] && [ "$executable" = kr-controller/kr-controller ]; then
-              build+=(--features kr-plugin-catalogue/tester-trust)
+              build+=()
             fi
             echo "build line: ${build[*]}"
             "${build[@]}"
