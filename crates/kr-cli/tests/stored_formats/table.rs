@@ -239,17 +239,6 @@ pub fn known() -> Vec<Known> {
             "e799e9f01ab42d78a4fd7dcc2d4611e41cfbd1900a5e2c0b620ae7490bfb955c",
         ),
         words_of(
-            "catalogue",
-            "repository kinds",
-            literal(&["official", "vendor", "community", "local", "mirror"]),
-            Some("crates/kr-plugin-catalogue/src/db.rs"),
-            &[(
-                "crates/kr-plugin-catalogue/src/repository.rs",
-                "RepositoryKind",
-            )],
-            "79096143ddb5237b2adb39514d7c187c29edb14840a5af10d20ed199a733c75a",
-        ),
-        words_of(
             "transfers",
             "snapshot states",
             literal(&["reserving", "open", "failed", "expired", "released"]),
@@ -1052,6 +1041,20 @@ pub fn table() -> Vec<Store> {
                 protocol::<catalogue::PluginGrantResult>("PluginGrantResult"),
                 protocol::<kr_protocol::error::ProtocolError>("ProtocolError"),
                 protocol::<kr_plugin_sdk::capability::CapabilityRequest>("CapabilityRequest"),
+                Kept::Source("crates/kr-plugin-catalogue/src/db.rs", &["SetupHistory"]),
+                Kept::Source(
+                    "crates/kr-plugin-catalogue/src/repository.rs",
+                    &["RepositoryKind"],
+                ),
+                Kept::Words("repository kinds", {
+                    use kr_plugin_catalogue::RepositoryKind::{
+                        Community, Local, Mirror, Official, Vendor,
+                    };
+                    [Official, Vendor, Community, Local, Mirror]
+                        .into_iter()
+                        .map(|kind| kind.as_str().to_owned())
+                        .collect()
+                }),
                 Kept::Source(
                     "crates/kr-plugin-catalogue/src/trust.rs",
                     &["MetadataVersions"],

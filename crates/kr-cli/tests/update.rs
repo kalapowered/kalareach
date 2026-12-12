@@ -11883,9 +11883,43 @@ async fn privacy_mode_is_turned_on_and_off(host: &Host) {
     }
 }
 
+async fn seeded_catalogue(root: &std::path::Path, host: &Host) -> std::path::PathBuf {
+    use kr_plugin_catalogue::{Catalogue, SeedBundle, SeedPoint, transport::RepositoryTransport};
+    let environment = host.tree.environment_id();
+    let bundle = SeedBundle::format_fixture().expect("a bundle");
+    let mut catalogue = Catalogue::open(
+        root,
+        std::sync::Arc::new(RepositoryTransport::local_only("offline fixture")),
+    )
+    .expect("catalogue");
+    catalogue
+        .record_creation(environment)
+        .expect("first generation");
+    catalogue.set_fetches_network(false);
+    // Enrolment commits every schema object. The census does not depend on metadata expiry.
+    catalogue.stop_seed_at(Some(SeedPoint::AfterEnrolment));
+    let seeded = catalogue
+        .seed(
+            &bundle,
+            environment,
+            kr_plugin_sdk::limits::RepositoryBudgets::defaults(),
+        )
+        .await;
+    assert!(seeded.enrolled, "{}", seeded.report());
+    drop(catalogue);
+    let path = root.join(kr_plugin_catalogue::db::DATABASE_FILE);
+    let version: i64 = rusqlite::Connection::open(&path)
+        .expect("a database")
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("version");
+    assert_eq!(version, kr_plugin_catalogue::db::SCHEMA_VERSION);
+    path
+}
+
 /// What this build says of every store, with the definitions of each database as the daemon's files
 /// hold them.
-fn observed_stores(host: &Host) -> Vec<stored_formats::Observed> {
+async fn observed_stores(host: &Host) -> Vec<stored_formats::Observed> {
+    let seeded = seeded_catalogue(&host.scratch("seeded-catalogue"), host).await;
     let environment = host.tree.environment();
     stored_formats::table::table()
         .iter()
@@ -11909,6 +11943,7 @@ fn observed_stores(host: &Host) -> Vec<stored_formats::Observed> {
                                     panic!("no record of the store {} was made", store.entry.store)
                                 })
                         }
+                        None if store.entry.store == "catalogue" => seeded.clone(),
                         None => environment.state_dir().join(&store.entry.path),
                     };
                     assert!(
@@ -11917,15 +11952,7 @@ fn observed_stores(host: &Host) -> Vec<stored_formats::Observed> {
                         store.entry.store,
                         file.display()
                     );
-                    let mut definitions =
-                        stored_formats::ddl_of(&file).expect("the database's definitions");
-                    // The daemon here starts without a bundle. Cover the schema it adds when it seeds.
-                    if store.entry.store == "catalogue" {
-                        definitions.push(stored_formats::normalise_sql(
-                            kr_plugin_catalogue::db::history_schema(),
-                        ));
-                    }
-                    definitions
+                    stored_formats::ddl_of(&file).expect("the database's definitions")
                 }
                 _ => Vec::new(),
             };
@@ -11943,7 +11970,7 @@ async fn the_lock_names_every_store_at_the_version_and_digest_the_code_has() {
     let host = a_host_whose_daemon_has_run().await;
     let found = stored_formats::findings(
         &stored_formats::Lock::committed(),
-        &observed_stores(&host),
+        &observed_stores(&host).await,
         &stored_formats::table::named(),
     );
     assert!(
@@ -13212,7 +13239,7 @@ async fn write_the_lock() {
     };
     let lock = stored_formats::write(
         committed.as_ref(),
-        &observed_stores(&host),
+        &observed_stores(&host).await,
         &stored_formats::table::named(),
     )
     .unwrap_or_else(|refused| panic!("the lock is not written:\n{}", refused.join("\n")));
