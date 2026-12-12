@@ -383,6 +383,29 @@ describe("what the phone's composer and Stop send from a window above the live s
     expect(held).toEqual([])
   })
 
+  it("sends the composer's text with no move while the view's link is being held again, where its window was left above", async () => {
+    // A view that attaches again has no link yet, and the screen it drew before stays with its window above. As an
+    // ended view has none, it has no live screen to return to: the composer's command goes with no move, as it goes
+    // from a view at the live screen. This is meant, not an omission. It is a guard too.
+    const { person, order, held, controls } = await scene('above, tray shut')
+    // The link of the next opening is not given to the page until the case lets it go.
+    controls.holdTerminalOpens()
+    act(() => {
+      controls.terminalViews[0]?.end('The connection went.')
+    })
+    await person.click(await screen.findByTestId('attach-again'))
+    await waitFor(() => {
+      expect(controls.terminalViews).toHaveLength(2)
+    })
+    await written(person, 'ls')
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      expect(order.length).toBeGreaterThan(0)
+    })
+    expect(order).toEqual(['submit'])
+    expect(held).toEqual([])
+  })
+
   it("sends the composer's text with no move of the window while the window is at the live screen", async () => {
     const { person, order, held } = await scene('at the live screen')
     await written(person, 'ls')
