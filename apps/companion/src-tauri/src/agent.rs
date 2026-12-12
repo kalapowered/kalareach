@@ -715,8 +715,8 @@ impl WorkerLinks {
     /// A link opened for a session screen is not let go here. Its connection ending is what its
     /// watch reaches the host again for, and closing it says so.
     pub(crate) fn forget(&self, state: &AppState, session_id: SessionId, link: &Arc<Link>) {
-        // A choice that is not known reads here as this machine's own links, as none in use does:
-        // that is the safe direction, since a close can only end a link.
+        // A choice that is not known reads here as none in use: only the link that this machine's
+        // own slot holds for the session is let go and closed, and no link of a pairing is touched.
         if state
             .paired_context()
             .is_ok_and(|context| context.is_some())
