@@ -1108,7 +1108,13 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
     // device's alone; the host alone needs no session, so it asks for session.view only when a
     // session is named. `agent.instances` is the part of a snapshot a view of an agent needs, and
     // carries none of the screen, so a grant without the live screen is served it.
+    // Phone clients display slash commands separately from message completions.
     let phone = [
+        (
+            "agent.terminal_commands",
+            EffectClass::Read,
+            MethodGroup::AgentState,
+        ),
         ("session.open", EffectClass::Read, MethodGroup::Sessions),
         (
             "agent.instances",
