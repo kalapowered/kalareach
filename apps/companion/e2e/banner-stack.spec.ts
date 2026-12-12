@@ -8,6 +8,7 @@
  * Dismiss control, stands in the list under it.
  */
 
+import { platform } from 'node:os'
 import { env } from 'node:process'
 
 import { expect, test, type Locator, type Page } from './page-errors'
@@ -380,7 +381,8 @@ for (const phone of PHONES) {
 // A control that a key brings into view while only part of it shows is put clear of the soft edge: the
 // edge covers neither its words nor its focus ring.
 test('a key that brings Dismiss into view puts it clear of the soft edge, at the largest text on 320 by 568', async ({
-  page
+  page,
+  browserName
 }) => {
   await openWithNotices(page, SMALL, '312%')
   const stack = page.locator('.ms-banners')
@@ -406,7 +408,8 @@ test('a key that brings Dismiss into view puts it clear of the soft edge, at the
     return edge !== undefined && box.top < edge && box.bottom > edge
   }), { message: 'Dismiss crosses the lower edge before Tab' }).toBe(true)
   await expect(stack).toBeFocused()
-  await stack.press('Tab')
+  // On macOS, WebKit needs Option+Tab to reach a button.
+  await stack.press(browserName === 'webkit' && platform() === 'darwin' ? 'Alt+Tab' : 'Tab')
   await expect(dismiss).toBeFocused()
   // How far its box lies into the zone of an edge that is drawn: none where no edge is drawn.
   const intrusion = () =>
