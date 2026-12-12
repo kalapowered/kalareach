@@ -1674,6 +1674,13 @@
   grid-template-columns: repeat(auto-fit, minmax(calc(2.75rem + 24px), 1fr));
 }
 
+/* Android WebView can keep the entrance offset in its accessibility bounds.
+   Release the spring's inline transform only while the sheet is at rest. */
+:root[data-surface='android'] .sheet[data-presentation='here'] {
+  transform: none !important;
+  will-change: auto;
+}
+
 /* A sheet rests on the bottom edge: what it holds clears a home indicator or a gesture bar. */
 .m-shell .sheet {
   padding-block-end: var(--safe-bottom);

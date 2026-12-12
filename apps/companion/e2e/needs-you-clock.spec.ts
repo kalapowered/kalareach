@@ -151,7 +151,10 @@ test('a stationary tap on the grip during arrival lets the answers settle', asyn
   await page.clock.runFor(96)
   const grip = await page.getByTestId('sheet-grip').boundingBox()
   if (grip === null) throw new Error('the grip has no rectangle')
-  const offset = () => sheet.evaluate((node) => new DOMMatrix(getComputedStyle(node).transform).m42)
+  const offset = () => sheet.evaluate((node) => {
+    const transform = getComputedStyle(node).transform
+    return transform === 'none' ? 0 : new DOMMatrix(transform).m42
+  })
   const held = await offset()
   expect(held).toBeGreaterThan(1)
   await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
