@@ -1475,13 +1475,16 @@ nothing.
 The agents are `codex`, `claude-code`, `opencode`, `gemini-cli`, `kimi-code-cli` and `qoder-cli`. A
 project scope with no `--project-dir` means this directory.
 
-`kr skill status` reports what is installed and lists anything that has changed since, including an
-installation that began and did not finish. `kr skill remove` undoes exactly what the installation
-recorded, and leaves alone anything that changed after it was written. Both print the change
-manifest: every directory created, every file written, and the configuration entry added.
+`kr skill status` can report the skill as not installed even when files or hooks remain. Check
+the status for a list of changes. `kr skill remove` reports what was removed and what was kept.
+Removing at the user scope also prevents auto install on setup for that connection.
 
-What cannot be done safely is refused before anything changes: a file or a server entry this host
-did not write, a JSON configuration document that names a member twice in one object, and a
+On install, it checks for skill files that it doesn’t own and refuses to use symlinks for skill
+files. It also checks if skill files have been changed before replacing them, and leaves a file
+alone if it detects a change. By then it may have already written some other files.
+
+The installer also refuses a server entry the host did not write, a JSON configuration
+document that names a member twice in one object, and a
 configuration document whose access controls a replacement could not carry. On macOS and Linux that
 is a document with an access-control list, or one whose owner or group is not the one a replacement
 written beside it would get. On Windows it is a document with another owner, a protected, absent or
@@ -1493,6 +1496,11 @@ document inherited from it, and a document moved in from another directory. A co
 stops the change there, after whatever was written before it. After an interrupted installation,
 `kr skill install` says so and lists under `unresolved` anything that neither it nor a removal can
 account for.
+
+If the host can’t confirm the outcome, check the status before issuing a new installation or
+removal command. To install again after removing, use the current `kr skill install` command. If
+the daemon is out of date and doesn’t recognise the user installation method, restart it or
+update the host.
 
 The result of an installation also holds `next_steps`: what only the person can do next, such as
 trusting Codex's hooks. An installation that has only these is finished. The command prints them

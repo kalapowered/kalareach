@@ -226,7 +226,7 @@ package and registers the tool server. User installations use `agent_tools.insta
 installations use `agent_tools.install`. Only an explicit user installation reverses a removal.
 `kr skill status` reports what
 is installed and what has changed since, through `agent_tools.status`; `kr skill remove` undoes
-exactly what the installation recorded, through `agent_tools.remove`.
+recorded changes where safe, through `agent_tools.remove`.
 
 The agents are `codex`, `claude-code`, `opencode`, `gemini-cli`, `kimi-code-cli` and `qoder-cli`.
 `manifest.json` in the skill package lists, for each one, where the skill goes at each scope, which
@@ -238,12 +238,13 @@ Three properties make an installation safe to undo:
 * **Every change is recorded with the digest of what it wrote.** The record lives in this host's
   own state directory, not in the agent's, so an agent that rewrites its configuration cannot lose
   it. A removal undoes what the record owns, taking files and server entries before the directories
-  that hold them and a deeper directory before a shallower one, and stops at anything whose digest
-  no longer matches, because a changed file is somebody's edit. `kr skill status` prints that order
-  before anything is undone.
-* **Nothing is written until everything has been checked.** An installation refuses a file or a
-  server entry that is already there and that this host did not write, and it refuses before its
-  first write, so a refusal leaves the agent's tree exactly as it found it.
+  that hold them and a deeper directory before a shallower one. It leaves changed files alone.
+  `kr skill status --agent <agent> --scope <user|project> --json` lists that order under
+  `status.removal` before anything is undone.
+* The installer checks skill files and the server entry before starting an installation. It
+  refuses a symbolic link in place of a skill file, even a broken link. It checks each skill
+  file again before replacing it, and if it detects that you have changed it or created a new
+  one in the same place then it won't replace it. (But it may have changed other skill files.)
 * **Other settings survive.** A TOML configuration is edited in place with a format-preserving
   editor, so ordering and comments are untouched. A JSON configuration is read with the place of
   every member: the server entry is spliced in, the removal takes it out again, and every byte that
@@ -315,8 +316,43 @@ entry that no longer holds what the record names has to be looked at by hand: th
 adopt it from a digest, because a digest proves content and not authorship. And a note about
 something the installation no longer touches at all cannot be resolved by installing again; the
 installation stays open, `kr skill install` lists it under `unresolved`, `kr skill status` repeats
-it and says the installation did not finish, and `kr skill remove` leaves it alone. Removing the
-installation clears the record, after which a fresh installation starts from nothing.
+it and says the installation did not finish, and `kr skill remove` leaves it alone.
+
+Removing a project installation deletes its installation record. Removing a user installation
+records your choice in this environment even if there was nothing to uninstall. The controller
+records the fact that you asked for it to be removed before it starts trying to remove it. Once
+removal finishes, the record no longer claims any files. But you should check what your remove
+command left, because a hook you edited may still run.
+
+Once you have removed a user installation the only way to let setup repair it again is to
+install it explicitly. The controller records the files that it puts in place, but leaves the
+state as `reinstalling`. Only when nothing remains unresolved and it has saved the result of the
+action in a durable way will it change the record to `installed`. If it cannot do this then it
+will write to the controller log. The command can report success while the record still says
+`reinstalling`. Even if it records that it is installed, it may not be able to flush the
+directory to disk.
+
+If you are not sure of the result of a command then check its status with
+`kr skill status --agent <agent> --scope user`. A retry of the same action returns its saved
+result without repeating the change. If all that is left is the dispatch marker then the outcome
+stays unknown. If you restart the controller or
+replay the same action then it won't complete the installation. If status still reports an
+unconfirmed reinstallation, resolve any problems and then run
+`kr skill install --agent <agent> --scope user` explicitly again.
+
+If the controller cannot find a current installation record for a user connection then it will
+look for evidence of removal in the action records for that agent. A user removal, a protected
+reinstall or a decision by setup to skip the agent can block automatic installation. (If setup
+skipped the agent and didn't record why, that receipt alone can't tell you that the removal
+completed.) It doesn't use the names or dates of the receipts to decide the order that they
+arrived in.
+
+If there is a single legacy record that conflicts with removal evidence then the host won't try
+to repair the installation automatically. Use the current install command if you want to install
+it again. If there are multiple installation records for the same user installation then the
+host refuses status, installation and removal. Move the other records aside only if you can
+identify the one for this host. Keep them all if you are not sure. If there is no surviving
+evidence of removal then setup can install the connection again.
 
 ## What contact is not
 

@@ -237,23 +237,26 @@ inconsistent, setup will skip that agent and recommend that you check its status
 If you want to remove an agent connection, run `kr skill remove --agent codex --scope user` or
 `kr skill remove --agent claude-code --scope user`, as appropriate. The controller will remember
 that you want the agent off, even if there was no installation to remove. If removal stops after
-the controller has remembered your choice, run the command again to finish the removal. Once the
-controller records the removal, setup will leave that agent off even after a restart or if
-`setup.json` is missing.
+the controller has remembered your choice, run the command again to finish the removal.
+
+A completed user removal prevents automatic reinstallation in this environment, even if you
+restart and lose `setup.json`. If the host loses the installation record, it can still recognise
+a removal from the remaining [action records](../contact/README.md#installing-the-skill).
+Without evidence, setup can reconnect the agent. If
+you want to leave the agents alone, you can skip this step with `kr setup --skip agents`.
 
 To reconnect the agent, run `kr skill install --agent codex --scope user` or
 `kr skill install --agent claude-code --scope user`, as appropriate. If the reinstall stops or the
 installation is unable to resolve a hook, correct the problem before you run that command again.
 Setup will not complete that reinstall. Only a completed explicit installation clears the removal
-decision. (If an older host cannot handle the request, update the host and use its current command
-line.)
+decision.
 
-After upgrading, when a user installation request finds neither a current nor a legacy
-installation record, the controller will check for a valid receipt for an applied user removal of
-that agent and, if it finds one, remember your choice without trying to determine the order of the
-receipts. If the controller finds conflicting installation records, or cannot read the evidence it
-needs, it will not install the integration. If no evidence of the removal survives, setup can
-connect the agent again, unless you use `--skip agents`.
+If the running daemon does not recognise the user installation method, the current command will
+not try the old method. If you have already updated the host, restart it with `kr host restart`.
+Otherwise, update the host and use a matching command line.
+
+If the controller finds conflicting installation records, or cannot read the evidence it
+needs, it will not install the integration.
 
 A successful exit from `kr skill install` alone does not mean the work finished. Setup must be
 able to read a consistent result for the requested agent and user scope before it reports a
@@ -274,10 +277,23 @@ JSON output of `kr setup --yes --json`, setup will list the agents it tried to i
 unable to in the agents step detail. If you explicitly install the tools with `--json`, the
 installer reports its `next_steps` list, which the setup summary omits.
 
-If setup did not encounter any of the above problems, but the host has a record of a removal,
-setup will report `left off`, even if it installed the other agent. This does not count as
-unfinished. In terminal output, setup shows how to reconnect the agent. Setup leaves that agent’s
-files alone in that case. Check the status if removal was interrupted.
+If setup leaves an agent unchanged after a recorded removal, check the agent's settings. Hooks
+may still be active. If there are no other problems, the step reports `left off` even if it
+connected the other agent this time. That result alone does not leave setup unfinished.
+
+If the host reports an unfinished removal or reinstallation, or it cannot confirm the
+installation state, setup leaves the agent's files alone and exits with status 1, without saying
+that KalaReach is ready. In the JSON report from `kr setup --yes --json`, `ok` is false, the
+agents step will be marked as `failed` (or `partly done` if it connected the other agent this
+time), and the detail will tell you the problem, and the command you need to run to deal with
+it. (If setup cannot read the status before requesting installation, the separate rule above
+applies.)
+
+If you stopped in the middle of removing the connection, setup will give you the command to
+complete the removal. If you stopped in the middle of reinstalling the connection, resolve any
+reported conflicts and use the explicit install command above. If setup cannot confirm the
+installation state, it will tell you to check the status first. A report that the skill is not
+installed does not mean that all hooks are inactive.
 
 ## Signing the computer in
 

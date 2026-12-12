@@ -74,7 +74,7 @@ kr list
 
 ## 4. Take the agents' entries out
 
-`kr setup` connects `claude-code` and `codex`, for your user. Run the pair for each one:
+`kr setup` can connect `claude-code` and `codex`, for your user. Run the pair for each one:
 
 ```
 kr skill status --agent claude-code --scope user
@@ -83,12 +83,15 @@ kr skill status --agent codex --scope user
 kr skill remove --agent codex --scope user
 ```
 
-`kr skill remove` takes out the skill, the tool server entry and the hook elements that the
-installation recorded. It asks the running host to do it, which is why this step comes before the
-host stops. It names the elements that it recorded and leaves, such as a hook element that you
-changed. It has no record of an entry that you wrote yourself. Open each agent's settings file and
-look for an entry that still runs `kr agent hook` or names the product's server. Take that entry
-out by hand and change nothing else there.
+`kr skill remove` asks the running host to remove the recorded entries, which is why this step
+comes before the host stops. It has no record of an entry that you wrote yourself.
+
+Check what the removal command kept. Hooks you changed or that the host cannot account for may
+still run. If the outcome is unknown, check the status before trying again. If the removal was
+interrupted, run the command again while the host is running.
+
+Open each agent's settings file and look for an entry that still runs `kr agent hook` or names
+the product's server. Take that entry out by hand and change nothing else there.
 
 You may have connected another agent (`opencode`, `gemini-cli`, `kimi-code-cli` or `qoder-cli`), or
 connected an agent for one project with `--scope project`. Use the same pair with that agent's name;
@@ -302,9 +305,11 @@ secrets themselves, so this page gives no command for it.
 
 - After steps 1 to 3 nothing is removed. A host runs, perhaps one that step 2 started, and the
   sessions that you closed are closed. Nothing needs to be put back.
-- After steps 4 to 6 the agents' entries are gone, this host is signed out and the daemon is
-  stopped. `kr setup` connects the agents again, and you sign in again. Where step 7 has not run,
-  the login item or the service starts the host at the next login.
+- When you have performed steps 4 through 6, the host is signed out and the daemon is stopped.
+  Setup respects a recorded user removal. If you want to reconnect, start the host and [install
+  the tools explicitly](setup.md#agent-connections) for each agent that you want to use. Then,
+  sign in again. If you have not done step 7, the login item or service starts the host at the
+  next login.
 - After steps 7 to 10 nothing starts the host, the shell has no entries from `kr`, and `kr` is off
   the search path, though its programs are still in the store. `kr setup` puts these back; call
   `kr` by its full path to run it.

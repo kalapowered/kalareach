@@ -754,16 +754,19 @@ rollback even if you do not remove the integration. The host checks two differen
 separately for each environment. If the target release lists either store and can only read it up
 to version 2, a version 3 file in that store prevents the switch to that release.
 
-The `agent-tools` store records your removal at version 3 if you remove an integration at user
-scope even if it has not been installed. Version 3 also applies during removal and an explicit
-reinstall at user scope. If the reinstall completes successfully, the installation record can
-still be at version 3. An ordinary first installation uses version 2 for this record.
+The `agent-tools` store records a user removal at version 3 even if there was nothing to
+uninstall. The installation record stays at version 3 during a protected reinstall, after it
+finishes and through later repairs. An ordinary first installation uses version 2 for this
+record.
 
-The `agent-tool-actions` store uses version 3 to store the result of a new user installation
-request from either setup or the explicit install command. This includes leaving a removed agent
-off and reporting an unfinished installation with unresolved changes. It is used at version 2 to
-store the dispatch markers, the result of removing an integration and the result of installing an
-integration at project scope.
+The `agent-tool-actions` store records results from the current user installation method at
+version 3, including a skip or an unfinished change. A user removal, a reinstall after removal
+or a setup request that leaves a protected connection unchanged uses version 3 for both the
+dispatch marker and the result. An interruption can therefore block rollback before the host
+records a result.
+
+The version of the dispatch marker will be 2 for an ordinary first installation. A project
+installation or removal uses version 2 for both the marker and the result.
 
 Make sure you are using a release that can read both stores. You can use
 `kr host update --archive <file>` to update the host with a compatible archive. Keep the records

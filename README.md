@@ -130,9 +130,13 @@ on your path. If a host is running, it will also try to connect them for your us
 `kr setup --skip agents`.
 
 If the setup command finds their connections intact, it will leave them alone. You can always run
-the command again if you later install an agent. If you previously removed an agent connection
-with `kr skill remove` at the user scope, and the host remembers this, the setup command will not
-turn it on. To turn it back on, run `kr skill install --agent codex --scope user` or
+the command again if you later install an agent.
+
+Setup leaves a recorded user removal alone. Hooks can still be active. If setup reports an
+interrupted change or cannot confirm the installation state, follow the [recovery
+instructions](docs/host/setup.md#agent-connections) for that agent.
+
+To reconnect, run `kr skill install --agent codex --scope user` or
 `kr skill install --agent claude-code --scope user`. If installation of an agent connection stops
 part way through, look for the problem it reports before trying again.
 
