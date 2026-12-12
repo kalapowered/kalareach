@@ -1567,8 +1567,9 @@ impl Broker {
         })
     }
 
-    /// Derives slash commands from the current binding. A hold or a missing, invalid or
-    /// out-of-range version hides declared commands. Ending and revoked bindings do not count.
+    /// An image hold on the instance or a missing, invalid or out-of-range version hides
+    /// declared commands. Exclude ending bindings and those disabled by revocation.
+    /// A warning alone leaves the binding live.
     ///
     /// # Errors
     ///
@@ -1585,7 +1586,7 @@ impl Broker {
             )));
         }
         let instance = params.subject.application_instance_id;
-        let binding = state.binding_state(instance)?;
+        let binding = state.binding_state_with_fence(instance)?;
         let live = state.bindings.values().find(|candidate| {
             candidate.application_instance_id == instance && !candidate.ending && !candidate.revoked
         });

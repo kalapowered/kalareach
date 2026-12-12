@@ -2064,8 +2064,7 @@ pub mod fixture {
                 serde_json::json!(format!(">={}, <0.2.0", kr_plugin_sdk::version::SDK_VERSION));
         }
         if let Some(declared) = &shape.attachments {
-            // The table that routes a prompt's files carries a member that arrived at this crate's
-            // own SDK, so the range starts there.
+            // The fixture selects the current SDK for the attachment route.
             manifest["sdk_range"] =
                 serde_json::json!(format!(">={}, <0.2.0", kr_plugin_sdk::version::SDK_VERSION));
             manifest["attachments"] = declared.clone();

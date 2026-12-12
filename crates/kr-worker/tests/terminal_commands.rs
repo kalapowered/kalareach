@@ -330,9 +330,8 @@ fn the_one_test_of_a_qualified_build_says_each_of_its_three_answers() {
     assert_eq!(json!(table.terminal_commands), declared());
 }
 
-/// One document for each of the three states, made by the worker's own function and read back by
-/// the protocol's own reader. Where `KR_TERMINAL_COMMANDS_FIXTURE` names a file, the three are
-/// written there as one JSON object, which the page's reader of the result is fed.
+/// Read each worker result back through the protocol. If `KR_TERMINAL_COMMANDS_FIXTURE`
+/// names a file, export all three states as one JSON object for the page tests.
 #[test]
 fn the_worker_makes_a_document_for_each_state_and_exports_them_on_request() {
     let worker = Worker::open();

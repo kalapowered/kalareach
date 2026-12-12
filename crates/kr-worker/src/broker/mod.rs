@@ -1485,7 +1485,8 @@ impl Broker {
         &self,
         application_instance_id: ApplicationInstanceId,
     ) -> Result<AgentBindingState> {
-        self.state().binding_state(application_instance_id)
+        self.state()
+            .binding_state_with_fence(application_instance_id)
     }
 
     /// Advances the binding revision, because the upstream owner or selected thread changed.
@@ -4614,7 +4615,7 @@ impl Broker {
 }
 
 impl BrokerState {
-    fn binding_state(
+    fn binding_state_with_fence(
         &self,
         application_instance_id: ApplicationInstanceId,
     ) -> Result<AgentBindingState> {
