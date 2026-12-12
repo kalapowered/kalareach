@@ -6376,9 +6376,22 @@ mod native_bridges {
     async fn a_seeded_catalogue_is_not_seeded_again() {
         let site = Site::new();
         let mut host = host(&site);
-        let bundle = seed_bundle();
+        // Restart settles tester standing with compiled trust before we can set fixture trust.
+        let bundle = if kr_plugin_catalogue::SeedTrust::compiled()
+            .tester()
+            .is_some()
+        {
+            kr_plugin_catalogue::SeedBundle::embedded().expect("a tester bundle")
+        } else {
+            seed_bundle()
+        };
         use_fixture_trust(&host, &bundle).await;
-        host.module.seed(&bundle).await;
+        let first = host.module.seed(&bundle).await;
+        assert!(
+            first.installed.contains(&claude_code()),
+            "{}",
+            first.report()
+        );
         let _: wire::PluginEnableResult = ok(plugin_change(&host, Method::PluginDisable).await);
         let revision = host
             .module
@@ -6389,9 +6402,19 @@ mod native_bridges {
             .expect("a revision");
 
         restarted(&mut host, &site);
+        assert_eq!(
+            host.module
+                .admission_revision_within(
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(30)
+                )
+                .await
+                .expect("a revision"),
+            revision
+        );
         use_fixture_trust(&host, &bundle).await;
         let outcome = host.module.seed(&bundle).await;
 
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
         assert!(!outcome.committed, "{}", outcome.report());
         assert!(outcome.installed.is_empty());
         assert_eq!(
