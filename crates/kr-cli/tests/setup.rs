@@ -8317,6 +8317,44 @@ fn a_left_off_boot_start_that_is_still_chosen_names_the_boot_starts_service_defi
 }
 
 #[test]
+fn a_chosen_boot_start_that_is_on_beside_a_changed_file_names_the_boot_starts_service_definition_and_the_repair()
+ {
+    let world = World::new();
+    // The choice stands and the unit is on, so the boot start is not left off: the file needs the
+    // person's hand, and the words name the repair before the install.
+    let changed = written_startup(
+        "service",
+        Some(("directory", Manager::Answers)),
+        "changed",
+        true,
+    );
+    let stand = Stand::new().replying("kr host startup --set standalone", changed);
+    let results = execute(
+        &linux(&world, false, false),
+        &only(&[Step::Startup, Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let boot = outcome(&results, Step::Boot);
+    assert!(matches!(boot, Outcome::Pending(_)), "{boot:?}");
+    let line = format!(
+        "{}: not done yet: the boot start's service definition was changed after kr wrote it; restore it or remove it, then run `kr host startup --set service --boot`; `kr host startup` says more",
+        Step::Boot.title()
+    );
+    let said = stand.said();
+    assert_eq!(
+        said.iter().filter(|one| **one == line).count(),
+        1,
+        "{said:?}"
+    );
+    assert!(!stand.actions().contains(&Call::StartupBoot));
+    assert_eq!(
+        next_commands(&results),
+        ["kr host startup --set service --boot", "kr host startup"]
+    );
+}
+
+#[test]
 fn a_boot_start_installed_in_this_run_is_said_beside_lingerings_own_left_off_line() {
     let world = World::new();
     let on = r#"{"ok":true,"linger":"on","recorded":true}"#;
