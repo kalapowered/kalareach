@@ -380,6 +380,8 @@ pub struct CatalogueModule {
     /// The limits those budgets set, which the catalogue reads at every use: every package's, and
     /// what one synchronisation may transfer.
     limits: kr_plugin_catalogue::LimitsInForce,
+    #[cfg(all(test, unix))]
+    pub(crate) program_walk: std::sync::OnceLock<agent_programs::Walk>,
     /// Run at each [`TestingPoint`], for tests that hold a computation there.
     #[cfg(feature = "testing")]
     testing_hook: Arc<std::sync::Mutex<Option<TestingHook>>>,
@@ -624,6 +626,8 @@ impl CatalogueModule {
             limits,
             #[cfg(feature = "testing")]
             testing_hook: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(all(test, unix))]
+            program_walk: std::sync::OnceLock::new(),
             #[cfg(feature = "testing")]
             raise_fault: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "testing")]
@@ -1324,6 +1328,7 @@ impl CatalogueModule {
     ) -> Answer<(
         Vec<agent_programs::Standing>,
         Vec<kr_plugin_catalogue::setup::Candidate>,
+        kr_plugin_catalogue::setup::Evidence,
     )> {
         let environment_id = self.environment_id;
         self.read_within(deadline, move |catalogue| {
@@ -1356,9 +1361,24 @@ impl CatalogueModule {
                     }
                 })
                 .collect();
-            Ok((standings, discovery.candidates))
+            Ok((standings, discovery.candidates, discovery.evidence))
         })
         .await
+    }
+
+    pub(crate) async fn discovery_current(
+        &self,
+        deadline: tokio::time::Instant,
+        evidence: kr_plugin_catalogue::setup::Evidence,
+    ) -> bool {
+        let environment = self.environment_id;
+        self.read_within(deadline, move |catalogue| {
+            catalogue
+                .discovery_current(environment, &evidence)
+                .map_err(ProtocolError::from)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// The search path this daemon looks for programs on, as the native bridges hold it. A clone

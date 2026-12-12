@@ -23,6 +23,7 @@ use kr_protocol::scalars::U64;
 /// What the daemon holds of one report.
 #[derive(Clone, Debug)]
 struct Record {
+    generation: kr_protocol::scalars::Uuid,
     directories: Vec<PathBuf>,
     source: SearchPathSource,
     received: Instant,
@@ -69,7 +70,37 @@ fn absolute_directories(path: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
 /// The daemon's record of the person's search path. A clone shares the record.
 #[derive(Clone, Debug, Default)]
 pub struct SearchPath {
-    record: Arc<Mutex<Option<Record>>>,
+    record: Arc<Mutex<Option<Arc<Record>>>>,
+}
+
+pub(crate) struct Snapshot {
+    source: SearchPath,
+    record: Option<Arc<Record>>,
+    pub(crate) directories: Vec<PathBuf>,
+}
+
+impl Snapshot {
+    pub(crate) fn generation(&self) -> kr_protocol::scalars::Uuid {
+        self.record
+            .as_ref()
+            .map_or(kr_protocol::scalars::Uuid::NIL, |record| record.generation)
+    }
+
+    pub(crate) fn while_current<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
+        let held = self
+            .source
+            .record
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let current = match (&*held, &self.record) {
+            (Some(actual), Some(expected)) => Arc::ptr_eq(actual, expected),
+            (None, None) => {
+                absolute_directories(std::env::var_os("PATH").as_deref()) == self.directories
+            }
+            _ => false,
+        };
+        current.then(commit)
+    }
 }
 
 impl SearchPath {
@@ -101,11 +132,12 @@ impl SearchPath {
             kept: directories.len(),
             dropped: report.len() - directories.len(),
         };
-        *self.record.lock().unwrap_or_else(PoisonError::into_inner) = Some(Record {
+        *self.record.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(Record {
+            generation: kr_ipc::new_uuid(),
             directories,
             source: SearchPathSource::KrCommand,
             received: now,
-        });
+        }));
         Ok(kept)
     }
 
@@ -123,24 +155,32 @@ impl SearchPath {
     /// another. The record's facts hold no directory.
     #[must_use]
     pub fn view_at(&self, now: Instant) -> (Vec<PathBuf>, Option<SearchPathRecord>) {
-        match self
+        let (view, record) = self.snapshot_at(now);
+        (view.directories, record)
+    }
+
+    pub(crate) fn snapshot_at(&self, now: Instant) -> (Snapshot, Option<SearchPathRecord>) {
+        let record = self
             .record
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
-            Some(record) => (
-                record.directories.clone(),
-                Some(SearchPathRecord {
-                    source: record.source,
-                    age_seconds: U64::new(now.saturating_duration_since(record.received).as_secs()),
-                }),
-            ),
-            None => (
-                absolute_directories(std::env::var_os("PATH").as_deref()),
-                None,
-            ),
-        }
+            .clone();
+        let directories = record.as_ref().map_or_else(
+            || absolute_directories(std::env::var_os("PATH").as_deref()),
+            |entry| entry.directories.clone(),
+        );
+        let report = record.as_ref().map(|entry| SearchPathRecord {
+            source: entry.source,
+            age_seconds: U64::new(now.saturating_duration_since(entry.received).as_secs()),
+        });
+        (
+            Snapshot {
+                source: self.clone(),
+                record,
+                directories,
+            },
+            report,
+        )
     }
 
     /// Whether a record stands.
@@ -158,11 +198,12 @@ impl SearchPath {
     #[must_use]
     pub fn of(directories: Vec<PathBuf>) -> Self {
         let path = Self::new();
-        *path.record.lock().unwrap_or_else(PoisonError::into_inner) = Some(Record {
+        *path.record.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(Record {
+            generation: kr_ipc::new_uuid(),
             directories,
             source: SearchPathSource::KrCommand,
             received: Instant::now(),
-        });
+        }));
         path
     }
 }

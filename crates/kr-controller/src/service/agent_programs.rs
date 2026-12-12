@@ -9,8 +9,8 @@ use std::time::Instant;
 
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_protocol::agent_programs::{
-    AgentAdmission, HostAgentProgramsListParams, HostAgentProgramsListResult,
-    HostSearchPathReportParams, HostSearchPathReportResult,
+    AgentAdmission, HostAgentProgramsListParams, HostSearchPathReportParams,
+    HostSearchPathReportResult,
 };
 use kr_protocol::catalogue::PluginAdmission;
 use kr_protocol::envelope::{MutationRequest, ParamsValue};
@@ -103,7 +103,7 @@ impl Controller {
         // The parameters are checked before anything is read: a member the list does not take is
         // refused, and no look starts for it.
         let HostAgentProgramsListParams {} = parse(params)?;
-        let (answer, _) = self.agent_programs(device_manages_host).await?;
+        let (answer, _, _) = self.agent_programs(device_manages_host).await?;
         encode(&answer)
     }
 
@@ -111,7 +111,7 @@ impl Controller {
         self: &Arc<Self>,
         params: &kr_protocol::catalogue::PluginSetupParams,
     ) -> Result<u64> {
-        let (answer, revision) = self.agent_programs(true).await?;
+        let (answer, revision, _) = self.agent_programs(true).await?;
         revision
             .filter(|_| {
                 answer.setup.iter().any(|offer| {
@@ -128,7 +128,7 @@ impl Controller {
     async fn agent_programs(
         self: &Arc<Self>,
         device_manages_host: bool,
-    ) -> Result<(HostAgentProgramsListResult, Option<u64>)> {
+    ) -> Result<(HostAgentProgramsListResult, Option<u64>, std::collections::BTreeMap<PluginId, agent_programs::Selection>)> {
         // One look at a time. The blocking thread of the look holds the permit until it ends, so a
         // look whose caller gave up leaves no room for a second one on a stalled disk.
         let permit = Arc::clone(&self.agent_program_look)
@@ -141,7 +141,7 @@ impl Controller {
         let start = tokio::time::Instant::now();
         let snapshot = self.current_snapshot(start).await;
         let revision = setup_revision(snapshot.as_ref(), device_manages_host);
-        let (standings, candidates) = self
+        let (standings, candidates, evidence) = self
             .catalogue
             .standings_within(start + WORKER_EXCHANGE, revision)
             .await
@@ -163,8 +163,10 @@ impl Controller {
         let enabled = self.in_force().command_integrations;
         let integrations_read = Arc::clone(&self.integrations);
         let search_path = self.catalogue.search_path();
-        #[cfg(feature = "testing")]
+        #[cfg(any(feature = "testing", all(test, unix)))]
         let module = Arc::clone(&self.catalogue);
+        let snapshot = snapshot.filter(|state| state.revision == evidence.revision);
+        let deadline = tokio::time::Instant::now() + READS;
         let answered = tokio::task::spawn_blocking(move || {
             let _look = permit;
             #[cfg(feature = "testing")]
@@ -175,6 +177,8 @@ impl Controller {
             let left_out = snapshot
                 .as_ref()
                 .map_or(&[][..], |snapshot| snapshot.left_out.as_slice());
+            let candidates =
+                agent_programs::worker_candidates(reading.as_ref(), &standings, candidates);
             let installed = standings
                 .into_iter()
                 .map(|standing| Installed {
@@ -183,6 +187,9 @@ impl Controller {
                         left_out,
                         &enabled,
                         &standing.plugin_id,
+                        kr_protocol::scalars::Digest256::from_bytes(
+                            *standing.package_digest.as_bytes(),
+                        ),
                     ),
                     admission: snapshot.as_ref().and_then(|snapshot| {
                         admission_of(snapshot, &standing.plugin_id, standing.package_digest)
@@ -194,7 +201,9 @@ impl Controller {
                 })
                 .collect();
             let walk = agent_programs::Walk::of_this_host();
-            agent_programs::assemble(
+            #[cfg(all(test, unix))]
+            let walk = module.program_walk.get().cloned().or(walk);
+            agent_programs::resolve_programs(
                 &Inputs {
                     installed,
                     generation: agent_programs::compiled_generation(),
@@ -205,10 +214,10 @@ impl Controller {
                     now: Instant::now(),
                 },
                 candidates,
+                snapshot.map_or_else(|| Arc::from([]), |state| Arc::from(state.packages)),
             )
         });
-        let answer: HostAgentProgramsListResult = match tokio::time::timeout(READS, answered).await
-        {
+        let (mut answer, mut selections) = match tokio::time::timeout_at(deadline, answered).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(error)) => return Err(ControllerError::supervision(error.to_string())),
             Err(_) => {
@@ -217,7 +226,22 @@ impl Controller {
                 ));
             }
         };
-        Ok((answer, revision))
+        if !self.catalogue.discovery_current(deadline, evidence).await {
+            answer.setup.clear();
+            for row in &mut answer.packages {
+                if row.installed {
+                    row.admission = kr_protocol::scalars::Nullable::null();
+                    row.integration = kr_protocol::hostinfo::CommandIntegrationState::Unknown;
+                }
+            }
+        }
+        answer.setup.retain(|offer| {
+            selections
+                .get(&offer.plugin_id)
+                .is_some_and(agent_programs::Selection::path_current)
+        });
+        selections.retain(|id, _| answer.setup.iter().any(|offer| &offer.plugin_id == id));
+        Ok((answer, revision, selections))
     }
 }
 

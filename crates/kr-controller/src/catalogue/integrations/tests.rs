@@ -382,6 +382,7 @@ fn the_doctor_reports_each_integration_and_its_resolution() {
     ];
     let reading = Integrations::new().read(&packages);
     let left = LeftOut {
+        package_digest: kr_protocol::scalars::Digest256::from_bytes([0; 32]),
         plugin_id: plugin("left"),
         reason: kr_protocol::catalogue::PluginLeftOutReason::Disabled,
         detail: "kalareach/left at 00 is installed and disabled".to_owned(),
@@ -1704,14 +1705,39 @@ fn the_state_of_an_installed_package_is_the_doctors_and_none_declared_where_it_h
     ];
     let reading = Integrations::new().read(&packages);
     let left = LeftOut {
+        package_digest: kr_protocol::scalars::Digest256::from_bytes([0; 32]),
         plugin_id: plugin("left"),
         reason: kr_protocol::catalogue::PluginLeftOutReason::Revoked,
         detail: "kalareach/left at 00 is installed and revoked".to_owned(),
         tester_not_trusted: false,
     };
     let named = enabled(&["claude-code"]);
+    let digest = |name: &str| {
+        packages
+            .iter()
+            .find(|item| item.plugin_id == plugin(name))
+            .map_or(left.package_digest, |item| item.package_digest)
+    };
+    for name in ["left", "claude-code"] {
+        assert_eq!(
+            state_of(
+                Some(&reading),
+                std::slice::from_ref(&left),
+                &named,
+                &plugin(name),
+                kr_protocol::scalars::Digest256::from_bytes([9; 32])
+            ),
+            CommandIntegrationState::Unknown
+        );
+    }
     let state = |name: &str, read: Option<&Reading>| {
-        state_of(read, std::slice::from_ref(&left), &named, &plugin(name))
+        state_of(
+            read,
+            std::slice::from_ref(&left),
+            &named,
+            &plugin(name),
+            digest(name),
+        )
     };
     assert_eq!(
         state("claude-code", Some(&reading)),
@@ -1762,7 +1788,8 @@ fn the_state_of_an_installed_package_is_the_doctors_and_none_declared_where_it_h
                 Some(&reading),
                 std::slice::from_ref(&left),
                 &named,
-                &plugin(name)
+                &plugin(name),
+                digest(name)
             ),
             reported.state,
             "the list's state of {name} is not the doctor's"

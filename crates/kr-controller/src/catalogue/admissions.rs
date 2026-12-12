@@ -66,6 +66,8 @@ pub struct Snapshot {
 /// One installation the admissions leave out, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeftOut {
+    /// The excluded release.
+    pub package_digest: Digest256,
     /// The package.
     pub plugin_id: PluginId,
     /// Why, by kind.
@@ -93,7 +95,9 @@ impl Snapshot {
         }
         self.left_out
             .iter()
-            .find(|left| left.plugin_id == *plugin_id)
+            .find(|left| {
+                left.plugin_id == *plugin_id && left.package_digest == digest(package_digest)
+            })
             .map(|left| PluginAdmission::LeftOut {
                 reason: left.reason,
                 detail: left.detail.clone(),
@@ -320,6 +324,7 @@ pub fn wire(
         .not_admitted
         .iter()
         .map(|refused| LeftOut {
+            package_digest: digest(refused.package_digest),
             plugin_id: refused.plugin_id.clone(),
             reason: match refused.reason {
                 NotAdmittedReason::Disabled => PluginLeftOutReason::Disabled,
@@ -346,6 +351,7 @@ pub fn wire(
         match admitted(package, bridge(&package.plugin_id, package.package_digest)) {
             Ok(record) => packages.push(record),
             Err(why) => left_out.push(LeftOut {
+                package_digest: digest(package.package_digest),
                 plugin_id: package.plugin_id.clone(),
                 reason: PluginLeftOutReason::Unrecordable,
                 detail: unrecordable_detail(&package.plugin_id, package.package_digest, why),

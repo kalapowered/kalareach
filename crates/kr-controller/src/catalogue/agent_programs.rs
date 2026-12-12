@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use kr_plugin_catalogue::setup::Candidate;
@@ -112,7 +112,11 @@ pub fn look(manifest: &PluginManifest, search_path: &[PathBuf], walk: Option<&Wa
     lookup(manifest, search_path, walk).0
 }
 
-fn lookup(manifest: &PluginManifest, search_path: &[PathBuf], walk: Option<&Walk>) -> (Look, bool) {
+fn lookup(
+    manifest: &PluginManifest,
+    search_path: &[PathBuf],
+    walk: Option<&Walk>,
+) -> (Look, Option<Executable>) {
     let launch = offered_command(manifest);
     let hits: Vec<_> = manifest
         .match_rules
@@ -132,12 +136,12 @@ fn lookup(manifest: &PluginManifest, search_path: &[PathBuf], walk: Option<&Walk
     for (command, hit) in hits {
         if walk.is_some_and(|walk| walk.passes(&hit)) {
             if launch.as_deref() == Some(command) {
-                return (Look::Found, true);
+                return (Look::Found, Executable::of(hit));
             }
             result = Look::Found;
         }
     }
-    (result, false)
+    (result, None)
 }
 
 /// Whether a match rule of `manifest` recognises `hit`, the file the search found for `command`.
@@ -156,6 +160,105 @@ fn recognised(manifest: &PluginManifest, command: &str, hit: &std::path::Path) -
         .match_rules
         .iter()
         .any(|rule| rule.executable.matches_path(&named))
+}
+
+#[derive(PartialEq, Eq)]
+struct Executable {
+    path: PathBuf,
+    #[cfg(unix)]
+    identity: (u64, u64, u64, i64, i64, u32),
+}
+
+impl Executable {
+    fn of(path: PathBuf) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let info = std::fs::metadata(&path).ok()?;
+            Some(Self {
+                path,
+                identity: (
+                    info.dev(),
+                    info.ino(),
+                    info.size(),
+                    info.ctime(),
+                    info.ctime_nsec(),
+                    info.mode(),
+                ),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            None
+        }
+    }
+}
+
+/// Local evidence for one setup decision. Never sent to a client.
+pub struct Selection {
+    path: Arc<crate::search_path::Snapshot>,
+    program: Executable,
+    command: String,
+    walk: Walk,
+    plugin_id: PluginId,
+    installed: bool,
+    admitted: Arc<[kr_protocol::admission::AdmittedPackage]>,
+}
+
+impl Selection {
+    /// Binds a confirmation to the selected package, command, report and file.
+    #[must_use]
+    pub fn identity(&self) -> kr_protocol::scalars::Digest256 {
+        let mut bytes = b"kalareach.agent.setup.selection\0".to_vec();
+        bytes.extend_from_slice(self.path.generation().as_bytes());
+        bytes.push(u8::from(self.installed));
+        for value in [self.plugin_id.as_str(), self.command.as_str()] {
+            bytes.extend_from_slice(&(value.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(value.as_bytes());
+        }
+        #[cfg(unix)]
+        {
+            let (dev, ino, size, ctime, nsec, mode) = self.program.identity;
+            bytes.extend_from_slice(&dev.to_be_bytes());
+            bytes.extend_from_slice(&ino.to_be_bytes());
+            bytes.extend_from_slice(&size.to_be_bytes());
+            bytes.extend_from_slice(&ctime.to_be_bytes());
+            bytes.extend_from_slice(&nsec.to_be_bytes());
+            bytes.extend_from_slice(&mode.to_be_bytes());
+        }
+        kr_protocol::scalars::Digest256::from_bytes(*PayloadDigest::of(&bytes).as_bytes())
+    }
+
+    /// Runs the effect only while the command and its trusted executable still match.
+    pub fn while_current<T>(&self, effect: impl FnOnce() -> T) -> Option<T> {
+        use kr_protocol::root::LaunchCommand;
+        use kr_worker::broker::connectors::lookup_name;
+        let reading = super::integrations::Integrations::new().read(&self.admitted);
+        if reading.packages.iter().any(|(_, result)| result.is_err()) {
+            return None;
+        }
+        let winner = reading.sources.launch_offers().into_iter().find(|offer| {
+            let LaunchCommand::Arguments(words) = &offer.command else {
+                return false;
+            };
+            matches!(words.as_slice(),[command] if lookup_name(command)==lookup_name(&self.command))
+        });
+        if winner.as_ref().map(|offer| &offer.plugin_id)
+            != self.installed.then_some(&self.plugin_id)
+        {
+            return None;
+        }
+        let path = super::integrations::resolve(&self.command, &self.path.directories)?;
+        if !self.walk.passes(&path) || Executable::of(path)? != self.program {
+            return None;
+        }
+        self.path.while_current(effect)
+    }
+
+    pub(crate) fn path_current(&self) -> bool {
+        self.path.while_current(|| ()).is_some()
+    }
 }
 
 /// What the catalogue's record of one installation holds that the answer tells.
@@ -254,17 +357,27 @@ pub fn offered_command(manifest: &PluginManifest) -> Option<String> {
 /// The answer of `host.agent_programs.list`, in the order of the package identifiers. A package
 /// whose manifest names no program is not an agent package and is left out.
 #[must_use]
-pub fn assemble(inputs: &Inputs<'_>, candidates: Vec<Candidate>) -> HostAgentProgramsListResult {
+#[cfg(test)]
+fn assemble(inputs: &Inputs<'_>, candidates: Vec<Candidate>) -> HostAgentProgramsListResult {
+    resolve_programs(inputs, candidates, Arc::from([])).0
+}
+
+pub(crate) fn resolve_programs(
+    inputs: &Inputs<'_>,
+    candidates: Vec<Candidate>,
+    admitted: Arc<[kr_protocol::admission::AdmittedPackage]>,
+) -> (HostAgentProgramsListResult, BTreeMap<PluginId, Selection>) {
     // The directories and the record's facts of ONE record: a report that arrives meanwhile cannot
     // give a look on one record the facts of another.
-    let (directories, record) = inputs.search_path.view_at(inputs.now);
-    let mut launches = std::collections::BTreeSet::new();
+    let (view, record) = inputs.search_path.snapshot_at(inputs.now);
+    let view = Arc::new(view);
+    let mut launches = BTreeMap::new();
     let mut looked = |id: &PluginId, manifest: Option<&PluginManifest>| match manifest
-        .map(|manifest| lookup(manifest, &directories, inputs.walk))
+        .map(|manifest| lookup(manifest, &view.directories, inputs.walk))
     {
         Some((Look::Found, launch)) => {
-            if launch {
-                launches.insert(id.clone());
+            if let Some(executable) = launch {
+                launches.insert(id.clone(), executable);
             }
             ProgramLookup::Found
         }
@@ -275,14 +388,14 @@ pub fn assemble(inputs: &Inputs<'_>, candidates: Vec<Candidate>) -> HostAgentPro
         manifest.is_none_or(|manifest| !manifest.match_rules.is_empty())
     };
     let mut packages: BTreeMap<String, AgentProgram> = BTreeMap::new();
+    let installed_ids: std::collections::BTreeSet<_> = inputs
+        .installed
+        .iter()
+        .map(|item| &item.plugin_id)
+        .collect();
     for compiled in inputs.generation {
         // An installed package has its one row below, whatever its own rules are.
-        if !is_agent(Some(&compiled.manifest))
-            || inputs
-                .installed
-                .iter()
-                .any(|installed| installed.plugin_id == compiled.plugin_id)
-        {
+        if !is_agent(Some(&compiled.manifest)) || installed_ids.contains(&compiled.plugin_id) {
             continue;
         }
         let (build_catalogue_id, build_version, build_package_digest) = compiled.release();
@@ -345,18 +458,139 @@ pub fn assemble(inputs: &Inputs<'_>, candidates: Vec<Candidate>) -> HostAgentPro
         );
     }
     let setup = select(inputs, &packages, &launches, candidates);
-    HostAgentProgramsListResult {
-        search_path: Nullable(record),
-        trusts_a_signing_root: inputs.trusts_a_signing_root,
-        packages: packages.into_values().collect(),
-        setup,
+    let mut selections = BTreeMap::new();
+    for offer in &setup {
+        let row = &packages[offer.plugin_id.as_str()];
+        if let (Some(walk), Some(command), Some(program)) = (
+            inputs.walk,
+            &row.command.0,
+            launches.remove(&offer.plugin_id),
+        ) {
+            selections.insert(
+                offer.plugin_id.clone(),
+                Selection {
+                    path: Arc::clone(&view),
+                    program,
+                    command: command.clone(),
+                    walk: walk.clone(),
+                    plugin_id: offer.plugin_id.clone(),
+                    installed: row.installed,
+                    admitted: Arc::clone(&admitted),
+                },
+            );
+        }
     }
+    (
+        HostAgentProgramsListResult {
+            search_path: Nullable(record),
+            trusts_a_signing_root: inputs.trusts_a_signing_root,
+            packages: packages.into_values().collect(),
+            setup,
+        },
+        selections,
+    )
+}
+
+pub(crate) fn worker_candidates(
+    reading: Option<&kr_worker::broker::catalogue::Reading>,
+    standings: &[Standing],
+    mut candidates: Vec<Candidate>,
+) -> Vec<Candidate> {
+    use kr_protocol::agent_programs::SetupPrior;
+    use kr_protocol::root::LaunchCommand;
+    use kr_worker::broker::catalogue::ReadPackage;
+    use kr_worker::broker::connectors::{
+        ConnectorSource, ConnectorSources, InstalledConnector, lookup_name,
+    };
+
+    let Some(reading) = reading else {
+        return Vec::new();
+    };
+    if candidates.is_empty() {
+        return candidates;
+    }
+    let by_id: BTreeMap<_, _> = standings.iter().map(|row| (&row.plugin_id, row)).collect();
+    let mut blocked = std::collections::BTreeSet::new();
+    for (package, read) in &reading.packages {
+        let Some(row) = by_id.get(&package.plugin_id) else {
+            return Vec::new();
+        };
+        if row.package_digest.as_bytes() != package.package_digest.as_bytes() {
+            return Vec::new();
+        }
+        let Some(manifest) = &row.manifest else {
+            return Vec::new();
+        };
+        match read {
+            Ok(ReadPackage::Connector(connector))
+                if connector.plugin_id() == row.plugin_id && connector.manifest() == manifest => {}
+            Ok(ReadPackage::Declarative(_)) => {}
+            _ => {
+                let Some(command) = offered_command(manifest) else {
+                    return Vec::new();
+                };
+                blocked.insert(lookup_name(&command).into_owned());
+            }
+        }
+    }
+    let mut current = BTreeMap::new();
+    for launch in reading.sources.launch_offers() {
+        if let LaunchCommand::Arguments(words) = launch.command
+            && let [command] = words.as_slice()
+        {
+            current.insert(lookup_name(command).into_owned(), launch.plugin_id);
+        }
+    }
+    let mut connectors = Vec::new();
+    for item in &mut candidates {
+        let Some(package) = item.prospective.take() else {
+            continue;
+        };
+        let Ok(hash) = PayloadDigest::parse(&item.digest) else {
+            continue;
+        };
+        let source = ConnectorSource {
+            package_digest: kr_protocol::scalars::Digest256::from_bytes(*hash.as_bytes()),
+            package_dir: PathBuf::new(),
+            bridge: None,
+            granted: Default::default(),
+            qualified: Vec::new(),
+        };
+        if let Ok(connector) = InstalledConnector::assemble(source, package) {
+            connectors.push(std::sync::Arc::new(connector));
+        }
+    }
+    let prospective = ConnectorSources::new();
+    if !prospective.replace_read(connectors, None).is_empty() {
+        return Vec::new();
+    }
+    let mut allowed = std::collections::BTreeSet::new();
+    for launch in prospective.launch_offers() {
+        if let LaunchCommand::Arguments(words) = launch.command
+            && let [command] = words.as_slice()
+        {
+            let key = lookup_name(command);
+            if !current.contains_key(&*key) && !blocked.contains(&*key) {
+                allowed.insert(launch.plugin_id);
+            }
+        }
+    }
+    let winners: std::collections::BTreeSet<_> = current
+        .into_iter()
+        .filter(|(name, _)| !blocked.contains(name))
+        .map(|(_, id)| id)
+        .collect();
+    candidates.retain(|item| match item.offer.prior {
+        SetupPrior::UntouchedSeed => winners.contains(&item.offer.plugin_id),
+        SetupPrior::NeverInstalled => allowed.contains(&item.offer.plugin_id),
+    });
+    candidates
 }
 
 fn select(
     inputs: &Inputs<'_>,
     packages: &BTreeMap<String, AgentProgram>,
-    launches: &std::collections::BTreeSet<PluginId>,
+    launches: &BTreeMap<PluginId, Executable>,
     candidates: Vec<Candidate>,
 ) -> Vec<kr_protocol::agent_programs::AgentSetupOffer> {
     use kr_protocol::agent_programs::SetupPrior;
@@ -366,26 +600,29 @@ fn select(
         return Vec::new();
     }
     let mut groups = BTreeMap::<_, Vec<_>>::new();
+    let declarations: BTreeMap<_, _> = inputs
+        .generation
+        .iter()
+        .map(|item| (&item.plugin_id, item.manifest.command_integration.is_some()))
+        .chain(inputs.installed.iter().map(|item| {
+            (
+                &item.plugin_id,
+                item.manifest
+                    .as_ref()
+                    .is_some_and(|manifest| manifest.command_integration.is_some()),
+            )
+        }))
+        .collect();
     for row in packages.values() {
         let Some(command) = row.command.0.as_deref().filter(|name| !name.is_empty()) else {
             continue;
         };
-        let declared = if row.installed {
-            inputs
-                .installed
-                .iter()
-                .find(|item| item.plugin_id == row.plugin_id)
-                .and_then(|item| item.manifest.as_ref())
-        } else {
-            inputs
-                .generation
-                .iter()
-                .find(|item| item.plugin_id == row.plugin_id)
-                .map(|item| &item.manifest)
-        }
-        .is_some_and(|manifest| manifest.command_integration.is_some());
+        let declared = declarations.get(&row.plugin_id).copied().unwrap_or(false);
         let admitted = row.admission.0 == Some(AgentAdmission::Admitted);
-        let effective = admitted && declared && row.integration_grant_held;
+        let effective = matches!(
+            row.integration,
+            CommandIntegrationState::On | CommandIntegrationState::Off
+        );
         groups.entry(lookup_name(command)).or_default().push((
             (!effective, !declared, row.plugin_id.as_str()),
             admitted,
@@ -405,13 +642,22 @@ fn select(
             let prior_matches = match candidate.offer.prior {
                 SetupPrior::NeverInstalled => !row.installed,
                 SetupPrior::UntouchedSeed => {
-                    row.installed && row.enabled && *admitted && !candidate.offer.grant.is_empty()
+                    row.installed
+                        && row.enabled
+                        && *admitted
+                        && !row.integration_grant_held
+                        && matches!(
+                            row.integration,
+                            CommandIntegrationState::NotGranted
+                                | CommandIntegrationState::NoneDeclared
+                        )
+                        && !candidate.offer.grant.is_empty()
                 }
             };
             (prior_matches
                 && row.in_this_build
                 && row.program == ProgramLookup::Found
-                && launches.contains(&row.plugin_id)
+                && launches.contains_key(&row.plugin_id)
                 && row.build_catalogue_id.0.as_deref() == Some(kr_plugin_catalogue::seed::OFFICIAL)
                 && row.build_version.0.as_ref() == Some(&candidate.version)
                 && row.build_package_digest.0.as_ref() == Some(&candidate.digest))
@@ -749,6 +995,7 @@ mod tests {
     fn candidate(release: &Compiled, seeded: bool) -> Candidate {
         use kr_protocol::agent_programs::{AgentSetupOffer, SetupPrior};
         Candidate {
+            prospective: None,
             version: release.version.clone(),
             digest: release.package_digest.clone(),
             offer: AgentSetupOffer {
@@ -886,8 +1133,14 @@ mod tests {
                 .is_empty()
         );
         inputs.installed[2].grant_held = true;
-        assert_eq!(ids(&inputs), ["k/z", "k/y", "k/c"]);
+        inputs.installed[2].integration = CommandIntegrationState::Off;
+        assert!(
+            assemble(&inputs, vec![candidate(&generation[1], true)])
+                .setup
+                .is_empty()
+        );
         inputs.installed[2].grant_held = false;
+        inputs.installed[2].integration = CommandIntegrationState::NotGranted;
         inputs.installed.remove(1);
         assert!(
             assemble(&inputs, vec![candidate(&generation[1], false)])

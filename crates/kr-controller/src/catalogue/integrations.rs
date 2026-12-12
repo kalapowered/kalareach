@@ -319,17 +319,21 @@ pub fn state_of(
     left_out: &[LeftOut],
     enabled: &[String],
     plugin_id: &PluginId,
+    digest: kr_protocol::scalars::Digest256,
 ) -> CommandIntegrationState {
     let Some(reading) = reading else {
         return CommandIntegrationState::Unknown;
     };
-    if left_out.iter().any(|left| left.plugin_id == *plugin_id) {
+    if left_out
+        .iter()
+        .any(|left| left.plugin_id == *plugin_id && left.package_digest == digest)
+    {
         return CommandIntegrationState::NotAdmitted;
     }
     let Some((package, read)) = reading
         .packages
         .iter()
-        .find(|(package, _)| package.plugin_id.as_str() == plugin_id.as_str())
+        .find(|(package, _)| package.plugin_id == *plugin_id && package.package_digest == digest)
     else {
         return CommandIntegrationState::Unknown;
     };
