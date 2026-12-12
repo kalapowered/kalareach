@@ -114,7 +114,7 @@ impl Controller {
     }
 
     /// The catalogue's evidence for the doctor: each enrolled repository, each installation the
-    /// admissions in force leave out for a reason other than being disabled, each package a worker
+    /// admissions leave out for a reason other than an owner choice, each package a worker
     /// said it would not read, bind or use in full, with its session, and each set of admissions
     /// this daemon could not hand over.
     pub(crate) async fn catalogue_evidence(&self) -> crate::catalogue::evidence::Evidence {
@@ -152,10 +152,9 @@ impl Controller {
                 snapshot
                     .left_out
                     .iter()
-                    // A disabled installation is its owner's decision, and nothing anybody needs
-                    // telling.
+                    // The owner can disable an installation or remove its tester repository.
                     .filter(|left| left.reason != PluginLeftOutReason::Disabled)
-                    .filter(|left| !(said_once && left.tester_not_trusted))
+                    .filter(|left| !(left.tester_not_trusted && (left.tester_removed || said_once)))
                     // The note for the run says it once for the catalogue.
                     .filter(|left| !left.index_unread)
                     .map(|left| format!("{}, so no new binding uses it", left.detail)),
