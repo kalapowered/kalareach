@@ -1412,6 +1412,50 @@ async fn a_choice_by_hand_whose_write_fails_at_the_flush_leaves_the_file_as_it_s
     second.stop().await;
 }
 
+/// A choice by hand whose write fails before the rename leaves the file where it was, which is no
+/// file: the device is still unsaved, and a pairing is still refused with the words of the failed
+/// save. A choice whose write is told as one that renamed something would put the device on disk
+/// without a file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_by_hand_whose_write_renames_nothing_leaves_the_device_unsaved_and_a_pairing_refused()
+ {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    let blocked = data.path().join("command-host.new");
+    std::fs::create_dir(&blocked).expect("the staged file's place is taken");
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    assert_eq!(companion.device().use_read(), UseRead::Absent);
+    pasted_invitation_of(&phone, &host, &owner).await;
+    until_no_choice_is_under_way(companion).await;
+
+    companion
+        .call(
+            "hosts_use",
+            json!({ "reference": reference_for(companion, &host) }),
+        )
+        .expect_err("the choice is refused: the file could not be written");
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::Absent,
+        "the write renamed nothing, so no file stands"
+    );
+    let refused = companion
+        .call("pairing_start_read", json!({}))
+        .expect_err("the start is refused while the file is not on disk");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("could not save its settings")),
+        "the refusal says that the settings could not be saved: {refused}"
+    );
+
+    std::fs::remove_dir(&blocked).expect("the place is free");
+    host.stop().await;
+}
+
 /// A choice by hand whose write renamed the file into place and then failed to flush its folder says
 /// that it did not finish, and a power loss can bring the earlier file back: the next start finds the
 /// first host chosen and listed, and takes it up, as the file and the list say. The case copies the
@@ -1760,6 +1804,59 @@ async fn a_refused_choice_still_ends_the_connection_that_the_file_does_not_name(
         None,
         "no decision takes a host that the file does not name"
     );
+    host.stop().await;
+}
+
+/// A choice whose keeper the settle step ends in the same hold lets the session links go a second
+/// time where the memory named no pairing before the step: once with the choice, and once where the
+/// step ends the keeper of a pairing that the file no longer names, though no pairing was left. The
+/// file is damaged inside the choice, after its keeper began and before the step reads the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_whose_keeper_the_step_ends_lets_the_links_go_again_where_no_pairing_was_remembered()
+ {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &host, "Studio");
+    let file = UseState {
+        in_use: None,
+        seen: marks_of(std::slice::from_ref(&record)),
+    };
+    std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let reference = reference_for(companion, &host);
+    let before = views_of(companion);
+    assert!(
+        before.known && before.remembered.is_none(),
+        "the memory names no pairing before the choice: {before:?}"
+    );
+
+    let mut at_cleanup = state.hold_the_choice_at(ChoicePoint::BeforeCleanup);
+    let choosing = companion.start_call("hosts_use", json!({ "reference": reference }));
+    tokio::time::timeout(TAKEN_WITHIN, at_cleanup.reached())
+        .await
+        .expect("the choice reached the place where the earlier sessions are let go");
+    std::fs::write(phone.data.path().join("command-host"), "not a host")
+        .expect("the file is damaged");
+    let later = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    at_cleanup.release();
+    let _told = tokio::time::timeout(TAKEN_WITHIN, choosing)
+        .await
+        .expect("the choice is told within its bound")
+        .expect("the choice's call ends");
+
+    let after = views_of(companion);
+    assert!(
+        !after.keeper,
+        "the step ended the keeper of the host that the file no longer names: {after:?}"
+    );
+    assert!(
+        after.links >= before.links + 2,
+        "the links were let go with the choice and again where the step ended its keeper: {before:?} then {after:?}"
+    );
+    later.release();
     host.stop().await;
 }
 
@@ -2220,11 +2317,13 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_stays_seen
 
 /// A pairing that was seen leaves the list by a way that writes nothing to the file (the store
 /// removes it, which only a case can do). The next decision keeps it in what was seen, so a host
-/// that gives the same identities again is not taken by itself.
+/// that gives the same identities again is not taken by itself. A decision that does write, to take
+/// a second pairing that is owed while the first is gone, keeps it in what it writes too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_seen_pairing_that_the_store_removed_stays_seen_and_is_not_taken_when_it_returns() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
+    let other = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     let record = list_without_an_application(data.path(), &host, "Studio");
     let seen = UseState {
@@ -2249,28 +2348,53 @@ async fn a_seen_pairing_that_the_store_removed_stays_seen_and_is_not_taken_when_
         "the decision kept the digest of the pairing that no record names"
     );
 
+    // A second pairing arrives while the first is gone. It is owed, so the decision that takes it
+    // writes the file, and what it writes still holds the digest of the first: a write that drops
+    // the entries that no record names loses it here, where the decision above wrote nothing.
+    let second = paired_with(&other, "Desk");
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(second.clone())
+        .expect("a second pairing arrives while the first is gone");
+    taken_up(companion).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&other)),
+        "the second pairing is owed and is taken"
+    );
+    let both_seen = UseState {
+        in_use: Some(Mark::of(&PairingId::of(&second))),
+        seen: marks_of(&[record.clone(), second]),
+    };
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(both_seen.clone()),
+        "the write that took the second pairing kept the digest of the pairing that no record names"
+    );
+
     companion
         .device()
         .pairing()
         .hosts
         .record(record)
-        .expect("the pairing is recorded again with the same identities");
+        .expect("the first pairing is recorded again with the same identities");
     taken_up(companion).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         companion.device().use_read(),
-        UseRead::State(seen),
-        "the pairing that came back is seen, so nothing is taken"
+        UseRead::State(both_seen),
+        "the pairing that came back is seen, so nothing is taken and the second host stays in use"
     );
-    assert!(
-        companion
-            .device()
-            .host_in_use()
-            .expect("the choice is known")
-            .is_none(),
-        "no host is in use"
+    assert_eq!(
+        in_use(companion),
+        Some(declared_by(&other)),
+        "the host in use is the second one"
     );
     host.stop().await;
+    other.stop().await;
 }
 
 /// Whether the file that keeps the host in use holds the pairing `record` as seen.
@@ -2734,6 +2858,78 @@ async fn a_forget_that_cannot_prove_the_stop_of_an_attempt_on_the_network_does_n
     );
     listed.stop().await;
     waited_for.stop().await;
+}
+
+/// A forget of a listed host over an attempt that waits for its owner and has stored its file, with
+/// the flush of the records' folder refused for the whole forget. The stop of the attempt marks the
+/// file and clears it, and the clear's removal runs and cannot be proved; the stop is protected where
+/// a mark was proved, so the forget goes on and forgets the host. `first_mark_refused` makes the first
+/// mark fail before it writes, so that the second call is the one that marks. The forget is asked once
+/// and its answer is asserted here.
+async fn forget_over_a_waiting_attempt_whose_folder_cannot_be_flushed(first_mark_refused: bool) {
+    let owner = DeviceKeys::generate().expect("keys");
+    let listed = Host::start(&owner).await;
+    let waited_for = Host::start(&owner).await;
+    let phone = unpaired_phone(&waited_for);
+    let companion = &phone.companion;
+    // The start's own decision ends before the host is listed by a direct write.
+    until_no_choice_is_under_way(companion).await;
+    let device = companion.device();
+    let hosts = &device.pairing().hosts;
+    hosts
+        .record(paired_with(&listed, "Desk"))
+        .expect("the first host is listed");
+    let _awaiting = awaiting_under(
+        &phone,
+        &waited_for,
+        &owner,
+        proposal(&[ActionRight::SessionView]),
+    )
+    .await;
+    assert!(
+        matches!(hosts.waiting_attempt(), Ok(Some(_))),
+        "the attempt has stored its file while it waits for the owner"
+    );
+
+    if first_mark_refused {
+        hosts.fail_next_attempt_mark();
+    }
+    let refused_flush = hosts.fail_folder_flush();
+    let told = companion.call(
+        "hosts_forget",
+        json!({ "reference": reference_for(companion, &listed) }),
+    );
+    drop(refused_flush);
+    told.expect("the forget goes on over a stop that a durable mark protects");
+    assert!(
+        listed_by(companion).is_empty(),
+        "the host is forgotten by the forget that went on"
+    );
+    assert!(
+        matches!(companion.device().view().state, AttemptState::Idle),
+        "the stop ended the attempt"
+    );
+    assert!(
+        matches!(hosts.waiting_attempt(), Ok(None)),
+        "the stopped attempt left no file"
+    );
+    listed.stop().await;
+    waited_for.stop().await;
+}
+
+/// A forget over a stop whose first call proved its mark durable and whose second call found the
+/// file marked and could not prove it again goes on: the mark of the first call protects the stop,
+/// and a clear whose removal ran and whose proof failed is no reason to stop the forget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_goes_on_over_a_stop_whose_first_mark_was_proved_and_whose_second_flush_fails() {
+    forget_over_a_waiting_attempt_whose_folder_cannot_be_flushed(false).await;
+}
+
+/// A forget over a stop whose first mark was refused and whose second call made the mark goes on: the
+/// second call's durable mark protects the stop, though the proof of the clear that followed failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_goes_on_over_a_stop_whose_second_mark_was_made_and_whose_clear_flush_fails() {
+    forget_over_a_waiting_attempt_whose_folder_cannot_be_flushed(true).await;
 }
 
 /// A start is refused while a forget is under way, from the moment it has stopped the attempt until
