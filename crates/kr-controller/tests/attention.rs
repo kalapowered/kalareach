@@ -211,6 +211,18 @@ const LASTING: &str = "cat";
 
 #[cfg(unix)]
 impl Worker {
+    /// Drop the guard once, after the last use of the live session, and
+    /// keep Tokio and the journal directory available through the drain.
+    async fn close(self) {
+        drop(self._closing);
+        answers(
+            "session cleanup",
+            ANSWER_WITHIN,
+            self.service.runtime().wait_closed(),
+        )
+        .await;
+    }
+
     /// Reopen the service and its journal reader on a different socket. The session keeps
     /// its runtime, terminal, worker identity and shutdown guard throughout.
     async fn reopen_service(mut self) -> Self {
@@ -636,6 +648,10 @@ async fn one_inbox_holds_two_live_sessions_with_their_text() {
             .iter()
             .all(|item| item.session_id.0 == Some(one.session_id))
     );
+    #[cfg(unix)]
+    two.close().await;
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// A question asked in a live session is in the environment's inbox within ten seconds: the
@@ -658,6 +674,8 @@ async fn a_question_reaches_the_inbox_within_ten_seconds() {
     })
     .await;
     assert!(asked_at.elapsed() < Duration::from_secs(10));
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// A session the daemon comes to reach at another worker is read from that one: the link to the
@@ -687,6 +705,10 @@ async fn a_session_reached_at_a_new_worker_is_read_from_it() {
             .as_deref(),
         Some("which branch?")
     );
+    #[cfg(unix)]
+    after.close().await;
+    #[cfg(unix)]
+    before.close().await;
 }
 
 /// A session whose worker is replaced while the connection to the one before it is still being made
@@ -716,6 +738,10 @@ async fn a_worker_replaced_while_its_connection_is_being_made_is_given_up() {
         started.elapsed() < Duration::from_secs(5),
         "the new worker was read at once, not after the old connection's bound"
     );
+    #[cfg(unix)]
+    after.close().await;
+    #[cfg(unix)]
+    before.close().await;
 }
 
 /// KR-REQ-18.01 and KR-REQ-25.01: the daemon's own store reads two live sessions, and the owner at
@@ -764,6 +790,10 @@ async fn the_daemon_serves_two_live_sessions_in_one_inbox_with_their_text() {
     expected.sort();
     assert_eq!(asked, expected);
     host.stop().await;
+    #[cfg(unix)]
+    two.close().await;
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-25.03 and KR-REQ-24.11: a store rebuilt from a session's journal, across a privacy enable
@@ -825,6 +855,8 @@ async fn a_store_rebuilt_from_the_journal_folds_notices_as_the_live_one_did() {
         of_rule(&again, AttentionRule::ApplicationNotice)[0].key,
         key
     );
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-25.01: a verified question is trusted pending input under a key that carries nothing the
@@ -857,6 +889,8 @@ async fn an_answered_question_leaves_the_inbox() {
         of_rule(items, AttentionRule::PendingInput).is_empty()
     })
     .await;
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-25.01: a question raised and answered before the store read its session owes nothing
@@ -881,6 +915,8 @@ async fn a_question_answered_inside_a_backlog_owes_nothing_when_the_store_catche
     assert_eq!(waiting.len(), 1, "only the open question is waiting");
     assert_eq!(waiting[0].summary.0.as_deref(), Some("deploy now?"));
     assert!(of_rule(&items, AttentionRule::InputIdleReminder).is_empty());
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-25.01: a notification the session printed with nothing attached to take it is an
@@ -913,6 +949,8 @@ async fn a_notification_becomes_an_untrusted_notice_and_never_an_approval() {
         kr_protocol::attention::AttentionRouting::OwnerPolicy
     );
     assert!(of_rule(&items, AttentionRule::PendingApproval).is_empty());
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-25.02: a notification an application prints (an OSC 777 string, with text that asks for
@@ -966,6 +1004,8 @@ async fn an_osc_notification_with_no_lease_holder_is_an_untrusted_notice_for_the
     let again = of_rule(&again, AttentionRule::ApplicationNotice);
     assert_eq!(again.len(), 1);
     assert_eq!(again[0].key, notice.key);
+    #[cfg(unix)]
+    one.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1004,6 +1044,8 @@ async fn a_closed_session_is_finished_from_its_journal() {
         Some("Normal: the build finished")
     );
     assert!(!notices[0].uncertain);
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-24.11: a closure over a worker this host could not confirm had ended opens nothing: the
@@ -1034,6 +1076,8 @@ async fn an_unaccounted_closure_keeps_its_items_uncertain_and_without_text() {
             .iter()
             .any(|gap| gap.session_id.0 == Some(one.session_id) && gap.to_sequence.0.is_none())
     );
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-24.11: a closed session whose journal cannot be read is a gap with no known end in each
@@ -1063,6 +1107,8 @@ async fn an_unreadable_journal_is_a_gap_and_the_session_ends() {
         .collect();
     assert!(gaps.contains(&AttentionSource::Questions));
     assert!(gaps.contains(&AttentionSource::HostEvents));
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-24.11: a store reopened after the daemon stops holds the same inbox under the same keys,
@@ -1083,6 +1129,8 @@ async fn a_restart_rebuilds_the_same_inbox_and_announces_nothing() {
     let module = reopen(&temp).await;
     let after = inbox(&module, &reach).await.items;
     assert_eq!(keys(&after), keys(&before));
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// A session the store has finished is not read again when its closure is handled again, even when
@@ -1118,6 +1166,8 @@ async fn a_finished_session_is_not_read_again() {
         "a finished session's journal is not read again"
     );
     assert_eq!(keys(&inbox(&module, &reach).await.items), keys(&finished));
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// More records than one text request carries are read from a finished session's journal in
@@ -1155,6 +1205,8 @@ async fn a_finished_session_s_journal_serves_text_in_batches() {
         ticket.is_empty(),
         "text from a finished journal carries no lease"
     );
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-24.28: a closed session's journal serves no text while privacy mode's cleanup of the
@@ -1193,6 +1245,8 @@ async fn a_finished_session_s_journal_serves_no_text_while_its_cleanup_is_owed()
     let (texts, _) = module.delivery_texts(&*reach, &records).await;
     assert_eq!(texts.len(), 1);
     assert!(texts[0].is_some(), "and the text is served once it is not");
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-24.11: the environment's store has one owner. While a daemon holds it, another opener is
@@ -1298,6 +1352,10 @@ async fn a_restart_finishes_a_closure_wherever_the_last_daemon_stopped() {
     let repeated = inbox(&module, &reach).await.items;
     assert_eq!(keys(&repeated), keys(&finished));
     assert_eq!(texts(&repeated), texts(&finished));
+    #[cfg(unix)]
+    after_tail.close().await;
+    #[cfg(unix)]
+    before_tail.close().await;
 }
 
 /// KR-REQ-25.03 and KR-REQ-24.11: the same notice before privacy mode, while it is on and after
@@ -1336,6 +1394,8 @@ async fn a_notice_keeps_its_key_across_privacy_mode() {
         Nullable::null(),
         "the latest record was written while privacy mode was on"
     );
+    #[cfg(unix)]
+    one.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3712,6 +3772,8 @@ async fn text_held_across_a_commit_the_daemon_never_acknowledged_is_withheld() {
         "{:?}",
         read.items
     );
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// A sender that meets `release_delivery`'s contract, for this test alone: no sender of this host
@@ -3793,6 +3855,8 @@ async fn a_message_sent_in_chunks_ends_at_the_chunk_the_ticket_lapses_before() {
             assert_eq!(sent.concat(), text, "the control: written whole");
             assert!(whole);
         }
+        #[cfg(unix)]
+        one.close().await;
     }
 }
 
@@ -3835,6 +3899,8 @@ async fn a_raise_withholds_held_text_until_a_failed_commit_lowers_it() {
         vec![Some("which branch?".to_owned())],
         "the lowered barrier releases what was held"
     );
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-24.11: a link replaced during the transition. The barrier the old link raised stands
@@ -3882,6 +3948,8 @@ async fn a_link_replaced_during_the_transition_keeps_the_barrier_until_it_is_set
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-24.11: a daemon restart during the transition. The new daemon acknowledges the raise at
@@ -3936,6 +4004,8 @@ async fn a_new_daemon_s_acknowledgement_waits_out_what_the_earlier_one_was_given
     );
     let _attention = enable(&one);
     transition.settle().await;
+    #[cfg(unix)]
+    one.close().await;
 }
 
 /// KR-REQ-24.11: text held across enable, disable and enable in quick succession, each enable
@@ -3979,6 +4049,8 @@ async fn text_held_across_enable_disable_and_enable_is_withheld() {
         "{:?}",
         read.items
     );
+    #[cfg(unix)]
+    one.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5275,6 +5347,7 @@ mod session_work {
         terminal.ends().await;
         gateway.finish().await;
         host.stop().await;
+        worker.close().await;
     }
 
     fn consumed(host: &net_support::Host, session_id: SessionId) -> u64 {
@@ -5419,6 +5492,7 @@ mod session_work {
         terminal.ends().await;
         again.finish().await;
         host.stop().await;
+        second.close().await;
     }
 
     /// The thread a hook of the native bridge reports for, which is also the name of the turns it
@@ -5563,6 +5637,7 @@ mod session_work {
             .count();
         assert_eq!(turns, 1, "one change since the visit: {changed:?}");
         host.stop().await;
+        worker.close().await;
     }
 
     /// KR-REQ-14.35: a review acknowledgement binds the version it was made against, and a later end
@@ -5623,6 +5698,7 @@ mod session_work {
             "one item for the subject: {items:?}"
         );
         host.stop().await;
+        worker.close().await;
     }
 
     /// KR-REQ-14.35: the new reader resumes at the acknowledged turn. A failed
@@ -5695,6 +5771,7 @@ mod session_work {
         .await;
         check_later_turn(&host, &mut control, &second, &before, &reopened).await;
         host.stop().await;
+        second.close().await;
     }
 
     /// KR-REQ-14.35: the page of the worker's journal that holds the end of a turn a hook reported,
@@ -5862,6 +5939,7 @@ mod session_work {
         .await;
         assert!(reopened.outstanding, "a later end is new review work");
         host.stop().await;
+        first.close().await;
     }
 
     /// KR-REQ-18.01: a command that finishes with a status other than nought raises
@@ -5919,6 +5997,7 @@ mod session_work {
             "and once privacy mode has been on, none of them is served words: {items:?}"
         );
         host.stop().await;
+        worker.close().await;
     }
 
     /// KR-REQ-18.01 and KR-REQ-25.04: privacy mode serves the identifiers of a turn and withholds
@@ -5973,5 +6052,6 @@ mod session_work {
 
         gateway.finish().await;
         host.stop().await;
+        worker.close().await;
     }
 }
