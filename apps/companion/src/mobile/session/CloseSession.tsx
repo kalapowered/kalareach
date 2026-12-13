@@ -233,6 +233,10 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
           if (end()) say(NOT_CLOSED_LEFT_SHEET, 'neutral')
           return undefined
         }
+        if (openings.get(sessionId)?.standing?.state === 'reconnecting' || read.session.session_id !== sessionId) {
+          if (end()) notClosed(NOT_CLOSED_WORDS)
+          return undefined
+        }
         const subject = { sessionId, sessionEpoch: read.session.session_epoch }
         const number = read.session.display_number
         // The request leaves with the call, and not before: the mark is set where the call is made, once it
@@ -242,12 +246,12 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
           const answering = port.sessionClose({ session_id: sessionId }, subject, opening)
           attempt.sent = true
           return answering
-        }).then((result) => ({ result, number }))
+        }).then((result) => ({ result, number, epoch: subject.sessionEpoch }))
       })
       .then(
         (answered) => {
           if (answered === undefined || !end()) return
-          const { result, number } = answered
+          const { result, number, epoch } = answered
           const state = answeredState(result)
           // The host's own word is a refusal only where it says refused or rejected. Every state that is
           // not that and not applied (a receipt still on its way, one that settles nothing) is of
@@ -257,32 +261,39 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
             notClosed(`${reason}${CANCEL_WAY}`, reason)
             return
           }
-          if (state !== 'applied') {
+          const reply = result.value
+          if (
+            state !== 'applied' ||
+            result.answer_lost !== false ||
+            reply?.session_id !== sessionId ||
+            (reply.session !== undefined &&
+              reply.session !== null &&
+              (reply.session.session_id !== sessionId ||
+                reply.session.session_epoch !== epoch ||
+                reply.session.state !== reply.state)) ||
+            (reply.state === 'closing'
+              ? reply.closure !== null
+              : reply.state !== 'closed' ||
+                reply.closure?.session_id !== sessionId ||
+                reply.closure.session_epoch !== epoch)
+          ) {
             leftUnknown()
             return
           }
-          // Where the person left the sheet (by the platform's Back, or by leaving the screen) the close
-          // is said once and nothing moves them: they stay on the screen they chose.
-          if (inTheSheet()) {
-            setOpen(false)
-            say(`Session ${number} closed.`, 'success')
-            onClosed()
-          } else {
-            say(`Session ${number} closed.`, 'success')
-          }
+          // The worker can accept the request before the terminal stops.
+          const navigate = inTheSheet()
+          if (navigate) setOpen(false)
+          if (reply.state === 'closing') say(`Closing session ${number}.`, 'pending')
+          else say(`Session ${number} closed.`, 'success')
+          if (navigate) onClosed()
         },
         (failure: unknown) => {
           if (!end()) return
-          // A request that left and failed in a way that is not proven to be the host's own refusal may
-          // have been taken, so it is no more known than one that got no answer. A failure that came
-          // through the boundary is a refusal, unless its own word is that the outcome is unknown; one
-          // that did not (a thrown or page-made error) is of unknown outcome.
-          // Known limit: the boundary's mark proves only that this phone's native side answered. A failure
-          // of that side itself after the request left the phone reads as a refusal here, and the close is
-          // offered again though the computer may have closed the session; a second close then finds the
-          // session gone, and nothing is harmed. The cure is on the native side: its error has to say
-          // whether it is the computer's own answer and whether the request had left the phone.
-          const hostsWord = cameThroughBoundary(failure) && !leavesOutcomeUnknown(failure)
+          // A dropped connection after dispatch gives no evidence of refusal.
+          const hostsWord =
+            cameThroughBoundary(failure) &&
+            failure.code !== 'RESOURCE_UNAVAILABLE' &&
+            !leavesOutcomeUnknown(failure)
           if (attempt.sent && !hostsWord) leftUnknown()
           // Nothing was sent, and the failure is not the boundary's: a throw of the page's own code (a read
           // that holds no session, a subject that could not be made). The sheet says it in its own words,

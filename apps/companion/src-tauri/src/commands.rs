@@ -1198,7 +1198,7 @@ pub fn session_leave(
 /// this device is paired with, the host serves it only on the connection opened for the session,
 /// so it goes over the link of the opening the page names, and a call that names none is refused.
 macro_rules! session_mutate_command {
-    ($(#[$meta:meta])* $name:ident, $method:expr, $params:ty) => {
+    ($(#[$meta:meta])* $name:ident, $method:expr, $params:ty => $settle:path) => {
         $(#[$meta])*
         #[tauri::command]
         pub async fn $name(
@@ -1212,7 +1212,7 @@ macro_rules! session_mutate_command {
             if state.paired_context()?.is_none() {
                 let target = subject.target(state.environment_id()?)?;
                 let session = state.session()?;
-                return submitted(
+                return $settle(
                     session
                         .mutate($method, target, None, &NoPreconditions {}, &typed, MUTATION_TTL)
                         .await,
@@ -1238,7 +1238,7 @@ macro_rules! session_mutate_command {
             if answer.as_ref().is_err_and(crate::agent::ends_the_link) {
                 links.forget(&state, session_id, link.link());
             }
-            submitted(answer)
+            $settle(answer)
         }
     };
 }
@@ -2186,12 +2186,18 @@ pub async fn draft_set_text(
     )
 }
 
+fn submitted_close(
+    answer: std::result::Result<kr_client::Settled, kr_client::ClientError>,
+) -> Result<Settled> {
+    submitted_as::<kr_protocol::session::SessionCloseResult>(answer)
+}
+
 session_mutate_command!(
     /// Closes a session, after the interface has shown what closing does.
     ///
     /// On a host this device is paired with, the close goes over the link of the opening the
     /// screen holds, because the host's connection for the host alone does not close a session.
-    session_close, Method::SessionClose, kr_protocol::session::SessionCloseParams
+    session_close, Method::SessionClose, kr_protocol::session::SessionCloseParams => submitted_close
 );
 
 /// Reads whether a launch could be made at a session's root editor now, on the session's own
@@ -2429,7 +2435,7 @@ session_mutate_command!(
     ///
     /// A live session's pending action is its worker's: on a host this device is paired with it is
     /// cancelled over the link of the opening the screen holds, and the request names the session.
-    action_cancel, Method::ActionCancel, kr_protocol::receipt::ActionCancelParams
+    action_cancel, Method::ActionCancel, kr_protocol::receipt::ActionCancelParams => submitted
 );
 
 agent_read_command!(
@@ -4548,6 +4554,59 @@ fn view_size(columns: u64, rows: u64) -> Result<kr_protocol::session::Dimensions
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_close_preserves_the_session_identifier_and_the_state_the_worker_reported() {
+        use kr_protocol::envelope::ParamsValue;
+        use kr_protocol::ids::{SessionEpoch, SessionId};
+        use kr_protocol::scalars::{Nullable, TimestampMs, Uuid};
+        use kr_protocol::session::{
+            ClosureReason, ClosureRecord, Durability, OwnershipCoverage, SessionCloseResult,
+            SessionState,
+        };
+
+        let session_id = SessionId::new(Uuid::from_bytes([9; 16]));
+        for state in [SessionState::Closing, SessionState::Closed] {
+            let result = SessionCloseResult {
+                session_id,
+                state,
+                durability: Durability::Durable,
+                closure: Nullable((state == SessionState::Closed).then(|| ClosureRecord {
+                    session_id,
+                    session_epoch: SessionEpoch::V1,
+                    reason: ClosureReason::CloseRequested,
+                    root_exit_code: Nullable::null(),
+                    root_signal: Nullable::null(),
+                    terminated: Vec::new(),
+                    surviving: Vec::new(),
+                    ownership_coverage: OwnershipCoverage::Complete,
+                    durability: Durability::Durable,
+                    closed_at_ms: TimestampMs::new(1_700_000_000_000),
+                })),
+                session: None,
+            };
+            let wire = ParamsValue::from_typed(&result).expect("a close encodes");
+            let answer =
+                submitted_close(Ok(kr_client::Settled::Result(wire))).expect("close answer");
+            assert_eq!(
+                answer.value,
+                Some(serde_json::to_value(&result).expect("protocol JSON"))
+            );
+            assert!(answer.receipt.is_none() && !answer.answer_lost);
+        }
+    }
+
+    #[test]
+    fn a_lost_close_answer_keeps_the_action_without_a_result() {
+        let action_id =
+            kr_protocol::ids::ActionId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16]));
+        let answer = submitted_close(Err(kr_client::ClientError::SubmissionUncertain {
+            action_id,
+        }))
+        .expect("submission identity");
+        assert_eq!(answer.action_id, Some(action_id.to_string()));
+        assert!(answer.answer_lost && answer.receipt.is_none() && answer.value.is_none());
+    }
 
     /// The barrier of a fence that named the device's own close, with one worker in this state.
     fn a_barrier_with(

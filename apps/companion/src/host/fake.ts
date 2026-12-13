@@ -20,7 +20,6 @@ import type {
   AttachmentHandle,
   CapabilityChecks,
   CapabilityRecord,
-  ClosureRecord,
   DescriptionConfigureParams,
   DescriptionDownloadParams,
   DescriptionSetup,
@@ -32,6 +31,7 @@ import type {
   PresentationReason,
   Receipt,
   SessionCreateParams,
+  SessionCloseResult,
   SessionCreateResult,
   AgentPromptParams,
   SessionDescribeResult,
@@ -847,11 +847,8 @@ export interface FakeHostControls {
   withCreateAnswer(answer: 'applied' | 'refused' | 'unknown' | 'window_failed' | 'held'): void
   /** Makes the sessions of the held creations and answers them, as a host that was slow would. */
   answerHeldCreates(): void
-  /**
-   * Changes what the host does with a session close: `applied` closes at once; `held` closes it only
-   * when `answerHeldCloses` is called.
-   */
-  withCloseAnswer(answer: 'applied' | 'held'): void
+  /** A held request returns a final result when released. */
+  withCloseAnswer(answer: 'closing' | 'closed' | 'held'): void
   /** Closes the sessions of the held closes and answers them, as a host that was slow would. */
   answerHeldCloses(): void
   /** Every session creation the interface asked for, as it asked. */
@@ -1649,7 +1646,7 @@ export function fakeHost(
   const sessionCreates: SessionCreateParams[] = []
   let createAnswer: 'applied' | 'refused' | 'unknown' | 'window_failed' | 'held' = 'applied'
   const heldCreates: (() => void)[] = []
-  let closeAnswer: 'applied' | 'held' = 'applied'
+  let closeAnswer: 'closing' | 'closed' | 'held' = 'closed'
   const heldCloses: (() => void)[] = []
   let qualifiedShell = true
   let defaultShell: NonNullable<HostInfoResult['default_shell_mode']> = {
@@ -2729,9 +2726,8 @@ export function fakeHost(
       }
       return Promise.resolve(make())
     },
-    sessionClose: (params, _subject, opening) => {
+    sessionClose: ({ session_id: sessionId }, subject, opening) => {
       requireConnection()
-      const sessionId = (params as { session_id?: string }).session_id ?? SESSION_MAIN
       checkOpening('sessionClose', sessionId, opening)
       // Over a computer this device is paired with, the host serves a close only on the link of the
       // session screen's own opening.
@@ -2741,24 +2737,39 @@ export function fakeHost(
           "over a host this device is paired with, this is asked from the session's own screen"
         )
       }
-      const closure: ClosureRecord = {
-        closed_at_ms: String(FAKE_NOW_MS),
-        durability: 'durable',
-        exit_status: null,
-        reason: 'requested'
-      } as unknown as ClosureRecord
-      // The close is done, and its event said, when the host answers: at once, or where it was held,
-      // when `answerHeldCloses` is called.
-      const answered = (): { receipt: Receipt; action_id: null; value: ClosureRecord } => {
-        emit({
-          stream_id: `session_state:${sessionId}`,
-          sequence: '1',
-          body: { kind: 'session_closed', session_id: sessionId }
-        })
+      const state = closeAnswer === 'closing' ? 'closing' : 'closed'
+      const answered = (): { receipt: null; action_id: null; answer_lost: false; value: SessionCloseResult } => {
+        if (state === 'closed') {
+          emit({
+            stream_id: `session_state:${sessionId}`,
+            sequence: '1',
+            body: { kind: 'session_closed', session_id: sessionId }
+          })
+        }
         return {
-          receipt: receipt(nextActionId(), 'applied', 'session.close'),
+          receipt: null,
+          answer_lost: false,
           action_id: null,
-          value: closure
+          value: {
+            session_id: sessionId,
+            state,
+            durability: state === 'closed' ? 'durable' : 'volatile',
+            closure:
+              state === 'closing'
+                ? null
+                : {
+                    session_id: sessionId,
+                    session_epoch: subject.sessionEpoch ?? '1',
+                    closed_at_ms: String(FAKE_NOW_MS),
+                    durability: 'durable',
+                    ownership_coverage: 'complete',
+                    reason: 'close_requested',
+                    root_exit_code: null,
+                    root_signal: null,
+                    surviving: [],
+                    terminated: []
+                  }
+          }
         }
       }
       if (closeAnswer === 'held') {

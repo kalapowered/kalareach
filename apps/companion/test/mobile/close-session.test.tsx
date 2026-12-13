@@ -94,6 +94,13 @@ function Moves({ session }: { readonly session: string }): ReactNode {
     <>
       <button
         type="button"
+        data-testid="reconnecting"
+        onClick={() => {
+          openings.apply(session, OPENING, { state: 'reconnecting', reason: 'Offline', capacity: false }, Date.now())
+        }}
+      />
+      <button
+        type="button"
         data-testid="leave"
         onClick={() => {
           openings.end(session, OPENING)
@@ -298,6 +305,133 @@ describe('the question closing asks', () => {
 })
 
 describe('closing a session', () => {
+  it('reports closing without claiming the session has closed', async () => {
+    const { host, closes, onClosed } = draw()
+    host.controls.withCloseAnswer('closing')
+    const read = await host.port.sessionRead({ session_id: SESSION })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(onClosed).toHaveBeenCalledTimes(1)
+    })
+    expect(spoken).toEqual([`Closing session ${read.session.display_number}.`])
+    expect(closes).toHaveLength(1)
+  })
+
+  it('announces a delayed acceptance once without moving a person who went back', async () => {
+    const { host, hold, closes, onClosed } = draw()
+    host.controls.withCloseAnswer('closing')
+    const read = await host.port.sessionRead({ session_id: SESSION })
+    await ask()
+    await waitFor(() => {
+      expect(screen.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here')
+    })
+    const release = hold('close')
+    const confirm = screen.getByTestId('close-session-confirm')
+    fireEvent.click(confirm)
+    await waitFor(() => {
+      expect(closes).toHaveLength(1)
+    })
+    fireEvent.click(confirm)
+    pressBack(host)
+    await waitFor(() => {
+      expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
+    })
+    release()
+    await saidOnce(`Closing session ${read.session.display_number}.`)
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(closes).toHaveLength(1)
+  })
+
+  for (const reply of [
+    { state: 'closed', session_id: SESSION },
+    { state: 'live', session_id: SESSION },
+    { state: 'creating', session_id: SESSION },
+    { state: 'closing', session_id: SESSION_WITHOUT_AGENT }
+  ] as const) {
+    it(`keeps a conflicting result uncertain: ${JSON.stringify(reply)}`, async () => {
+      const { closes, onClosed } = draw({
+        answer: (done) => ({
+          ...done,
+          value: { closure: null, durability: 'volatile', ...reply }
+        })
+      })
+      await ask()
+      fireEvent.click(screen.getByTestId('close-session-confirm'))
+      await saidOnce(UNKNOWN)
+      expect(closes).toHaveLength(1)
+      expect(onClosed).not.toHaveBeenCalled()
+    })
+  }
+
+  it('does not submit the close if contact was lost during the read', async () => {
+    const { closes, onClosed, hold } = draw()
+    await ask()
+    const release = hold('read')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    fireEvent.click(screen.getByTestId('reconnecting'))
+    release()
+    expect(await screen.findByTestId('close-session-refusal')).toHaveTextContent('Not closed.')
+    expect(closes).toHaveLength(0)
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  it('does not confirm a closure from another epoch', async () => {
+    const { closes, onClosed } = draw({
+      answer: (done) => {
+        if (!done.value?.closure) throw new Error('Expected the final record')
+        return { ...done, value: { ...done.value, closure: { ...done.value.closure, session_epoch: '2' } } }
+      }
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await saidOnce(UNKNOWN)
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(closes).toHaveLength(1)
+  })
+
+  for (const lost of ['lost', 'absent'] as const) {
+    it(`does not confirm a result when the delivery flag is ${lost}`, async () => {
+      const { closes, onClosed } = draw({
+        answer: (done) =>
+          lost === 'lost'
+            ? { ...done, answer_lost: true }
+            : { receipt: null, value: done.value, action_id: done.action_id }
+      })
+      await ask()
+      fireEvent.click(screen.getByTestId('close-session-confirm'))
+      await saidOnce(UNKNOWN)
+      expect(onClosed).not.toHaveBeenCalled()
+      expect(closes).toHaveLength(1)
+    })
+  }
+
+  it('keeps an applied close without a result uncertain', async () => {
+    const { closes, onClosed } = draw({ answer: (done) => ({ ...done, value: null }) })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(spoken).toHaveLength(1)
+    })
+    expect(spoken).toEqual([UNKNOWN])
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(closes).toHaveLength(1)
+  })
+
+  it('reports an uncertain close if the connection fails after dispatch', async () => {
+    const { closes, onClosed } = draw({
+      close: () => Promise.reject(new FakeHostError('RESOURCE_UNAVAILABLE', 'Connection lost.').toPayload())
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(spoken.length + screen.queryAllByTestId('close-session-refusal').length).toBe(1)
+    })
+    expect(spoken).toEqual([UNKNOWN])
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(closes).toHaveLength(1)
+  })
+
   it('makes one close call under the screen’s opening, leads back and says the session’s number', async () => {
     const { host, closes, sent, onClosed } = draw()
     const read = await host.port.sessionRead({ session_id: SESSION })
@@ -344,7 +478,13 @@ describe('closing a session', () => {
     const read = await owner.port.sessionRead({ session_id: SESSION })
     const subject = { sessionId: SESSION, sessionEpoch: read.session.session_epoch }
     const served = await owner.port.sessionClose({ session_id: SESSION }, subject)
-    expect(served.receipt?.state).toBe('applied')
+    expect(served.receipt).toBeNull()
+    expect(served.answer_lost).toBe(false)
+    expect(served.value).toMatchObject({
+      session_id: SESSION,
+      state: 'closed',
+      closure: { session_id: SESSION, reason: 'close_requested' }
+    })
     const phone = fakeHost()
     phone.controls.reachAsPhone()
     const refusal = await Promise.resolve()
