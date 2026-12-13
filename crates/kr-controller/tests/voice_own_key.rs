@@ -1113,7 +1113,18 @@ async fn a_start_whose_caller_goes_away_during_the_creation_is_carried_to_its_en
             Some(created_body("live_carried")),
         )),
     ));
-    let starting = starting_in_background(&phone);
+    let caller = Arc::clone(&phone);
+    let starting = tokio::spawn(async move {
+        caller
+            .raw
+            .try_mutate(
+                Method::VoiceStart,
+                ActionId::new(kr_ipc::new_uuid()),
+                caller.target.clone(),
+                &caller.start_params(),
+            )
+            .await
+    });
     until("the creation reached the stand-in", || {
         creates_seen(&daemon) == 1
     })
@@ -1161,7 +1172,10 @@ async fn a_start_whose_caller_goes_away_during_the_creation_is_carried_to_its_en
         0,
         "the coordinator holds no call its caller never saw"
     );
-    let _ = starting.await;
+    let reply = starting
+        .await
+        .expect("the start task finished without panicking");
+    assert!(reply.is_none(), "the disconnected caller received no reply");
     daemon.host.stop().await;
 }
 
@@ -1331,7 +1345,9 @@ async fn remove_after_the_id_is_written_and_before_the_call_is_ready_hangs_that_
         "the session was hung up with the key that was held then"
     );
     assert!(rows_of(&daemon).is_empty());
-    let _ = starting.await;
+    let _ = starting
+        .await
+        .expect("the start task finished without panicking");
     daemon.host.stop().await;
 }
 
@@ -1426,7 +1442,9 @@ async fn a_plain_removal_that_cannot_confirm_the_late_session_closed_keeps_the_k
             .iter()
             .all(|(key, session)| key == HELD_KEY && session == "live_late_session")
     );
-    let _ = starting.await;
+    let _ = starting
+        .await
+        .expect("the start task finished without panicking");
     daemon.host.stop().await;
 }
 
