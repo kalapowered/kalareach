@@ -11001,6 +11001,9 @@ async fn a_paired_create_replay_cannot_keep_a_name_across_a_privacy_change() {
                 .as_ref()
                 .is_some_and(super::decision::Asked::is_kept)
         );
+        let endpoint = world.worker.endpoint.as_text();
+        let unfiltered: SessionCreateResult = answered(held.frame().clone());
+        assert_eq!(unfiltered.endpoint.0.as_deref(), Some(endpoint.as_str()));
         privacy_mode_is_on_and_settled(controller, world.session_id).await;
         if full_cycle {
             privacy_mode_is_turned_off(controller).await;
@@ -11011,7 +11014,11 @@ async fn a_paired_create_replay_cannot_keep_a_name_across_a_privacy_change() {
         let answer: SessionCreateResult = answered(frames[0].clone());
         assert!(answer.deduplicated && answer.presentation_error.0.is_none());
         assert_eq!(answer.session.session_id, world.session_id);
-        assert_eq!(answer.endpoint.0, Some(world.worker.endpoint.as_text()));
+        let withheld = kr_protocol::hostinfo::export::withheld(
+            kr_protocol::hostinfo::export::ContentClass::Path,
+            &endpoint,
+        );
+        assert_eq!(answer.endpoint.0, Some(withheld));
         assert!(
             answer.session.application.is_none(),
             "the paired replay disclosed a program"
