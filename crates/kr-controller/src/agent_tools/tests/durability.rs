@@ -1098,3 +1098,90 @@ fn a_second_name_makes_an_unclaimed_file_unverifiable() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_pending_write_does_not_hide_a_released_claim_or_promise_an_undo() {
+    let tree = Tree::create();
+    let installer = tree.installer();
+    let user = params(AgentTarget::ClaudeCode, InstallScope::User);
+    installer.install(&user).expect("install");
+    let path = installer
+        .layout(&user)
+        .expect("layout")
+        .skills
+        .join("SKILL.md");
+    let before = fs::read(&path).expect("skill");
+    let mut record = installer
+        .recorded(&user)
+        .expect("record")
+        .expect("installed");
+    // A repair left a note and a subsequent removal released the old claim before unlink.
+    let index = record
+        .manifest
+        .operations
+        .iter()
+        .position(|op| names_path(op.path(), &path))
+        .expect("owned file");
+    record.pending = vec![record.manifest.operations.remove(index)];
+    record.state = InstallationState::Removing;
+    record.version = InstallationRecord::VERSION;
+    installer
+        .write(&user, &record)
+        .expect("interrupted removal");
+
+    let retry = tree.installer();
+    let status = retry.status(&user).expect("read");
+    assert!(
+        status
+            .drift
+            .iter()
+            .any(|line| line.contains("matching skill file")),
+        "pending note hid a released path"
+    );
+    let prepared = retry.prepare(&user, Change::Remove).expect("retry");
+    let (actor, id, digest) = dispatch(&retry, &user, prepared);
+    let result = retry
+        .apply(&user, prepared, &actor, id, &digest)
+        .expect("report");
+    let report: AgentToolsRemoveResult = result.to_typed().expect("removal");
+    assert!(
+        report
+            .retained
+            .iter()
+            .any(|line| line.contains("may or may not have been written"))
+    );
+    assert!(
+        !report.retained.iter().any(|line| line.contains("undone")),
+        "pending note claimed an undo"
+    );
+    assert!(
+        report
+            .retained
+            .iter()
+            .any(|line| line.contains("matching skill file"))
+    );
+    assert!(!report.removed.is_empty());
+    assert!(!report.removed.iter().any(|op| names_path(op.path(), &path)));
+    assert_eq!(fs::read(&path).expect("unchanged"), before);
+    let later = tree.installer();
+    assert_eq!(
+        later
+            .retained(&actor, id, &digest)
+            .into_answer_for_test()
+            .expect("read")
+            .expect("kept"),
+        result
+    );
+    assert!(matches!(
+        later.prepare(&user, Change::User(InstallIntent::Setup)),
+        Ok(Prepared::Skip(_))
+    ));
+    let status = later.status(&user).expect("status");
+    assert!(!status.installed && status.removal.is_empty());
+    assert!(
+        status
+            .drift
+            .iter()
+            .any(|line| line.contains("matching skill file"))
+    );
+}

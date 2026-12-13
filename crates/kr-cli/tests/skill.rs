@@ -673,3 +673,65 @@ async fn a_remaining_hook_is_visible_in_both_removal_and_status() {
     }
     assert_eq!(std::fs::read_to_string(path).expect("unchanged"), bytes);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_does_not_report_an_undo_for_a_pending_write() {
+    let setup = Setup::start().await;
+    let verb = |name: &str| setup.skill(&[name, "--agent", "codex", "--scope", "user"]);
+    verb("install");
+    let path = setup
+        .host
+        .environment()
+        .state_dir()
+        .join("agent-tools/codex-user.json");
+    let mut record = json_document(&path);
+    let operations = record["manifest"]["operations"]
+        .as_array_mut()
+        .expect("operations");
+    let index = operations
+        .iter()
+        .position(|op| {
+            op["path"]
+                .as_str()
+                .is_some_and(|s| s.ends_with("/SKILL.md"))
+        })
+        .expect("skill");
+    let note = operations.remove(index);
+    let skill = PathBuf::from(note["path"].as_str().expect("path"));
+    let before = std::fs::read(&skill).expect("skill file");
+    record["pending"] = serde_json::json!([note]);
+    record["version"] = 3.into();
+    record["state"] = "removing".into();
+    record
+        .as_object_mut()
+        .expect("record")
+        .remove("superseded_removals");
+    std::fs::write(&path, serde_json::to_vec(&record).expect("journal"))
+        .expect("interrupted removal");
+
+    let result = verb("remove");
+    let report = &result["remove"];
+    let notes = report["retained"].as_array().expect("warnings");
+    assert!(
+        !notes
+            .iter()
+            .any(|line| line.as_str().is_some_and(|s| s.contains("undone"))),
+        "the CLI claimed an undo"
+    );
+    assert!(notes.iter().any(|line| {
+        line.as_str()
+            .is_some_and(|s| s.contains("may or may not have been written"))
+    }));
+    assert!(notes.iter().any(|line| {
+        line.as_str()
+            .is_some_and(|s| s.contains("matching skill file"))
+    }));
+    let removed = report["removed"].as_array().expect("undone operations");
+    assert!(
+        !removed.is_empty()
+            && !removed
+                .iter()
+                .any(|op| op["path"] == skill.to_string_lossy().as_ref())
+    );
+    assert_eq!(std::fs::read(skill).expect("untouched"), before);
+}
