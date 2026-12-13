@@ -992,6 +992,16 @@ impl Records<'_> {
             .map_err(|source| self.failure(&source))
     }
 
+    pub(crate) fn has_setting(&self, name: &str) -> CatalogueResult<bool> {
+        self.transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE name=?1)",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.failure(&source))
+    }
+
     // Older shared stores have only the global key, even after an uninstall. Keep it
     // until upgrades from those stores end. A controller still uses the global key.
     pub(crate) fn seed_decided(
