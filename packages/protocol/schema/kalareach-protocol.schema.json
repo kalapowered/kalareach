@@ -2976,6 +2976,30 @@
             "agent"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Setup left the files alone. Some files or hooks may still be active.",
+          "properties": {
+            "agent": {
+              "$ref": "#/$defs/AgentTarget",
+              "description": "The agent whose installation needs attention."
+            },
+            "change": {
+              "$ref": "#/$defs/UnfinishedInstallation",
+              "description": "The change the owner needs to check."
+            },
+            "outcome": {
+              "const": "unfinished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "agent",
+            "change"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -43063,6 +43087,26 @@
       "description": "An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.",
       "pattern": "^(0|[1-9][0-9]*)$",
       "type": "string"
+    },
+    "UnfinishedInstallation": {
+      "description": "Why setup left an installation for the owner to check.",
+      "oneOf": [
+        {
+          "const": "removal",
+          "description": "Removal started but did not finish.",
+          "type": "string"
+        },
+        {
+          "const": "reinstallation",
+          "description": "A requested reinstall has no confirmed completion.",
+          "type": "string"
+        },
+        {
+          "const": "unconfirmed",
+          "description": "The surviving records cannot establish what finished.",
+          "type": "string"
+        }
+      ]
     },
     "UnreadableReason": {
       "description": "Why a document a suite wrote in a documented format was not read.",

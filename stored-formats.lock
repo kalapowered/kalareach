@@ -14,12 +14,13 @@
         "version": 3,
         "migrates_from": 0
       },
-      "digest": "6233b41a82e60945f98a46f192f3e3289f311617f48afe8dc189398e0c58dc6f",
+      "digest": "e11da8bda583c08460181b1a13e9354f691135bcd0b7688f3d1e24e98ac5b436",
       "kept": [
+        "AgentTarget",
         "AgentToolsInstallResult",
         "AgentToolsInstallUserResult",
         "AgentToolsRemoveResult",
-        "ActionRecord (crates/kr-controller/src/agent_tools.rs)"
+        "ActionRecord, UserProtection, ProtectedOperation (crates/kr-controller/src/agent_tools.rs)"
       ]
     },
     {

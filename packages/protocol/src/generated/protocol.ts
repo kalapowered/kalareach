@@ -309,6 +309,17 @@ export type AgentToolsInstallUserResult =
       agent: 'codex' | 'claude-code' | 'opencode' | 'gemini-cli' | 'kimi-code-cli' | 'qoder-cli'
       outcome: 'left_off'
     }
+  | {
+      /**
+       * The agent whose installation needs attention.
+       */
+      agent: 'codex' | 'claude-code' | 'opencode' | 'gemini-cli' | 'kimi-code-cli' | 'qoder-cli'
+      /**
+       * The change the owner needs to check.
+       */
+      change: 'removal' | 'reinstallation' | 'unconfirmed'
+      outcome: 'unfinished'
+    }
 /**
  * What an attachment asks to be able to do.
  *
