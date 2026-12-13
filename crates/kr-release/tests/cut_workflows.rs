@@ -29,8 +29,10 @@ const CARGO_ENVIRONMENT: [&str; 5] = [
     "RUSTC",
 ];
 
-/// The feature, in the form a build line gives it: the one of the controller's build step.
+/// The qualified feature used by the release build and paired setup tests.
 const FEATURE: &str = "kr-plugin-catalogue/tester-trust";
+
+const PAIRED_TEST: &str = "cargo test --locked -p kr-controller --features testing,kr-plugin-catalogue/tester-trust --test network_catalogue -- \\";
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -58,20 +60,36 @@ fn workflows() -> Vec<(String, String)> {
     found
 }
 
-/// Where the feature is set: the one build step of the controller, in the branch for a tester cut.
-/// No other workflow line holds it in this form, and in that step it stands alone between the test
-/// of the kind and of the program and the end of that branch. The step holds the build's arguments
-/// once, in one array that it defines anew at each turn, prints and runs: no second build line.
+/// Only the tester controller build and the paired setup test use the qualified feature.
 #[test]
 fn the_feature_is_set_in_the_controllers_build_step_of_a_tester_cut_alone() {
     let mut places = Vec::new();
+    let mut paired = 0;
     for (name, text) in workflows() {
+        let mut job = "";
+        let mut step = "";
         for (number, line) in text.lines().enumerate() {
+            if line
+                .strip_prefix("  ")
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphanumeric()))
+            {
+                job = line;
+            }
+            if line.starts_with("      - name:") {
+                step = line;
+            }
             if line.contains(FEATURE) {
-                places.push((name.clone(), number));
+                if name == "core-ci.yml" && line.strip_prefix("          ") == Some(PAIRED_TEST) {
+                    assert_eq!(job, "  rust-tests:");
+                    assert_eq!(step, "      - name: Paired setup with tester trust");
+                    paired += 1;
+                } else {
+                    places.push((name.clone(), number));
+                }
             }
         }
     }
+    assert_eq!(paired, 1, "one paired setup test command");
     assert_eq!(places.len(), 1, "the feature is named in {places:?}");
     assert_eq!(places[0].0, "release-tree.yml");
 
@@ -292,16 +310,9 @@ fn cargo_configurations(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The feature's name, read as text, stands in no cargo configuration file of the repository. It
-/// stands in three workflow lines only: the release tree's one build line, which adds it to the
-/// controller's build arguments, and the gate's two check lines, which lint and test the catalogue
-/// crate with it. The check lines ship no program. Any other line that names it, in a flags
-/// variable among them, fails the case, and the message shows the line. The case evaluates no
-/// variable and reads none from outside: a value that a run is given by the forge's own settings is
-/// not read here.
+/// Only one build and three checks name the feature. No Cargo configuration may enable it.
 #[test]
-fn the_tester_feature_is_named_in_no_cargo_configuration_and_in_one_build_line_and_the_gates_two_check_lines_only()
- {
+fn only_the_tester_build_and_three_checks_name_the_feature() {
     let mut configurations = Vec::new();
     cargo_configurations(&repository(), &mut configurations);
     assert!(
@@ -325,9 +336,7 @@ fn the_tester_feature_is_named_in_no_cargo_configuration_and_in_one_build_line_a
             naming.push((name.clone(), line.trim().to_owned()));
         }
     }
-    // The lines are compared in sorted order, as the directory's own order is not fixed. Each is
-    // given word for word with its file: the gate's lint line and test line of the catalogue crate,
-    // and the release tree's one build line.
+    // Sorting preserves duplicates and removes directory enumeration order.
     naming.sort();
     assert_eq!(
         naming,
@@ -336,6 +345,7 @@ fn the_tester_feature_is_named_in_no_cargo_configuration_and_in_one_build_line_a
                 "core-ci.yml".to_owned(),
                 "cargo clippy --locked -p kr-plugin-catalogue --all-targets --features tester-trust -- -D warnings".to_owned()
             ),
+            ("core-ci.yml".to_owned(), PAIRED_TEST.to_owned()),
             (
                 "core-ci.yml".to_owned(),
                 "run: cargo test --locked -p kr-plugin-catalogue --features tester-trust".to_owned()
@@ -345,7 +355,7 @@ fn the_tester_feature_is_named_in_no_cargo_configuration_and_in_one_build_line_a
                 "build+=(--features kr-plugin-catalogue/tester-trust)".to_owned()
             ),
         ],
-        "the workflow lines that name the tester feature: the one build line and the gate's two check lines, and no other"
+        "only one build and three checks may name the tester feature"
     );
 }
 
