@@ -91,7 +91,13 @@ pub fn to_canonical_value<T>(value: &T) -> Result<CanonicalValue>
 where
     T: Serialize + ?Sized,
 {
-    let intermediate = Value::serialized(value).map_err(|error| CborError::Serialize {
+    canonical_serialization(Value::serialized(value))
+}
+
+fn canonical_serialization(
+    serialized: std::result::Result<Value, ciborium::value::Error>,
+) -> Result<CanonicalValue> {
+    let intermediate = serialized.map_err(|error| CborError::Serialize {
         message: error.to_string(),
     })?;
     from_ciborium(&intermediate)
@@ -152,13 +158,22 @@ where
 {
     let typed: T = to_ciborium(value)
         .deserialized()
-        .map_err(|error| CborError::Deserialize {
-            message: error.to_string(),
-        })?;
-    if &to_canonical_value(&typed)? != value {
+        .map_err(deserialize_error)?;
+    check_representation(value, to_canonical_value(&typed))?;
+    Ok(typed)
+}
+
+fn deserialize_error(error: ciborium::value::Error) -> CborError {
+    CborError::Deserialize {
+        message: error.to_string(),
+    }
+}
+
+fn check_representation(original: &CanonicalValue, encoded: Result<CanonicalValue>) -> Result<()> {
+    if &encoded? != original {
         return Err(CborError::NonCanonical);
     }
-    Ok(typed)
+    Ok(())
 }
 
 /// Strictly decodes canonical bytes and deserialises them.
