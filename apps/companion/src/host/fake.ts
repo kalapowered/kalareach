@@ -1360,6 +1360,7 @@ export interface FakeTerminalView {
 /** A read, or a launch, the fake host can hold, named as the port names it. */
 export type HeldRead =
   | 'connectionState'
+  | 'ownerConfirmationReview'
   | 'accountStatus'
   | 'attentionRead'
   | 'sessionNumbers'
@@ -2848,8 +2849,8 @@ export function fakeHost(
         requireConnection()
         const sessionId = (params as { session_id?: string } | null)?.session_id ?? ''
         checkOpening('launchSurface', sessionId, opening)
-        if (opening === undefined && openings.get(sessionId)?.grantId != null) {
-          refuse('PERMISSION_DENIED', 'This share needs its own session opening.')
+        if (opening === undefined && pairedDevice && !rights.includes('session.view')) {
+          refuse('PERMISSION_DENIED', 'This pairing cannot view the session.')
         }
         if (!listed().some((session) => session.session_id === sessionId)) {
           refuse('UNKNOWN_SESSION', 'This session is not running on this computer.')
@@ -3400,7 +3401,7 @@ export function fakeHost(
                 reading('launch', () => {
                   requireConnection()
                   if (press.expected_foreground !== undefined && press.expected_foreground !== foreground) {
-                    refuse('TERMINAL_UNAVAILABLE', 'Start cancelled because the app paused.')
+                    refuse('TERMINAL_UNAVAILABLE', PAUSED_START)
                   }
                   shortcutPresses.push(press.expected_foreground ?? null)
                   return launching.press(sessionId, controls, press)
@@ -3694,7 +3695,7 @@ export function fakeHost(
           requests: owner.requests.filter((request) => request.reference !== reference)
         })
       }
-      return Promise.resolve(outcome)
+      return reading('ownerConfirmationReview', () => outcome)
     },
     onConfirmations: (listener) => register(ownerListeners, listener),
 
@@ -5886,7 +5887,7 @@ function fakeTerminalView(
   let asked = 0
   let wanted = false
   let leased = false
-  let acquiring = false
+  let acquiring: { foreground?: number; epoch: number | null } | null = null
   let endedWhy: string | null = null
   // The session's input lease as the host shows it to this view: whether another connection holds it, and
   // its epoch. A change of holder that a test makes and a granted take move the epoch; a release, a loss and a
@@ -5894,7 +5895,6 @@ function fakeTerminalView(
   // free reads both when it is made and quotes the epoch it read, as native code does on the view's own link.
   let otherHolds = false
   let leaseEpoch = 1
-  let quoted: number | null = null
   let shortcutForeground: number | undefined
   const controlNow = (): TerminalControl => ({
     number: asked,
@@ -5939,15 +5939,24 @@ function fakeTerminalView(
       publish({ ...last, control: controlNow() })
     }, 0)
   }
+  const beginTake = () => {
+    if (shortcutForeground !== undefined && otherHolds) {
+      wanted = false
+      endedWhy = HELD_ELSEWHERE
+      controlChanged()
+      return
+    }
+    acquiring = shortcutForeground === undefined ? { epoch: null } : { foreground: shortcutForeground, epoch: leaseEpoch }
+    if (!held.holdingControl) setTimeout(() => { answerTake(true) }, 0)
+  }
   const answerTake = (granted: boolean, reason = '') => {
     if (!acquiring) return
-    acquiring = false
-    const quotedEpoch = quoted
-    quoted = null
+    const { foreground, epoch: quotedEpoch } = acquiring
+    acquiring = null
     if (!wanted) return
     if (shortcutForeground !== undefined && shortcutForeground !== launch.foreground()) {
       wanted = false
-      leased = false
+      endedWhy = PAUSED_START
       controlChanged()
       return
     }
@@ -5957,6 +5966,11 @@ function fakeTerminalView(
       // A takeover moves the epoch, and whoever held the lease loses it.
       leaseEpoch += 1
       otherHolds = false
+      // As in Lease::acquired, a manual take can use any grant. A shortcut needs its own foreground.
+      if (shortcutForeground !== undefined && foreground !== shortcutForeground) {
+        beginTake()
+        return
+      }
       leased = true
       // A view that has ended or been closed took nothing from the computer, whenever its pending take is answered.
       if (!closed && !ended) launch.took()
@@ -6138,34 +6152,23 @@ function fakeTerminalView(
           case 'take':
           case 'release': {
             if (input.number <= asked) return Promise.resolve()
-            asked = input.number
-            wanted = input.kind === 'take'
-            shortcutForeground = input.kind === 'take' ? input.expected_foreground : undefined
-            if (shortcutForeground !== undefined && shortcutForeground !== launch.foreground()) {
-              wanted = false
-              controlChanged()
+            const expected = input.kind === 'take' ? input.expected_foreground : undefined
+            if (expected !== undefined && expected !== launch.foreground()) {
+              if (!wanted) {
+                asked = input.number
+                endedWhy = PAUSED_START
+                controlChanged()
+              }
               return Promise.resolve()
             }
+            asked = input.number
+            wanted = input.kind === 'take'
+            shortcutForeground = expected
             endedWhy = null
             if (!wanted) leased = false
             inputs.push(input)
             controlChanged()
-            if (wanted && !leased && !acquiring) {
-              // A take that is only where the lease is free reads it first: a holder in that read ends the take
-              // with no acquire, in the holder's words.
-              if (input.kind === 'take' && input.only_if_free === true && otherHolds) {
-                wanted = false
-                endedWhy = HELD_ELSEWHERE
-                return Promise.resolve()
-              }
-              acquiring = true
-              quoted = input.kind === 'take' && input.only_if_free === true ? leaseEpoch : null
-              if (!held.holdingControl) {
-                setTimeout(() => {
-                  answerTake(true)
-                }, 0)
-              }
-            }
+            if (wanted && !leased && !acquiring) beginTake()
             return Promise.resolve()
           }
           case 'wheel':
@@ -6216,6 +6219,7 @@ export const LOST_CONTROL = 'Control ended: another view took it, or the program
 
 /** What the host says when a take quotes an epoch that has moved on. */
 const LEASE_MOVED_ON = 'the input lease has moved on'
+const PAUSED_START = 'Start cancelled because the app paused.'
 
 /** What native code says where a take's own read of the lease shows that another holds the input. */
 const HELD_ELSEWHERE = "Another connection holds this terminal's input."

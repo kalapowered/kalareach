@@ -1045,8 +1045,19 @@ for (const event of ['foreground', 'background'] as const) {
     if (event === 'foreground') {
       await expect(confirm).toBeEnabled()
       await page.waitForTimeout(SETTLE_MS + 100)
+      const pending = await page.evaluateHandle(() => {
+        const host = window.krTestHost
+        if (!host) throw new Error('Missing host')
+        return host.hold('ownerConfirmationReview')
+      })
       await confirm.click()
+      await expect.poll(() => pending.evaluate((review) => review.count)).toBe(1)
+      await pending.evaluate((review) => {
+        window.krTestHost?.pauseShortcut()
+        review.release()
+      })
       await expect.poll(calls).toContain('finish:offer')
+      expect((await calls()).slice((await calls()).indexOf('ask:offer'))).not.toContain('cancel:same')
     } else {
       await expect(confirm).toHaveCount(0)
       await expect.poll(calls).toContain('cancel:same')

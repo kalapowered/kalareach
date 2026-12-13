@@ -295,11 +295,14 @@ describe('the scripted host reads input as native code does (KR-REQ-10.01)', () 
     controls.pauseShortcut()
     await view.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 })
     expect(host.inputs).toEqual([])
-    expect(host.control.state).toBe('watching')
+    expect(host.control).toMatchObject({ state: 'watching', ended: 'Start cancelled because the app paused.' })
     await view.input({ kind: 'take', number: 2 })
     controls.pauseShortcut()
     host.grantControl()
     expect(host.control.state).toBe('controlling')
+    await view.input({ kind: 'take', number: 3, only_if_free: true, expected_foreground: 1 })
+    expect(host.control).toMatchObject({ number: 2, state: 'controlling', ended: null })
+    await view.input({ ...Q, take: 2 })
     await view.launchSurface()
     const read = await view.launchSurface()
     if (read.state !== 'served' || read.surface.editor.state !== 'verified') throw new Error('Missing prompt')
@@ -314,6 +317,45 @@ describe('the scripted host reads input as native code does (KR-REQ-10.01)', () 
     expect(controls.launches).toHaveLength(1)
     expect(controls.shortcutPresses).toEqual([null])
     await view.close()
+  })
+
+  for (const next of ['manual', 'conditional'] as const) {
+    it('checks a grant across a pause and a replacement ' + next + ' take', async () => {
+      const { port, controls } = fakeHost()
+      controls.holdTerminalControl()
+      const view = await port.openTerminalView(SESSION_MAIN, { columns: 80, rows: 8 }, () => {}, undefined, null)
+      const host = controls.terminalViews[0]
+      await view.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 })
+      controls.pauseShortcut()
+      await view.input({ kind: 'release', number: 2 })
+      await view.input(next === 'manual'
+        ? { kind: 'take', number: 3 }
+        : { kind: 'take', number: 3, only_if_free: true, expected_foreground: 1 })
+      host.grantControl()
+      if (next === 'conditional') {
+        expect(host.control).toMatchObject({ number: 3, state: 'taking' })
+        host.grantControl()
+      }
+      expect(host.control).toMatchObject({ number: 3, state: 'controlling' })
+      expect(controls.launches).toEqual([])
+      await view.close()
+    })
+  }
+
+  it('checks pairing access independently of a share for a read without an opening', async () => {
+    const { port, controls } = fakeHost()
+    const sessionId = controls.addShellSession()
+    const params = { session_id: sessionId }
+    const denied = () => expect(async () => port.launchSurface(params)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+    await expect(port.launchSurface(params)).resolves.toMatchObject({ state: 'served' })
+    controls.reachAsPhone({ rights: [] })
+    await denied()
+    await port.openSession({ sessionId, grantId: 'share', opening: 'first' })
+    await denied()
+    await port.leaveSession(sessionId, 'first')
+    await denied()
+    controls.setRights(['session.view'])
+    await expect(port.launchSurface(params)).resolves.toMatchObject({ state: 'served' })
   })
 
   it('refuses any input once the view has ended, as native code does, and records none of it', async () => {

@@ -9,7 +9,7 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 
@@ -21,6 +21,7 @@ import type { SessionStanding } from '../../src/host/port'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { UNLISTED_WORDS } from '../../src/mobile/session/palette-rules'
+import { useAgentLabel } from '../../src/mobile/session/useAgentLabel'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -226,4 +227,26 @@ it('reads the shared agent label on the session opening without pairing access',
   const reads = controls.standings.carried.filter((item) => item.command === 'launchSurface')
   expect(reads.length).toBeGreaterThan(0)
   expect(reads.every((item) => item.sessionId === SESSION_MAIN && item.opening === token)).toBe(true)
+})
+
+it('discards a late agent label across two openings of one paired session', async () => {
+  const { port, controls } = fakeHost()
+  controls.reachAsPhone({ rights: ['session.view'] })
+  const open = (opening: string) => port.openSession({ sessionId: SESSION_MAIN, opening, grantId: null })
+  await open('old')
+  const old = controls.hold('launchSurface')
+  const label = renderHook((opening: string) => useAgentLabel(port, SESSION_MAIN, opening, 'kalareach/claude-code', true), {
+    initialProps: 'old'
+  })
+  await waitFor(() => { expect(old.count).toBe(1) })
+  await open('new')
+  controls.offerAgents(0)
+  const fresh = controls.hold('launchSurface')
+  label.rerender('new')
+  await waitFor(() => { expect(fresh.count).toBe(1) })
+  await act(async () => { fresh.release(); await Promise.resolve() })
+  await act(async () => { old.release(); await Promise.resolve() })
+  expect(label.result.current).toBeNull()
+  expect(controls.standings.carried.filter((item) => item.command === 'launchSurface').map((item) => item.opening))
+    .toEqual(['old', 'new'])
 })

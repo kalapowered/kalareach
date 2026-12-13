@@ -1078,7 +1078,7 @@ describe('phone reads and owner confirmation', () => {
       view.grantControl()
     })
     await quiet(300)
-    expect(view.control.state).toBe('watching')
+    expect(view.control).toMatchObject({ state: 'watching', ended: 'Start cancelled because the app paused.' })
     expect(controls.launches).toEqual([])
     expect(controls.submissions).toBe(0)
   })
