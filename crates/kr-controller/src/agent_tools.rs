@@ -6353,6 +6353,8 @@ mod tests {
         );
     }
 
+    mod durability;
+
     fn user_change(
         installer: &Installer,
         params: &AgentToolsParams,
