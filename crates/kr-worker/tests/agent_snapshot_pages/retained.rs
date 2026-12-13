@@ -1149,3 +1149,117 @@ async fn the_first_lease_check_leaves_the_session_and_publication_free() {
         read_during_floor_lookup(held, 0).await;
     }
 }
+
+#[derive(Clone, Copy)]
+enum WriteChange {
+    Close,
+    LateRefusal,
+    #[cfg(unix)]
+    Partial,
+}
+
+// Stall a real floor lookup under the writer. The daemon's second statement
+// has taken effect but its withdrawal cannot yet close the socket for us.
+async fn change_during_write(change: WriteChange) {
+    use kr_ipc::clock::SharedClock as _;
+    use kr_protocol::worker::{LocalAccess, LocalBound};
+    let (buffer, pass) = match change {
+        WriteChange::Close => (None, 1),
+        WriteChange::LateRefusal => (None, 0),
+        #[cfg(unix)]
+        WriteChange::Partial => (Some(2048), 2),
+    };
+    let host = serving_shell(buffer, "exec cat", true).await;
+    let mut authority = daemon(&host, ReceiveLimits::default()).await;
+    let boot = kr_ipc::clock::SystemSharedClock.boot_elapsed_ms() + 3_600_000;
+    let bound = |deadline| LocalBound::Until {
+        boot_deadline_ms: U64::new(boot),
+        utc_deadline_ms: U64::new(deadline),
+    };
+    within(
+        "announce lease",
+        authority.announce_local_access(LocalAccess {
+            sequence: U64::new(1),
+            bound: bound(kr_ipc::now_ms().get() + 3_600_000),
+        }),
+    )
+    .await
+    .expect("valid lease");
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    name_and_command(
+        &host,
+        &"s".repeat(if buffer.is_some() { LENGTH } else { 8 }),
+    );
+    let time = Arc::clone(host.service.runtime().session().time());
+    let args = ParamsValue::from_typed(&kr_protocol::session::SessionReadParams {
+        session_id: host.session_id,
+    })
+    .expect("status");
+    let (prepared, go) = host.service.stall_read_reply();
+    send(&mut client, 7, Method::SessionRead, &args).await;
+    within("prepared status", prepared).await.expect("ready");
+    let late = matches!(change, WriteChange::LateRefusal);
+    let (looking, release) = time.arm_floor_look_stall(pass);
+    let mut start = Some((go, looking));
+    if !late {
+        let (go, looking) = start.take().unwrap();
+        go.send(()).expect("start write");
+        within("final check", looking).await.expect("lookup");
+    }
+    let (changed, continue_statement) = host.service.stall_a_statement_after_the_gate_changes();
+    let mut update = Box::pin(authority.announce_local_access(LocalAccess {
+        sequence: U64::new(2),
+        bound: if late { bound(1) } else { LocalBound::Closed },
+    }));
+    tokio::select! {
+        ready = within("new bound", changed) => ready.expect("applied"),
+        _ = &mut update => panic!("the new bound bypassed the gate"),
+    }
+    if let Some((go, looking)) = start {
+        go.send(()).expect("start refusal");
+        within("first check", looking).await.expect("lookup");
+        tokio::time::sleep(
+            kr_worker::runtime::ACCEPTANCE_WRITE_TIMEOUT + std::time::Duration::from_millis(100),
+        )
+        .await;
+    }
+    drop(release);
+    let reply = within("writer reaction", client.recv()).await;
+    drop(continue_statement);
+    let _ = within("statement completed", update).await;
+    drop(authority);
+    finish(host, client).await;
+    match change {
+        WriteChange::Close => assert!(
+            matches!(reply, Ok(ControlFrame::Response(Response {
+                request_id, outcome: Outcome::Error(error)
+            })) if request_id == RequestId::new(7) && error.code == kr_protocol::error::ErrorCode::PermissionDenied),
+            "a closed lease still delivered status"
+        ),
+        WriteChange::LateRefusal => assert!(
+            matches!(reply, Err(kr_ipc::IpcError::PeerClosed)),
+            "a replacement crossed the write deadline"
+        ),
+        #[cfg(unix)]
+        WriteChange::Partial => assert!(
+            matches!(reply, Err(kr_ipc::IpcError::TruncatedFrame { .. })),
+            "a restricted partial frame continued"
+        ),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_restriction_during_the_final_lookup_withholds_status() {
+    change_during_write(WriteChange::Close).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_refusal_cannot_leave_after_the_write_deadline() {
+    change_during_write(WriteChange::LateRefusal).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_restriction_during_the_lookup_cuts_a_partial_status() {
+    change_during_write(WriteChange::Partial).await;
+}

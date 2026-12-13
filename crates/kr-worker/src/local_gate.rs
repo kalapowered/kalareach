@@ -746,4 +746,90 @@ mod tests {
         writes.answered(RequestId::new(9), false);
         assert!(matches!(writes.verdict(&response(9)), Verdict::Write));
     }
+
+    #[derive(Clone, Copy)]
+    enum DuringLookup {
+        BootExpiry,
+        UtcExpiry,
+        Closed,
+        Unchanged,
+    }
+
+    async fn verdict_after_lookup(change: DuringLookup) {
+        let clock = kr_ipc::clock::ManualSharedClock::new();
+        let floor = Arc::new(kr_ipc::floor::SharedFloor::in_process(0));
+        let time = Arc::new(TimeContract::new(
+            kr_ipc::identity::boot_identity().expect("boot"),
+            "test",
+            crate::action::time::TimeSources::system().with_floor(Arc::clone(&floor)),
+        ));
+        let gate = Arc::new(LocalGate::open(Arc::new(clock.clone()), Arc::clone(&time)));
+        let deadline = time.settled_utc_ms() + 3_600_000;
+        gate.apply(
+            generation(1),
+            statement(
+                1,
+                LocalBound::Until {
+                    boot_deadline_ms: U64::new(1_000),
+                    utc_deadline_ms: U64::new(deadline),
+                },
+            ),
+        );
+        let writes = LocalWrites::new(Arc::clone(&gate), Arc::new(|| {}));
+        writes.set_local(true);
+        let request_id = RequestId::new(2);
+        writes.hold_request(request_id);
+        let frame = ControlFrame::Response(Response {
+            request_id,
+            outcome: Outcome::Ok(kr_protocol::envelope::ParamsValue::empty()),
+        });
+        let (looking, release) = time.arm_floor_look_stall(0);
+        let writer = tokio::task::spawn_blocking(move || writes.verdict(&frame));
+        tokio::time::timeout(std::time::Duration::from_secs(5), looking)
+            .await
+            .expect("lookup deadline")
+            .expect("lookup");
+        match change {
+            DuringLookup::BootExpiry => clock.advance(std::time::Duration::from_millis(1_000)),
+            DuringLookup::UtcExpiry => {
+                let _ = floor.raise(deadline);
+            }
+            DuringLookup::Closed => {
+                gate.apply(generation(1), statement(2, LocalBound::Closed));
+            }
+            DuringLookup::Unchanged => {}
+        }
+        drop(release);
+        let verdict = writer.await.expect("writer");
+        if matches!(change, DuringLookup::Unchanged) {
+            assert!(matches!(verdict, Verdict::Write));
+        } else {
+            assert!(
+                matches!(verdict, Verdict::Replace(answer) if matches!(answer.as_ref(),
+                    ControlFrame::Response(Response { request_id: id, outcome: Outcome::Error(error) })
+                    if *id == request_id && error.code == ErrorCode::PermissionDenied)),
+                "lease no longer valid after lookup"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn boot_expiry_during_the_floor_lookup_refuses_the_response() {
+        verdict_after_lookup(DuringLookup::BootExpiry).await;
+    }
+
+    #[tokio::test]
+    async fn utc_expiry_during_the_floor_lookup_refuses_the_response() {
+        verdict_after_lookup(DuringLookup::UtcExpiry).await;
+    }
+
+    #[tokio::test]
+    async fn closure_during_the_floor_lookup_refuses_the_response() {
+        verdict_after_lookup(DuringLookup::Closed).await;
+    }
+
+    #[tokio::test]
+    async fn a_current_bound_after_the_floor_lookup_allows_the_response() {
+        verdict_after_lookup(DuringLookup::Unchanged).await;
+    }
 }
