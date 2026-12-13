@@ -732,6 +732,17 @@ async function expectCancelled(page: Page, reason: string, name: string): Promis
   await expect.poll(() => toast.evaluate((node) =>
     node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1
   )).toBe(true)
+  if (name.endsWith('text-312')) {
+    await expectNoticeRoom(page)
+    const dismiss = page.locator('.toast:not([data-leaving])').getByRole('button', { name: 'Dismiss' })
+    const hit = await touchAtCentre(dismiss)
+    expect(hit.cutBy).toBe('')
+    expect(hit.within).toBe(true)
+    expect(hit.met).toBe(NOTHING_ELSE)
+    const bounds = await dismiss.boundingBox()
+    expect(bounds?.width).toBeGreaterThanOrEqual(TARGET.ios)
+    expect(bounds?.height).toBeGreaterThanOrEqual(TARGET.ios)
+  }
   await page.screenshot({ path: screenshotPath(`cancelled-${name}-${test.info().project.name}`) })
 }
 
