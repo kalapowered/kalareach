@@ -1007,6 +1007,7 @@ pub(crate) async fn cancel(
         return Err(AnswerFailure::unwritten(ClientError::ConnectionEnded));
     };
     Host::new(links, state, opening)
+        .map_err(|_| AnswerFailure::unwritten(ClientError::ConnectionEnded))?
         .cancel(target, params)
         .await
 }
