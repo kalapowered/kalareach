@@ -385,6 +385,8 @@ pub struct Session {
     /// answers from.
     published: Arc<crate::published::PublishedSummary>,
     history: OutputHistory,
+    /// A delayed private batch or an unfinished sequence can reach the grid after release.
+    grid_fenced: bool,
     // Recovered stores support reads and maintenance, never another root or output stream.
     recovered: bool,
     hub: OutputHub,
@@ -879,6 +881,7 @@ impl Session {
             pty,
             shell: None,
             history,
+            grid_fenced: false,
             recovered,
             hub: OutputHub::new(),
             journal,
@@ -1719,6 +1722,16 @@ impl Session {
     #[must_use]
     pub const fn epoch(&self) -> SessionEpoch {
         self.config.session_epoch
+    }
+
+    pub(crate) fn read_privacy(&self) -> &crate::history::ReadPrivacy {
+        self.history.read_privacy()
+    }
+
+    /// Sample before reading any output that can wait for ingestion.
+    #[must_use]
+    pub fn output_read_mark(&self) -> crate::history::ReadMark {
+        self.read_privacy().mark()
     }
 
     /// Returns the cursor after the last output byte.
@@ -3936,7 +3949,8 @@ impl Session {
     ///
     /// Refuses output for a recovered session or an inconsistent or exhausted cursor.
     pub fn ingest_output(&mut self, bytes: &[u8]) -> Result<Vec<AttachmentId>> {
-        let (attachments, owed) = self.ingest_output_deferring_the_spool(bytes)?;
+        let (attachments, owed) =
+            self.ingest_output_deferring_the_spool(bytes, self.output_read_mark())?;
         if let Some(write) = owed
             && !write.perform(bytes)
         {
@@ -3976,6 +3990,7 @@ impl Session {
     pub fn ingest_output_deferring_the_spool(
         &mut self,
         bytes: &[u8],
+        read: crate::history::ReadMark,
     ) -> Result<(Vec<AttachmentId>, Option<crate::history::SpoolWrite>)> {
         self.check_output(bytes.len())?;
         if bytes.is_empty() {
@@ -3994,7 +4009,7 @@ impl Session {
             // is one the host can prove.
             self.history
                 .set_clock_proven(self.time.may_collect_expired());
-            let appended = self.history.append_deferred(bytes)?;
+            let appended = self.history.append_deferred(bytes, read)?;
             span.held();
             appended
         };
@@ -4003,6 +4018,10 @@ impl Session {
             // With the gate shut. A reply is let out under the input domain, with the gate read
             // there, so a keystroke that opens a paste while this batch is parsed cannot find
             // an answer already written into the middle of it.
+            if self.history.private_at(cursor) && self.retains_content() && !self.grid_fenced {
+                self.engine.set_history_kept(false);
+                self.grid_fenced = true;
+            }
             let filtered = self.engine.feed(cursor, bytes, InputDomain::shut_gate());
             // Noted with the batch, under the lock the retained output is read under, so a reader
             // of a page that reaches these bytes finds them named.
@@ -4361,6 +4380,15 @@ impl Session {
                     .map(|effect| (effect.as_ref(), Kept::Declined)),
             )
             .collect();
+        // A notification may have begun in a private read and finished after release,
+        // or waited in an attachment's queue. The journal would store its text.
+        kept.retain(|(effect, _)| {
+            !self.history.private_at(effect.at)
+                || !matches!(
+                    effect.kind,
+                    kr_term::sideeffect::SideEffectKind::Notification { .. }
+                )
+        });
         // The order they began in, whichever way each was kept.
         kept.sort_by_key(|(effect, _)| effect.at);
         if let Some(journal) = self.journal.as_mut() {
@@ -4601,7 +4629,11 @@ impl Session {
                     // own terminal receives it. This is a push onto a bounded lane: it takes a leaf
                     // lock for a moment and makes no call, so nothing here waits for a component.
                     if let Some(lane) = self.observation.as_ref() {
-                        let _pushed = lane.push_terminal(&bytes, kr_ipc::now_ms().get());
+                        let _pushed = lane.push_terminal_read(
+                            &bytes,
+                            kr_ipc::now_ms().get(),
+                            self.history.private_at(span.cursor),
+                        );
                     }
                     resynchronised.extend(self.hub.publish_direct(
                         span.cursor,
@@ -4615,6 +4647,10 @@ impl Session {
         }
 
         self.record_host_events(&mut unrecorded);
+        if self.grid_fenced && !self.history.private_at(self.engine.output_cursor()) {
+            self.engine.set_history_kept(true);
+            self.grid_fenced = false;
+        }
 
         for (attachment_id, dimensions) in projected {
             if self.hub.is_resynchronising(attachment_id) {
@@ -5616,7 +5652,10 @@ impl Session {
     /// grid keeps above the live screen. Neither brings back what it did not keep.
     fn resume_retaining(&mut self) {
         self.history.resume_retaining();
-        self.engine.set_history_kept(true);
+        self.grid_fenced = self.history.private_at(self.engine.output_cursor());
+        if !self.grid_fenced {
+            self.engine.set_history_kept(true);
+        }
     }
 
     /// Raises the fence on settled receipts' content while this session owes its removal or cannot

@@ -1052,15 +1052,28 @@ impl ObservationLane {
     }
 
     /// Pushes one span of terminal output. Never waits, and copies nothing.
+    #[cfg(any(test, feature = "testing"))]
     pub fn push_terminal(&self, bytes: &Arc<Vec<u8>>, at_ms: u64) -> Option<Pushed> {
+        self.push_terminal_read(bytes, at_ms, false)
+    }
+
+    /// A private prefix stays private when the parser delivers the completed span.
+    pub(crate) fn push_terminal_read(
+        &self,
+        bytes: &Arc<Vec<u8>>,
+        at_ms: u64,
+        private: bool,
+    ) -> Option<Pushed> {
         if !self.wants_terminal() || bytes.is_empty() {
             return None;
         }
+        let mut mark = self.privacy_mark();
+        mark.private |= private;
         Some(self.push(
             Source::Terminal(Arc::clone(bytes)),
             bytes.len() as u64,
             at_ms,
-            self.privacy_mark(),
+            mark,
         ))
     }
 
