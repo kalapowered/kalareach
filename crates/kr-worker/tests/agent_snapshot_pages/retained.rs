@@ -619,3 +619,138 @@ async fn finish(host: Host, client: LocalClient) {
         within("session closed", runtime.wait_closed()).await;
     }
 }
+
+// The second connection owns a real SQLite writer lock. Wait until the
+// session's privacy write reaches that lock before the local read starts.
+async fn status_during_commit(named: bool, fail: bool) {
+    use kr_protocol::session::{SessionReadParams, SessionReadResult, SessionState};
+    use kr_worker::privacy::PrivacyGeneration;
+
+    let host = ready_host().await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let request = SessionReadParams {
+        session_id: host.session_id,
+    };
+    name_and_command(&host, "private command");
+    if !named {
+        host.service.runtime().session().set_application(None);
+    }
+    let before: SessionReadResult = within(
+        "initial status",
+        client.request(Method::SessionRead, &request),
+    )
+    .await
+    .expect("connected")
+    .expect("initial status")
+    .to_typed()
+    .expect("typed");
+    assert!(!before.held && before.endpoint.is_present());
+    assert_eq!(
+        before.session.application.as_deref(),
+        named.then_some("private-script.py")
+    );
+    assert_eq!(
+        before.last_command_block.as_ref().expect("command").command,
+        "private command"
+    );
+
+    let runtime = Arc::clone(host.service.runtime());
+    let (armed, wait) = tokio::sync::oneshot::channel();
+    let writer = tokio::task::spawn_blocking(move || {
+        let mut session = runtime.session();
+        let db = session.config().journal_path.as_ref().expect("file");
+        let block = rusqlite::Connection::open(db).expect("second writer");
+        if fail {
+            block
+                .execute_batch(
+                    "CREATE TRIGGER refuse_privacy BEFORE UPDATE ON privacy
+                BEGIN SELECT RAISE(ABORT, 'refuse privacy'); END;",
+                )
+                .expect("refusal");
+        }
+        block.execute_batch("BEGIN IMMEDIATE").expect("writer lock");
+        let waiting = session
+            .journal_mut()
+            .expect("journal")
+            .signal_next_writer_lock_wait();
+        assert!(armed.send((block, waiting)).is_ok());
+        let result = session.enable_privacy(PrivacyGeneration::new(1), &mut []);
+        if fail {
+            assert!(matches!(
+                result,
+                Err(kr_worker::WorkerError::JournalUnavailable { .. })
+            ));
+        } else {
+            result.expect("committed");
+        }
+        assert_eq!(session.privacy().is_enabled(), !fail);
+    });
+    let (block, waiting) = within("ready", wait).await.expect("armed");
+    within("waiting for the writer lock", waiting)
+        .await
+        .expect("waiting");
+    let reply = tokio::time::timeout(
+        kr_worker::published::TAKE_BOUND + std::time::Duration::from_secs(2),
+        client.request(Method::SessionRead, &request),
+    )
+    .await;
+    assert!(!writer.is_finished());
+    block.execute_batch("COMMIT").expect("release writer");
+    within("privacy result", writer).await.expect("writer");
+    let row: (i64, bool) = block
+        .query_row(
+            "SELECT generation, enabled FROM privacy WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("stored privacy");
+    drop(block);
+    let after = within(
+        "settled status",
+        client.request(Method::SessionRead, &request),
+    )
+    .await;
+    finish(host, client).await;
+    assert_eq!(row, (i64::from(!fail), !fail));
+    let settled: SessionReadResult = after
+        .expect("connected")
+        .expect("settled status")
+        .to_typed()
+        .expect("typed");
+    assert_eq!(
+        settled.session.application.as_deref(),
+        (named && fail).then_some("private-script.py")
+    );
+    assert_eq!(settled.last_command_block.is_present(), fail);
+
+    let held: SessionReadResult = reply
+        .expect("status waited for storage")
+        .expect("connected")
+        .expect("privacy write refused local status")
+        .to_typed()
+        .expect("typed");
+    assert!(held.held);
+    assert_eq!(held.session.session_id, before.session.session_id);
+    assert_eq!(held.session.state, SessionState::Live);
+    assert_eq!(held.endpoint, before.endpoint);
+    assert_eq!(held.outstanding_launches, before.outstanding_launches);
+    assert!(held.session.application.is_none(), "uncertain application");
+    assert!(!held.last_command_block.is_present(), "uncertain command");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_during_a_slow_privacy_commit() {
+    status_during_commit(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_during_a_failed_privacy_commit() {
+    status_during_commit(true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_without_a_name_during_privacy_writes() {
+    for fail in [false, true] {
+        status_during_commit(false, fail).await;
+    }
+}
