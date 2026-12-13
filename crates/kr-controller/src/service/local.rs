@@ -872,7 +872,7 @@ impl Controller {
         self.identifiers_performing.notify_when_a_copy_waits()
     }
 
-    /// Arms the pause the next mutation of a paired device stops at once its worker has answered,
+    /// Arms the pause the next paired mutation or history page stops at after the worker replies,
     /// before the answer is checked against the device's authority. Returns the end that says the
     /// call has arrived, and the end that lets it go. The pause fires once.
     #[cfg(feature = "testing")]

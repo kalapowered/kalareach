@@ -1047,7 +1047,7 @@ pub struct Controller {
     /// every shipped build.
     #[cfg(feature = "testing")]
     after_a_copy_looked_for_a_claim: ReadPause,
-    /// Where this host's own tests stop a paired device's mutation once its worker has answered,
+    /// Where this host's own tests stop a paired mutation or history page after the worker replies,
     /// before the answer is checked against the device's authority, so that the authority can
     /// change in between. Compiled away in every shipped build.
     #[cfg(feature = "testing")]
