@@ -337,8 +337,10 @@ async function watchResize(page: Page, answer: Locator) {
   const watch = await answer.evaluateHandle((button) => {
     const records = window.krTestHost?.records
     if (records === undefined) throw new Error('the page holds no scripted host')
-    const sheet = button.closest('[data-testid="needs-you-sheet"]')
-    if (sheet === null) throw new Error('the answer is outside the sheet')
+    // The answers are in the dialog footer. Their clock is in the body of the same dialog.
+    const dialog = button.closest('[data-testid="sheet"]')
+    const sheet = dialog?.querySelector('[data-testid="needs-you-sheet"]')
+    if (!sheet || sheet.getAttribute('data-settled') !== 'true') throw new Error('the approval sheet is not at rest')
     const start = performance.now()
     const observed = { sends: 0, presses: [] as { at: number; trusted: boolean; settled: string | null }[] }
     const respond = records.respond.bind(records)
@@ -347,7 +349,10 @@ async function watchResize(page: Page, answer: Locator) {
       return respond(params, unconfirmed)
     }
     button.addEventListener('pointerdown', (event) => {
-      observed.presses.push({ at: event.timeStamp - start, trusted: event.isTrusted, settled: sheet.getAttribute('data-settled') })
+      const at = event.timeStamp - start
+      const settled = sheet.getAttribute('data-settled')
+      console.log('Approval pointerdown', { start, stamp: event.timeStamp, now: performance.now(), at, settled })
+      observed.presses.push({ at, trusted: event.isTrusted, settled })
     }, true)
     window.dispatchEvent(new Event('resize'))
     return observed
