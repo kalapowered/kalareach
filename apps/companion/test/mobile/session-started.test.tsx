@@ -1083,11 +1083,16 @@ describe('phone reads and owner confirmation', () => {
     expect(controls.submissions).toBe(0)
   })
 
-  for (const event of ['pause', 'hidden', 'rights', 'contact', 'session'] as const) {
+  for (const event of ['pause', 'hidden', 'rights', 'input', 'contact', 'session',
+    'pause without terminal input', 'rights without terminal input', 'contact without terminal input'] as const) {
     it('checks pending owner confirmation after ' + event, async () => {
       const { port, controls } = fakeHost()
-      controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
-      controls.offerAgents(2)
+      const noInput = event.endsWith('without terminal input')
+      const rights = noInput
+        ? ['session.view', 'host.manage'] as const
+        : ['session.view', 'terminal.input', 'host.manage'] as const
+      controls.reachAsPhone({ rights })
+      controls.offerAgents(noInput ? 0 : 2)
       controls.setSetup({
         host_device_id: 'studio', environment_id: 'local', visit: 'one',
         rows: [{ label: 'OpenCode', plugin_id: 'agent', attempt: 'offered', previous_attempt: null, earlier_unknown: false, previous: null, status: 'available', reference: 'offer' }]
@@ -1115,7 +1120,7 @@ describe('phone reads and owner confirmation', () => {
       await waitFor(() => { expect(review).toHaveBeenCalledExactlyOnceWith('review') }, WAIT)
       const reads = controls.hold('launchSurface')
       act(() => {
-        if (event === 'pause') controls.pauseShortcut()
+        if (event.startsWith('pause')) controls.pauseShortcut()
         if (event === 'hidden') {
           const state = vi.spyOn(document, 'visibilityState', 'get')
           try {
@@ -1127,22 +1132,23 @@ describe('phone reads and owner confirmation', () => {
             state.mockRestore()
           }
         }
-        if (event === 'contact') {
+        if (event.startsWith('contact')) {
           controls.setConnected(false)
           controls.setConnected(true)
         }
-        if (event === 'rights') {
-          controls.setRights(['session.view', 'terminal.input'])
-          controls.setRights(['session.view', 'terminal.input', 'host.manage'])
+        if (event.startsWith('rights') || event === 'input') {
+          const lost = event === 'input' ? 'terminal.input' : 'host.manage'
+          controls.setRights(rights.filter((right) => right !== lost))
+          controls.setRights(rights)
         }
         if (event === 'session') controls.standings.say(session, { state: 'superseded' })
       })
       await quiet()
       await act(async () => { finish(); await Promise.resolve() })
       const cancelled = controls.setupCalls.slice(controls.setupCalls.indexOf('ask:offer')).includes('cancel:one')
-      expect(cancelled).toBe(event !== 'pause')
+      expect(cancelled).toBe(!event.startsWith('pause'))
       const sent = controls.setupCalls.filter((word) => word === 'finish:offer')
-      expect(sent).toEqual(event === 'pause' ? ['finish:offer'] : [])
+      expect(sent).toEqual(event.startsWith('pause') ? ['finish:offer'] : [])
       expect(controls.launches).toEqual([])
       expect(takes(controls)).toBe(0)
       act(() => { reads.release() })
