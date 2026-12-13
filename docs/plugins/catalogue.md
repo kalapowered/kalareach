@@ -383,8 +383,8 @@ session's worker the whole set with the state of every release a live binding ho
 worker's launch, after every change that could alter it, and every 30 seconds while the worker has
 not answered at the current admission revision or holds a release no installation describes.
 
-If an index cannot be read, the host controller will send a partial snapshot and keep retrying
-until the worker responds to a complete one. A worker that supports unknown revocations can
+If an index needed for admission cannot be read, the host controller will send a partial snapshot
+and keep retrying until the worker responds to a complete one. A worker that supports unknown revocations can
 still use packages from readable catalogues. Older workers simply won't get any candidate
 packages for that update. See the [runtime guide](runtime.md#while-an-index-cannot-be-read) for
 details on how this affects matching, caching and recovery.
@@ -462,8 +462,9 @@ worker reports one as ending, the host sends that worker a snapshot every 30 sec
 closes within about 30 seconds of its last request finishing, with no other change. A disable, a
 removal and the allowlist's exclusion also reach the worker while an enrolment's index cannot be
 read: the host's own records decide them with no entry of the index, so the end reaches the worker
-at the next pass. There the end empties the binding's cap at once, where a disable in a whole round
-keeps the grants until the binding closes.
+at the next pass. For these exclusions the worker empties the cap at once if the affected
+release's own index is unreadable. A disable in a whole round keeps the grants until the
+binding closes.
 
 `plugin.list` counts each installation's live bindings, and every release a worker still holds that
 no installation describes, from reports every worker makes after the read began. While a worker
@@ -529,11 +530,23 @@ policy it holds.
 The policies in the table assume that the host controller can read the index for the release.
 Otherwise, workers which support unknown revocations will retain the last decision and warning
 for the binding, and any change to the revocation policy will take effect for that release when
-its status becomes known again. Older workers without that support may clear the warning while
-an approval request is outstanding, but will remove the binding's permissions and end the
-binding at the next admission boundary once any open work it admitted has completed. Note that
-observation may cease even under Disable at the next admission, so check the terminal for an
-outstanding request.
+its status becomes known again.
+
+The older worker, lacking this support, will mark the affected binding as ending under all
+policies. The binding keeps only the permissions it already had that the recorded cap still
+allows. It admits no new plugin actions or approval responses, even for pending requests. If the
+relevant permissions remain, the older worker can still send validated actions and admitted
+responses. Note that just spending the token does not guarantee dispatch.
+
+The revocation warning may clear while an approval is pending. The binding will be closed at the
+next admission boundary where it has no open work.
+Note that observation may cease even under Disable at the next admission, so check the terminal
+for an outstanding request.
+
+An older worker does not get any replacement packages in that partial snapshot. If no
+installation or worker report in the environment needs the damaged index, a subsequent complete
+snapshot can allow a fresh binding to a package from a different catalogue before the damaged
+index is repaired.
 
 ## Capabilities and qualification
 

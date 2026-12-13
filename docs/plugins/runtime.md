@@ -1308,20 +1308,37 @@ that the identity match is not sufficient to validate the signed build records o
 build that rejects the enrolment skips its index and orders an empty cap and an end
 independently.
 
-If the worker does not support unknown revocations, it will treat the grant cap as empty and
-will order all affected bindings to end under all policies, which may clear a revocation warning
-while an approval request is still pending. Even if the policy is Disable at the next admission,
-observation can stop. The worker will refuse new plugin actions and rich approval responses
-through that binding, and will also close the binding at the next admission boundary where no
-work it admitted is outstanding. (Closing a binding does not respond to or cancel a pending
-request. After it closes, a prompt can still be delivered over a native transport authorised
-separately. This does not restore the plugin's permissions.)
+If the older worker does not support unknown revocations, it marks the affected bindings to end
+under every policy. It applies the recorded grant cap for that exact release and repository
+enrolment. Each binding keeps only the permissions it already held that the cap still allows.
+The exclusions and missing retirement records described above still give an empty cap.
+
+Even if the policy is Disable at the next admission, observation can stop. The worker will refuse
+new plugin actions and rich approval responses through that binding, and will also close the
+binding at the next admission boundary where no work it admitted is outstanding.
+
+The worker may send a plugin action if it has already validated the action plan, or an approval
+response it has already admitted. It will check that it still has all of the required grants
+and, for a response, the authority to answer before transmission. Withdrawing a required
+permission can stop unsent work. The action counts as open work from the time the worker spends
+the token, even though it has not yet validated the action plan. If the binding is marked to end
+before validation, the worker can refuse the action without sending it.
+
+(Closing a binding does not respond to or cancel a pending request. After it closes, a prompt can
+still be delivered over a native transport authorised separately. This does not restore the
+plugin's permissions.)
 
 The controller will not send any packages, even from readable catalogues, in a partial update to
-an older worker, so that they cannot take over an application. It will however send the state of
-installed and reported live releases from readable catalogues, including known revocations. A
-new worker has no bindings at launch. Its initial snapshot may include packages from readable
-catalogues, though it will exclude the affected releases.
+an older worker, so that they cannot take over an application in that update. It will however send
+the state of installed and reported live releases from readable catalogues, including known
+revocations. A new worker has no bindings at launch. Its initial snapshot may include packages
+from readable catalogues, though it will exclude the affected releases.
+
+A complete snapshot may be taken even if the old index is not repaired (for example, the plugin
+was moved to another repository, and the last binding to the old repository was closed). Once no
+installation or worker report in that environment requires the old index, the controller may
+admit a package that matches the application from a readable catalogue. The worker can then
+create a new binding, with its own grants.
 
 On a worker that receives the readable packages, a package that was previously tied with another
 package or ranked lower can now win. The worker may bind that package to an unbound application
