@@ -255,6 +255,11 @@ async fn disable_without_a_new_snapshot_invalidates_the_launch() {
         "unpublished disable left an integration"
     );
     assert_eq!(part.frame, spec.plugins.frame);
+    assert_eq!(
+        part.frame.revision.get(),
+        before.revision + 1,
+        "the replacement omitted the new revision"
+    );
     assert_eq!(part.frame.round.get(), 2);
 }
 
@@ -279,6 +284,11 @@ async fn disable_with_a_new_whole_snapshot_invalidates_the_launch() {
         "published disable left a candidate"
     );
     assert_eq!(part.frame, spec.plugins.frame);
+    assert_eq!(
+        part.frame.revision.get(),
+        before.revision + 1,
+        "the replacement omitted the new revision"
+    );
     assert_eq!(part.frame.round.get(), 2);
 }
 
