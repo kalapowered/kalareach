@@ -3132,7 +3132,11 @@ async fn replacement(
             generation: 2,
             package_version: "0.2.0".to_owned(),
             builds: vec![build("current")],
-            capabilities: vec![PluginCapability::MetadataMatch],
+            capabilities: vec![
+                PluginCapability::MetadataMatch,
+                PluginCapability::DeclarativePresentation,
+                PluginCapability::BrokerSemanticEvents,
+            ],
             edit_entry: revoked.then_some(revoke),
             ..GenerationSpec::default()
         },

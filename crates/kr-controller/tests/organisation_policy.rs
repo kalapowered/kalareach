@@ -1618,10 +1618,7 @@ fn a_store_of_applied_policies_reads_back_the_bytes_the_host_wrote() {
 #[path = "../../kr-plugin-catalogue/tests/support/mod.rs"]
 mod generations;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_policy_denial_after_removal_does_not_recommend_installation() {
-    use kr_protocol::hostinfo::DoctorStatus;
-
+async fn removed_tester_and_healthy_repository() -> (Fixture, tempfile::TempDir) {
     let fixture = Fixture::start().await;
     let (lock, files) = generations::committed_tester_bundle();
     let trust = generations::tester_trust_of_files(&files, &[CODEX, CLAUDE_CODE]);
@@ -1637,7 +1634,15 @@ async fn a_policy_denial_after_removal_does_not_recommend_installation() {
         .await
         .remove_repository(&RepositoryId::new("official").expect("id"))
         .expect("remove");
-    let _repository = install_the_example(&fixture).await;
+    let repository = install_the_example(&fixture).await;
+    (fixture, repository)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_denial_after_removal_does_not_recommend_installation() {
+    use kr_protocol::hostinfo::DoctorStatus;
+
+    let (fixture, _repository) = removed_tester_and_healthy_repository().await;
     assert!(is_admitted(&admission(&fixture).await));
     let notice = "The owner removed the tester repository.";
     let check = |report: kr_protocol::hostinfo::HostDoctorResult| {
@@ -1683,6 +1688,49 @@ async fn a_policy_denial_after_removal_does_not_recommend_installation() {
             && !advice.contains("install")
             && !advice.contains("Synchronise"),
         "wrong policy remedy: {advice}"
+    );
+    fixture.host.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_separate_incomplete_package_keeps_its_repair_after_removal() {
+    let (fixture, _repository) = removed_tester_and_healthy_repository().await;
+    let package = {
+        let catalogue = fixture
+            .host
+            .controller()
+            .catalogue()
+            .catalogue()
+            .lock()
+            .await;
+        let installed = catalogue
+            .installation(fixture.host.environment_id, &example())
+            .expect("records")
+            .expect("example");
+        catalogue
+            .store(&installed.repository)
+            .expect("store")
+            .package_dir(installed.package_digest)
+    };
+    std::fs::rename(&package, package.with_file_name("aside")).expect("move package");
+    let report = fixture.host.doctor().await;
+    let check = report
+        .checks
+        .into_iter()
+        .find(|check| check.id() == "catalogue")
+        .expect("check");
+    assert_eq!(check.status, kr_protocol::hostinfo::DoctorStatus::Warning);
+    assert!(
+        check
+            .title()
+            .contains("The owner removed the tester repository.")
+    );
+    assert!(
+        check
+            .remedy()
+            .expect("advice")
+            .contains("install the package again"),
+        "missing unrelated repair"
     );
     fixture.host.stop().await;
 }
