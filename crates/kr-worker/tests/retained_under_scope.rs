@@ -26,8 +26,11 @@ use kr_protocol::ids::{
     ActionId, ActionWindowId, ActorId, BuildId, ConnectionId, ControllerGeneration, DeviceId,
     GrantId, QuestionId, RequestId, SessionEpoch, SessionId,
 };
-use kr_protocol::local::{ForwardedMutation, ForwardedRequest, LocalClientKind};
+use kr_protocol::local::{
+    ControllerConnectionRole, ForwardedMutation, ForwardedRequest, LocalClientKind,
+};
 use kr_protocol::method::{Method, MethodVersion};
+use kr_protocol::privacy::{PrivacyCompletion, PrivacyGenerationNotice, PrivacyOutstanding};
 use kr_protocol::question::{
     Question, QuestionAnswer, QuestionAnswerParams, QuestionCancelParams, QuestionCreateParams,
     QuestionKind, QuestionResolveResult, QuestionState,
@@ -191,6 +194,14 @@ async fn daemon(host: &Host) -> BoundLink {
 }
 
 async fn daemon_at(host: &Host, generation: u64) -> BoundLink {
+    controller_link(host, generation, ControllerConnectionRole::Authority).await
+}
+
+async fn controller_link(
+    host: &Host,
+    generation: u64,
+    role: ControllerConnectionRole,
+) -> BoundLink {
     let mut daemon = within(
         "the daemon's connection",
         BoundLink::connect(&host.endpoint, build()),
@@ -208,6 +219,20 @@ async fn daemon_at(host: &Host, generation: u64) -> BoundLink {
     )
     .await
     .expect("the same worker answers");
+    if role == ControllerConnectionRole::Attention {
+        within("the attention role", async {
+            daemon
+                .send(&ControlFrame::ControllerRole(role))
+                .await
+                .expect("declare role");
+            let ControlFrame::ControllerRole(accepted) = daemon.recv().await.expect("role reply")
+            else {
+                panic!("attention role refused");
+            };
+            assert_eq!(accepted, role);
+        })
+        .await;
+    }
     let identity = Arc::clone(&host.controller);
     let boot = host.boot.clone();
     let accepted = within(
@@ -1577,9 +1602,12 @@ async fn a_result_is_not_shown_while_its_removal_is_owed() {
     assert_eq!(kept(&host, &device("phone").actor_id, answered), None);
 }
 
-async fn tell_privacy(host: &Host, controller: &mut BoundLink, generation: u64, enabled: bool) {
-    use kr_protocol::privacy::{PrivacyCompletion, PrivacyGenerationNotice};
-
+async fn tell_privacy(
+    host: &Host,
+    controller: &mut BoundLink,
+    generation: u64,
+    enabled: bool,
+) -> PrivacyCompletion {
     within("privacy acknowledgement", async {
         controller
             .send(&ControlFrame::PrivacyGeneration(PrivacyGenerationNotice {
@@ -1595,8 +1623,7 @@ async fn tell_privacy(host: &Host, controller: &mut BoundLink, generation: u64, 
                     assert_eq!(ack.session_id, host.session_id);
                     assert_eq!(ack.generation.get(), generation);
                     assert_eq!(ack.enabled, enabled);
-                    assert!(matches!(ack.completion, PrivacyCompletion::Complete));
-                    return;
+                    return ack.completion;
                 }
                 ControlFrame::Event(_) | ControlFrame::Notification(_) => {}
                 _ => panic!("unexpected privacy reply"),
@@ -1604,7 +1631,59 @@ async fn tell_privacy(host: &Host, controller: &mut BoundLink, generation: u64, 
         }
         panic!("missing privacy acknowledgement");
     })
+    .await
+}
+
+// The authority link alone cannot complete an enabling. The attention
+// link must name the generation it read from the worker's fence.
+async fn start_private_interval(host: &Host, first: &mut BoundLink) {
+    use kr_protocol::attention::AttentionTextRequest;
+
+    assert_eq!(
+        tell_privacy(host, first, 1, true).await,
+        PrivacyCompletion::Reconciling {
+            outstanding: vec![PrivacyOutstanding {
+                subsystem: "attention".to_owned(),
+                count: U64::new(1),
+            }],
+        },
+        "the first controller has not yet recorded generation one"
+    );
+    assert_eq!(host.service.runtime().session().retained_output_bytes(), 0);
+    let mut attention = controller_link(host, 1, ControllerConnectionRole::Attention).await;
+    within("the attention request", async {
+        let ControlFrame::AttentionBarrier(statement) =
+            attention.recv().await.expect("initial fence")
+        else {
+            panic!("the first attention frame must state the fence");
+        };
+        assert!(!statement.raised);
+        assert_eq!(statement.generation, Nullable::some(U64::new(1)));
+        let request_id = next_request();
+        attention
+            .send(&ControlFrame::AttentionText(AttentionTextRequest {
+                request_id,
+                records: vec![],
+                recorded_generation: statement.generation,
+            }))
+            .await
+            .expect("name the generation");
+        let ControlFrame::AttentionTextAnswer(answer) =
+            attention.recv().await.expect("attention answer")
+        else {
+            panic!("the worker refused the recorded generation");
+        };
+        assert_eq!(answer.request_id, request_id);
+        assert_eq!(answer.privacy_generation, statement.generation);
+        assert!(answer.texts.is_empty());
+        assert_eq!(answer.release_until_boot_ms, U64::ZERO);
+    })
     .await;
+    assert_eq!(
+        tell_privacy(host, first, 1, true).await,
+        PrivacyCompletion::Complete,
+        "the attention request named generation one"
+    );
 }
 
 async fn wait_for_screen(runtime: &SessionRuntime, cursor: u64, line: &str) {
@@ -1683,7 +1762,7 @@ async fn adopt_between(prefix: &[u8], suffix: &[u8], line: &str, private: bool) 
     expect_output(runtime, &first_bytes).await;
     check_prefix();
     if private {
-        tell_privacy(&host, &mut first, 1, true).await;
+        start_private_interval(&host, &mut first).await;
         assert_eq!(runtime.session().retained_output_bytes(), 0);
     }
     drop(first);
@@ -1702,7 +1781,11 @@ async fn adopt_between(prefix: &[u8], suffix: &[u8], line: &str, private: bool) 
             .expect("private history");
         assert!(page.bytes.is_empty() && page.gap.as_ref().is_some());
         assert_eq!(runtime.session().retained_output_bytes(), 0);
-        tell_privacy(&host, &mut second, 2, false).await;
+        assert_eq!(
+            tell_privacy(&host, &mut second, 2, false).await,
+            PrivacyCompletion::Complete,
+            "the second controller released privacy at generation two"
+        );
     } else {
         expect_output(runtime, &whole).await;
     }
