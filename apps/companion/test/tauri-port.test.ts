@@ -61,8 +61,10 @@ describe('the desktop port and a raw terminal view', () => {
   it('keeps the session opening outside the launch surface parameters', async () => {
     const params = { session_id: SESSION }
     await tauriPort().launchSurface(params, 'open-share')
+    await tauriPort().launchSurface(params)
     expect(shell.invoked).toStrictEqual([
-      { command: 'launch_surface', args: { params, opening: 'open-share' } }
+      { command: 'launch_surface', args: { params, opening: 'open-share' } },
+      { command: 'launch_surface', args: { params, opening: undefined } }
     ])
   })
 
