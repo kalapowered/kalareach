@@ -126,18 +126,31 @@ first. A managed shell is the host's qualified package: Ctrl-D at an empty promp
 instead), and the host reads the shell's editor, so it knows when the prompt is empty. A stock shell is the
 system's own, for compatibility: Ctrl-D does what the shell does and can close the session, and the
 editor is not read. The host describes a session's launch surface, and the terminal view reads it on
-its own link, the one that holds the session's input. A managed shell's launch buttons start an
-agent at the prompt once the person has taken control of the terminal and the host has verified the
-prompt empty; a stock shell's show the command to type and start nothing. The conversation shows
-the same surface in words and never lights a button, since the link it reads on holds no input.
-The commands that the host saves are drawn in a group of their own under the installed agents
-(see "Saved launch commands").
+its own link, the one that holds the session's input.
+
+When you’re on the phone, and there’s no agent active, shortcuts for running commands in
+Terminal can show up in Chat. They’re all from packages on your computer. It’s possible that
+your shell is configured to look for programs in different places, or you have an alias, so this
+doesn’t tell you whether the program is installed or not.
+
+To try running a command, tap “Try Codex CLI” under “Run in Terminal”. This will actually try to
+launch it for you in the Terminal. Your phone can take control if the input is free, and submit
+the command in the terminal only after the host verifies that the prompt is empty. Look in the
+Terminal to see what happens. The shortcut row in Terminal disappears when the software keyboard
+opens or the window leaves too little room.
+
+On a paired phone that’s allowed to manage your computer, Chat can also offer “Set up Codex
+CLI”. This opens a separate review of the plugin permissions. If the setup list was empty when
+you installed a program, tap “Refresh setup” to check again.
+
+On the desktop, the terminal view will try to submit commands if the host verifies the prompt is
+empty and you have control of it. In the conversation view, it only describes the options. If
+you’ve saved commands, they’ll appear in a group of their own (see "Saved launch commands"). On
+a stock shell, you just have to type them yourself. On the desktop, it’ll tell you what to type.
+
 Where the host does not serve the read, the screen says that starting something is not available
 on that host. Attaching, detaching, closing, file transfer, agents and the terminal work in both
-shells. When used on the phone, the session screen will draw a start control for each agent that is
-offered by the host, but only while this device has control over the session, the managed shell's
-prompt is verified to be empty, the system's software keyboard is not displayed, and the window's
-height is sufficient to fit the terminal's rows. On the desktop, the creation sheet will show the
+shells. On the desktop, the creation sheet will show the
 managed shell side by side with the stock shell before anything exists. A stock shell is labelled as
 such in the session list, in the session header and in the session settings, and in the list on the
 phone. A managed shell the host
