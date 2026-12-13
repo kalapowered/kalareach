@@ -1057,3 +1057,44 @@ fn a_replacement_cannot_acquire_an_undo_claim_from_its_location() {
     );
     assert_eq!(fs::read_to_string(path).expect("replacement"), SKILL_MD);
 }
+
+#[test]
+fn a_second_name_makes_an_unclaimed_file_unverifiable() {
+    let tree = Tree::create();
+    let installer = tree.installer();
+    let user = params(AgentTarget::ClaudeCode, InstallScope::User);
+    installer.remove(&user).expect("removed");
+    let layout = installer.layout(&user).expect("layout");
+    fs::create_dir_all(&layout.skills).expect("skills");
+    let other = tree.home().join("other");
+    let bytes = br#"{"private":"not for the report"}"#;
+    fs::write(&other, bytes).expect("unrelated document");
+    let server = layout.configuration.expect("configuration").path;
+    let skill = layout.skills.join("SKILL.md");
+    for path in [&skill, &server] {
+        fs::hard_link(&other, path).expect("second name");
+        let status = installer.status(&user).expect("status");
+        assert_eq!(
+            status.drift,
+            [format!(
+                "Could not verify removal. Check {} by hand.",
+                display(path)
+            )],
+            "a linked file was classified"
+        );
+        assert!(!status.installed && status.removal.is_empty());
+        let answer = installer.remove(&user).expect("report");
+        assert!(answer.removed.is_empty());
+        assert_eq!(answer.retained, status.drift);
+        assert_eq!(fs::read(path).expect("unchanged"), bytes);
+        fs::remove_file(path).expect("remove the extra name");
+    }
+    fs::rename(&other, &server).expect("only one name");
+    assert!(
+        installer
+            .status(&user)
+            .expect("check again")
+            .drift
+            .is_empty()
+    );
+}

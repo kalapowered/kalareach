@@ -154,7 +154,6 @@ fn a_save_while_the_rename_waits_survives() {
     assert_eq!(fs::read_to_string(path).expect("document"), "{ }");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_second_name_for_the_configuration_stops_setup() {
     let tree = Tree::create();
@@ -325,4 +324,26 @@ fn a_save_before_removal_survives_deletion() {
         fs::read_to_string(path).expect("document"),
         r#"{"theme":"new"}"#
     );
+}
+
+#[test]
+fn a_second_name_after_open_stops_the_configuration_read() {
+    let tree = Tree::create();
+    let path = tree.home().join(".claude.json");
+    fs::write(&path, "{}").expect("document");
+    let mut installer = tree.installer();
+    installer.after_server_open = Some(|path| {
+        fs::hard_link(path, path.with_file_name("other")).expect("second name");
+    });
+    let result = installer.server_document(&path);
+    assert!(
+        matches!(result, Err(ControllerError::PermissionDenied { .. })),
+        "accepted a second name after open"
+    );
+    assert_eq!(fs::read(&path).expect("original"), b"{}");
+    assert_eq!(
+        fs::read(path.with_file_name("other")).expect("other"),
+        b"{}"
+    );
+    assert!(!installer.records.exists());
 }

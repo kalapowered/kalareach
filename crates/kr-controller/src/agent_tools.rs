@@ -168,6 +168,8 @@ pub struct Installer {
     /// The command an agent runs to reach the tools.
     executable: String,
     #[cfg(test)]
+    after_server_open: Option<fn(&Path)>,
+    #[cfg(test)]
     before_server_commit: Option<fn(&Path)>,
     #[cfg(test)]
     after_server_commit: Option<fn(&Path)>,
@@ -189,6 +191,8 @@ impl Installer {
             home,
             records,
             executable,
+            #[cfg(test)]
+            after_server_open: None,
             #[cfg(test)]
             before_server_commit: None,
             #[cfg(test)]
@@ -3326,6 +3330,10 @@ impl Installer {
             Err(error) => return Err(storage(error)),
         }
         let file = kr_ipc::install::open_regular_file(path).map_err(storage)?;
+        #[cfg(test)]
+        if let Some(visit) = self.after_server_open {
+            visit(path);
+        }
         let identity = FileIdentity::of_file(&file).map_err(storage)?;
         let mut text = String::new();
         (&file)
