@@ -901,9 +901,21 @@ async fn arriving_read(method: Method, fail: bool) {
     };
     finish(host, client).await;
     if let Some(retry) = retry {
+        // The refused SQLite write fences rich work. A new snapshot must
+        // report that fence while retaining exactly the original entries.
+        let expected = if method == Method::AgentSnapshot {
+            let mut snapshot: AgentSnapshotResult = before.to_typed().expect("original snapshot");
+            assert!(!snapshot.binding.rich_mutations_suspended);
+            snapshot.binding.rich_mutations_suspended = true;
+            snapshot.binding.suspension_reason =
+                Nullable::some(kr_worker::broker::volatile::GATEWAY_FENCED.to_owned());
+            ParamsValue::from_typed(&snapshot).expect("fenced snapshot")
+        } else {
+            before
+        };
         assert_eq!(
             success(retry, 9),
-            before,
+            expected,
             "rollback changed the retained read"
         );
         assert!(
