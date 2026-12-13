@@ -143,6 +143,16 @@ pub fn open(size: PtySize) -> std::io::Result<(Console, Slave)> {
 }
 
 impl Console {
+    pub(crate) fn take_reader(&self) -> Result<Reader, anyhow::Error> {
+        let (handle, event) = self
+            .output
+            .lock()
+            .expect("the terminal's output is not poisoned")
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("the terminal's reader has already been taken"))?;
+        Ok(Reader::over(handle, event))
+    }
+
     /// Returns a view of the event a started read is signalled on.
     ///
     /// # Errors
@@ -207,13 +217,7 @@ impl MasterPty for Console {
     }
 
     fn try_clone_reader(&self) -> Result<Box<dyn Read + Send>, anyhow::Error> {
-        let (handle, event) = self
-            .output
-            .lock()
-            .expect("the terminal's output is not poisoned")
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("the terminal's reader has already been taken"))?;
-        Ok(Box::new(Reader::over(handle, event)))
+        Ok(Box::new(self.take_reader()?))
     }
 
     fn take_writer(&self) -> Result<Box<dyn Write + Send>, anyhow::Error> {
@@ -326,6 +330,12 @@ impl Reader {
     }
 }
 
+impl crate::pty::OutputReader for Reader {
+    fn continues_read(&self) -> bool {
+        self.pending.is_outstanding() || !self.ready.is_empty()
+    }
+}
+
 impl Read for Reader {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         if self.ready.is_empty() {
@@ -336,6 +346,15 @@ impl Read for Reader {
         self.ready.start += taken;
         Ok(taken)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn output_pipe() -> (Reader, OutputWaiter, std::fs::File) {
+    let pipes = handle::pipes().expect("console pipes");
+    let event = handle::event().expect("read event");
+    let waiter = OutputWaiter::over(event.try_clone().expect("wait handle"));
+    let reader = Reader::over(Arc::new(pipes.output), event);
+    (reader, waiter, pipes.console_output.into())
 }
 
 /// Waits until the terminal has output to read.
@@ -654,6 +673,10 @@ mod handle {
                 buffer: vec![0; bytes],
                 outstanding: false,
             }
+        }
+
+        pub(super) const fn is_outstanding(&self) -> bool {
+            self.outstanding
         }
 
         /// Returns part of what the last read produced.

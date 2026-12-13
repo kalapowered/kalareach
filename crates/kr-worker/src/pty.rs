@@ -57,9 +57,25 @@ impl ShellExit {
     }
 }
 
+/// The terminal can finish a single OS read over several calls.
+pub trait OutputReader: Read + Send {
+    /// True if the next call collects a pending read or returns more of its bytes.
+    fn continues_read(&self) -> bool;
+}
+
+#[cfg(unix)]
+impl OutputReader for Box<dyn Read + Send> {
+    fn continues_read(&self) -> bool {
+        false
+    }
+}
+
 /// The session's pseudo-terminal, created before any shell runs.
 pub struct Pty {
+    #[cfg(unix)]
     master: Box<dyn MasterPty + Send>,
+    #[cfg(windows)]
+    master: Box<crate::windows::conpty::Console>,
     /// The end the root shell is given, until it is.
     #[cfg(unix)]
     slave: Option<std::os::fd::OwnedFd>,
@@ -357,10 +373,12 @@ impl Pty {
     /// # Errors
     ///
     /// Returns [`WorkerError::Pty`] when the reader cannot be cloned.
-    pub fn reader(&self) -> Result<Box<dyn Read + Send>> {
-        self.master
-            .try_clone_reader()
-            .map_err(|error| WorkerError::pty("read the pseudo-terminal", error))
+    pub fn reader(&self) -> Result<impl OutputReader + use<>> {
+        #[cfg(unix)]
+        let reader = self.master.try_clone_reader();
+        #[cfg(windows)]
+        let reader = self.master.take_reader();
+        reader.map_err(|error| WorkerError::pty("read the pseudo-terminal", error))
     }
 
     /// Takes the writer for input.
@@ -863,7 +881,7 @@ mod tests {
     ///
     /// The terminal answers a read with nothing to read rather than waiting, which is what lets
     /// the worker steer its own loops; a test that reads from one waits the same way.
-    fn read_until(pty: &Pty, reader: &mut Box<dyn Read + Send>, marker: &[u8]) -> Vec<u8> {
+    fn read_until(pty: &Pty, reader: &mut impl Read, marker: &[u8]) -> Vec<u8> {
         let waiter = pty.output_waiter();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let mut seen = Vec::new();

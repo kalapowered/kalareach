@@ -600,6 +600,66 @@ impl ReadCounter {
     }
 }
 
+/// Collect nonblocking reads into bounded batches. Count each byte before sending
+/// it, even when the channel must wait for the parser.
+fn read_terminal(
+    mut reader: impl crate::pty::OutputReader,
+    buffer: &mut [u8],
+    privacy: &crate::history::ReadPrivacy,
+    counter: &ReadCounter,
+    output: &mpsc::Sender<ReadEvent>,
+    mut wait: impl FnMut() -> crate::pty::Room,
+) {
+    let mut filled = 0;
+    let mut mark = privacy.mark();
+    loop {
+        let current = privacy.mark();
+        if filled > 0 && mark != current {
+            if output
+                .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark))
+                .is_err()
+            {
+                return;
+            }
+            filled = 0;
+            continue;
+        }
+        mark = current;
+        let blocked = match counter.read(&mut reader, &mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(taken) => {
+                filled += taken;
+                if filled < buffer.len() {
+                    continue;
+                }
+                false
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => true,
+            Err(_) => break,
+        };
+        if filled > 0 {
+            if output
+                .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark))
+                .is_err()
+            {
+                return;
+            }
+            filled = 0;
+        }
+        if blocked && wait() == crate::pty::Room::Gone {
+            break;
+        }
+    }
+    if filled > 0 {
+        let _ = output.blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark));
+    }
+    let _ = output.blocking_send(ReadEvent::Ended);
+}
+
+#[cfg(test)]
+mod output_reads;
+
 /// The pauses this host's own tests arm inside a closure's drain and inside an observation of the
 /// session's processes. Compiled away in every shipped build.
 ///
@@ -1106,96 +1166,22 @@ impl SessionRuntime {
             unwritten: unwritten.clone(),
         };
 
-        // The read loop runs on its own thread. The terminal answers a read with nothing to read
-        // rather than waiting inside it, so this waits on the descriptor and then reads what is
-        // there.
         std::thread::spawn(move || {
-            let mut reader = reader;
             let mut buffer = vec![0_u8; 64 * 1024];
-            let mut filled = 0_usize;
-            let mut mark = read_privacy.mark();
-            loop {
-                // A nonblocking read can straddle a privacy change. Use its earlier epoch,
-                // and finish a batch before adding bytes from a different one.
-                let current = read_privacy.mark();
-                if filled > 0 && mark != current {
-                    if output_sender
-                        .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark))
-                        .is_err()
-                    {
-                        break;
+            read_terminal(
+                reader,
+                &mut buffer,
+                &read_privacy,
+                &counter,
+                &output_sender,
+                || match &output_waiter {
+                    Some(waiter) => waiter.wait(READ_WAIT),
+                    None => {
+                        std::thread::sleep(READ_RETRY);
+                        crate::pty::Room::NotYet
                     }
-                    filled = 0;
-                    continue;
-                }
-                mark = current;
-                // Counted as it leaves the terminal, before it is batched or queued: from there it
-                // is output this worker holds, and a closure waits for it.
-                match counter.read(&mut reader, &mut buffer[filled..]) {
-                    Ok(0) => {
-                        if filled > 0 {
-                            let _ = output_sender
-                                .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark));
-                        }
-                        let _ = output_sender.blocking_send(ReadEvent::Ended);
-                        break;
-                    }
-                    Ok(taken) => {
-                        // Taken together rather than one read at a time. What the terminal has is
-                        // read until the buffer is full or it has no more, and that is one batch:
-                        // an application printing steadily hands the engine and every subscriber a
-                        // few large deliveries rather than thousands of small ones.
-                        filled += taken;
-                        if filled < buffer.len() {
-                            continue;
-                        }
-                        if output_sender
-                            .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark))
-                            .is_err()
-                        {
-                            break;
-                        }
-                        filled = 0;
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        // The terminal has no more for now, so what was read goes on its way and
-                        // this waits. The wait happens here rather than inside the read, and a
-                        // terminal that has gone is reported by the wait itself.
-                        if filled > 0 {
-                            if output_sender
-                                .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark))
-                                .is_err()
-                            {
-                                break;
-                            }
-                            filled = 0;
-                        }
-                        match output_waiter.as_ref().map(|waiter| waiter.wait(READ_WAIT)) {
-                            Some(crate::pty::Room::Gone) => {
-                                let _ = output_sender.blocking_send(ReadEvent::Ended);
-                                break;
-                            }
-                            // No descriptor to wait on: the read is asked again after a moment
-                            // rather than in a loop that spins.
-                            None => std::thread::sleep(READ_RETRY),
-                            Some(_) => {}
-                        }
-                    }
-                    Err(_) => {
-                        // A closed terminal reads as an error on some platforms and as end of file
-                        // on others. Either way the terminal is finished; whether the root shell
-                        // ended is decided by the child monitor, not by this read. What was read
-                        // before it happened is still the application's output.
-                        if filled > 0 {
-                            let _ = output_sender
-                                .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark));
-                        }
-                        let _ = output_sender.blocking_send(ReadEvent::Ended);
-                        break;
-                    }
-                }
-            }
+                },
+            );
         });
 
         let writer_fence = Arc::clone(&fence);

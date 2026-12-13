@@ -2214,7 +2214,7 @@ impl Session {
     /// # Errors
     ///
     /// Returns an error when the reader cannot be cloned.
-    pub fn output_reader(&self) -> Result<Box<dyn std::io::Read + Send>> {
+    pub fn output_reader(&self) -> Result<impl crate::pty::OutputReader + use<>> {
         self.pty.reader()
     }
 
