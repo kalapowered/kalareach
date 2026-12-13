@@ -139,7 +139,11 @@ for (const [surface, size] of [
     const card = panel.getByTestId('delete-account')
     await expect(panel.getByTestId('delete-account-before')).toBeVisible()
     await expect(card.getByTestId('delete-account-deleted')).toContainText('remove your computer listings')
-    await expect(card.getByTestId('delete-account-kept')).toContainText('up to 35 days')
+    await expect(card.getByTestId('delete-account-kept')).toContainText('Cleanup is overdue after 35 days.')
+    await expect(card.getByTestId('delete-account-kept')).toContainText('the temporary record can remain longer')
+    await expect(card.getByTestId('delete-account-kept')).toContainText(
+      'A separate record of the deletion of your account will be stored for 7 years.'
+    )
     await expect(card.getByTestId('delete-account-kept')).toContainText('which device stored a backup, for 7 years')
     // The panel's other cards are gone from the page, not drawn behind the step.
     await expect(panel.getByText('Working without an account')).toBeHidden()

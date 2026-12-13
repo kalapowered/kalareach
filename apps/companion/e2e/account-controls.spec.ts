@@ -747,7 +747,7 @@ for (const form of [...PHONES, ...DESKTOPS]) {
     await atTheAccount(page, form, signedInAndReadyToDelete)
     await page.getByTestId('delete-account-open').click()
     await expect(page.getByTestId('delete-account-before')).toBeVisible()
-    await expect(page.getByTestId('delete-account-kept')).toContainText('up to 35 days')
+    await expect(page.getByTestId('delete-account-kept')).toContainText('Cleanup is overdue after 35 days.')
     const asked = await measured(page)
     for (const key of ['delete-account-send-code', 'delete-account-cancel']) {
       expect(asked.keys, `the first step shows ${key}`).toContain(key)

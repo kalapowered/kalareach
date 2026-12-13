@@ -184,7 +184,7 @@ export function describeDeleted(kind: DeletedKind, preview: DeletionPreview): st
   }
 }
 
-// The hosted service's MACHINE_FENCE_KEPT_DAYS includes the sweep interval.
+// The hosted service flags a listing marker as overdue after this many days.
 const MACHINE_FENCE_KEPT_DAYS = 35
 
 /** The preview gives the retention period in years for usage records. */
@@ -204,7 +204,7 @@ export function describeKept(kind: KeptKind, preview: DeletionPreview): string {
     case 'organisation_records':
       return 'Records that belong to an organisation stay with the organisation.'
     case 'device_records':
-      return `To ensure the listings stay deleted, we keep your account identifier and the time you deleted your account for up to ${String(MACHINE_FENCE_KEPT_DAYS)} days. We also keep other records that tie device keys to your account, such as which device stored a backup, for ${years} years. Those records are then deleted.`
+      return `To prevent new listings for the closed account, we store your account identifier and the time when you deleted your account in a temporary record. Cleanup is overdue after ${String(MACHINE_FENCE_KEPT_DAYS)} days. If cleanup fails, the temporary record can remain longer. A separate record of the deletion of your account will be stored for ${years} years. These data also contain your account identifier and the time when you deleted your account. We also keep other records that tie device keys to your account, such as which device stored a backup, for ${years} years. Those records are then deleted.`
     case 'recovery_copies':
       return 'Our own recovery copies of the service hold deleted data for a short time. The privacy policy gives the period.'
     case 'other_services':
