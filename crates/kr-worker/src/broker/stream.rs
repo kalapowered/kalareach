@@ -194,6 +194,7 @@ enum OpenKind {
 #[derive(Clone, Debug)]
 struct OpenRequest {
     seq: u64,
+    privacy: PrivacyMark,
     kind: OpenKind,
 }
 
@@ -203,9 +204,16 @@ enum Effect {
     /// The terminal is in this conversation. `clean` says that when the reply came, every request
     /// of an unlisted method admitted before the request had been answered, so the reply is one a
     /// suspension an unlisted frame caused may lift on.
-    Select { thread: AgentThreadId, clean: bool },
+    Select {
+        thread: AgentThreadId,
+        clean: bool,
+        privacy: PrivacyMark,
+    },
     /// The terminal left this conversation, where the request named one.
-    Leave(Option<String>),
+    Leave {
+        left: Option<String>,
+        privacy: PrivacyMark,
+    },
 }
 
 /// Why the instance stays suspended after a selection's outcome was lost or refused.
@@ -348,7 +356,7 @@ impl BrokerState {
         application_instance_id: ApplicationInstanceId,
         method: &UpstreamMethod,
         frame: &[u8],
-        upstream_request_id: Option<&UpstreamRequestId>,
+        request: Option<(&UpstreamRequestId, PrivacyMark)>,
         unlisted: bool,
     ) -> Option<UpstreamRequestId> {
         let reading = self
@@ -404,21 +412,24 @@ impl BrokerState {
         };
         match kind {
             Some(kind) => {
-                let id = upstream_request_id?.clone();
+                let (id, privacy) = request?;
+                let id = id.clone();
                 let seq = instance.stream.take_seq();
                 instance
                     .stream
                     .open
-                    .insert(id.clone(), OpenRequest { seq, kind });
+                    .insert(id.clone(), OpenRequest { seq, privacy, kind });
                 Some(id)
             }
             None if unlisted => {
                 let seq = instance.stream.note_unlisted();
-                let id = upstream_request_id?.clone();
+                let (id, privacy) = request?;
+                let id = id.clone();
                 instance.stream.open.insert(
                     id.clone(),
                     OpenRequest {
                         seq,
+                        privacy,
                         kind: OpenKind::Unlisted,
                     },
                 );
@@ -460,11 +471,22 @@ impl BrokerState {
                 .unwrap_or(0);
             for (seq, effect) in proven.into_iter().skip(from) {
                 match effect {
-                    Effect::Select { thread, clean } => {
-                        self.adopt_thread(application_instance_id, seq, thread, clean, now);
+                    Effect::Select {
+                        thread,
+                        clean,
+                        privacy,
+                    } => {
+                        self.adopt_thread(
+                            application_instance_id,
+                            seq,
+                            thread,
+                            clean,
+                            now,
+                            privacy,
+                        );
                     }
-                    Effect::Leave(left) => {
-                        self.adopt_leave(application_instance_id, seq, left, now)
+                    Effect::Leave { left, privacy } => {
+                        self.adopt_leave(application_instance_id, seq, left, now, privacy)
                     }
                 }
             }
@@ -481,6 +503,7 @@ impl BrokerState {
         thread: AgentThreadId,
         clean: bool,
         now: TimestampMs,
+        privacy: PrivacyMark,
     ) {
         let current = self
             .instances
@@ -489,18 +512,24 @@ impl BrokerState {
         let mut refusal = None;
         let mut moved = false;
         if current.as_ref() != Some(&thread) {
-            match self.advance_binding(application_instance_id, Some(thread.clone()), now) {
+            match self.advance_binding_marked(
+                application_instance_id,
+                Some(thread.clone()),
+                now,
+                privacy,
+            ) {
                 Ok(_) => moved = true,
                 Err(error) => {
                     // Another live execution owns the conversation the terminal selected. It is
                     // never published as this instance's binding: the binding becomes none, and
                     // the instance says why it waits.
-                    let _ = self.advance_binding(application_instance_id, None, now);
+                    let _ =
+                        self.advance_binding_marked(application_instance_id, None, now, privacy);
                     refusal = Some(format!("{CONVERSATION_NOT_BOUND}: {error}"));
                     if let Some(instance) = self.instances.get_mut(&application_instance_id)
                         && let Some(left) = current.as_ref()
                     {
-                        instance.note(HistoryKind::ThreadEnded, left.as_str(), now);
+                        instance.note_thread(HistoryKind::ThreadEnded, left.as_str(), now, privacy);
                     }
                 }
             }
@@ -510,7 +539,7 @@ impl BrokerState {
             return;
         };
         if moved {
-            instance.note(HistoryKind::ThreadStarted, thread.as_str(), now);
+            instance.note_thread(HistoryKind::ThreadStarted, thread.as_str(), now, privacy);
         }
         instance.stream.adopted = instance.stream.adopted.max(seq);
         // An unlisted frame's suspension lifts when a conversation was named after it by a reply
@@ -538,6 +567,7 @@ impl BrokerState {
         seq: u64,
         left: Option<String>,
         now: TimestampMs,
+        privacy: PrivacyMark,
     ) {
         let Some(instance) = self.instances.get(&application_instance_id) else {
             return;
@@ -545,11 +575,11 @@ impl BrokerState {
         let bound = instance.thread_id.as_ref().map(ToString::to_string);
         match left {
             Some(left) if bound.as_deref() == Some(left.as_str()) => {
-                let _ = self.advance_binding(application_instance_id, None, now);
+                let _ = self.advance_binding_marked(application_instance_id, None, now, privacy);
                 let Some(instance) = self.instances.get_mut(&application_instance_id) else {
                     return;
                 };
-                instance.note(HistoryKind::ThreadEnded, &left, now);
+                instance.note_thread(HistoryKind::ThreadEnded, &left, now, privacy);
                 // The conversation is left, and an unknown request before it is not made known by
                 // that: only a selection that is answered ends a hold.
                 instance.stream.adopted = instance.stream.adopted.max(seq);
@@ -599,15 +629,26 @@ impl BrokerState {
                                 && !stream.open.values().any(|other| {
                                     matches!(other.kind, OpenKind::Unlisted) && other.seq < open.seq
                                 });
-                            stream
-                                .proven
-                                .insert(open.seq, Effect::Select { thread, clean });
+                            stream.proven.insert(
+                                open.seq,
+                                Effect::Select {
+                                    thread,
+                                    clean,
+                                    privacy: open.privacy,
+                                },
+                            );
                         }
                         None => stream.hold_unknown(open.seq),
                     }
                 }
                 OpenKind::Leave(left) => {
-                    stream.proven.insert(open.seq, Effect::Leave(left.clone()));
+                    stream.proven.insert(
+                        open.seq,
+                        Effect::Leave {
+                            left: left.clone(),
+                            privacy: open.privacy,
+                        },
+                    );
                 }
                 OpenKind::Unlisted | OpenKind::Unreadable => {}
             }
@@ -878,18 +919,19 @@ impl Broker {
     /// A reply to a request that selects or leaves a conversation is read by what the connector's
     /// table says it names. It is adopted only when it answers the selecting request admitted
     /// last; see the module's account of what holds rich mutations back.
-    pub fn client_replied(
+    pub(super) fn client_replied(
         &self,
         connection: GatewayConnectionId,
         upstream_request_id: &UpstreamRequestId,
         frame: &[u8],
         now: TimestampMs,
+        privacy: PrivacyMark,
     ) {
         let mut state = self.state();
         let Some(application_instance_id) = state.gateway.instance_of(connection) else {
             return;
         };
-        let Some(open) = state
+        let Some(mut open) = state
             .instances
             .get_mut(&application_instance_id)
             .and_then(|instance| instance.stream.open.remove(upstream_request_id))
@@ -912,6 +954,9 @@ impl Broker {
                 (succeeded, refused, body)
             },
         );
+        // The reply can wait for an earlier request. Retain the privacy
+        // decision for both frames, regardless of when the binding moves.
+        open.privacy = privacy.with_source(open.privacy);
         state.stream_replied(
             application_instance_id,
             &open,
@@ -1066,7 +1111,7 @@ impl Broker {
             && let Some(thread) = named(&body, path)
         {
             if bound.as_deref() == Some(thread.as_str()) {
-                state.adopt_thread_left(application_instance_id, &thread, now);
+                state.adopt_thread_left(application_instance_id, &thread, now, privacy);
             }
             mentioned.push(thread);
         }
@@ -1160,14 +1205,15 @@ impl BrokerState {
         application_instance_id: ApplicationInstanceId,
         left: &str,
         now: TimestampMs,
+        privacy: PrivacyMark,
     ) {
         if self
-            .advance_binding(application_instance_id, None, now)
+            .advance_binding_marked(application_instance_id, None, now, privacy)
             .is_ok()
             && let Some(instance) = self.instances.get_mut(&application_instance_id)
         {
             instance.thread_unread = Some(THREAD_NOT_READ);
-            instance.note(HistoryKind::ThreadEnded, left, now);
+            instance.note_thread(HistoryKind::ThreadEnded, left, now, privacy);
         }
         self.renew_gateway_evidence(application_instance_id, now);
     }

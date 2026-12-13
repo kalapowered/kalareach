@@ -6325,3 +6325,105 @@ async fn a_later_public_leave_cannot_repeat_a_private_binding_name() {
         "public leave repeated a private binding name"
     );
 }
+
+#[tokio::test]
+async fn a_private_client_frame_keeps_its_live_intent_but_not_its_source() {
+    let world = World::new(1 << 20);
+    let lane = world.broker.observation();
+    lane.set_private(true);
+    let change = Arc::clone(&lane);
+    world.owner.on_frame(move || change.set_private(false));
+    let line = format!("{RESUME}\n");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        world.owner.serve(line.as_bytes(), false),
+    )
+    .await
+    .expect("request");
+    let requests = world.broker.client_requests().expect("intents");
+    let [intent] = requests.as_slice() else {
+        panic!("one live request")
+    };
+    assert!(
+        world.broker.source(instance(), &intent.source).is_none(),
+        "private request bytes entered the source cache"
+    );
+    let id = intent
+        .upstream_request_id
+        .as_ref()
+        .expect("request identifier");
+    world.server_answers(id, &named("thread-2")).await;
+    assert_eq!(world.thread().as_deref(), Some("thread-2"));
+    assert!(
+        world.history().is_empty(),
+        "private request was stamped after release"
+    );
+    let next = world.terminal_asks(START).await;
+    let requests = world.broker.client_requests().expect("two intents");
+    let fresh = requests
+        .iter()
+        .find(|record| record.upstream_request_id.as_ref() == Some(&next))
+        .expect("fresh");
+    assert!(world.broker.source(instance(), &fresh.source).is_some());
+    world.server_answers(&next, &named("fresh")).await;
+    assert_eq!(world.history()[0].1, "fresh");
+}
+
+#[tokio::test]
+async fn a_late_private_close_changes_the_binding_without_a_routing_record() {
+    let mut world = World::routing_words(1 << 20);
+    world.terminal_selects("thread-1").await;
+    let lane = world.broker.observation();
+    lane.set_wanted(true, false);
+    lane.set_writer_open_for_tests(Some(true));
+    lane.session_changed(true);
+    lane.set_private(true);
+    world.broker.discard_semantic_history();
+    let change = Arc::clone(&lane);
+    world.owner.on_frame(move || change.set_private(false));
+    let frame = b"{\"method\":\"thread/closed\",\"params\":{\"threadId\":\"thread-1\"}}\n";
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        world.owner.serve(&frame[..], true),
+    )
+    .await
+    .expect("close");
+    assert_eq!(world.thread(), None);
+    assert!(world.history().is_empty());
+    let entry = lane.take().entry.expect("offered live");
+    assert!(entry.private, "private close lost its routing mark");
+    assert!(lane.capture(binding_id(), &entry, fresh_handle).is_some());
+    lane.finish(&entry);
+    let window = lane.window_of(binding_id()).expect("window");
+    assert!(window.kept.is_empty());
+    assert_eq!(window.holes.len(), 1);
+}
+
+#[tokio::test]
+async fn a_reply_started_before_its_request_is_bound_but_never_retained() {
+    use tokio::io::AsyncWriteExt as _;
+    let world = World::new(1 << 20);
+    let lane = world.broker.observation();
+    lane.set_private(true);
+    // One byte fits. Writing two proves the reader took the first byte
+    // before the terminal's request and the remainder of the reply.
+    let (mut writer, reader) = tokio::io::duplex(1);
+    let reply = async {
+        writer.write_all(b"{\"").await.expect("prefix");
+        lane.set_private(false);
+        let id = world.terminal_asks(START).await;
+        let suffix = format!("id\":{},{}}}\n", id.as_str(), named("split-reply"));
+        writer.write_all(suffix.as_bytes()).await.expect("suffix");
+        drop(writer);
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(world.owner.serve(reader, true), reply);
+    })
+    .await
+    .expect("reply bounded");
+    assert_eq!(world.thread().as_deref(), Some("split-reply"));
+    assert!(
+        world.history().is_empty(),
+        "a partial reply acquired a new mark"
+    );
+}

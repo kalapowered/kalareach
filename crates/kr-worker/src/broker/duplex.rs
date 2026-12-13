@@ -2405,7 +2405,7 @@ impl Duplex {
             privacy,
         ) {
             Ok(arrival) => arrival,
-            Err(_) => return self.upstream_response(frame, now),
+            Err(_) => return self.upstream_response(frame, now, privacy),
         };
         let (forwarded, resource) = match arrival {
             crate::broker::UpstreamArrival::Forward {
@@ -2460,7 +2460,12 @@ impl Duplex {
     }
 
     /// Carries one frame the upstream sent that is not a request.
-    fn upstream_response(&self, frame: &[u8], now: TimestampMs) -> Result<Carried> {
+    fn upstream_response(
+        &self,
+        frame: &[u8],
+        now: TimestampMs,
+        privacy: PrivacyMark,
+    ) -> Result<Carried> {
         let request = self.broker.correlate_response(self.connection, frame)?;
         // This host's own namespace is looked at first and separately. A reply to something this
         // host asked for never reaches the arbitration, whatever identifier the upstream's own
@@ -2473,7 +2478,7 @@ impl Duplex {
                 // What the reply says about the terminal's conversation is read before the
                 // terminal is given it.
                 self.broker
-                    .client_replied(self.connection, &request.upstream, frame, now);
+                    .client_replied(self.connection, &request.upstream, frame, now, privacy);
                 let returned = self.return_to_client(frame, &client_identifier);
                 if returned.is_err() {
                     // The mapping has been taken and the reply cannot be handed over, so this
@@ -2513,12 +2518,22 @@ impl Duplex {
     /// Returns whatever the broker refuses, including the refusal of a second answer to one
     /// request.
     pub async fn from_client(&self, frame: &[u8], now: TimestampMs) -> Result<Carried> {
+        self.carry_client(frame, now, self.broker.observation.privacy_mark())
+            .await
+    }
+
+    async fn carry_client(
+        &self,
+        frame: &[u8],
+        now: TimestampMs,
+        privacy: PrivacyMark,
+    ) -> Result<Carried> {
         self.still_serving()?;
         // A frame that names a method is the client asking the upstream for something, not the
         // client answering the upstream. Reading every client frame as an answer would leave the
         // native terminal's own requests and notifications with nowhere to go.
         if let Some(named) = self.client_request(frame)? {
-            return self.forward_to_upstream(named, now).await;
+            return self.forward_to_upstream(named, now, privacy).await;
         }
         // The admission is held by a guard that outlives this reader. Settling is what the write
         // finishing means, and the write finishing is the owner's to report: an answer whose fate
@@ -2627,16 +2642,25 @@ impl Duplex {
     /// A notification is then written as it is: there is nothing to correlate. A request is
     /// rewritten under an identifier of this host's own and the client's identifier is kept, so
     /// the upstream's answer comes back to the client under the identifier the client used.
-    async fn forward_to_upstream(&self, named: ClientFrame, now: TimestampMs) -> Result<Carried> {
+    async fn forward_to_upstream(
+        &self,
+        named: ClientFrame,
+        now: TimestampMs,
+        privacy: PrivacyMark,
+    ) -> Result<Carried> {
         let ClientFrame {
             identifier,
             request_id_field,
             frame,
         } = named;
         let Some(client_identifier) = identifier else {
-            let admitted = self
-                .broker
-                .admit_client_request(self.connection, &frame, None, now)?;
+            let admitted = self.broker.admit_marked_client_request(
+                self.connection,
+                &frame,
+                None,
+                now,
+                privacy,
+            )?;
             let carried = Carried::ClientNotification {
                 classification: admitted.classification,
                 suspended_rich_mutations: admitted.suspends_rich_mutations,
@@ -2646,11 +2670,12 @@ impl Duplex {
             return Ok(carried);
         };
         let upstream_request_id = self.outstanding.allocate()?;
-        let admitted = self.broker.admit_client_request(
+        let admitted = self.broker.admit_marked_client_request(
             self.connection,
             &frame,
             Some(&upstream_request_id),
             now,
+            privacy,
         )?;
         let carried = Carried::ClientRequest {
             upstream_request_id: upstream_request_id.clone(),
@@ -2987,11 +3012,11 @@ impl Duplex {
                             (note.0)();
                         }
                         let now = kr_ipc::now_ms();
+                        let privacy = std::mem::replace(&mut first, latest);
                         let carried = if upstream {
-                            let privacy = std::mem::replace(&mut first, latest);
                             self.carry_upstream(&frame, now, privacy)
                         } else {
-                            self.from_client(&frame, now).await
+                            self.carry_client(&frame, now, privacy).await
                         };
                         // A frame this host took off the socket either reaches the other end or
                         // this connection ends. Nothing here can answer the peer under an
@@ -3030,9 +3055,7 @@ impl Duplex {
             tokio::pin!(reading);
             let read = tokio::select! {
                 read = std::future::poll_fn(|cx| {
-                    if upstream {
-                        latest = self.broker.observation.privacy_mark();
-                    }
+                    latest = self.broker.observation.privacy_mark();
                     reading.as_mut().poll(cx)
                 }) => read,
                 () = &mut stop => return,

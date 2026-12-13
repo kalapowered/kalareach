@@ -414,6 +414,8 @@ pub struct Instance {
     pub source_generation: SourceGeneration,
     /// The upstream's own conversation identifier, where it exposes one.
     pub thread_id: Option<AgentThreadId>,
+    /// A departure can name the selected thread after privacy has changed.
+    thread_mark: observation::PrivacyMark,
     /// The turn currently running, where one is.
     pub turn_id: Option<AgentTurnId>,
     /// Where privacy mode stood when the stream first said each of the newest turns began.
@@ -561,9 +563,16 @@ impl Instance {
     ///
     /// A history that has given every entry number it has takes no more: the entry is lost, and
     /// the transition it describes is not.
-    fn note(&mut self, kind: HistoryKind, text: &str, now: TimestampMs) {
+    fn note_thread(
+        &mut self,
+        kind: HistoryKind,
+        text: &str,
+        now: TimestampMs,
+        privacy: observation::PrivacyMark,
+    ) {
         let under = self.observed_under();
-        let _ = self.semantic.append(kind, text, now, under);
+        let mark = privacy.with_source(self.thread_mark);
+        let _ = self.semantic.append_reported(kind, text, now, under, mark);
     }
 
     /// Returns what an entry is observed under when the application reported it about `thread`
@@ -2531,6 +2540,23 @@ impl Broker {
         upstream_request_id: Option<&UpstreamRequestId>,
         now: TimestampMs,
     ) -> Result<ClientRequest> {
+        self.admit_marked_client_request(
+            connection,
+            frame,
+            upstream_request_id,
+            now,
+            self.observation.privacy_mark(),
+        )
+    }
+
+    fn admit_marked_client_request(
+        &self,
+        connection: GatewayConnectionId,
+        frame: &[u8],
+        upstream_request_id: Option<&UpstreamRequestId>,
+        now: TimestampMs,
+        privacy: observation::PrivacyMark,
+    ) -> Result<ClientRequest> {
         let mut state = self.state();
         let (method, classification) = state.gateway.classify_native(connection, frame)?;
         let application_instance_id = state
@@ -2589,7 +2615,7 @@ impl Broker {
             application_instance_id,
             &method,
             frame,
-            upstream_request_id,
+            upstream_request_id.map(|id| (id, privacy)),
             suspends_rich_mutations,
         );
         let recorder = state.connection_package(connection);
@@ -2600,7 +2626,11 @@ impl Broker {
                      asked for is unknown"
                 ));
             }
-            if let Some(source_frame) = source_frame {
+            // A private request still has a live correlation and durable
+            // intent, but its bytes cannot become a retained source.
+            if let Some(source_frame) = source_frame
+                && self.observation.unchanged_since(privacy)
+            {
                 instance.retain(source_frame, recorder);
             }
         }
@@ -4769,6 +4799,9 @@ impl BrokerState {
         }
         instance.binding_revision =
             AgentBindingRevision::new(instance.binding_revision.get().saturating_add(1));
+        if thread_id.is_some() {
+            instance.thread_mark = privacy;
+        }
         instance.thread_id = thread_id;
         instance.turn_id = None;
         // The marks were taken under the binding that ends here.
@@ -5246,6 +5279,7 @@ impl BrokerState {
                 binding_revision: AgentBindingRevision::new(1),
                 source_generation: SourceGeneration::new(1),
                 thread_id: None,
+                thread_mark: observation::PrivacyMark::default(),
                 turn_id: None,
                 turn_marks: stream::TurnMarks::default(),
                 mode,
