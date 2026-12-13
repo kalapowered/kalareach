@@ -169,3 +169,21 @@ async fn a_service_takes_the_open_ledgers_without_opening_their_paths_again() {
     std::fs::rename(path.with_extension("original"), &path).expect("restore the journal");
     end(&runtime).await;
 }
+
+#[test]
+fn an_unreadable_attention_schema_prevents_the_root() {
+    let (temp, mut session, path) = before_launch();
+    rusqlite::Connection::open(&path)
+        .expect("writer")
+        .execute_batch("UPDATE schema_version SET version=9999;")
+        .expect("future schema");
+    assert!(
+        refused(&mut session),
+        "the shell started before its reader checked the schema"
+    );
+    assert!(!temp.root().join("second-shell").exists());
+    assert_eq!(
+        kr_worker::journal::Journal::recorded_schema_version(&path).expect("schema"),
+        9999
+    );
+}

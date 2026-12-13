@@ -6,6 +6,9 @@
 //! may use, which text is served under privacy mode, and the fingerprints that keep an item's
 //! identity whether or not its text is.
 
+#[path = "attention_source/pin.rs"]
+mod pin;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,6 +67,10 @@ async fn host() -> Host {
 
 /// A session and its worker, with a journal or, when `journal` is false, with none.
 async fn host_with(journal: bool) -> Host {
+    host_with_reader(journal, journal).await
+}
+
+async fn host_with_reader(journal: bool, reader: bool) -> Host {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let environment_id = temp.environment_id();
@@ -128,7 +135,7 @@ async fn host_with(journal: bool) -> Host {
                 boot_identity: boot.clone(),
                 controller_public_key: *controller.public_key(),
                 controller_generation: ControllerGeneration::new(1),
-                journal_path: journal.then(|| journal_path.clone()),
+                journal_path: reader.then(|| journal_path.clone()),
                 build_id: build(),
             },
         )

@@ -1465,6 +1465,17 @@ impl WorkerService {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// A weak identity for the reader. Tests can detect a reopen without retaining the connection.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn attention_reader_for_tests(&self) -> Option<std::sync::Weak<tokio::sync::Notify>> {
+        self.attention_reader
+            .lock()
+            .expect("reader")
+            .as_ref()
+            .map(|reader| Arc::downgrade(&reader.journal.attention_changes()))
+    }
+
     /// How many pages of attention sources were read from the journal, for this host's own tests;
     /// a page answered from the last one, because nothing was committed since, is not counted.
     #[cfg(feature = "testing")]
