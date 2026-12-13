@@ -387,6 +387,15 @@ async fn a_binary_seed_decision_does_not_block_a_new_generation() {
             .expect("opaque decision"),
             "FF"
         );
-        assert_eq!(history(&cat, original.package_digest), None);
+        assert_eq!(
+            cat.setup_history(
+                environment(),
+                &plugin(),
+                &original.enrolment,
+                original.package_digest
+            )
+            .expect("history"),
+            None
+        );
     }
 }
