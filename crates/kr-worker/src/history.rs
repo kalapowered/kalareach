@@ -2046,7 +2046,7 @@ struct Segment {
 }
 
 impl Segment {
-    /// The cursor after this segment's last byte.
+    /// Recovery validates each range. An append checks the whole write before it extends one.
     const fn end(&self) -> u64 {
         self.start + self.len
     }
@@ -2407,11 +2407,8 @@ impl Spool {
             });
         }
         segments.sort_by_key(|segment| segment.start);
-        let total_bytes = segments.iter().map(|segment| segment.len).sum();
+        let (total_bytes, from_segments) = Self::segment_bounds(&segments)?;
         let recorded = read_boundary(&directory);
-        let from_segments = segments
-            .last()
-            .map_or(0, |segment| segment.start + segment.len);
         let boundary = match recorded {
             RecordedBoundary::At(at) => at.max(from_segments),
             RecordedBoundary::None | RecordedBoundary::Unreadable => from_segments,
@@ -2428,6 +2425,26 @@ impl Spool {
             },
             ..Self::empty(directory, layout)
         })
+    }
+
+    fn segment_bounds(segments: &[Segment]) -> Result<(u64, u64)> {
+        let overflow = || {
+            WorkerError::storage(
+                "read the output spool",
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "output range overflow"),
+            )
+        };
+        let mut total = 0_u64;
+        let mut boundary = 0;
+        for segment in segments {
+            let end = segment
+                .start
+                .checked_add(segment.len)
+                .ok_or_else(overflow)?;
+            total = total.checked_add(segment.len).ok_or_else(overflow)?;
+            boundary = boundary.max(end);
+        }
+        Ok((total, boundary))
     }
 
     fn empty(directory: PathBuf, layout: SpoolLayout) -> Self {
@@ -2455,9 +2472,7 @@ impl Spool {
     }
 
     fn next_cursor(&self) -> u64 {
-        self.segments.back().map_or(self.boundary, |segment| {
-            (segment.start + segment.len).max(self.boundary)
-        })
+        self.boundary
     }
 
     fn oldest_cursor(&self) -> Option<u64> {
@@ -3007,12 +3022,10 @@ impl Spool {
     /// output stays and the bound is breached until the next pass, which is the lesser of the two
     /// failures. Losing the record of where the output reached is the greater one.
     fn record_boundary(&mut self) -> bool {
-        let boundary = self.boundary.max(self.next_cursor());
-        if !write_boundary(&self.directory, boundary) {
+        if !write_boundary(&self.directory, self.boundary) {
             return false;
         }
-        self.boundary = boundary;
-        self.published = boundary;
+        self.published = self.boundary;
         true
     }
 
@@ -5671,6 +5684,23 @@ mod cursor_bounds {
     #[test]
     fn invalid_earlier_segment() {
         check_invalid_segment(true);
+    }
+
+    #[test]
+    fn invalid_total_size() {
+        let segment = |len| Segment {
+            start: 0,
+            len,
+            path: PathBuf::new(),
+            started_at_ms: 0,
+            written_at_ms: 0,
+            sealed: false,
+            uncertain: 0,
+        };
+        assert!(matches!(
+            Spool::segment_bounds(&[segment(u64::MAX), segment(1)]),
+            Err(WorkerError::Storage { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
+        ));
     }
 
     fn check_append(retain: bool) {
