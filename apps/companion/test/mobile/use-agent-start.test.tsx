@@ -61,7 +61,7 @@ function chipsOf(
 }
 
 /** The screen's side of the controller: its calls are the spies, and a case changes what the screen shows. */
-function screen(given: Partial<AgentStartInput> = {}) {
+function screen(given: Partial<AgentStartInput> & { readonly paletteReading?: LaunchSurfaceReading } = {}) {
   const calls = {
     takeControl: vi.fn(),
     showTerminal: vi.fn(),
@@ -197,6 +197,86 @@ describe('a press of a start in the conversation', () => {
     expect(view.calls.takeControl).not.toHaveBeenCalled()
     view.row(true)
     expect(view.calls.start).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the shell prompt that owns an armed press', () => {
+  function verified(generation = '1', revision = '1', free = false): LaunchSurfaceReading {
+    const read = reading('verified_held_here')
+    if (read.state !== 'served' || read.surface.editor.state !== 'verified') throw new Error('missing prompt')
+    return {
+      state: 'served',
+      surface: {
+        ...read.surface,
+        input: free ? 'free' : 'held_here',
+        editor: { ...read.surface.editor, prompt_generation: generation, buffer_revision: revision }
+      }
+    }
+  }
+
+  it.each(['generation', 'revision'])('cancels on a different %s after the take', (part) => {
+    const view = screen({ paletteReading: verified('1', '1', true) })
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+    view.set({ control: TAKING })
+    view.row(false, reading('free_no_fence'))
+    expect(view.hook.result.current.armed).toBe(FIRST.plugin_id)
+    const generation = part === 'generation' ? '2' : '1'
+    const revision = part === 'revision' ? '2' : '1'
+    const chips = chipsOf(view.calls.start, true, verified(generation, revision))
+    if (chips.drawing.kind !== 'row') throw new Error('missing row')
+    view.set({
+      control: CONTROLLING,
+      chips: { ...chips, drawing: { ...chips.drawing, promptGeneration: generation, bufferRevision: revision } }
+    })
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBeNull()
+    view.row(true)
+    expect(view.calls.start).not.toHaveBeenCalled()
+  })
+
+  it('cancels before a take on a different verified prompt', () => {
+    const view = screen({ paletteReading: verified('1', '1', true) })
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING, chips: chipsOf(view.calls.start, false, verified('2', '1', true)) })
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBeNull()
+  })
+
+  it('keeps the first verified prompt from the terminal while taking control', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING, chips: chipsOf(view.calls.start, false, verified('2', '1', true)) })
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+    view.set({ control: TAKING })
+    view.row(false, reading('free_no_fence'))
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, verified()) })
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBeNull()
+  })
+
+  it('a departure cancels before the next prompt or deadline', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    view.set({ control: TAKING })
+    view.row(false, reading('not_at_prompt'))
+    expect(view.hook.result.current.armed).toBeNull()
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, verified()) })
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an unchanged prompt through the missing fence after the take', () => {
+    const view = screen({ paletteReading: verified('1', '1', true) })
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    view.set({ control: TAKING })
+    view.row(false, reading('free_no_fence'))
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, verified()) })
+    expect(view.calls.start).toHaveBeenCalledTimes(1)
+    expect(view.hook.result.current.armed).toBeNull()
   })
 })
 
