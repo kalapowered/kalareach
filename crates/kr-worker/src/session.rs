@@ -385,6 +385,8 @@ pub struct Session {
     /// answers from.
     published: Arc<crate::published::PublishedSummary>,
     history: OutputHistory,
+    // Recovered stores support reads and maintenance, never another root or output stream.
+    recovered: bool,
     hub: OutputHub,
     journal: Option<Journal>,
     /// What this session's own privacy cleanup still owes.
@@ -560,7 +562,8 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
-    /// Creates the pseudo-terminal and opens the durable stores, without starting a shell.
+    /// Opens stores for recovery or prepares a new session when neither store exists.
+    /// A recovered session cannot launch a shell or accept terminal output.
     ///
     /// # Errors
     ///
@@ -568,6 +571,10 @@ impl Session {
     /// recorded rather than fatal: an authorised stop must still work without one.
     pub fn open(config: SessionConfig) -> Result<Self> {
         Self::open_with(config, Self::native_backend(), None)
+    }
+
+    pub(crate) fn create(config: SessionConfig) -> Result<Self> {
+        Self::open_with(config, Self::native_backend(), Some(0))
     }
 
     pub(crate) fn open_for_launch(
@@ -617,6 +624,17 @@ impl Session {
         // request that breaks more than one of section 8's three constraints is told about all of
         // them at once instead of one refusal at a time.
         crate::attachments::admit(config.dimensions)?;
+        let existing_journal = config
+            .journal_path
+            .as_deref()
+            .map(Journal::occupied)
+            .transpose()?
+            .unwrap_or(false);
+        if launch_generation.is_some() && existing_journal {
+            return Err(WorkerError::PreconditionFailed {
+                detail: "the session journal already exists".to_owned(),
+            });
+        }
         let pty = Pty::open(config.dimensions)?;
         let mut engine = crate::projection::TerminalEngine::for_backend(
             config.dimensions,
@@ -625,11 +643,22 @@ impl Session {
         )?;
         let (mut history, new_spool) = match config.spool_directory.as_ref() {
             Some(directory) => {
-                let (history, created) = OutputHistory::open_spool(
-                    config.resident_bytes,
-                    directory.clone(),
-                    SpoolLayout::DEFAULT,
-                )?;
+                let (history, created) = if launch_generation.is_some() {
+                    (
+                        OutputHistory::create_spool(
+                            config.resident_bytes,
+                            directory.clone(),
+                            SpoolLayout::DEFAULT,
+                        )?,
+                        true,
+                    )
+                } else {
+                    OutputHistory::open_spool(
+                        config.resident_bytes,
+                        directory.clone(),
+                        SpoolLayout::DEFAULT,
+                    )?
+                };
                 // A spool where an environment keeps one has its time index beside it.
                 let history = match kr_ipc::paths::output_times_beside(directory) {
                     Some(times) => history.with_time_index(times),
@@ -644,17 +673,23 @@ impl Session {
                 detail: error.to_string(),
             }
         })?;
-        let opened = match launch_generation {
-            Some(generation) => {
-                Journal::for_launch(config.journal_path.as_deref(), new_spool, generation)
+        let recovered = existing_journal || !new_spool;
+        let opened = if recovered {
+            match config.journal_path.as_deref() {
+                Some(path) => Journal::open_existing(path),
+                None => Err(WorkerError::JournalUnavailable {
+                    detail: "no journal for the existing output spool".to_owned(),
+                }),
             }
-            None => match config.journal_path.as_ref() {
-                Some(path) => Journal::open(path),
-                None => Journal::in_memory(),
-            },
+        } else {
+            Journal::for_launch(
+                config.journal_path.as_deref(),
+                launch_generation.unwrap_or(0),
+            )
         };
         let (mut journal, mut journal_failure) = match opened {
             Ok(journal) => (Some(journal), None),
+            Err(error @ WorkerError::PreconditionFailed { .. }) => return Err(error),
             Err(error) => (None, Some(error.to_string())),
         };
         // The host time contract, over this machine's own clocks and its own time service, built
@@ -786,6 +821,7 @@ impl Session {
             pty,
             shell: None,
             history,
+            recovered,
             hub: OutputHub::new(),
             journal,
             privacy,
@@ -902,6 +938,7 @@ impl Session {
     /// Returns an error when the shell cannot be started. The session is closed with
     /// `root_launch_failed` so a failed creation leaves a record rather than a stuck `creating`.
     pub fn launch(&mut self) -> Result<()> {
+        self.check_output(0)?;
         if self.state() != SessionState::Creating {
             return Err(WorkerError::InvalidArgument(
                 "a root shell starts once, during creation".to_owned(),
@@ -3817,18 +3854,37 @@ impl Session {
         self.forwarding_held.contains_key(&attachment_id)
     }
 
+    pub(crate) fn check_output(&self, length: usize) -> Result<()> {
+        if self.recovered {
+            return Err(WorkerError::PreconditionFailed {
+                detail: "a recovered session cannot start another execution".to_owned(),
+            });
+        }
+        let cursor = self.history.next_cursor();
+        if self.engine.read_offset() != cursor || cursor.checked_add(length as u64).is_none() {
+            return Err(WorkerError::ResourceUnavailable {
+                detail: "terminal output cannot continue at the session cursor".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     /// Records output from the terminal, interprets it and delivers what each attachment may see.
     ///
     /// The write to the spool is made before this returns. The read loop uses
     /// [`Session::ingest_output_deferring_the_spool`], which leaves it to the caller.
-    pub fn ingest_output(&mut self, bytes: &[u8]) -> Vec<AttachmentId> {
-        let (attachments, owed) = self.ingest_output_deferring_the_spool(bytes);
+    ///
+    /// # Errors
+    ///
+    /// Refuses output for a recovered session or an inconsistent or exhausted cursor.
+    pub fn ingest_output(&mut self, bytes: &[u8]) -> Result<Vec<AttachmentId>> {
+        let (attachments, owed) = self.ingest_output_deferring_the_spool(bytes)?;
         if let Some(write) = owed
             && !write.perform(bytes)
         {
             self.history.settle_spool_write();
         }
-        attachments
+        Ok(attachments)
     }
 
     /// Records output from the terminal, interprets it and delivers what each attachment may see,
@@ -3855,13 +3911,17 @@ impl Session {
     /// that a keystroke's write, the recogniser's timer and every reader of the session do not
     /// wait for it. The bytes are in the resident window until it is made, and
     /// [`Session::settle_spool_write`] takes the result of one that fails.
-    #[must_use = "the write to the spool that is owed has to be made"]
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [Self::ingest_output], before changing either stream.
     pub fn ingest_output_deferring_the_spool(
         &mut self,
         bytes: &[u8],
-    ) -> (Vec<AttachmentId>, Option<crate::history::SpoolWrite>) {
+    ) -> Result<(Vec<AttachmentId>, Option<crate::history::SpoolWrite>)> {
+        self.check_output(bytes.len())?;
         if bytes.is_empty() {
-            return (Vec::new(), None);
+            return Ok((Vec::new(), None));
         }
         // A discard that met the write in flight is made here, before this batch is appended, where
         // no write is in flight: the appender is the only one that plans a write, and it waited for
@@ -3876,7 +3936,7 @@ impl Session {
             // is one the host can prove.
             self.history
                 .set_clock_proven(self.time.may_collect_expired());
-            let appended = self.history.append_deferred(bytes);
+            let appended = self.history.append_deferred(bytes)?;
             span.held();
             appended
         };
@@ -3913,7 +3973,7 @@ impl Session {
         let mut span = trace.acquisition(crate::trace::Site::IngestDeliver);
         let delivered = self.deliver(filtered);
         span.held();
-        (delivered, owed)
+        Ok((delivered, owed))
     }
 
     /// Settles a write to the spool that [`Session::ingest_output_deferring_the_spool`] owed and
@@ -7060,9 +7120,12 @@ mod tests {
             let mut prompt = Prompt::new();
             let mut seen = Vec::new();
             prompt.editor_enters();
-            let _ = prompt.session.ingest_output(b"\x1b[?2004h");
+            prompt
+                .session
+                .ingest_output(b"\x1b[?2004h")
+                .expect("output");
             let offered_at = prompt.clock.boot_elapsed_ms();
-            let _ = prompt.session.ingest_output(QUESTION);
+            prompt.session.ingest_output(QUESTION).expect("output");
             assert!(prompt.session.engine.replies_pending());
             seen.push(prompt.published());
 
@@ -7102,12 +7165,15 @@ mod tests {
         fn the_pass_that_ends_a_hold_with_no_room_publishes_the_answers_deadline() {
             let mut prompt = Prompt::new();
             let mut seen = Vec::new();
-            let _ = prompt.session.ingest_output(&QUESTION.repeat(256));
+            prompt
+                .session
+                .ingest_output(&QUESTION.repeat(256))
+                .expect("output");
             // The lane's rate limit is per second: the answer after these is a second later.
             prompt.clock.advance(Duration::from_secs(1));
             prompt.editor_enters();
             let offered_at = prompt.clock.boot_elapsed_ms();
-            let _ = prompt.session.ingest_output(QUESTION);
+            prompt.session.ingest_output(QUESTION).expect("output");
             assert!(prompt.session.engine.replies_pending());
             seen.push(prompt.published());
 

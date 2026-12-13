@@ -544,37 +544,49 @@ impl Journal {
         Self::prepare(Connection::open_in_memory().map_err(unavailable)?, 0)
     }
 
-    /// Only creation of both stores proves there was no earlier session content.
-    /// A missing journal beside an old spool cannot authorise access to the spool.
-    pub(crate) fn for_launch(
-        path: Option<&std::path::Path>,
-        new_spool: bool,
-        generation: u64,
-    ) -> Result<Self> {
-        let connection = match path {
-            Some(path) if new_spool => {
-                let mut options = std::fs::OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-                match options.open(path) {
-                    Ok(file) => drop(file),
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                        return Self::open_existing(path);
-                    }
-                    Err(error) => return Err(unavailable_detail_owned(error.to_string())),
-                }
-                kr_flush::release::open_connection(path, None).map_err(unavailable)?
+    // A directory in place of a database makes a new journal unavailable.
+    // Files, links and surviving SQLite sidecars may belong to a prior execution.
+    pub(crate) fn occupied(path: &std::path::Path) -> Result<bool> {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut candidate = path.as_os_str().to_owned();
+            candidate.push(suffix);
+            match std::fs::symlink_metadata(&candidate) {
+                Ok(meta) if suffix.is_empty() && meta.is_dir() => {}
+                Ok(_) => return Ok(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(unavailable_detail_owned(error.to_string())),
             }
-            Some(path) => return Self::open_existing(path),
-            None if new_spool => Connection::open_in_memory().map_err(unavailable)?,
-            None => {
-                return Err(unavailable_detail(
-                    "no journal for the existing output spool",
-                ));
-            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn for_launch(path: Option<&std::path::Path>, generation: u64) -> Result<Self> {
+        let Some(path) = path else {
+            return Self::prepare(
+                Connection::open_in_memory().map_err(unavailable)?,
+                generation,
+            );
         };
-        Self::prepare(connection, generation)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(path) {
+            Ok(file) => drop(file),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) =>
+            {
+                return Err(WorkerError::PreconditionFailed {
+                    detail: "the session journal already exists".to_owned(),
+                });
+            }
+            Err(error) => return Err(unavailable_detail_owned(error.to_string())),
+        }
+        Self::prepare(
+            kr_flush::release::open_connection(path, None).map_err(unavailable)?,
+            generation,
+        )
     }
 
     fn prepare(connection: Connection, generation: u64) -> Result<Self> {

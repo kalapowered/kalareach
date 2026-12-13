@@ -206,7 +206,7 @@ fn the_four_capabilities_are_disabled_together_and_prospectively() {
 fn retained_output_is_removed_and_nothing_is_retained_after_it() {
     let (_temp, mut session) = session_on_disk();
     for _ in 0..8 {
-        session.ingest_output(&[b'x'; 8192]);
+        session.ingest_output(&[b'x'; 8192]).expect("output");
     }
     let before = session.retained_output_bytes();
     assert!(before > 0, "this session has retained output");
@@ -226,7 +226,7 @@ fn retained_output_is_removed_and_nothing_is_retained_after_it() {
     assert!(page.bytes.is_empty(), "nothing is served from before it");
 
     // And retention is disabled prospectively: what arrives now is not kept.
-    session.ingest_output(&[b'y'; 4096]);
+    session.ingest_output(&[b'y'; 4096]).expect("output");
     assert_eq!(
         session.retained_output_bytes(),
         0,
@@ -405,7 +405,7 @@ fn a_privacy_generation_this_host_cannot_record_is_not_one_it_claims_to_be_in() 
         )
         .expect("the store will refuse it");
     for _ in 0..4 {
-        session.ingest_output(&[b'x'; 4096]);
+        session.ingest_output(&[b'x'; 4096]).expect("output");
     }
     let retained = session.retained_output_bytes();
     assert!(
@@ -588,7 +588,7 @@ fn disabling_privacy_starts_retention_again_and_still_refuses_the_private_interv
     session
         .enable_privacy(PrivacyGeneration::new(1), &mut [])
         .expect("enables");
-    session.ingest_output(&[b'x'; 4096]);
+    session.ingest_output(&[b'x'; 4096]).expect("output");
     assert_eq!(session.retained_output_bytes(), 0);
 
     let resumed = session
@@ -599,7 +599,7 @@ fn disabling_privacy_starts_retention_again_and_still_refuses_the_private_interv
     for capability in Disabled::ALL {
         assert!(!session.privacy().disables(*capability));
     }
-    session.ingest_output(&[b'y'; 4096]);
+    session.ingest_output(&[b'y'; 4096]).expect("output");
     assert!(
         session.retained_output_bytes() > 0,
         "retention starts again from the moment privacy mode is turned off"
@@ -793,7 +793,7 @@ fn a_cleanup_that_could_not_remove_the_output_is_not_settled_by_a_redaction_that
     let (temp, mut session) = session_on_disk();
     let session_id = session.summary().session_id;
     for _ in 0..4 {
-        session.ingest_output(&[b'x'; 4096]);
+        session.ingest_output(&[b'x'; 4096]).expect("output");
     }
     // A directory of that name blocks the boundary file, so the spool cannot be emptied.
     let spool = temp.environment().session_spool(session_id);
@@ -855,7 +855,7 @@ fn a_session_whose_privacy_state_cannot_be_read_retains_nothing_and_owes_its_cle
         time: kr_worker::action::time::TimeSources::system(),
     };
     let mut session = Session::open(config).expect("opens the session");
-    session.ingest_output(&[b'x'; 4096]);
+    session.ingest_output(&[b'x'; 4096]).expect("output");
     assert_eq!(
         session.retained_output_bytes(),
         0,
@@ -923,7 +923,7 @@ fn a_refused_removal_is_retried_at_the_same_generation_without_rewriting_the_rec
     let (temp, mut session) = session_on_disk();
     let session_id = session.summary().session_id;
     for _ in 0..4 {
-        session.ingest_output(&[b'x'; 4096]);
+        session.ingest_output(&[b'x'; 4096]).expect("output");
     }
     let spool = temp.environment().session_spool(session_id);
     std::fs::create_dir(spool.join("boundary")).expect("blocks the boundary file");
@@ -1022,7 +1022,7 @@ fn privacy_is_not_turned_off_while_its_own_cleanup_is_unfinished() {
     let (temp, mut session) = session_on_disk();
     let session_id = session.summary().session_id;
     for _ in 0..4 {
-        session.ingest_output(&[b'x'; 4096]);
+        session.ingest_output(&[b'x'; 4096]).expect("output");
     }
     let spool = temp.environment().session_spool(session_id);
     std::fs::create_dir(spool.join("boundary")).expect("blocks the boundary file");
@@ -1337,8 +1337,10 @@ fn make_the_write_when_told(
 fn privacy_on_with_a_write_in_flight(
     session: &mut Session,
 ) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<bool>) {
-    session.ingest_output(&[b'x'; 4096]);
-    let (_, owed) = session.ingest_output_deferring_the_spool(&[b'y'; 4096]);
+    session.ingest_output(&[b'x'; 4096]).expect("output");
+    let (_, owed) = session
+        .ingest_output_deferring_the_spool(&[b'y'; 4096])
+        .expect("output");
     let write = owed.expect("the second batch's write to the spool is owed");
     let (tell, making) = make_the_write_when_told(write, &[b'y'; 4096]);
     let enabling = session
@@ -1355,7 +1357,7 @@ fn privacy_on_with_a_write_in_flight(
 fn a_privacy_call_with_a_write_in_flight_returns_and_no_reader_reaches_the_output_it_owes() {
     let (temp, mut session) = session_on_disk();
     let session_id = session.summary().session_id;
-    session.ingest_output(&[b'x'; 4096]);
+    session.ingest_output(&[b'x'; 4096]).expect("output");
     let before = session.history_page(0, 1 << 20).expect("a page");
     assert_eq!(
         before.bytes.as_slice().len(),
@@ -1399,7 +1401,7 @@ fn a_discard_owed_after_a_write_in_flight_is_made_at_the_next_append() {
     making.join().expect("the write is made");
     assert!(!session.reconcile_privacy(&[]).is_complete());
 
-    session.ingest_output(b"z");
+    session.ingest_output(b"z").expect("output");
     assert!(
         session.reconcile_privacy(&[]).is_complete(),
         "the append made the discard before it appended"
@@ -1431,7 +1433,7 @@ fn a_disable_while_the_write_is_in_flight_is_refused_and_a_later_discard_removes
     session
         .disable_privacy(PrivacyGeneration::new(2))
         .expect("the cleanup is finished");
-    session.ingest_output(&[b'n'; 1024]);
+    session.ingest_output(&[b'n'; 1024]).expect("output");
     assert_eq!(session.retained_output_bytes(), 1024);
     // A caller that was waiting for the old write asks again and finds nothing owed.
     session.discard_history_if_owed();
@@ -1456,7 +1458,7 @@ fn a_session_reopened_under_privacy_mode_serves_no_retained_byte_before_its_firs
     let (temp, mut session) = session_on_disk();
     let session_id = session.summary().session_id;
     for _ in 0..2 {
-        session.ingest_output(&[b'x'; 4096]);
+        session.ingest_output(&[b'x'; 4096]).expect("output");
     }
     // The removal is refused, so the output stays on the disk when the session ends.
     let spool = temp.environment().session_spool(session_id);
@@ -1492,7 +1494,7 @@ fn unreadable_privacy_config(earlier_output: bool) -> (kr_ipc::testing::TempHost
     let (temp, mut session) = session_on_disk();
     let session_id = session.summary().session_id;
     if earlier_output {
-        session.ingest_output(&[b'x'; 4096]);
+        session.ingest_output(&[b'x'; 4096]).expect("output");
     }
     drop(session);
     let journal = temp.environment().journal_database(session_id);
@@ -1660,7 +1662,7 @@ fn a_session_that_cannot_read_its_state_serves_no_byte_and_keeps_its_history_who
 #[test]
 fn a_session_that_reads_its_state_as_off_retains_what_arrives_after_it() {
     let (temp, mut session, session_id) = reopened_with_an_unreadable_privacy_record(false);
-    session.ingest_output(b"during");
+    session.ingest_output(b"during").expect("output");
     assert_eq!(
         session.retained_output_bytes(),
         0,
@@ -1668,7 +1670,7 @@ fn a_session_that_reads_its_state_as_off_retains_what_arrives_after_it() {
     );
     put_the_privacy_record_right(&temp, session_id, 0, 0);
     session.collect_expired();
-    session.ingest_output(b"after");
+    session.ingest_output(b"after").expect("output");
     assert_eq!(session.retained_output_bytes(), 5);
     assert_eq!(
         session
@@ -2611,7 +2613,7 @@ fn a_later_off_notice_withholds_content_without_inventing_a_transition() {
     let started = a_moment_after(resumed_at(&session));
     report_at(&mut session, 1, "assistant", None, started);
     session.set_application(Some("assistant".to_owned()));
-    session.ingest_output(b"earlier output");
+    session.ingest_output(b"earlier output").expect("output");
     settle_two_receipts(&mut session);
     session
         .journal_mut()
@@ -2643,7 +2645,7 @@ fn a_later_off_notice_withholds_content_without_inventing_a_transition() {
         assert_eq!(what_the_store_holds(&temp, id), whole());
         assert!(segments(&temp, id) > 0);
         assert!(!session.reconcile_privacy(&[]).is_complete());
-        session.ingest_output(b"unresolved");
+        session.ingest_output(b"unresolved").expect("output");
     }
     assert!(
         session
@@ -2658,7 +2660,7 @@ fn a_later_off_notice_withholds_content_without_inventing_a_transition() {
     session
         .disable_privacy(PrivacyGeneration::new(8))
         .expect("release");
-    session.ingest_output(b"fresh");
+    session.ingest_output(b"fresh").expect("output");
     assert_eq!(session.retained_output_bytes(), 5);
 }
 
@@ -2671,7 +2673,7 @@ async fn a_recovered_off_launch_requires_the_recorded_generation() {
         .enable_privacy(PrivacyGeneration::new(3), &mut [])
         .unwrap();
     session.disable_privacy(PrivacyGeneration::new(4)).unwrap();
-    session.ingest_output(b"keep");
+    session.ingest_output(b"keep").expect("output");
     drop(session);
     for generation in [6, 2] {
         let result = start_printing(&temp, id, path.clone(), launched(generation, false));
@@ -2728,7 +2730,7 @@ fn a_missing_privacy_row_is_not_a_fresh_session() {
     let (temp, mut session) = session_on_disk();
     let id = session.id();
     let path = temp.environment().journal_database(id);
-    session.ingest_output(b"kept");
+    session.ingest_output(b"kept").expect("output");
     drop(session);
     rusqlite::Connection::open(&path)
         .unwrap()
@@ -2754,7 +2756,7 @@ async fn a_new_journal_cannot_vouch_for_an_existing_spool() {
     let mut config = config_at(&temp, id, path.clone());
     config.journal_path = None;
     let mut session = Session::open(config).expect("old spool");
-    session.ingest_output(b"earlier output");
+    session.ingest_output(b"earlier output").expect("output");
     drop(session);
     let runtime = start_printing(&temp, id, path, launched(2, false)).expect("degraded launch");
     {
@@ -2772,7 +2774,7 @@ fn a_private_recovery_finishes_cleanup_before_recording_the_launch_release() {
     let (temp, mut session) = session_on_disk();
     let id = session.id();
     let path = temp.environment().journal_database(id);
-    session.ingest_output(b"private");
+    session.ingest_output(b"private").expect("output");
     let boundary = temp.environment().session_spool(id).join("boundary");
     std::fs::create_dir(&boundary).expect("blocks discard");
     session

@@ -992,7 +992,8 @@ impl SessionRuntime {
         // that will close it: it is ended here, so the failure this returns is never reported while
         // the shell it started is still running.
         let (reader, writer) = match session
-            .output_reader()
+            .check_output(0)
+            .and_then(|()| session.output_reader())
             .and_then(|reader| session.input_writer().map(|writer| (reader, writer)))
         {
             Ok(taken) => taken,
@@ -1481,31 +1482,51 @@ impl SessionRuntime {
             epoch_expiry: std::sync::Mutex::new(Some(epoch_expiry)),
         };
 
-        let ingest_session = Arc::clone(&session);
-        let ingest_closed = Arc::clone(&closed);
-        let ingest_sink = sink.clone();
-        let ingest_domain = Arc::clone(&domain);
-        let ingest_activity = Arc::clone(&activity);
-        let ingest_trace = trace.clone();
+        let monitor_activity = Arc::clone(&activity);
         #[cfg(feature = "testing")]
-        let ingest_pauses = Arc::clone(&progress.pauses);
+        let timer_pauses = Arc::clone(&progress.pauses);
+        // The reader and the monitor can both initiate a close. Share their
+        // fence and drain machinery without retaining the owning task handles.
+        let monitor = Arc::new(SessionRuntime {
+            tasks: OwnedTasks::default(),
+            session: Arc::clone(&session),
+            domain: Arc::clone(&domain),
+            published: Arc::clone(&published),
+            shared_clock: Arc::clone(&shared_clock),
+            sink: sink.clone(),
+            closed: Arc::clone(&closed),
+            fence: Arc::clone(&fence),
+            progress,
+            trace: trace.clone(),
+            observing: Arc::clone(&observing),
+            epoch_expiry: std::sync::Mutex::new(None),
+        });
+        let ingest = Arc::clone(&monitor);
         let task = tokio::spawn(async move {
             while let Some(event) = output_receiver.recv().await {
                 match event {
                     ReadEvent::Bytes(bytes) => {
                         // Something in this session is running. Whatever it is may be a process
                         // that was not there at the last observation.
-                        ingest_activity.note();
+                        ingest.sink.activity.note();
                         let length = bytes.len() as u64;
                         // The batch is recorded with the session held, and what is recorded can
                         // include a host event committed to the journal. That wait is made on a
                         // thread the executor can do without, so it takes nothing from the
                         // recogniser's timer.
                         let owed = off_the_executor(|| {
-                            let mut acquisition = ingest_trace.acquisition(Site::Ingest);
-                            if let Ok(mut session) = ingest_session.lock() {
+                            let mut acquisition = ingest.trace.acquisition(Site::Ingest);
+                            if let Ok(mut session) = ingest.session.lock() {
                                 acquisition.held();
-                                let (_, owed) = session.ingest_output_deferring_the_spool(&bytes);
+                                let Ok((_, owed)) =
+                                    session.ingest_output_deferring_the_spool(&bytes)
+                                else {
+                                    // No byte of this batch was consumed. Fence input before
+                                    // releasing the session, then use the normal stop and drain.
+                                    let (_, gate) = ingest
+                                        .close_locked(&mut session, ClosureReason::WorkerCrash);
+                                    return Err(gate);
+                                };
                                 // Nothing else is waiting, so the terminal has gone quiet and the
                                 // screen is settled. The engine holds the last scalar of a run back
                                 // in case a combining mark follows it, and this is what releases
@@ -1516,12 +1537,19 @@ impl SessionRuntime {
                                 // What the host owes the application goes back into its terminal
                                 // input. An application that asked the terminal a question is
                                 // waiting for the answer, and nothing else can supply it.
-                                ingest_sink.flush(&ingest_domain);
-                                owed
+                                ingest.flush_input();
+                                Ok(owed)
                             } else {
-                                None
+                                Ok(None)
                             }
                         });
+                        let owed = match owed {
+                            Ok(owed) => owed,
+                            Err(gate) => {
+                                gate.release();
+                                break;
+                            }
+                        };
                         // The disk is waited for with the session let go, and on a thread for
                         // blocking work: a write to a disk that is busy with other work can take
                         // as long as the disk likes, and everything that needs the session, or
@@ -1529,7 +1557,7 @@ impl SessionRuntime {
                         // resident window meanwhile, and the next batch is not taken until this
                         // one is written, so the spool receives the output in the order it came.
                         if let Some(write) = owed {
-                            let writing_trace = ingest_trace.clone();
+                            let writing_trace = ingest.trace.clone();
                             let watch = write.watch();
                             let made = tokio::task::spawn_blocking(move || {
                                 let mut span = writing_trace.acquisition(Site::SpoolWrite);
@@ -1539,7 +1567,7 @@ impl SessionRuntime {
                             })
                             .await;
                             #[cfg(feature = "testing")]
-                            ingest_pauses.after_spool_write().await;
+                            ingest.progress.pauses.after_spool_write().await;
                             // A write that failed, or was lost with the thread that made it, left
                             // its settlement in the spool, and the session settles it. A discard
                             // of the retained output that met this write in flight left it owed
@@ -1550,7 +1578,7 @@ impl SessionRuntime {
                             let discard_owed = watch.discard_deferred();
                             if failed || discard_owed {
                                 off_the_executor(|| {
-                                    if let Ok(mut session) = ingest_session.lock() {
+                                    if let Ok(mut session) = ingest.session.lock() {
                                         if failed {
                                             session.settle_spool_write();
                                         }
@@ -1574,11 +1602,11 @@ impl SessionRuntime {
                         // the engine held back for a mark that could have followed it goes to every
                         // attachment. The end is often queued straight behind the final output, and
                         // then the settling above, which waits for a quiet queue, never runs.
-                        if let Ok(mut session) = lock_session(&ingest_session) {
+                        if let Ok(mut session) = lock_session(&ingest.session) {
                             session.quiesce_output();
-                            ingest_sink.flush(&ingest_domain);
+                            ingest.flush_input();
                         }
-                        ingest_closed.notify_waiters();
+                        ingest.closed.notify_waiters();
                         break;
                     }
                 }
@@ -1589,41 +1617,8 @@ impl SessionRuntime {
         // The root shell's status is watched independently of the terminal. An explicit exit, an
         // end of file at the root prompt and a crash all close the session, and KalaReach never
         // restarts the shell.
-        let monitor_session = Arc::clone(&session);
-        let monitor_domain = Arc::clone(&domain);
-        let monitor_published = Arc::clone(&published);
-        let monitor_closed = Arc::clone(&closed);
-        let monitor_sink = sink.clone();
-        let monitor_fence = Arc::clone(&fence);
-        let monitor_activity = Arc::clone(&activity);
-        let monitor_clock = Arc::clone(&shared_clock);
-        #[cfg(feature = "testing")]
-        let timer_pauses = Arc::clone(&progress.pauses);
-        let monitor_progress = progress;
-        let monitor_trace = trace.clone();
-        let monitor_observing = Arc::clone(&observing);
         let task = tokio::spawn(async move {
-            // The monitor holds a runtime of its own so a closure it begins publishes its fence and
-            // its paste terminator the same way a requested one does. Building it only once the
-            // closure had started would leave those inside the session until something else
-            // flushed, and a desktop that has gone or a shell that has exited is exactly when
-            // nothing else is going to.
-            let runtime = Arc::new(SessionRuntime {
-                tasks: OwnedTasks::default(),
-                session: Arc::clone(&monitor_session),
-                domain: Arc::clone(&monitor_domain),
-                published: monitor_published,
-                shared_clock: monitor_clock,
-                sink: monitor_sink.clone(),
-                closed: Arc::clone(&monitor_closed),
-                fence: Arc::clone(&monitor_fence),
-                progress: monitor_progress,
-                trace: monitor_trace.clone(),
-                observing: Arc::clone(&monitor_observing),
-                // The monitor's copy closes sessions only: the service's own runtime holds the
-                // receiving end.
-                epoch_expiry: std::sync::Mutex::new(None),
-            });
+            let runtime = monitor;
             // Built here rather than by the caller: waiting for a child to end is the runtime's
             // own facility, and this is the task that does the waiting.
             let started = Instant::now();
@@ -1664,11 +1659,11 @@ impl SessionRuntime {
                 // deadline, or hold the prefix past it, by as long as the kernel took to answer.
                 let mut observing = None;
                 let observation = if wake == crate::lifecycle::Wake::Ownership {
-                    observing = Some(monitor_observing.lock().await);
+                    observing = Some(runtime.observing.lock().await);
                     let copied = {
-                        let mut acquisition = monitor_trace.acquisition(Site::SupervisionWake);
+                        let mut acquisition = runtime.trace.acquisition(Site::SupervisionWake);
                         acquisition.note(SUPERVISION_COPIED_OUT);
-                        lock_session(&monitor_session).ok().and_then(|session| {
+                        lock_session(&runtime.session).ok().and_then(|session| {
                             acquisition.held();
                             session.begin_observation()
                         })
@@ -1678,7 +1673,7 @@ impl SessionRuntime {
                         // for the scheduler, and a reading made on it would hold the timer and
                         // the write up for as long as the kernel took, as holding the session did.
                         Some(mut observation) => {
-                            let reading_trace = monitor_trace.clone();
+                            let reading_trace = runtime.trace.clone();
                             #[cfg(feature = "testing")]
                             let pauses = Arc::clone(&runtime.progress.pauses);
                             tokio::task::spawn_blocking(move || {
@@ -1699,8 +1694,8 @@ impl SessionRuntime {
                 };
                 let mut wanted = None;
                 let initiated = {
-                    let mut acquisition = monitor_trace.acquisition(Site::SupervisionWake);
-                    let Ok(mut session) = lock_session(&monitor_session) else {
+                    let mut acquisition = runtime.trace.acquisition(Site::SupervisionWake);
+                    let Ok(mut session) = lock_session(&runtime.session) else {
                         break;
                     };
                     acquisition.held();
@@ -1766,7 +1761,7 @@ impl SessionRuntime {
                             taken = &mut *running => {
                                 probing = None;
                                 if let Ok((at, probe, sample)) = taken
-                                    && let Ok(mut session) = lock_session(&monitor_session)
+                                    && let Ok(mut session) = lock_session(&runtime.session)
                                 {
                                     session.apply_desktop_reading(at, &probe, &sample);
                                 }
@@ -2583,7 +2578,7 @@ pub fn start(
     config: crate::session::SessionConfig,
     shared_clock: Arc<dyn kr_ipc::clock::SharedClock>,
 ) -> Result<Arc<SessionRuntime>> {
-    let mut session = Session::open(config)?;
+    let mut session = Session::create(config)?;
     session.launch()?;
     SessionRuntime::start(session, shared_clock).map(Arc::new)
 }

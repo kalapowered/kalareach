@@ -419,6 +419,11 @@ impl TerminalEngine {
         self.canonical
     }
 
+    /// Includes pending text and incomplete sequences that have not committed yet.
+    pub(crate) const fn read_offset(&self) -> u64 {
+        self.engine.read_offset()
+    }
+
     /// Returns the raw cursor the engine has *committed* to.
     ///
     /// It lags what has been read by whatever the parser is still collecting, which is what stops a
