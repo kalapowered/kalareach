@@ -117,6 +117,14 @@ impl Store {
             None => Connection::open_in_memory(),
         }
         .map_err(QuestionError::unavailable)?;
+        Self::on_connection(connection, session_id, session_epoch)
+    }
+
+    pub(super) fn on_connection(
+        connection: Connection,
+        session_id: SessionId,
+        session_epoch: SessionEpoch,
+    ) -> Result<Self> {
         let key = SymmetricKey::random()
             .map_err(|error| QuestionError::unavailable(format!("no key material: {error}")))?;
         let store = Self {

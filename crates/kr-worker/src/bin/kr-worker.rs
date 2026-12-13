@@ -470,27 +470,46 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     // created is reachable on it: section 7 lets a native startup prompt read input in its own
     // non-primary context while the profiles run, and a worker that only began serving afterwards
     // would be the deadlock that paragraph forbids.
+    let service = WorkerService::new(
+        Arc::clone(&runtime),
+        identity,
+        endpoint.clone(),
+        ServiceBinding {
+            environment_id,
+            boot_identity,
+            controller_public_key: specification.controller_public_key,
+            controller_generation: specification.controller_generation,
+            build_id: kr_worker::build_id(),
+            #[cfg(feature = "testing")]
+            journal_path: Some(
+                std::env::var_os("KR_TEST_OTHER_ATTENTION_JOURNAL")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| environment.journal_database(specification.session_id)),
+            ),
+        },
+    );
+    let service = match service {
+        Ok(service) => service,
+        Err(error) => {
+            return Err(failed_launch(
+                &runtime,
+                None,
+                bridge_server,
+                &mut writer,
+                error.to_protocol_error(),
+            )
+            .await);
+        }
+    };
     let service = Arc::new(
-        WorkerService::new(
-            Arc::clone(&runtime),
-            identity,
-            endpoint.clone(),
-            ServiceBinding {
-                environment_id,
-                boot_identity,
-                controller_public_key: specification.controller_public_key,
-                controller_generation: specification.controller_generation,
-                build_id: kr_worker::build_id(),
-                journal_path: Some(environment.journal_database(specification.session_id)),
-            },
-        )?
-        .with_plugin_admissions(admissions, Arc::clone(&sources))
-        .with_conversation_claims(kr_worker::broker::host_claims::HostClaims::new(&paths))
-        .with_plugin_runtime(kr_worker::plugin_runtime::RuntimeRequest {
-            session_id,
-            rendezvous: arguments.rendezvous.clone(),
-            environment: environment.clone(),
-        }),
+        service
+            .with_plugin_admissions(admissions, Arc::clone(&sources))
+            .with_conversation_claims(kr_worker::broker::host_claims::HostClaims::new(&paths))
+            .with_plugin_runtime(kr_worker::plugin_runtime::RuntimeRequest {
+                session_id,
+                rendezvous: arguments.rendezvous.clone(),
+                environment: environment.clone(),
+            }),
     );
     // The backends an integrated invocation is given before it runs, established from the
     // connectors the admissions carry; every later snapshot replaces them, and a resolve that finds
@@ -529,37 +548,24 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             .await_qualification(kr_worker::runtime::QUALIFICATION_DEADLINE)
             .await
     {
-        // The session is closed first, and the failure is reported, if it can be, once the shell
-        // has ended: the daemon records a launch its worker reports as failed, and tells a repeat
-        // of the create that the launch failed, which a shell still running would make false. A
-        // shell that is not seen to end within the bound is not reported on: the worker's
-        // connection then ends with no report, and the daemon answers the create that what became
-        // of it is not known when its own wait for the worker ends.
-        // A create that could not deliver the managed contract leaves a closure record rather than
-        // a shell nobody is going to use.
-        runtime.close(ClosureReason::RootLaunchFailed).1.release();
-        if runtime.root_ended_within(SHELL_END_BOUND).await {
-            #[cfg(feature = "testing")]
-            hold_failure_report_for_a_test().await;
-            let _ = writer
-                .write_message(&ControlFrame::WorkerFailed(error.clone()))
-                .await;
-        } else {
-            tell(format_args!(
-                "the root shell did not end within {} seconds of the session being closed, so \
-                 the launch failure is not reported",
-                SHELL_END_BOUND.as_secs()
-            ));
-        }
-        let _ = runtime.wait_closed().await;
-        finish(&runtime, serving, bridge_server).await;
-        return Err(error.message.into());
+        return Err(
+            failed_launch(&runtime, Some(serving), bridge_server, &mut writer, error).await,
+        );
     }
 
     #[cfg(feature = "testing")]
     hold_ready_for_a_test().await;
     let peer_check = peer_check.report().await;
-    let ready = ready_report(session_id, &endpoint, &runtime.session(), peer_check)?;
+    let ready = ready_report(session_id, &endpoint, &runtime.session(), peer_check);
+    let ready = match ready {
+        Ok(ready) => ready,
+        Err(reason) => {
+            let error = ProtocolError::new(ErrorCode::ResourceUnavailable, reason);
+            return Err(
+                failed_launch(&runtime, Some(serving), bridge_server, &mut writer, error).await,
+            );
+        }
+    };
     // A ready report that does not arrive must not end the session. The shell is running, the
     // endpoint is bound, and the controller recovers by verifying this worker with a challenge
     // rather than by starting a second one.
@@ -583,7 +589,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     // draining holds nothing from here on; `main` gives that thread a short time to write what it
     // was handed, and the process ends after that with the thread still in its write.
     let _record = runtime.wait_closed().await;
-    finish(&runtime, serving, bridge_server).await;
+    finish(&runtime, Some(serving), bridge_server).await;
     Ok(())
 }
 
@@ -661,6 +667,40 @@ fn ready_report(
     })
 }
 
+async fn failed_launch(
+    runtime: &Arc<kr_worker::runtime::SessionRuntime>,
+    serving: Option<tokio::task::JoinHandle<kr_worker::Result<()>>>,
+    bridge_server: Option<tokio::task::JoinHandle<()>>,
+    writer: &mut kr_ipc::framed::FrameWriter,
+    error: ProtocolError,
+) -> Box<dyn std::error::Error> {
+    // The session is closed first, and the failure is reported, if it can be, once the shell
+    // has ended: the daemon records a launch its worker reports as failed, and tells a repeat
+    // of the create that the launch failed, which a shell still running would make false. A
+    // shell that is not seen to end within the bound is not reported on: the worker's
+    // connection then ends with no report, and the daemon answers the create that what became
+    // of it is not known when its own wait for the worker ends.
+    // A create that could not deliver the managed contract leaves a closure record rather than
+    // a shell nobody is going to use.
+    runtime.close(ClosureReason::RootLaunchFailed).1.release();
+    if runtime.root_ended_within(SHELL_END_BOUND).await {
+        #[cfg(feature = "testing")]
+        hold_failure_report_for_a_test().await;
+        let _ = writer
+            .write_message(&ControlFrame::WorkerFailed(error.clone()))
+            .await;
+    } else {
+        tell(format_args!(
+            "the root shell did not end within {} seconds of the session being closed, so \
+                 the launch failure is not reported",
+            SHELL_END_BOUND.as_secs()
+        ));
+    }
+    let _ = runtime.wait_closed().await;
+    finish(runtime, serving, bridge_server).await;
+    error.message.into()
+}
+
 /// Ends the work of a worker whose session has closed.
 ///
 /// The root integration's endpoint goes with its shell. Each attachment is sent how the session
@@ -678,7 +718,7 @@ fn ready_report(
 /// accept loop stops once nothing is owed, and is awaited, so no connection is taken after that.
 async fn finish(
     runtime: &Arc<kr_worker::runtime::SessionRuntime>,
-    serving: tokio::task::JoinHandle<kr_worker::Result<()>>,
+    serving: Option<tokio::task::JoinHandle<kr_worker::Result<()>>>,
     bridge_server: Option<tokio::task::JoinHandle<()>>,
 ) {
     if let Some(server) = bridge_server {
@@ -691,8 +731,10 @@ async fn finish(
             CLOSURE_NOTICE_TIMEOUT.as_secs()
         ));
     }
-    serving.abort();
-    let _ = serving.await;
+    if let Some(serving) = serving {
+        serving.abort();
+        let _ = serving.await;
+    }
 }
 
 /// Reads and applies the first snapshot of plugin admissions before the shell starts.

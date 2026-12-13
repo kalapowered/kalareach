@@ -546,6 +546,13 @@ struct Faults {
 }
 
 impl Faults {
+    fn new(health: std::sync::Arc<JournalHealth>) -> Self {
+        Self {
+            health,
+            prompt: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
     /// Turns one failure of the store into what it is.
     ///
     /// A store another connection is writing, met by a write that does not wait, is busy and not
@@ -606,15 +613,24 @@ impl Ledger {
         path: Option<&std::path::Path>,
         health: std::sync::Arc<JournalHealth>,
     ) -> Result<Self> {
-        let faults = Faults {
-            health,
-            prompt: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
+        let faults = Faults::new(health);
         let connection = match path {
             Some(path) => Connection::open(path),
             None => Connection::open_in_memory(),
         }
         .map_err(|error| faults.of(error))?;
+        Self::prepare_on(connection, faults)
+    }
+
+    pub(crate) fn on_connection(
+        connection: Connection,
+        health: std::sync::Arc<JournalHealth>,
+    ) -> Result<Self> {
+        let faults = Faults::new(health);
+        Self::prepare_on(connection, faults)
+    }
+
+    fn prepare_on(connection: Connection, faults: Faults) -> Result<Self> {
         let ledger = Self {
             connection,
             faults,

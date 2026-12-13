@@ -1256,6 +1256,56 @@ impl Drop for WaitingCount<'_> {
     }
 }
 
+/// Connections opened on the new journal before its shell can run.
+pub(crate) struct PreparedService {
+    broker: Arc<crate::broker::Broker>,
+    questions: Arc<crate::questions::Questions>,
+    journal_path: Option<std::path::PathBuf>,
+}
+
+impl PreparedService {
+    pub(crate) fn open(session: &Session) -> Result<Self> {
+        use crate::broker::ledger::Ledger;
+
+        let journal = session
+            .journal()
+            .ok_or_else(|| WorkerError::JournalUnavailable {
+                detail: "the worker has no session journal".to_owned(),
+            })?;
+        let journal_path = journal.path();
+        let health = session.health();
+        let ledger = Ledger::on_connection(journal.service_connection()?, Arc::clone(health))?;
+        let recorder = if journal_path.is_some() {
+            Some(Ledger::on_connection(
+                journal.service_connection()?,
+                Arc::clone(health),
+            )?)
+        } else {
+            None
+        };
+        let broker = Arc::new(crate::broker::Broker::from_ledgers(
+            session.id(),
+            Arc::clone(health),
+            ledger,
+            recorder,
+        )?);
+        let questions = Arc::new(
+            crate::questions::Questions::on_connection(
+                journal.service_connection()?,
+                session.id(),
+                session.epoch(),
+            )?
+            .with_agents(Arc::clone(&broker) as Arc<dyn crate::questions::AgentBindings>),
+        );
+        journal.verify_launch_file()?;
+        Ok(Self {
+            broker,
+            questions,
+            journal_path,
+        })
+    }
+}
+
 impl WorkerService {
     /// Returns the build this worker reports.
     #[must_use]
@@ -1446,18 +1496,24 @@ impl WorkerService {
         binding: ServiceBinding,
     ) -> Result<Self> {
         let boot_epoch = kr_ipc::identity::boot_epoch(&binding.boot_identity)?;
-        let (session_id, session_epoch, health) = {
-            let session = runtime.session();
-            (session.id(), session.epoch(), Arc::clone(session.health()))
+        let PreparedService {
+            broker,
+            questions,
+            journal_path,
+        } = {
+            let mut session = runtime.session();
+            #[cfg(any(test, feature = "testing"))]
+            if let Some(requested) = &binding.journal_path
+                && session.config().journal_path.as_ref() != Some(requested)
+            {
+                return Err(WorkerError::InvalidArgument(
+                    "the attention reader must use the session journal".to_owned(),
+                ));
+            }
+            session.take_service()?
         };
-        // The broker's records live in the same journal file, beside the receipts and the
-        // questions, with their own version row. It reads the session's own journal condition, and
-        // reports its own store's failures there: one fence for the receipt path and the broker.
-        let broker = Arc::new(crate::broker::Broker::open(
-            binding.journal_path.as_deref(),
-            session_id,
-            health,
-        )?);
+        #[cfg(any(test, feature = "testing"))]
+        let journal_path = binding.journal_path.and(journal_path);
         // What the broker decides about threads, events and prompts is recorded in the session's
         // description facts as well.
         let description_facts = runtime.session().description_facts();
@@ -1468,17 +1524,6 @@ impl WorkerService {
         // The session's terminal output is offered to the components that observe it through the
         // broker's lane, which costs the session one load per span while none does.
         runtime.session().observe_with(broker.observation());
-        // The broker is the bridge that says which launched agent a question's source belongs to
-        // and the binding it asks under, so a switch it detects invalidates what was asked under
-        // the binding it left.
-        let questions = Arc::new(
-            crate::questions::Questions::open(
-                binding.journal_path.as_deref(),
-                session_id,
-                session_epoch,
-            )?
-            .with_agents(Arc::clone(&broker) as Arc<dyn crate::questions::AgentBindings>),
-        );
         let clock: Arc<dyn ContinuousClock> = Arc::new(SystemContinuousClock::new());
         // The session's own, not a second one: the check this service makes before a batch is
         // accepted and the fence the writer applies before it is written have to be reading the
@@ -1572,7 +1617,7 @@ impl WorkerService {
             clean_up_owed: CleanUpOwed::default(),
             admitted: Mutex::new(std::collections::BTreeMap::new()),
             questions,
-            journal_path: binding.journal_path,
+            journal_path,
             attention_reader: Mutex::new(None),
             journal_changes,
             application,
@@ -14146,10 +14191,8 @@ pub struct ServiceBinding {
     pub controller_generation: ControllerGeneration,
     /// The worker build.
     pub build_id: kr_protocol::ids::BuildId,
-    /// The session's private journal, which is also where its questions are kept.
-    ///
-    /// `None` keeps them for the life of this process alone, which is what a session without a
-    /// retained journal already does with its receipts.
+    /// Tests can omit the attention reader. A requested path must be the session's own.
+    #[cfg(any(test, feature = "testing"))]
     pub journal_path: Option<std::path::PathBuf>,
 }
 

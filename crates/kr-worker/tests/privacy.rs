@@ -29,6 +29,8 @@ use kr_worker::privacy::{
 use kr_worker::pty::ShellCommand;
 use kr_worker::session::{Session, SessionConfig};
 
+#[path = "privacy/prepare_start.rs"]
+mod prepare_start;
 #[path = "privacy/terminal_read.rs"]
 mod terminal_read;
 
@@ -1215,9 +1217,7 @@ async fn a_session_launched_under_privacy_mode_retains_none_of_what_its_shell_fi
     }
 }
 
-/// A launch that says privacy mode is on is applied or it fails the start: a worker that cannot
-/// write the boundary down does not run a shell it cannot say is private. An off launch can
-/// still start with retention fenced when the worker cannot read its journal.
+/// Every launch needs a journal before it can establish an attachment or a lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_launch_under_privacy_mode_that_cannot_be_recorded_does_not_start_a_shell() {
     let blocked = |temp: &kr_ipc::testing::TempHost, session_id: SessionId| {
@@ -1245,23 +1245,19 @@ async fn a_launch_under_privacy_mode_that_cannot_be_recorded_does_not_start_a_sh
     let temp = kr_ipc::testing::TempHost::create();
     let session_id = SessionId::new(kr_ipc::new_uuid());
     let journal = blocked(&temp, session_id);
-    let runtime = start_printing(&temp, session_id, journal, launched(2, false))
-        .unwrap_or_else(|failure| panic!("an off launch starts: {:?}", failure.error));
-    screen_shows(&runtime, "printed before any notice").await;
-    {
-        let session = runtime.session();
-        assert!(session.privacy_cleanup_failure().is_some());
-        assert_eq!(session.retained_output_bytes(), 0);
-        assert!(
-            session
-                .history_page(0, 4096)
-                .unwrap()
-                .bytes
-                .as_slice()
-                .is_empty()
-        );
-    }
-    end(&runtime).await;
+    let failure = match start_printing(&temp, session_id, journal.clone(), launched(2, false)) {
+        Err(failure) => failure,
+        Ok(runtime) => {
+            end(&runtime).await;
+            panic!("an off launch started without its journal");
+        }
+    };
+    assert!(matches!(
+        failure.error,
+        kr_worker::error::WorkerError::JournalUnavailable { .. }
+    ));
+    assert!(!failure.shell_may_run && failure.closure.is_none());
+    assert!(journal.is_dir());
 }
 
 /// A specification that says privacy mode is on at the generation of an environment that has never
@@ -1584,10 +1580,17 @@ async fn a_delayed_name_cannot_outlive_recovery_at_the_same_generation() {
     use kr_worker::application::{Following, Producer};
 
     const BOUND: Duration = Duration::from_secs(30);
-    let (temp, mut session, id) = fresh_with_unreadable_privacy();
-    session
-        .launch()
-        .expect("a session with its privacy record unreadable");
+    let temp = kr_ipc::testing::TempHost::create();
+    let id = SessionId::new(kr_ipc::new_uuid());
+    let path = temp.environment().journal_database(id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut config = config_at(&temp, id, path.clone());
+    config.shell.program = "/bin/sleep".to_owned();
+    config.shell.arguments = vec!["60".to_owned()];
+    let mut session = Session::open(config).expect("fresh session");
+    session.launch().expect("a healthy start");
+    damage_privacy(&path);
+    session.repeat_initial_privacy_read_for_test();
     let runtime = Arc::new(
         kr_worker::runtime::SessionRuntime::start(
             session,
