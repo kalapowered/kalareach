@@ -1646,10 +1646,14 @@ mod tests {
                     }
                 }));
                 let until = std::time::Instant::now() + ENDS_WITHIN;
- while state.gate_waits.load(std::sync::atomic::Ordering::SeqCst) < 3 && std::time::Instant::now() < until {
- std::thread::sleep(Duration::from_millis(5));
- }
- assert_eq!(state.gate_waits.load(std::sync::atomic::Ordering::SeqCst),3,"every contender found the gate held");
+                while state.gate_waits.load(std::sync::atomic::Ordering::SeqCst) < 3 {
+                    assert!(!waiting[0].is_finished(), "forget bypassed the held choice gate");
+                    assert!(!waiting[1].is_finished(), "settle bypassed the held choice gate");
+                    assert!(!waiting[2].is_finished(), "choose bypassed the held choice gate");
+                    assert!(std::time::Instant::now() < until, "every contender found the gate held");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(state.gate_waits.load(std::sync::atomic::Ordering::SeqCst), 3);
                 assert_eq!(
                     state.contact_owner().snapshot().reason.as_deref(),
                     Some(SAID),

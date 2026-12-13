@@ -2377,6 +2377,28 @@ impl LinkControl {
             .map_or(0, std::collections::BTreeSet::len)
     }
 
+    /// Observe the last live connection that sent this method without keeping it open.
+    pub fn still_open(&self, method: kr_protocol::method::Method) -> impl Fn() -> bool {
+        let state = self.state.lock().expect("the record");
+        let carriers = state
+            .carriers
+            .get(method.as_str())
+            .expect("the method was sent");
+        let connection = state
+            .live
+            .iter()
+            .rev()
+            .filter_map(std::sync::Weak::upgrade)
+            .find(|link| carriers.contains(&link.number) && !link.inner.is_closed())
+            .expect("the connection that sent the request is open");
+        let original = Arc::downgrade(&connection);
+        move || {
+            original
+                .upgrade()
+                .is_some_and(|link| !link.inner.is_closed())
+        }
+    }
+
     /// Holds each connection to a host whose grant answers to an organisation, from now on, the
     /// moment its lease has been presented and before anything else is done on it, until the test
     /// releases them.

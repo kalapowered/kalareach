@@ -2067,17 +2067,26 @@ async fn a_move_to_the_newest_pairing_whose_write_fails_before_the_rename_starts
     );
     let handle = companion.app.handle().clone();
     let asked = tokio::spawn(async move { companion_tauri::hosts::take_up_now(&handle).await });
-    let reached = tokio::time::timeout(QUIET, made_ready.reached())
-        .await
-        .is_ok();
+    // The decision can only answer after it passes the point where a keeper would pause.
+    let started = tokio::select! {
+        biased;
+        () = made_ready.reached() => true,
+        result = asked => {
+            result.expect("the decision's ask ran");
+            false
+        }
+        () = tokio::time::sleep(TAKEN_WITHIN) => panic!("the decision did not finish"),
+    };
     assert!(
-        !reached,
+        !started,
         "a keeper was made ready for the newer pairing whose choice could not be written"
     );
-    tokio::time::timeout(TAKEN_WITHIN, asked)
-        .await
-        .expect("the decision ends within its bound")
-        .expect("the decision's ask ran");
+    assert!(
+        tokio::time::timeout(QUIET, made_ready.reached())
+            .await
+            .is_err(),
+        "a retry started a keeper despite the failed write"
+    );
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         control.dialled(),
