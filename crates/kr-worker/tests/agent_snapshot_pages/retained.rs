@@ -5,15 +5,44 @@ use kr_protocol::scalars::Digest256;
 
 const LENGTH: usize = 48 * 1024;
 
+// Wait for the terminal itself. ConPTY can write a prefix before the shell
+// starts. Capture the exact cursor of the test bytes under the session lock.
+async fn ready_host() -> Host {
+    let host = serving_shell(Some(2048), "printf 'kr-retained-ready.'; exec cat").await;
+    common::produced(host.service.runtime(), b"kr-retained-ready.").await;
+    assert!(host.service.attention_reader_for_tests().is_some());
+    {
+        let session = host.service.runtime().session();
+        assert!(session.journal_failure().is_none());
+        let record = session
+            .journal()
+            .expect("journal")
+            .read_privacy()
+            .expect("privacy")
+            .expect("record");
+        assert!(!record.enabled);
+        assert_eq!(record.generation, 0);
+    }
+    host
+}
+
 fn page(host: &Host) -> ParamsValue {
-    host.service
-        .runtime()
-        .session()
-        .ingest_output(&vec![b'h'; LENGTH])
-        .expect("output");
+    let mut session = host.service.runtime().session();
+    let start = session.output_cursor();
+    let bytes = vec![b'h'; LENGTH];
+    session.ingest_output(&bytes).expect("output");
+    let held = session
+        .history_page(start, LENGTH as u64)
+        .expect("stored page");
+    assert!(
+        held.bytes.as_slice() == bytes,
+        "the session did not keep the original page"
+    );
+    assert_eq!(held.from_cursor.get(), start);
+    assert_eq!(held.next_cursor.get(), start + LENGTH as u64);
     ParamsValue::from_typed(&HistoryPageParams {
         session_id: host.session_id,
-        from_cursor: U64::ZERO,
+        from_cursor: U64::new(start),
         max_bytes: U64::new(LENGTH as u64),
     })
     .expect("page request")
@@ -43,7 +72,7 @@ fn action(host: &Host) -> ParamsValue {
         .expect("dispatched");
     journal
         .settle(
-            caller,
+            caller.clone(),
             action_id,
             ReceiptState::Applied,
             Some(&result),
@@ -51,6 +80,13 @@ fn action(host: &Host) -> ParamsValue {
             kr_ipc::now_ms(),
         )
         .expect("settled");
+    let held = journal
+        .read_result(&caller, action_id)
+        .expect("read original result");
+    assert!(
+        held.as_deref() == Some(result.as_slice()),
+        "the journal did not keep the original result"
+    );
     ParamsValue::from_typed(&ActionReadParams {
         action_id,
         session_id: Some(host.session_id),
@@ -97,7 +133,7 @@ enum Change {
 }
 
 async fn exercise(method: Method, pause: Pause, change: Change) {
-    let host = serving(Some(2048)).await;
+    let host = ready_host().await;
     let mut client = owner(&host, ReceiveLimits::default()).await;
     let params = match method {
         Method::HistoryPage => page(&host),
@@ -108,9 +144,20 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
     let original = success(within("original", client.recv()).await, 7);
     if method == Method::HistoryPage {
         let page: HistoryPageResult = original.to_typed().expect("page");
+        let request: HistoryPageParams = params.to_typed().expect("request");
+        assert!(!page.gap.is_present(), "the socket returned an initial gap");
+        assert_eq!(page.from_cursor, request.from_cursor);
+        assert_eq!(
+            page.next_cursor.get(),
+            page.from_cursor.get() + LENGTH as u64
+        );
         assert!(page.bytes.as_slice() == vec![b'h'; LENGTH]);
     } else {
         let read: ActionReadResult = original.to_typed().expect("receipt");
+        assert!(
+            read.result.is_present(),
+            "the socket withheld the original result"
+        );
         assert_eq!(
             read.result.0,
             Some(ParamsValue::from_typed(&"r".repeat(LENGTH)).expect("result"))
@@ -169,7 +216,7 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
         assert_eq!(
             after.gap.0,
             Some(HistoryGap {
-                from_cursor: U64::ZERO,
+                from_cursor: before.from_cursor,
                 to_cursor: before.next_cursor,
                 cause: None,
             })
@@ -255,7 +302,7 @@ async fn partial_receipt_without_a_change() {
 async fn a_withheld_page_extends_the_existing_gap_and_keeps_its_cause() {
     use kr_protocol::recovery::HistoryGapCause;
     use kr_worker::persistence::retention::OutputRetention;
-    let host = host().await;
+    let host = ready_host().await;
     {
         let mut session = host.service.runtime().session();
         for _ in 0..16 {
