@@ -1280,6 +1280,16 @@ which records each file’s digest and length, the highest trust root in the bun
 repository, commit, and catalogue generation.
 The plugin runtime reference describes the layout and how the copy is made.
 
+The tester bundle has the Claude Code plugin 0.5.0 and the Codex CLI plugin 0.4.0. Their
+connectors name Claude Code 2.1.278 and Codex CLI 0.155.1 as the qualified versions. Neither
+connector declares a list of terminal commands, so Chat doesn’t show any for either of these
+packages. If a user taps a shortcut in Chat, Terminal will try to run that command, but the
+shortcut doesn’t verify installation or grant plugin permissions.
+
+The Claude Code plugin needs a native bridge and cannot use phone setup. The Codex CLI plugin
+can qualify on a catalogue that has tracked setup from the start. An upgrade cannot supply
+missing setup history.
+
 The host compiles the bundle in and checks every byte against the lock when it reads the bundle in,
 before anything is parsed. A bundle whose files do not all match its lock is refused whole.
 

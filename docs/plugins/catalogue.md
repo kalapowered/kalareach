@@ -220,6 +220,21 @@ With the paired owner's confirmation, `plugin.setup` grants an untouched seed it
 permissions or installs and enables a new bundled release. It leaves integration settings
 unchanged and starts no program.
 
+A phone can offer setup only when the catalogue has tracked installation decisions since its
+creation. Updating a catalogue that predates this record leaves setup unavailable on the phone.
+Even if the catalogue does contain the installation decisions for the plugin, the host will only
+offer setup if it can find the program and the plugin has either never been installed or is the
+original, untouched installation. Packages which have native bridges will never be offered for
+setup on the phone.
+
+It is possible to check whether or not the plugin is installed on the computer by running `kr
+plugin list`. If the release is a bundled release, it may need to be installed with native
+bridge or command integration grants by running `kr plugin install <repository> <plugin>
+<version> --digest <hash>` with `--grant <capability>` for each required grant on the computer
+and then reviewing the request on one of the owner devices. Once installed, command integration
+can be enabled for new sessions by running `kr plugin integration enable <plugin>`. A session
+keeps the integrations it was created with.
+
 Once the host has read the paired device record it will check the package files metadata and
 proceed to look for the command again along the same search path. It will check the executable
 and the directories that hold it. The host then checks the authority of the owner, the
