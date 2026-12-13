@@ -754,3 +754,69 @@ async fn status_without_a_name_during_privacy_writes() {
         status_during_commit(false, fail).await;
     }
 }
+
+// Retry the same node after a refusal on a later part of one local snapshot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_snapshot_retry_keeps_the_delivered_total() {
+    let host = host().await;
+    let said = converse_big(&host, 300);
+    let total = kr_protocol::semantic::MAX_SEMANTIC_SNAPSHOT_BYTES;
+    let mut reader = owner(&host, ReceiveLimits::default()).await;
+    let mut returned = Vec::new();
+    let mut from = None;
+    for _ in 0..3 {
+        let part = usual_part(&mut reader, &host, from).await;
+        returned.extend(part.entries.into_iter().map(|entry| entry.text));
+        let next = part.continuation.0.expect("more parts");
+        assert!(next.limit_value.get() < total);
+        from = Some(next.from_node.get());
+    }
+    assert!(!returned.is_empty());
+    let (arrived, go) = host.service.stall_read_reply();
+    let request = params(&host, from);
+    let (reply, held) = tokio::join!(
+        within("refusal", reader.request(Method::AgentSnapshot, &request)),
+        async {
+            within("prepared", arrived).await.expect("prepared");
+            let held = hold(&host).await;
+            go.send(()).expect("continue");
+            held
+        }
+    );
+    held.send(()).expect("release session");
+    assert!(
+        matches!(reply, Ok(Err(error)) if error.code == kr_protocol::error::ErrorCode::ResourceUnavailable)
+    );
+    within("release", async {
+        while host.service.runtime().try_session().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    let mut limit_at = None;
+    for _ in 0..300 {
+        let part = usual_part(&mut reader, &host, from).await;
+        returned.extend(part.entries.into_iter().map(|entry| entry.text));
+        let Some(next) = part.continuation.0 else {
+            break;
+        };
+        if next.limit_value.get() == total {
+            limit_at = Some(returned.len());
+            break;
+        }
+        let node = next.from_node.get();
+        assert!(from.is_none_or(|last| node > last));
+        from = Some(node);
+    }
+    finish(host, reader).await;
+    assert!(
+        returned == said[..returned.len()],
+        "repeated or lost entries"
+    );
+    let bytes: usize = returned.iter().map(String::len).sum();
+    assert!(
+        u64::try_from(bytes).expect("length") <= total,
+        "busy retry reset the delivered snapshot total: {bytes} bytes exceed {total}"
+    );
+    assert!(FIRST_SNAPSHOT_HOLDS.contains(&limit_at.expect("total continuation")));
+}
