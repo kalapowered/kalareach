@@ -620,13 +620,15 @@ async fn a_build_outside_a_store_stops_the_hooks_alone_and_leaves_the_persons_ho
 
     // The removal takes the rest away and leaves the person's element where it is.
     let removed = setup.skill(&["remove", "--agent", "claude-code", "--scope", "user"]);
+    let notes = removed["remove"]["retained"].as_array().expect("retained");
     assert!(
-        removed["remove"]["retained"]
-            .as_array()
-            .expect("retained")
-            .is_empty(),
-        "{removed}"
+        notes.iter().any(|note| note
+            .as_str()
+            .is_some_and(|text| text.contains("may still run") && text.contains("settings.json"))),
+        "first Claude Code command omitted the foreign hook"
     );
+    let after = setup.skill_document(&["status", "--agent", "claude-code", "--scope", "user"]);
+    assert_eq!(removed["remove"]["retained"], after["status"]["drift"]);
     assert!(!setup.home.join(".claude/skills/kalareach-contact").exists());
     assert_eq!(
         std::fs::read_to_string(setup.home.join(".claude/settings.json")).expect("reads"),
@@ -734,4 +736,96 @@ async fn a_removal_does_not_report_an_undo_for_a_pending_write() {
                 .any(|op| op["path"] == skill.to_string_lossy().as_ref())
     );
     assert_eq!(std::fs::read(skill).expect("untouched"), before);
+}
+
+async fn first_hook_report(install: bool, json: bool) {
+    let setup = Setup::start().await;
+    let path = setup.home.join(".codex/hooks.json");
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("settings");
+    let original = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}"#;
+    let command = "/private-fixture/kr agent hook codex";
+    let expected = original.replace("echo mine", command);
+    std::fs::write(&path, original).expect("foreign hook");
+    if install {
+        let installed = setup.skill(&["install", "--agent", "codex", "--scope", "user"]);
+        assert_eq!(installed["install"]["unresolved"], serde_json::json!([]));
+    }
+    let before = std::fs::read_to_string(&path).expect("read settings");
+    assert!(before.contains("echo mine"));
+    std::fs::write(&path, before.replace("echo mine", command)).expect("edit the other hook");
+    let mut args = vec!["skill", "remove", "--agent", "codex", "--scope", "user"];
+    if json {
+        args.insert(0, "--json");
+    }
+    let first = setup.kr(&args);
+    assert!(first.status.success());
+    let text = String::from_utf8(first.stdout).expect("report");
+    assert_eq!(std::fs::read_to_string(&path).expect("untouched"), expected);
+    let status = setup.skill_document(&["status", "--agent", "codex", "--scope", "user"]);
+    assert_eq!(status["ok"], false);
+    assert_eq!(status["status"]["installed"], false);
+    assert_eq!(status["status"]["removal"], serde_json::json!([]));
+    let warnings = status["status"]["drift"].as_array().expect("warnings");
+    let warning = warnings
+        .iter()
+        .find_map(|note| {
+            note.as_str()
+                .filter(|message| message.contains("may still run"))
+        })
+        .expect("status sees the hook");
+    assert!(warning.contains("hooks.json") && !warning.contains("private-fixture"));
+    assert!(!text.contains("private-fixture"));
+    assert!(
+        text.contains("may still run") && text.contains("hooks.json"),
+        "first CLI removal omitted the remaining hook"
+    );
+    if json {
+        let report: Value = serde_json::from_str(&text).expect("JSON");
+        assert_eq!(report["ok"], true);
+        let notes = report["remove"]["retained"]
+            .as_array()
+            .expect("report warnings");
+        assert_eq!(
+            notes
+                .iter()
+                .filter(|note| note.as_str() == Some(warning))
+                .count(),
+            1
+        );
+        assert_eq!(
+            report["remove"]["removed"]
+                .as_array()
+                .expect("removed")
+                .is_empty(),
+            !install
+        );
+    } else {
+        assert!(text.starts_with("removal report for"));
+        assert_eq!(text.matches("may still run").count(), 1);
+        let later = setup.kr(&["skill", "status", "--agent", "codex", "--scope", "user"]);
+        let status = String::from_utf8(later.stdout).expect("status");
+        assert!(status.contains("may still run") && status.contains("hooks.json"));
+        assert!(!status.contains("private-fixture"));
+    }
+    assert_eq!(std::fs::read_to_string(path).expect("unchanged"), expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_text_removal_reports_a_hook_without_a_journal() {
+    first_hook_report(false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_json_removal_reports_a_hook_without_a_journal() {
+    first_hook_report(false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_text_removal_reports_an_edited_extra_hook() {
+    first_hook_report(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_json_removal_reports_an_edited_extra_hook() {
+    first_hook_report(true, true).await;
 }

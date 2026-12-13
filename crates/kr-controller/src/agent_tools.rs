@@ -4783,7 +4783,13 @@ mod tests {
                     .join(".claude/skills/kalareach-contact")
                     .exists()
             );
-            assert!(removed.retained.is_empty(), "{:?}", removed.retained);
+            assert!(
+                removed
+                    .retained
+                    .iter()
+                    .any(|note| note.contains("may still run")),
+                "first Claude Code removal omitted the foreign hook"
+            );
         }
     }
 
@@ -5360,7 +5366,13 @@ mod tests {
             status.drift
         );
         let removed = installer.remove(&codex_params()).expect("removes");
-        assert!(removed.retained.is_empty(), "{:?}", removed.retained);
+        assert!(
+            removed
+                .retained
+                .iter()
+                .any(|note| note.contains("may still run")),
+            "first Codex removal omitted the foreign hook"
+        );
         assert_eq!(
             std::fs::read_to_string(codex_hooks(&tree)).expect("reads"),
             foreign
