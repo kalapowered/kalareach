@@ -884,14 +884,47 @@ async fn arriving_read(method: Method, fail: bool) {
     let host = ready_host().await;
     let mut client = owner(&host, ReceiveLimits::default()).await;
     let (params, before) = initial_read(&host, &mut client, method).await;
+    // Keep journal recovery out until the snapshot retry has reported the fence.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (taken, ready) = tokio::sync::oneshot::channel();
+    let service = Arc::clone(&host.service);
+    let gate = tokio::task::spawn_blocking(move || {
+        let _maintenance = service.hold_maintenance();
+        let _ = taken.send(());
+        let _ = held.recv();
+    });
+    within("maintenance gated", ready)
+        .await
+        .expect("maintenance");
     let (block, writer) = blocked_privacy_write(&host, fail).await;
-    let previous = host.service.read_checks();
+    let recovery = if fail && method == Method::AgentSnapshot {
+        let service = Arc::clone(&host.service);
+        let previous = service.maintenance_passes_begun();
+        let pass = tokio::task::spawn_blocking(move || service.maintain_now());
+        within("recovery waiting", async {
+            while host.service.maintenance_passes_begun() == previous {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        Some(pass)
+    } else {
+        None
+    };
+    let (stamped, resume) = host.service.stall_stamped_read();
     send(&mut client, 8, method, &params).await;
-    after_check(&host, previous).await;
+    within("stamped read", stamped).await.expect("stamped");
     assert!(!writer.is_finished());
+    if method == Method::ActionRead {
+        // Even a delay longer than the receipt take bound must not consume
+        // any of the handler's budget before it actually starts.
+        tokio::time::sleep(kr_worker::published::TAKE_BOUND + std::time::Duration::from_millis(50))
+            .await;
+    }
     block.execute_batch("COMMIT").expect("release writer");
     within("settled privacy", writer).await.expect("writer");
     drop(block);
+    resume.send(()).expect("start read");
     let reply = within("read across privacy write", client.recv()).await;
     let retry = if fail {
         send(&mut client, 9, method, &params).await;
@@ -899,6 +932,17 @@ async fn arriving_read(method: Method, fail: bool) {
     } else {
         None
     };
+    drop(release);
+    within("maintenance released", gate).await.expect("gate");
+    if let Some(pass) = recovery {
+        within("journal recovery", pass)
+            .await
+            .expect("recovery pass");
+        assert_eq!(
+            host.service.broker().mode(),
+            kr_protocol::gateway::GatewayMode::Normal
+        );
+    }
     finish(host, client).await;
     if let Some(retry) = retry {
         // The refused SQLite write fences rich work. A new snapshot must
@@ -1226,7 +1270,9 @@ async fn change_during_write(change: WriteChange) {
     drop(release);
     let reply = within("writer reaction", client.recv()).await;
     drop(continue_statement);
-    let _ = within("statement completed", update).await;
+    within("statement completed", update)
+        .await
+        .expect("authority acknowledgement");
     drop(authority);
     finish(host, client).await;
     match change {

@@ -14,8 +14,8 @@
 //! told: it refuses what is held exactly as `Closed` does, because a bound that carries a lease
 //! must not outlive the daemon that held the lease.
 //!
-//! Nothing here waits: a check is a read of the state under a lock that nothing else is taken
-//! under, two clock reads and an atomic, so it can be made where a lock or a writer is held.
+//! The UTC floor lookup can wait on storage. Release the gate lock before it
+//! and recheck the lease and clocks before allowing a write.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -209,13 +209,23 @@ impl LocalGate {
                 // The UTC remainder laid over the continuous clock as read above. Whichever end is
                 // earlier decides how long the work this allows may run.
                 let remaining = utc_deadline_ms.saturating_sub(self.time.settled_utc_ms());
-                let laid = boot_now.saturating_add(remaining);
+                let end = boot_deadline_ms.min(boot_now.saturating_add(remaining));
+                // The pathname check can block while the lease expires or the daemon
+                // tightens it. The settled UTC reading above includes the current floor.
+                self.recheck(bound, end)?;
                 Ok(Allowed {
-                    end_boot_ms: Some(boot_deadline_ms.min(laid)),
+                    end_boot_ms: Some(end),
                     end_utc_ms: Some(utc_deadline_ms),
                 })
             }
         }
+    }
+
+    fn recheck(&self, bound: Bound, end_boot_ms: u64) -> Result<(), Refused> {
+        if self.clock.boot_elapsed_ms() >= end_boot_ms || tightens(bound, self.lock().bound) {
+            return Err(Refused::Ended);
+        }
+        Ok(())
     }
 
     /// Whether a held method is allowed to a local caller now, decided as [`Self::check`] decides
@@ -244,7 +254,7 @@ impl LocalGate {
                 {
                     return Err(Refused::Ended);
                 }
-                Ok(())
+                self.recheck(bound, boot_deadline_ms)
             }
         }
     }
