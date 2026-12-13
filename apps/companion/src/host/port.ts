@@ -42,7 +42,6 @@ import type {
   CellRendition,
   ChangesetReadParams,
   ChangesetReadResult,
-  ClosureRecord,
   DescriptionConfigureParams,
   DescriptionDownloadParams,
   DescriptionSetup,
@@ -87,6 +86,8 @@ import type {
   ReviewReadParams,
   ReviewReadResult,
   RoleSelection,
+  SessionCloseParams,
+  SessionCloseResult,
   SessionCreateParams,
   SessionCreateResult,
   SessionDescribeParams,
@@ -2455,10 +2456,10 @@ export interface HostPort {
     subject: SessionSubject
   ): Promise<Settled<SessionCreateResult>>
   sessionClose(
-    params: unknown,
+    params: SessionCloseParams,
     subject: SessionSubject,
     opening?: string
-  ): Promise<Settled<ClosureRecord>>
+  ): Promise<Settled<SessionCloseResult>>
   /**
    * What one session is called and what it is doing: the title and where it came from, the
    * generated activity line when there is one, and how current it is.

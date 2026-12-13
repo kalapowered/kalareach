@@ -93,6 +93,26 @@ async function expectRoomState(page: Page, low: boolean): Promise<void> {
 /** Each size on each surface. */
 const CASES = SURFACES.flatMap((surface) => SIZES.map((size) => ({ ...size, surface })))
 
+for (const surface of SURFACES) {
+  test(`the keyboard announces a pending close once on ${surface}`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openInControl(page, surface, SIZES[0], 2)
+    await page.evaluate(() => window.krTestHost?.withCloseAnswer('closing'))
+    await page.getByRole('button', { name: 'Session actions' }).press('Enter')
+    const list = page.getByRole('dialog', { name: 'Session actions' })
+    await list.getByRole('button', { name: 'Close session', exact: true }).press('Enter')
+    const sheet = page.getByRole('dialog', { name: 'Close this session?' })
+    await expect(sheet.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(sheet.getByRole('button', { name: 'Close session', exact: true })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
+    await expect(page.locator('.toast')).toContainText(/Closing session \d+\./)
+    await expect(page.locator('[data-announcements][aria-live="polite"] p').filter({ hasText: /^Closing session \d+\.$/ })).toHaveCount(1)
+    expect(await page.evaluate(() => window.krTestHost?.standings.carried.filter((call) => call.command === 'sessionClose'))).toHaveLength(1)
+  })
+}
+
 for (const size of CASES) {
   const { surface } = size
   // The narrowest phone at the largest text is the session's low-room state: there the row of agent starts is

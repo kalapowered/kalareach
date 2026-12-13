@@ -257,32 +257,31 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
             notClosed(`${reason}${CANCEL_WAY}`, reason)
             return
           }
-          if (state !== 'applied') {
+          const reply = result.value
+          if (
+            state !== 'applied' ||
+            result.answer_lost === true ||
+            reply?.session_id !== sessionId ||
+            (reply.state !== 'closing' && reply.state !== 'closed') ||
+            (reply.closure !== null && (reply.state !== 'closed' || reply.closure.session_id !== sessionId))
+          ) {
             leftUnknown()
             return
           }
-          // Where the person left the sheet (by the platform's Back, or by leaving the screen) the close
-          // is said once and nothing moves them: they stay on the screen they chose.
-          if (inTheSheet()) {
-            setOpen(false)
-            say(`Session ${number} closed.`, 'success')
-            onClosed()
-          } else {
-            say(`Session ${number} closed.`, 'success')
-          }
+          // The worker can accept the request before the terminal stops.
+          const navigate = inTheSheet()
+          if (navigate) setOpen(false)
+          if (reply.state === 'closing') say(`Closing session ${number}.`, 'pending')
+          else say(`Session ${number} closed.`, 'success')
+          if (navigate) onClosed()
         },
         (failure: unknown) => {
           if (!end()) return
-          // A request that left and failed in a way that is not proven to be the host's own refusal may
-          // have been taken, so it is no more known than one that got no answer. A failure that came
-          // through the boundary is a refusal, unless its own word is that the outcome is unknown; one
-          // that did not (a thrown or page-made error) is of unknown outcome.
-          // Known limit: the boundary's mark proves only that this phone's native side answered. A failure
-          // of that side itself after the request left the phone reads as a refusal here, and the close is
-          // offered again though the computer may have closed the session; a second close then finds the
-          // session gone, and nothing is harmed. The cure is on the native side: its error has to say
-          // whether it is the computer's own answer and whether the request had left the phone.
-          const hostsWord = cameThroughBoundary(failure) && !leavesOutcomeUnknown(failure)
+          // A dropped connection after dispatch gives no evidence of refusal.
+          const hostsWord =
+            cameThroughBoundary(failure) &&
+            failure.code !== 'RESOURCE_UNAVAILABLE' &&
+            !leavesOutcomeUnknown(failure)
           if (attempt.sent && !hostsWord) leftUnknown()
           // Nothing was sent, and the failure is not the boundary's: a throw of the page's own code (a read
           // that holds no session, a subject that could not be made). The sheet says it in its own words,
