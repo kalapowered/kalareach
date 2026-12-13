@@ -1149,12 +1149,20 @@ impl Broker {
         health: std::sync::Arc<crate::persistence::fault::JournalHealth>,
     ) -> Result<Self> {
         let ledger = Ledger::open(journal_path, std::sync::Arc::clone(&health))?;
-        // Live authority ends with the process that held it: a binding an earlier process of this
-        // session left is not this process's, and its row goes before anything is decided.
-        ledger.remove_bindings_left()?;
         let recorder = journal_path
             .map(|path| Ledger::open(Some(path), std::sync::Arc::clone(&health)))
             .transpose()?;
+        Self::from_ledgers(session_id, health, ledger, recorder)
+    }
+
+    pub(crate) fn from_ledgers(
+        session_id: SessionId,
+        health: std::sync::Arc<crate::persistence::fault::JournalHealth>,
+        ledger: Ledger,
+        recorder: Option<Ledger>,
+    ) -> Result<Self> {
+        // Live authority ends with the process that held it.
+        ledger.remove_bindings_left()?;
         // A fault that opened and recovered before this broker existed is nothing it carried work
         // through; one still open is applied by the condition itself.
         let faults_applied = health.faults_opened();

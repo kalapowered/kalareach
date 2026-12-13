@@ -223,6 +223,8 @@ pub struct ReceiptEvent {
 #[derive(Debug)]
 pub struct Journal {
     connection: Connection,
+    /// Identity established by exclusive creation, never inferred from a recovery.
+    launch_file: Option<LaunchFile>,
     pruned_at_ms: u64,
     /// Whether a stored value this build cannot decode has been found.
     ///
@@ -472,6 +474,49 @@ fn continuous_floor() -> i64 {
 #[cfg(any(test, feature = "testing"))]
 pub(crate) type InitialJournal<'a> = Box<dyn FnOnce(&std::path::Path) + 'a>;
 
+#[derive(Debug)]
+struct LaunchFile {
+    path: std::path::PathBuf,
+    device: u64,
+    inode: u128,
+}
+
+impl LaunchFile {
+    fn check(&self) -> Result<()> {
+        let metadata = std::fs::symlink_metadata(&self.path)
+            .map_err(|error| unavailable_detail_owned(error.to_string()))?;
+        if !metadata.is_file() {
+            return Err(unavailable_detail(
+                "the new journal is no longer a regular file",
+            ));
+        }
+        #[cfg(unix)]
+        let id = crate::broker::image::FileIdentity::of(&metadata);
+        #[cfg(windows)]
+        let id = kr_ipc::install::open_regular_file(&self.path)
+            .and_then(|file| crate::broker::image::FileIdentity::of_file(&file))
+            .map_err(|error| unavailable_detail_owned(error.to_string()))?;
+        if (id.device, id.inode) != (self.device, self.inode) {
+            return Err(unavailable_detail("the new journal was replaced"));
+        }
+        Ok(())
+    }
+
+    fn connect(&self) -> Result<Connection> {
+        self.check()?;
+        let connection = kr_flush::release::open_connection(
+            &self.path,
+            Some(
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ),
+        )
+        .map_err(unavailable)?;
+        self.check()?;
+        Ok(connection)
+    }
+}
+
 impl Journal {
     /// Opens a journal on disk.
     ///
@@ -575,11 +620,12 @@ impl Journal {
             );
         };
         let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
+        options.read(true).write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        match options.open(path) {
-            Ok(file) => drop(file),
+        let identity = match options.open(path) {
+            Ok(file) => crate::broker::image::FileIdentity::of_file(&file)
+                .map_err(|error| unavailable_detail_owned(error.to_string()))?,
             Err(error)
                 if error.kind() == std::io::ErrorKind::AlreadyExists
                     && !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) =>
@@ -589,15 +635,41 @@ impl Journal {
                 });
             }
             Err(error) => return Err(unavailable_detail_owned(error.to_string())),
-        }
+        };
+        let file = LaunchFile {
+            path: path.to_owned(),
+            device: identity.device,
+            inode: identity.inode,
+        };
         #[cfg(any(test, feature = "testing"))]
         if let Some(prepare) = prepare {
             prepare(path);
         }
-        Self::prepare(
-            kr_flush::release::open_connection(path, None).map_err(unavailable)?,
-            generation,
-        )
+        let mut journal = Self::prepare(file.connect()?, generation)?;
+        file.check()?;
+        journal.launch_file = Some(file);
+        Ok(journal)
+    }
+
+    /// Additional ledgers share the session's database. None can create a replacement.
+    pub(crate) fn service_connection(&self) -> Result<Connection> {
+        if let Some(file) = &self.launch_file {
+            return file.connect();
+        }
+        #[cfg(any(test, feature = "testing"))]
+        if self.path().is_none() {
+            return Connection::open_in_memory().map_err(unavailable);
+        }
+        Err(unavailable_detail(
+            "the session did not create the service journal",
+        ))
+    }
+
+    pub(crate) fn verify_launch_file(&self) -> Result<()> {
+        if let Some(file) = &self.launch_file {
+            file.check()?;
+        }
+        Ok(())
     }
 
     fn prepare(connection: Connection, generation: u64) -> Result<Self> {
@@ -615,6 +687,7 @@ impl Journal {
             .map_err(unavailable)?;
         let journal = Self {
             connection,
+            launch_file: None,
             pruned_at_ms: 0,
             semantic_corruption: std::sync::atomic::AtomicBool::new(false),
             health: crate::persistence::fault::JournalHealth::shared(),
@@ -962,6 +1035,9 @@ impl Journal {
     /// Returns the path of the database this journal is open on, if it is open on a file.
     #[must_use]
     pub fn path(&self) -> Option<std::path::PathBuf> {
+        if let Some(file) = &self.launch_file {
+            return Some(file.path.clone());
+        }
         self.connection
             .path()
             .filter(|path| !path.is_empty())
@@ -4531,6 +4607,7 @@ impl Journal {
         }
         let journal = Self {
             connection,
+            launch_file: None,
             pruned_at_ms: 0,
             semantic_corruption: std::sync::atomic::AtomicBool::new(false),
             health: crate::persistence::fault::JournalHealth::shared(),

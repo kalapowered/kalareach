@@ -391,6 +391,7 @@ pub struct Session {
     recovered: bool,
     hub: OutputHub,
     journal: Option<Journal>,
+    prepared_service: Option<crate::service::PreparedService>,
     /// What this session's own privacy cleanup still owes.
     ///
     /// Two obligations, kept apart because they are cleared by different work: a spool file this
@@ -664,6 +665,14 @@ impl Session {
         // request that breaks more than one of section 8's three constraints is told about all of
         // them at once instead of one refusal at a time.
         crate::attachments::admit(config.dimensions)?;
+        #[cfg(not(any(test, feature = "testing")))]
+        if launch_generation.is_some()
+            && (config.journal_path.is_none() || config.spool_directory.is_none())
+        {
+            return Err(WorkerError::JournalUnavailable {
+                detail: "a new session needs a journal and an output spool".to_owned(),
+            });
+        }
         let existing_journal = config
             .journal_path
             .as_deref()
@@ -749,6 +758,7 @@ impl Session {
             Ok(journal) => (Some(journal), None),
             #[cfg(any(test, feature = "testing"))]
             Err(error) if require_fixture => return Err(error),
+            Err(error) if launch_generation.is_some() => return Err(error),
             Err(error @ WorkerError::PreconditionFailed { .. }) => return Err(error),
             Err(error) => (None, Some(error.to_string())),
         };
@@ -810,6 +820,13 @@ impl Session {
                     journal_failure.get_or_insert_with(|| error.to_string());
                 }
             }
+        }
+        if launch_generation.is_some()
+            && let Some(detail) = journal_failure.as_ref()
+        {
+            return Err(WorkerError::JournalUnavailable {
+                detail: detail.clone(),
+            });
         }
         let watch = crate::desktop::Watch::bind(config.worker_profile, &config.desktop);
         // What the watch settled on is what the session reports. A record that named no desktop
@@ -885,6 +902,7 @@ impl Session {
             recovered,
             hub: OutputHub::new(),
             journal,
+            prepared_service: None,
             privacy,
             description_facts,
             observation: None,
@@ -992,6 +1010,50 @@ impl Session {
         self.trace = trace;
     }
 
+    pub(crate) fn take_service(&mut self) -> Result<crate::service::PreparedService> {
+        match self.prepared_service.take() {
+            Some(prepared) => Ok(prepared),
+            // Fixtures can rebind a new service to the same live terminal.
+            #[cfg(any(test, feature = "testing"))]
+            None => crate::service::PreparedService::open(self),
+            #[cfg(not(any(test, feature = "testing")))]
+            None => Err(WorkerError::PreconditionFailed {
+                detail: "this session has no prepared service".to_owned(),
+            }),
+        }
+    }
+
+    fn check_launch_journal(&self) -> Result<()> {
+        #[cfg(not(any(test, feature = "testing")))]
+        if self.config.journal_path.is_none() || self.config.spool_directory.is_none() {
+            return Err(WorkerError::JournalUnavailable {
+                detail: "a new session needs a journal and an output spool".to_owned(),
+            });
+        }
+        if let Some(detail) = self.journal_failure() {
+            return Err(WorkerError::JournalUnavailable { detail });
+        }
+        let journal = self
+            .journal
+            .as_ref()
+            .ok_or_else(|| WorkerError::JournalUnavailable {
+                detail: "the session journal is unavailable".to_owned(),
+            })?;
+        journal.verify_launch_file()?;
+        let record = journal.read_privacy()?;
+        if self.privacy_unresolved()
+            || !record.is_some_and(|record| {
+                record.generation == self.privacy.generation().get()
+                    && record.enabled == self.privacy.is_enabled()
+            })
+        {
+            return Err(WorkerError::JournalUnavailable {
+                detail: "the journal does not confirm the launch privacy state".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     /// Starts the root shell and moves the session to `live`.
     ///
     /// # Errors
@@ -1005,6 +1067,14 @@ impl Session {
                 "a root shell starts once, during creation".to_owned(),
             ));
         }
+        if self.history.next_cursor() != 0 {
+            return Err(WorkerError::PreconditionFailed {
+                detail: "a root shell needs an unused terminal stream".to_owned(),
+            });
+        }
+        self.check_launch_journal()?;
+        self.prepared_service = Some(crate::service::PreparedService::open(self)?);
+        self.check_launch_journal()?;
         let command = self.config.shell.clone();
         // Before the shell exists, so that whatever it leaves behind stays this worker's.
         crate::ownership::adopt_orphans();
@@ -5386,12 +5456,17 @@ impl Session {
     /// # Errors
     ///
     /// Refuses a contradictory record, an unfinished release or an enabling that cannot be
-    /// recorded. An unreadable journal permits an off launch with content withheld.
+    /// recorded. A new session must confirm the launch generation before it starts.
     pub fn take_launch_privacy(
         &mut self,
         launched: &kr_protocol::worker::PrivacyLaunch,
     ) -> Result<()> {
         let generation = crate::privacy::PrivacyGeneration::new(launched.generation.get());
+        if self.privacy_unresolved() && !self.recovered {
+            return Err(WorkerError::JournalUnavailable {
+                detail: "the launch privacy record could not be read".to_owned(),
+            });
+        }
         if launched.enabled {
             self.enable_privacy(generation, &mut []).map(|_| ())
         } else if self.privacy_unresolved() && self.privacy_cleanup.expected_off.is_none() {
@@ -5557,6 +5632,25 @@ impl Session {
             lane.set_private(false);
         }
         Ok(resumed)
+    }
+
+    /// Repeats the initial privacy read after launch to exercise a delayed foreground look.
+    #[cfg(feature = "testing")]
+    pub fn repeat_initial_privacy_read_for_test(&mut self) {
+        if self
+            .journal
+            .as_ref()
+            .and_then(|journal| journal.read_privacy().ok().flatten())
+            .is_none()
+        {
+            self.privacy_cleanup = PrivacyCleanup::unresolved("the privacy state cannot be read");
+            self.history.stop_retaining();
+            self.history.set_discard_owed(true);
+            self.engine.set_history_kept(false);
+            self.settle_receipt_fence();
+            self.description_facts.fence(self.privacy.generation());
+            self.forget_application();
+        }
     }
 
     /// Tries to leave a journal fault, and clears what this session says about it.

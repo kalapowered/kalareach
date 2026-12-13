@@ -1580,10 +1580,17 @@ async fn a_delayed_name_cannot_outlive_recovery_at_the_same_generation() {
     use kr_worker::application::{Following, Producer};
 
     const BOUND: Duration = Duration::from_secs(30);
-    let (temp, mut session, id) = fresh_with_unreadable_privacy();
-    session
-        .launch()
-        .expect("a session with its privacy record unreadable");
+    let temp = kr_ipc::testing::TempHost::create();
+    let id = SessionId::new(kr_ipc::new_uuid());
+    let path = temp.environment().journal_database(id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut config = config_at(&temp, id, path.clone());
+    config.shell.program = "/bin/sleep".to_owned();
+    config.shell.arguments = vec!["60".to_owned()];
+    let mut session = Session::open(config).expect("fresh session");
+    session.launch().expect("a healthy start");
+    damage_privacy(&path);
+    session.repeat_initial_privacy_read_for_test();
     let runtime = Arc::new(
         kr_worker::runtime::SessionRuntime::start(
             session,

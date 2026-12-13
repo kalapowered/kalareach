@@ -85,11 +85,31 @@ impl Questions {
         session_id: SessionId,
         session_epoch: SessionEpoch,
     ) -> Result<Self> {
-        Ok(Self {
-            store: Mutex::new(Store::open(journal_path, session_id, session_epoch)?),
+        Ok(Self::from_store(Store::open(
+            journal_path,
+            session_id,
+            session_epoch,
+        )?))
+    }
+
+    pub(crate) fn on_connection(
+        connection: rusqlite::Connection,
+        session_id: SessionId,
+        session_epoch: SessionEpoch,
+    ) -> Result<Self> {
+        Ok(Self::from_store(Store::on_connection(
+            connection,
+            session_id,
+            session_epoch,
+        )?))
+    }
+
+    fn from_store(store: Store) -> Self {
+        Self {
+            store: Mutex::new(store),
             changed: tokio::sync::Notify::new(),
             agents: None,
-        })
+        }
     }
 
     /// Stops the commit of the next question, for this host's own tests.
