@@ -586,7 +586,7 @@ mod scan;
 fn stream_history_only(source: &str) -> bool {
     let code: Vec<_> = scan::blank(&production(source)).chars().collect();
     let owners = scan::function_at(&code);
-    let calls = scan::calls(&code);
+    let calls = scan::idents(&code);
     let expected = [
         (
             "adopt_thread",
@@ -650,6 +650,7 @@ fn only_the_four_binding_history_calls_belong_in_the_stream() {
         "facts.note_thread(None);",
         "instance.note_thread(None);",
         "Type::note_thread(&mut facts, None);",
+        "let write = DescriptionFacts::note_thread;",
         "facts.note_event(kind, text);",
         "facts.note_intent(text);",
     ] {
@@ -672,6 +673,10 @@ fn only_the_four_binding_history_calls_belong_in_the_stream() {
     assert!(!stream_history_only(
         &sample.replace("fn adopt_leave(", "fn other(")
     ));
+    assert!(!stream_history_only(&sample.replace(
+        "fn adopt_leave() {",
+        "fn adopt_leave() {} fn other() {"
+    )));
 }
 
 #[test]
