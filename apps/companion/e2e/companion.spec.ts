@@ -4419,6 +4419,14 @@ test.describe("the phone's tab bar", () => {
       test(`names every destination whole in one row and none over another on ${surface} at ${seen.width}×${seen.height} with text at ${seen.scale}`, async ({
         page
       }) => {
+        await page.addInitScript(() => {
+          const padding: string[] = []
+          Object.assign(window, { phonePaddingChanges: padding })
+          document.addEventListener('transitionrun', (event) => {
+            if (event.target instanceof HTMLElement && event.target.matches('.m-main') &&
+              event.propertyName.startsWith('padding')) padding.push(event.propertyName)
+          }, true)
+        })
         await onPhone(page, surface, seen)
         const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('button')
         await expect(tabs).toHaveCount(3)
@@ -4431,6 +4439,10 @@ test.describe("the phone's tab bar", () => {
           ).length
         )
         expect(initial).toBe(0)
+        const changes = await page.evaluate(() =>
+          (window as Window & { phonePaddingChanges?: string[] }).phonePaddingChanges
+        )
+        expect(changes).toEqual([])
         const placed = await tabs.evaluateAll((buttons) =>
           buttons.map((button) => {
             const label = Array.from(button.children).find(
@@ -4748,6 +4760,11 @@ test.describe("the phone's tab bar", () => {
       await expectRootSize(page, '200%')
       const list = page.locator('.m-main')
       await expect(list).toHaveCSS('padding-block-end', '36px')
+      const sessions = nav.getByRole('button', { name: /^Sessions/ })
+      await sessions.focus()
+      await page.keyboard.press('Enter')
+      await expect(sessions).toHaveAttribute('aria-current', 'page')
+      await expect(needs).not.toHaveAttribute('aria-current', 'page')
       await needs.focus()
       await expect(needs).toBeFocused()
       await page.keyboard.press('Enter')
