@@ -1448,7 +1448,7 @@ fn corrupt_generation(host: &Host) {
         .expect("the record is made unreadable");
 }
 
-fn make_the_record_unreadable(host: &Host) {
+fn dispute_a_later_release(host: &Host) {
     set_record(host, -1, 0);
     let mut session = host.service.runtime().session();
     assert!(
@@ -1465,32 +1465,19 @@ fn make_the_record_unreadable(host: &Host) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_result_is_not_shown_while_the_state_cannot_be_read_and_is_shown_again_when_it_reads_off()
 {
-    let (host, params, answered, stored) = fenced_after_an_answer(make_the_record_unreadable).await;
+    let (host, params, answered, stored) = answered_question().await;
     let mut daemon = daemon(&host).await;
-    assert!(
-        host.service
-            .runtime()
-            .session()
-            .privacy_cleanup_failure()
-            .is_some()
-    );
+    set_record(&host, -1, 0);
     assert_eq!(
         what_the_readers_show(&host, &mut daemon, &params, answered).await,
         (None, None)
     );
     assert_eq!(
         kept(&host, &device("phone").actor_id, answered),
-        Some(stored.clone()),
-        "the store still holds what no reader is shown"
+        Some(stored.clone())
     );
-
+    // No later release was reported. Restore the original generation.
     set_record(&host, 0, 0);
-    assert!(!collect(&host));
-    assert_eq!(
-        what_the_readers_show(&host, &mut daemon, &params, answered).await,
-        (None, None)
-    );
-    set_record(&host, 2, 0);
     assert!(collect(&host));
     assert_eq!(
         what_the_readers_show(&host, &mut daemon, &params, answered).await,
@@ -1503,10 +1490,31 @@ async fn a_result_is_not_shown_while_the_state_cannot_be_read_and_is_shown_again
     );
 }
 
-/// The same session, whose state then reads as on, removes the result and every reader agrees.
+/// An off-to-off advance is a dispute, even when the row was unreadable
+/// at the time. Replacing it with either off generation cannot settle it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edited_release_does_not_disclose_a_disputed_receipt() {
+    let (host, params, answered, stored) = fenced_after_an_answer(dispute_a_later_release).await;
+    let mut daemon = daemon(&host).await;
+    for generation in [-1, 0, 2] {
+        set_record(&host, generation, 0);
+        assert!(!collect(&host), "a row edit authorised a later release");
+        assert_eq!(
+            what_the_readers_show(&host, &mut daemon, &params, answered).await,
+            (None, None)
+        );
+        assert_eq!(
+            kept(&host, &device("phone").actor_id, answered).as_ref(),
+            Some(&stored),
+            "the disputed receipt must survive until a real activation"
+        );
+    }
+}
+
+/// A real enabling at the repaired generation removes the result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_result_is_removed_when_a_state_that_could_not_be_read_reads_on() {
-    let (host, params, answered, _) = fenced_after_an_answer(make_the_record_unreadable).await;
+    let (host, params, answered, _) = fenced_after_an_answer(dispute_a_later_release).await;
     let mut daemon = daemon(&host).await;
     assert_eq!(
         what_the_readers_show(&host, &mut daemon, &params, answered).await,
