@@ -647,13 +647,7 @@ impl Installer {
                 params.agent, params.scope, params.agent, params.scope
             ));
         }
-        for operation in &record.pending {
-            drift.push(format!(
-                "{} may or may not have been written when that installation stopped; it is left \
-                 alone",
-                operation.path()
-            ));
-        }
+        drift.extend(record.pending_warnings());
         Ok(AgentToolsStatusResult {
             agent: params.agent,
             scope: params.scope,
@@ -727,14 +721,7 @@ impl Installer {
             }
         }
         let mut removed = Vec::new();
-        retained.extend(record.pending.iter().map(|operation| {
-            format!(
-                "a change to {} may or may not have been written when the installation \
-                     stopped; the change itself is left alone, though an earlier recorded write \
-                     to the same place is still undone below",
-                operation.path()
-            )
-        }));
+        retained.extend(record.pending_warnings());
         // What was recorded, in the order a removal can actually carry out: the files and the
         // configuration entries first, then the directories, deepest first. Record order is the
         // order the installation wrote things, and a repair can put a directory after the files
@@ -2001,6 +1988,15 @@ impl InstallationRecord {
     const VERSION: u32 = 3;
     const WITH_HOOKS: u32 = 2;
     const BEFORE_HOOKS: u32 = 1;
+
+    fn pending_warnings(&self) -> impl Iterator<Item = String> {
+        self.pending.iter().map(|operation| {
+            format!(
+                "A change to {} may or may not have been written before installation stopped. Check this path by hand.",
+                operation.path()
+            )
+        })
+    }
 
     fn bytes(&self) -> Result<Vec<u8>> {
         let mut bytes = serde_json::to_vec_pretty(self)

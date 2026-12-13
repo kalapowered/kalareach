@@ -19,11 +19,11 @@ impl Installer {
     ) -> Vec<String> {
         let mut notes = Vec::new();
         let mut inspect = |path: &Path, question: &dyn Fn(&[u8]) -> Option<&'static str>| {
+            // A pending write leaves no claim. Only a recorded operation can still undo a change.
             if record
                 .manifest
                 .operations
                 .iter()
-                .chain(&record.pending)
                 .any(|op| names_path(op.path(), path))
             {
                 return;
