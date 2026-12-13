@@ -840,3 +840,17 @@ async fn a_late_observation_cannot_erase_or_publish_a_disputed_log() {
         within("close after the privacy decision", runtime.wait_closed()).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_public_session_can_serve_a_genuinely_empty_agent_page() {
+    let host = host().await;
+    let mut reader = owner(&host, smallest()).await;
+    let page = part(&mut reader, &host, None).await;
+    assert!(page.entries.is_empty() && page.continuation.0.is_none());
+    assert!(!page.history_gap);
+    assert_eq!(page.withheld_entries.get(), 0);
+    let runtime = host.service.runtime();
+    let (_, gate) = runtime.close(kr_protocol::session::ClosureReason::CloseRequested);
+    gate.release();
+    within("close after empty snapshot", runtime.wait_closed()).await;
+}

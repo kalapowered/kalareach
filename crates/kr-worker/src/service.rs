@@ -12595,7 +12595,11 @@ impl WorkerService {
         let part =
             self.broker
                 .agent_snapshot_part(&params, &filter, Self::frame_bytes(state), carried)?;
-        if !part.result.entries.is_empty() && !lane.unchanged_since(mark) {
+        // A suspended log also withholds its entries from the broker.
+        // Its empty answer must not look like a complete snapshot.
+        if lane.retention_suspended()
+            || (!part.result.entries.is_empty() && !lane.unchanged_since(mark))
+        {
             return Err(WorkerError::JournalUnavailable {
                 detail: "privacy changed or remains unresolved. Retry the agent snapshot after reconciliation"
                     .to_owned(),

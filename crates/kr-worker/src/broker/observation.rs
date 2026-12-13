@@ -1752,6 +1752,10 @@ impl ObservationLane {
         }
     }
 
+    pub(crate) fn retention_suspended(&self) -> bool {
+        self.retention() == RetentionState::Suspended
+    }
+
     /// Returns true while privacy mode is on or retention is suspended.
     #[must_use]
     pub fn is_private(&self) -> bool {
