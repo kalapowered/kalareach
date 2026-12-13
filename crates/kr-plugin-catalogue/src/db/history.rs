@@ -265,6 +265,37 @@ impl Records<'_> {
         ).map_err(|source| self.failure(&source))
     }
 
+    // A removal record can rule out owner origin even if its value is unreadable.
+    // Only removed_tester_repository can establish a deliberate tester removal.
+    pub(crate) fn has_seed_removal(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
+        self.transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE name=?1)",
+                [format!("{}{key}", crate::seed::REMOVED)],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.failure(&source))
+    }
+
+    pub(crate) fn removed_seed_keys(&self) -> CatalogueResult<Vec<EnrolmentKey>> {
+        let failed = |source| self.failure(&source);
+        let mut query = self
+            .transaction
+            .prepare("SELECT name FROM settings WHERE name GLOB 'removed:*'")
+            .map_err(failed)?;
+        let mut rows = query.query([]).map_err(failed)?;
+        let mut keys = Vec::new();
+        while let Some(row) = rows.next().map_err(failed)? {
+            if let Ok(name) = row.get_ref(0).map_err(failed)?.as_str()
+                && let Some(text) = name.strip_prefix(crate::seed::REMOVED)
+                && let Ok(key) = EnrolmentKey::parse(text)
+            {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
+    }
+
     // Absence alone proves nothing. A root replacement has a different record.
     pub(crate) fn removed_tester_repository(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
         if self.format()? < super::MARKED_SCHEMA_VERSION {
