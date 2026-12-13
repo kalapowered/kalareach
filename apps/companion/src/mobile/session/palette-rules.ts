@@ -11,7 +11,7 @@
  * that nobody held the input when it was read: the press takes control only where the terminal view's own
  * read, made after the press, says that nobody holds it.
  *
- * Where an agent is bound and its conversation is served, the foot holds the agent's own terminal commands
+ * Where an agent is bound, the foot holds the agent's own terminal commands
  * instead, as its package declares them for the installed version: a list whose entries show the terminal,
  * or one line where that version is not listed. A list of commands is no message and hides nothing of the
  * history, so `emptyWordsOf` still says `No messages to show.` beside it.
@@ -104,7 +104,7 @@ export type PaletteState =
   /** The host offers no agent. */
   | { readonly kind: 'no-offer' }
   /**
-   * An agent is bound, its conversation is served and its package lists its terminal commands for the
+   * An agent is bound and its package lists its terminal commands for the
    * installed version. `act` is whether each entry shows the terminal: it is not where the share does not
    * hold the live screen.
    */
@@ -114,7 +114,7 @@ export type PaletteState =
       readonly commands: readonly TerminalCommand[]
       readonly act: boolean
     }
-  /** An agent is bound, its conversation is served and its package does not list its commands for the installed version. */
+  /** An agent is bound and its package does not list its commands for the installed version. */
   | { readonly kind: 'unlisted'; readonly act: boolean }
   /** No start is drawn, and why. `act` is whether the act that shows the terminal helps. */
   | { readonly kind: 'reason'; readonly words: string; readonly act: boolean }
@@ -214,7 +214,7 @@ export function unmadeWords(
   return holding && words === SURFACE_WORDS.takeControl ? null : words
 }
 
-/** What the conversation draws for a bound agent whose conversation is served, from what its package says of its commands. */
+/** What the conversation draws for a bound agent, from what its package says of its commands. */
 function commandsOf(read: TerminalCommandsReading | null, agent: string | null, act: boolean): PaletteState {
   if (read === null || read.state === 'none_declared') return { kind: 'none' }
   if (read.state === 'build_not_qualified') return { kind: 'unlisted', act }
@@ -232,14 +232,10 @@ export function paletteOf(input: PaletteInput): PaletteState {
   const { settled, over, liveScreen, bound, served, reading, unread, holdsRight, connected } = input
   if (!settled || over) return { kind: 'none' }
   const noLiveScreen: PaletteState = { kind: 'reason', words: NO_LIVE_SCREEN_WORDS, act: false }
-  // A bound agent whose conversation is served stands at the foot of its history with its own commands, where
-  // its package declares them. Nothing is drawn where it declares none, or where the host's read was not
-  // answered: a line under the history would hide `No messages to show.` of an empty one, which the
-  // commands do not (`emptyWordsOf`). Only where nothing is served does the line tell where the agent shows:
-  // in the terminal, or, for a share without the live screen, that the terminal is not there.
   if (bound) {
-    if (served === 'served') return commandsOf(input.terminalCommands, input.agentName, liveScreen !== false)
-    if (served === 'unknown') return { kind: 'none' }
+    // The current binding can declare terminal commands without a message stream.
+    const commands = commandsOf(input.terminalCommands, input.agentName, liveScreen === true)
+    if (commands.kind !== 'none' || served !== 'absent') return commands
     return liveScreen === false ? noLiveScreen : { kind: 'in-terminal' }
   }
   // With no agent a share without the live screen is told before the reading: where the terminal cannot be
