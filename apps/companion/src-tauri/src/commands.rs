@@ -2213,10 +2213,7 @@ pub async fn launch_surface(
     let read = links
         .launch_surface(&state, typed.session_id, opening.as_deref())
         .await?;
-    encode(&crate::launch::PaletteRead {
-        foreground,
-        answer: read.into(),
-    })
+    encode(&crate::launch::PaletteRead::new(read, foreground))
 }
 
 /// Reads the launch surface on an open view's own link, which is the link that holds the session's

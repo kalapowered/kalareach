@@ -454,7 +454,7 @@ mod tests {
     fn take() -> Input {
         Input::Take {
             number: 1,
-            only_if_free: false,
+            expected_foreground: None,
         }
     }
 

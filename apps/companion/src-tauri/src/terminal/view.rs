@@ -197,10 +197,10 @@ pub(super) async fn run(
                         let _ = answer.send(match input {
                             Input::Take {
                                 number,
-                                only_if_free,
+                                expected_foreground,
                             } => {
-                                if only_if_free {
-                                    lease.request_if_free(number);
+                                if let Some(foreground) = expected_foreground {
+                                    lease.request_if_free(number, foreground);
                                 } else {
                                     lease.request(number, true);
                                 }
@@ -900,11 +900,12 @@ impl View {
                 Outcome::Ok(value) => Ok(value),
                 Outcome::Error(refusal) => Err(refusal),
             };
+            let cancelled = self.lease.cancel_paused(crate::launch::foreground());
             let changed = self.lease.answered(response.request_id, outcome);
             // A take the session granted just before the program changed to a form the view does
             // not produce ends as its answer arrives, before the page is told it controls anything.
             let ended = !self.keyboard_supplied() && self.lease.unsupported();
-            if changed || ended {
+            if cancelled || changed || ended {
                 self.control_changed();
             }
             return None;
@@ -1015,6 +1016,14 @@ impl View {
             self.window.sent(request_id);
         }
         while let Some(owed) = self.lease.owed() {
+            // A lease read can outlive the foreground that requested it. Always
+            // deliver releases, including ones owed by a cancelled shortcut.
+            if !matches!(owed, Owed::Release(_))
+                && self.lease.cancel_paused(crate::launch::foreground())
+            {
+                self.control_changed();
+                continue;
+            }
             let request_id = self.next_id();
             let sent = match owed {
                 Owed::ReadLease => {
@@ -1077,10 +1086,10 @@ impl View {
         match input {
             Input::Take {
                 number,
-                only_if_free,
+                expected_foreground,
             } => {
-                let changed = if only_if_free {
-                    self.lease.request_if_free(number)
+                let changed = if let Some(foreground) = expected_foreground {
+                    self.lease.request_if_free(number, foreground)
                 } else {
                     self.lease.request(number, true)
                 };
