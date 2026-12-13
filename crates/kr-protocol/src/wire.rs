@@ -103,16 +103,27 @@ pub fn from_value_extended<T: WireMessage>(
     value: &CanonicalValue,
     extensions: &NegotiatedExtensions,
 ) -> Result<Extended<T>, CborError> {
-    let checked = kr_cbor::check(value, &shape_of::<T>(), extensions)?;
+    let checked = check_message(value, shape_of::<T>(), extensions)?;
+    Ok(Extended {
+        message: kr_cbor::from_canonical_value(&checked.value)?,
+        members: checked.members,
+    })
+}
+
+// Once the shape is known, every message uses the same checks.
+fn check_message<'a>(
+    value: &'a CanonicalValue,
+    shape: Arc<Shape>,
+    extensions: &NegotiatedExtensions,
+) -> Result<kr_cbor::Checked<'a>, CborError> {
+    let checked = kr_cbor::check(value, &shape, extensions)?;
+    drop(shape);
     // Each member is read into its own type before the message is, so no part of the message
     // reaches a typed decoder until every part has passed its schema.
     for member in &checked.members {
         extensions.read(member)?;
     }
-    Ok(Extended {
-        message: kr_cbor::from_canonical_value(&checked.value)?,
-        members: checked.members,
-    })
+    Ok(checked)
 }
 
 /// Returns the error code a message refused while it was read answers with.
@@ -137,7 +148,10 @@ static SHAPES: LazyLock<RwLock<HashMap<TypeId, Arc<Shape>>>> = LazyLock::new(RwL
 /// Returns the structure `T` publishes, compiling it on first use.
 #[must_use]
 pub fn shape_of<T: JsonSchema + 'static>() -> Arc<Shape> {
-    let key = TypeId::of::<T>();
+    cached_shape(TypeId::of::<T>(), crate::schema::schema_for::<T>)
+}
+
+fn cached_shape(key: TypeId, schema: fn() -> Value) -> Arc<Shape> {
     if let Some(shape) = SHAPES
         .read()
         .unwrap_or_else(PoisonError::into_inner)
@@ -145,7 +159,7 @@ pub fn shape_of<T: JsonSchema + 'static>() -> Arc<Shape> {
     {
         return Arc::clone(shape);
     }
-    let shape = Arc::new(compile(&crate::schema::schema_for::<T>()));
+    let shape = Arc::new(compile(&schema()));
     Arc::clone(
         SHAPES
             .write()
