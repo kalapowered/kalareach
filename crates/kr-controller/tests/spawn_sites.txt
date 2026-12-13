@@ -554,6 +554,8 @@ names | kr_worker::broker::commands::starts_directly
 names | kr_worker::broker::connectors::ConnectorSources::new
 names | kr_worker::broker::connectors::InstalledConnector::assemble
 names | kr_worker::broker::connectors::lookup_name
+names | kr_worker::broker::image::FileIdentity::of
+names | kr_worker::broker::image::FileIdentity::of_file
 names | kr_worker::broker::probe::ProbeRun::within
 names | kr_worker::broker::probe::run_within
 names | kr_worker::broker::process::ManagedProcess::command_backends_failure
