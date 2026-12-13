@@ -530,6 +530,10 @@ async fn check_replacement_enable(lose_marker: bool) {
 
     let mut catalogue = offline(home.path());
     catalogue.trust_as(next.trust().clone());
+    // A fresh catalogue needs the release bytes as well as its trust settings.
+    let restart = catalogue.seed(&next, environment(), budgets()).await;
+    assert!(restart.failure.is_none(), "{}", restart.report());
+    assert!(!restart.committed, "restart changed the records");
     let retained = catalogue
         .set_enabled(environment(), &plugin(), true)
         .await
