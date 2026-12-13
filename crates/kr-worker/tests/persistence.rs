@@ -402,7 +402,9 @@ async fn output_bytes_write_no_row_to_the_journal_at_all() {
     {
         let mut session = host.runtime.session();
         for _ in 0..64 {
-            session.ingest_output(b"hello world\r\n");
+            session
+                .ingest_output(b"hello world\r\n")
+                .expect("ingest output");
         }
     }
     let after = host
@@ -429,7 +431,10 @@ async fn a_sessions_output_has_times_that_are_written_by_maintenance_and_finishe
     )
     .expect("an index beside the spool");
     let before = kr_ipc::now_ms().get();
-    host.runtime.session().ingest_output(b"first\r\n");
+    host.runtime
+        .session()
+        .ingest_output(b"first\r\n")
+        .expect("ingest output");
     host.service.maintain_now();
     let read = kr_worker::output_times::read(&index, 0, 64, 16).expect("the pass wrote the times");
     let first = read.marks.first().expect("an interval");
@@ -444,7 +449,10 @@ async fn a_sessions_output_has_times_that_are_written_by_maintenance_and_finishe
     // made first: this runtime runs the maintenance pass at an await, so nothing may await between
     // the output and the look at the file that shows the pass has not written it.
     let mut client = cli(&host).await;
-    host.runtime.session().ingest_output(b"last\r\n");
+    host.runtime
+        .session()
+        .ingest_output(b"last\r\n")
+        .expect("ingest output");
     let unfinished = kr_worker::output_times::read(&index, 0, 64, 16).expect("reads");
     assert_eq!(
         unfinished.marks.last().map(|mark| mark.to),
@@ -1573,8 +1581,10 @@ async fn no_terminal_body_and_no_provider_key_reaches_the_control_log() {
     let host = host().await;
     {
         let mut session = host.runtime.session();
-        session.ingest_output(TYPED.as_bytes());
-        session.ingest_output(b"\r\n");
+        session
+            .ingest_output(TYPED.as_bytes())
+            .expect("ingest output");
+        session.ingest_output(b"\r\n").expect("ingest output");
         // And a host event, which is the one thing an application can put into the journal: with
         // nothing holding the input lease, a notification becomes a durable record of its own.
         let effect = kr_term::sideeffect::SideEffect {
@@ -1916,7 +1926,7 @@ fn a_boundary_this_host_cannot_publish_stops_the_eviction_it_describes() {
         kr_worker::history::OutputHistory::with_spool(4, &directory, SpoolLayout::new(8, 1 << 20))
             .expect("a spool");
     for _ in 0..4 {
-        history.append(&[b'x'; 8]);
+        history.append(&[b'x'; 8]).expect("append output");
     }
     let retained = history.oldest_retained_cursor();
     // A directory whose boundary cannot be written: a directory of that name is in the way.
@@ -3150,7 +3160,7 @@ async fn a_live_session_applies_output_retention_and_leaves_a_gap_a_reader_is_to
     let evicted = {
         let mut session = host.runtime.session();
         for _ in 0..32 {
-            session.ingest_output(&[b'x'; 8192]);
+            session.ingest_output(&[b'x'; 8192]).expect("ingest output");
         }
         let before = session.retained_output_bytes();
         assert!(before > 0);
@@ -3194,7 +3204,7 @@ fn a_spool_that_retention_emptied_still_says_where_its_output_got_to() {
             kr_worker::history::OutputHistory::with_spool(4, &directory, SpoolLayout::new(8, 4096))
                 .expect("a spool");
         for _ in 0..4 {
-            history.append(&[b'x'; 8]);
+            history.append(&[b'x'; 8]).expect("append output");
         }
         let taken = history.apply_retention(retention, 32, kr_ipc::now_ms(), true);
         assert!(!taken.is_empty());
@@ -3229,7 +3239,7 @@ fn four_segments(directory: &std::path::Path) -> kr_worker::history::OutputHisto
         kr_worker::history::OutputHistory::with_spool(4, directory, SpoolLayout::new(8, 1 << 20))
             .expect("a spool");
     for byte in *b"abcd" {
-        history.append(&[byte; 8]);
+        history.append(&[byte; 8]).expect("append output");
     }
     history
 }
@@ -3411,9 +3421,9 @@ fn an_append_larger_than_the_room_left_makes_room_first_and_names_the_session_ca
     let mut history =
         kr_worker::history::OutputHistory::with_spool(4, &directory, SpoolLayout::new(8, 32))
             .expect("a spool");
-    history.append(&[b'a'; 24]);
+    history.append(&[b'a'; 24]).expect("append output");
     // Eight bytes of room are left, and one append asks for sixteen.
-    history.append(&[b'b'; 16]);
+    history.append(&[b'b'; 16]).expect("append output");
     assert_eq!(
         history.retained_bytes(),
         32,
@@ -3438,7 +3448,7 @@ fn an_append_larger_than_the_room_left_makes_room_first_and_names_the_session_ca
 
     // One append larger than the whole cap keeps its newest bytes, and never more than the cap.
     // Room is made a segment at a time, so what is kept is within one segment of the cap.
-    history.append(&[b'c'; 100]);
+    history.append(&[b'c'; 100]).expect("append output");
     let retained = history.retained_bytes();
     assert!(retained <= 32 && retained > 32 - 8, "{retained}");
     assert!(
@@ -3466,8 +3476,8 @@ fn appends_under_the_session_cap_keep_everything_and_leave_no_gap() {
     let mut history =
         kr_worker::history::OutputHistory::with_spool(4, &directory, SpoolLayout::new(8, 64))
             .expect("a spool");
-    history.append(&[b'a'; 24]);
-    history.append(&[b'b'; 16]);
+    history.append(&[b'a'; 24]).expect("append output");
+    history.append(&[b'b'; 16]).expect("append output");
     assert_eq!(history.retained_bytes(), 40);
     assert_eq!(segment_bytes_on_disk(&directory), 40);
     let (gap, bytes) = read_to_end(&history, 0);
@@ -3490,14 +3500,14 @@ fn a_segment_that_cannot_be_removed_stops_the_spool_rather_than_standing_over_th
     let mut history =
         kr_worker::history::OutputHistory::with_spool(4, &directory, SpoolLayout::new(8, 32))
             .expect("a spool");
-    history.append(&[b'a'; 24]);
+    history.append(&[b'a'; 24]).expect("append output");
     // A directory stands where the oldest segment's file was, so no platform removes it as one.
     let oldest = segment_file(&directory, 0);
     std::fs::remove_file(&oldest).expect("removes the oldest segment's file");
     std::fs::create_dir(&oldest).expect("puts a directory in its place");
     std::fs::write(oldest.join("in-the-way"), b"x").expect("and something in it");
 
-    history.append(&[b'b'; 16]);
+    history.append(&[b'b'; 16]).expect("append output");
     assert_eq!(
         history.retained_bytes(),
         32,
@@ -3560,7 +3570,7 @@ fn a_segment_that_cannot_be_removed_stops_the_spool_rather_than_standing_over_th
         history.suspended().is_none(),
         "the spool takes output again"
     );
-    history.append(&[b'c'; 8]);
+    history.append(&[b'c'; 8]).expect("append output");
     assert!(history.retained_bytes() <= 32);
     let (gap, bytes) = read_to_end(&history, 32);
     let gap = gap.expect("the range the spool could not take is a gap");
@@ -3581,11 +3591,11 @@ fn a_stopped_spool_writes_what_the_window_kept_when_it_takes_output_again() {
     let mut history =
         kr_worker::history::OutputHistory::with_spool(16, &directory, SpoolLayout::new(8, 1 << 20))
             .expect("a spool");
-    history.append(&[b'a'; 8]);
+    history.append(&[b'a'; 8]).expect("append output");
     let mode = std::fs::metadata(&directory).expect("reads").permissions();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o500))
         .expect("makes the directory unwritable");
-    history.append(&[b'b'; 8]);
+    history.append(&[b'b'; 8]).expect("append output");
     std::fs::set_permissions(&directory, mode).expect("puts the permissions back");
     assert_eq!(history.suspended().map(|(at, _)| at), Some(8));
 
@@ -3614,11 +3624,11 @@ fn a_resume_that_stops_again_part_way_keeps_what_it_wrote_and_writes_nothing_twi
     let mut history =
         kr_worker::history::OutputHistory::with_spool(32, &directory, SpoolLayout::new(8, 1 << 20))
             .expect("a spool");
-    history.append(&[b'a'; 8]);
+    history.append(&[b'a'; 8]).expect("append output");
     let mode = std::fs::metadata(&directory).expect("reads").permissions();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o500))
         .expect("makes the directory unwritable");
-    history.append(&[b'b'; 16]);
+    history.append(&[b'b'; 16]).expect("append output");
     std::fs::set_permissions(&directory, mode).expect("puts the permissions back");
     assert_eq!(history.suspended().map(|(at, _)| at), Some(8));
     // Something stands where the second resumed segment's file would go.
@@ -3670,15 +3680,15 @@ fn what_an_append_removed_before_an_unlink_failed_still_names_the_session_cap() 
             .expect("a spool");
     // Segments of four, four and eight bytes: output that is not retained between them starts a
     // new segment each time.
-    history.append(&[b'a'; 4]);
+    history.append(&[b'a'; 4]).expect("append output");
     history.stop_retaining();
-    history.append(&[b'-'; 4]);
+    history.append(&[b'-'; 4]).expect("append output");
     history.resume_retaining();
-    history.append(&[b'b'; 4]);
+    history.append(&[b'b'; 4]).expect("append output");
     history.stop_retaining();
-    history.append(&[b'-'; 4]);
+    history.append(&[b'-'; 4]).expect("append output");
     history.resume_retaining();
-    history.append(&[b'c'; 8]);
+    history.append(&[b'c'; 8]).expect("append output");
     assert_eq!(history.retained_bytes(), 16);
     // The second segment cannot be removed.
     let second = segment_file(&directory, 8);
@@ -3687,7 +3697,7 @@ fn what_an_append_removed_before_an_unlink_failed_still_names_the_session_cap() 
     std::fs::write(second.join("in-the-way"), b"x").expect("and something in it");
 
     // Eight more bytes need both four-byte segments to go.
-    history.append(&[b'd'; 8]);
+    history.append(&[b'd'; 8]).expect("append output");
     assert_eq!(history.suspended().map(|(at, _)| at), Some(24));
     let evictions = history.evictions();
     assert!(
@@ -3723,7 +3733,7 @@ fn a_newest_segment_that_goes_under_an_open_index_is_forgotten_and_the_next_byte
         "the surviving files and the resident window hold 28 bytes"
     );
     assert_eq!(history.holes(), vec![(24, 28)]);
-    history.append(&[b'e'; 8]);
+    history.append(&[b'e'; 8]).expect("append output");
     assert!(
         segment_file(&directory, 32).exists(),
         "the next output went to a new file"
@@ -3752,7 +3762,7 @@ fn a_segment_that_goes_between_two_writes_is_not_made_again_and_what_followed_it
         SpoolLayout::new(64, 1 << 20),
     )
     .expect("a spool");
-    history.append(b"aaaa");
+    history.append(b"aaaa").expect("append output");
     history.apply_retention(
         OutputRetention::DEFAULT,
         history.retained_bytes(),
@@ -3760,7 +3770,7 @@ fn a_segment_that_goes_between_two_writes_is_not_made_again_and_what_followed_it
         true,
     );
     std::fs::remove_file(segment_file(&directory, 0)).expect("removes the segment");
-    history.append(b"bbbb");
+    history.append(b"bbbb").expect("append output");
     assert!(
         !segment_file(&directory, 0).exists(),
         "the segment that went was not made again"
@@ -3803,10 +3813,10 @@ fn a_position_past_output_the_spool_did_not_take_is_written_down_by_the_next_pas
     let mut history =
         kr_worker::history::OutputHistory::with_spool(4, &directory, SpoolLayout::new(8, 1 << 20))
             .expect("a spool");
-    history.append(&[b'a'; 8]);
+    history.append(&[b'a'; 8]).expect("append output");
     history.stop_retaining();
     assert!(history.discard_retained().left_behind.is_none());
-    history.append(&[b'p'; 8]);
+    history.append(&[b'p'; 8]).expect("append output");
     history.apply_retention(OutputRetention::DEFAULT, 0, kr_ipc::now_ms(), true);
     let reopened = kr_worker::history::OutputHistory::read_spool(&directory, SpoolLayout::DEFAULT)
         .expect("reads the directory alone");
@@ -3829,7 +3839,7 @@ fn a_clock_this_host_cannot_prove_stops_the_age_bound_and_not_the_caps() {
         kr_worker::history::OutputHistory::with_spool(4, &directory, SpoolLayout::new(8, 1 << 20))
             .expect("a spool");
     for _ in 0..4 {
-        history.append(&[b'x'; 8]);
+        history.append(&[b'x'; 8]).expect("append output");
     }
     let expired = TimestampMs::new(kr_ipc::now_ms().get() + 8 * 24 * 60 * 60 * 1000);
     let age_only = OutputRetention::new(
@@ -3864,7 +3874,7 @@ fn the_resident_window_is_collected_by_age_as_well_as_the_spool() {
     // output past the retention period is not something a host may keep serving because it
     // happens to be the newest it has.
     let mut history = kr_worker::history::OutputHistory::in_memory(4096);
-    history.append(&[b'x'; 64]);
+    history.append(&[b'x'; 64]).expect("append output");
     let expired = TimestampMs::new(kr_ipc::now_ms().get() + 8 * 24 * 60 * 60 * 1000);
     let taken = history.apply_retention(OutputRetention::DEFAULT, 64, expired, true);
     assert_eq!(taken.len(), 1, "the window's own output expired");
@@ -3890,7 +3900,7 @@ fn a_window_whose_newest_byte_is_not_expired_keeps_the_whole_interval() {
     // make the test a race: a clock tick between the append and the reading is enough to put the
     // byte on the wrong side of a one-millisecond window, and a loaded machine ticks.
     let before_the_output = kr_ipc::now_ms();
-    history.append(&[b'x'; 32]);
+    history.append(&[b'x'; 32]).expect("append output");
     let taken = history.apply_retention(
         OutputRetention::new(std::time::Duration::from_millis(1), 1 << 30, 1 << 30),
         32,
@@ -3914,7 +3924,7 @@ fn the_spool_writes_its_boundary_before_it_deletes_what_supports_it() {
         kr_worker::history::OutputHistory::with_spool(4, &directory, SpoolLayout::new(8, 1 << 20))
             .expect("a spool");
     for _ in 0..4 {
-        history.append(&[b'x'; 8]);
+        history.append(&[b'x'; 8]).expect("append output");
     }
     let retention =
         OutputRetention::new(std::time::Duration::from_secs(7 * 24 * 60 * 60), 1 << 30, 0);
@@ -3947,7 +3957,7 @@ fn a_spool_that_stops_taking_output_keeps_what_it_wrote_counted_served_and_purge
         kr_worker::history::OutputHistory::with_spool(4, &directory, SpoolLayout::new(64, 1 << 20))
             .expect("a spool");
     for _ in 0..8 {
-        history.append(&[b'x'; 64]);
+        history.append(&[b'x'; 64]).expect("append output");
     }
     let before = std::fs::read_dir(&directory)
         .expect("reads the spool")
@@ -3959,7 +3969,7 @@ fn a_spool_that_stops_taking_output_keeps_what_it_wrote_counted_served_and_purge
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o500))
         .expect("makes the directory unwritable");
     for _ in 0..8 {
-        history.append(&[b'y'; 64]);
+        history.append(&[b'y'; 64]).expect("append output");
     }
     std::fs::set_permissions(&directory, mode).expect("puts the permissions back");
     let (stopped_at, why) = history
@@ -4029,7 +4039,7 @@ fn a_boundary_this_host_cannot_read_is_reported_rather_than_guessed_at() {
     let mut history =
         kr_worker::history::OutputHistory::with_spool(4, &directory, SpoolLayout::new(8, 1 << 20))
             .expect("a spool");
-    history.append(&[b'x'; 16]);
+    history.append(&[b'x'; 16]).expect("append output");
     // A host that recorded where its output got to and cannot read it back does not know what it
     // is missing, so every page says so rather than reporting the silence as completeness.
     let page = history.page(0, 64).expect("a page");
@@ -4072,7 +4082,7 @@ async fn the_output_spool_is_owner_only_like_every_other_state_directory() {
     let host = host().await;
     {
         let mut session = host.runtime.session();
-        session.ingest_output(b"hello\r\n");
+        session.ingest_output(b"hello\r\n").expect("ingest output");
     }
     let spool = host
         .journal_path
@@ -5018,7 +5028,7 @@ async fn a_history_page_is_bounded_by_the_cursor_and_the_range_it_names() {
     {
         let mut session = host.runtime.session();
         for _ in 0..8 {
-            session.ingest_output(&[b'x'; 1024]);
+            session.ingest_output(&[b'x'; 1024]).expect("ingest output");
         }
     }
     // The cursor bounds where it starts.

@@ -135,7 +135,7 @@ fn spool(archive: &ArchiveService, session_id: SessionId, bytes: usize, days: u6
         SpoolLayout::new(8, 1 << 30),
     )
     .expect("a spool");
-    history.append(&vec![b'x'; bytes]);
+    history.append(&vec![b'x'; bytes]).expect("append output");
     drop(history);
     age_spool(archive, session_id, days);
 }
@@ -382,7 +382,7 @@ async fn the_host_wide_cap_holds_with_live_sessions_and_closed_ones_together() {
             SpoolLayout::new(8, 1 << 30),
         )
         .expect("a live session's spool");
-        live.append(&[b'y'; 40]);
+        live.append(&[b'y'; 40]).expect("append output");
         // A live session's worker has published itself: this process stands in for it.
         publish_the_worker_of(&archive, live_session);
         assert_eq!(measured(&archive), 120);

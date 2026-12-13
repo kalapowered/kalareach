@@ -3966,7 +3966,7 @@ fn closed_session(
         kr_worker::history::SpoolLayout::new(8, 1 << 20),
     )
     .expect("a spool");
-    history.append(output);
+    history.append(output).expect("append output");
     session_id
 }
 

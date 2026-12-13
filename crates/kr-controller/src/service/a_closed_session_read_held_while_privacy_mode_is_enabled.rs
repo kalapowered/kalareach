@@ -27,7 +27,7 @@ fn closed_session(temp: &kr_ipc::testing::TempHost) -> SessionId {
         kr_worker::history::SpoolLayout::new(8, 1 << 20),
     )
     .expect("a spool");
-    history.append(OUTPUT);
+    history.append(OUTPUT).expect("append output");
     session_id
 }
 
