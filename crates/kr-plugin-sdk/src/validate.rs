@@ -596,7 +596,10 @@ const SOURCES_BYTES: usize = 8 << 20;
 /// manifest's own bytes name them. A manifest this host cannot read names none: it is refused
 /// where it is read, and no later check runs.
 fn installed_sources(manifest: &[u8]) -> BTreeSet<String> {
-    let Ok(manifest) = serde_json::from_slice::<PluginManifest>(manifest) else {
+    let Ok(text) = std::str::from_utf8(manifest) else {
+        return BTreeSet::new();
+    };
+    let Ok(manifest) = serde_json::from_str::<PluginManifest>(text) else {
         return BTreeSet::new();
     };
     manifest
