@@ -833,3 +833,38 @@ async fn a_failed_origin_write_rolls_back_the_repository_deletion() {
         assert!(!has_record(&catalogue, "removed:") && !has_record(&catalogue, "tester_left:"));
     }
 }
+
+#[tokio::test]
+async fn a_single_departure_record_cannot_resume_an_interrupted_rotation() {
+    for missing in ["tester_left", "tester_origin"] {
+        let home = tempfile::tempdir().expect("store");
+        legacy(home.path());
+        let mut catalogue = offline(home.path());
+        apply(&mut catalogue, &bundle(home.path()).await).await;
+        let old = confirmed(&mut catalogue).await;
+        let next = bundle(&home.path().join("next")).await;
+        catalogue.trust_as(next.trust().clone());
+        catalogue.stop_seed_at(Some(SeedPoint::AfterTesterRootRemoved));
+        let stopped = catalogue.seed(&next, environment(), budgets()).await;
+        assert!(stopped.failure.is_some() && catalogue.repositories().expect("records").is_empty());
+        drop(catalogue);
+        let db = old_connection(home.path());
+        let name = format!("{missing}:{}", old.enrolment);
+        assert_eq!(
+            db.execute("DELETE FROM settings WHERE name=?1", [&name])
+                .expect("lose record"),
+            1
+        );
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(next.trust().clone());
+        let refused = catalogue.seed(&next, environment(), budgets()).await;
+        assert!(
+            !refused.enrolled && catalogue.repositories().expect("records").is_empty(),
+            "one marker resumed a rotation"
+        );
+        db.execute("INSERT INTO settings VALUES (?1,'1')", [&name])
+            .expect("restore");
+        apply(&mut catalogue, &next).await;
+        assert_ne!(seeded_record(&catalogue).0, old.enrolment);
+    }
+}

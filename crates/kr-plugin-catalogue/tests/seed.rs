@@ -4669,7 +4669,11 @@ async fn an_unmarked_catalogue_must_exclude_every_tester_origin() {
     catalogue.trust_as(SeedTrust::named(Vec::new(), 1, None));
     assert!(catalogue.holds_no_tester_standing().expect("records"));
     let writer = old_connection(home.path());
-    for name in ["tester_left:removed", "seeded:unknown"] {
+    for name in [
+        "tester_left:removed",
+        "tester_origin:removed",
+        "seeded:unknown",
+    ] {
         writer
             .execute("INSERT INTO settings VALUES (?1,'unknown')", [name])
             .expect("uncertain origin");
