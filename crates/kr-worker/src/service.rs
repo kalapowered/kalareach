@@ -15314,6 +15314,7 @@ async fn write_frame_held(
     mut abandoned: Option<&mut tokio::sync::oneshot::Receiver<()>>,
     mut privacy: Option<&mut ReadPrivacy<'_>>,
 ) -> bool {
+    let started = std::time::Instant::now();
     let mut withheld = match privacy
         .as_mut()
         .map(|read| read.replacement(frame))
@@ -15435,7 +15436,7 @@ async fn write_frame_held(
             if !offered && sender.is_mid_frame() {
                 return false;
             }
-            let _guard = if let Some(read) = privacy.as_mut()
+            let mut guard = if let Some(read) = privacy.as_mut()
                 && withheld.is_some()
             {
                 match read.try_guard() {
@@ -15478,8 +15479,26 @@ async fn write_frame_held(
             // loop, where the frame is replaced, taken back, or ends the connection.
             let attempt = match hold {
                 Some(local) => {
-                    let permitted =
-                        || matches!(local.verdict(frame), crate::local_gate::Verdict::Write);
+                    // The clock floor lookup can wait on storage. Release the
+                    // previous piece's guard first, then verify privacy again
+                    // and hold the guard through the actual transport write.
+                    let permitted = || {
+                        drop(guard.take());
+                        if !matches!(local.verdict(frame), crate::local_gate::Verdict::Write) {
+                            return false;
+                        }
+                        let Some(read) = privacy.as_deref() else {
+                            return true;
+                        };
+                        if started.elapsed() >= crate::runtime::ACCEPTANCE_WRITE_TIMEOUT {
+                            return false;
+                        }
+                        if withheld.is_none() {
+                            return true;
+                        }
+                        guard = read.try_guard();
+                        guard.as_ref().is_some_and(|held| read.current(held))
+                    };
                     if offered {
                         sender.resume_frame_checked(permitted)
                     } else {
@@ -15506,13 +15525,19 @@ async fn write_frame_held(
             tokio::time::sleep(crate::published::TAKE_STEP).await;
             continue;
         };
-        busy_since = None;
         match attempt {
             Ok(kr_ipc::framed::CheckedWrite::Complete) => return true,
-            Ok(kr_ipc::framed::CheckedWrite::Blocked) => {}
-            // The lease stopped the attempt before a write. What the frame is now is decided at
-            // the top, under the writer.
-            Ok(kr_ipc::framed::CheckedWrite::Refused) => continue,
+            Ok(kr_ipc::framed::CheckedWrite::Blocked) => busy_since = None,
+            // Reconsider the lease and privacy at the top. A synchronous
+            // floor lookup can outlast the outer timer without yielding.
+            Ok(kr_ipc::framed::CheckedWrite::Refused) => {
+                if privacy.is_some()
+                    && started.elapsed() >= crate::runtime::ACCEPTANCE_WRITE_TIMEOUT
+                {
+                    return false;
+                }
+                continue;
+            }
             Err(_) => return false,
         }
         // The peer has no room. Waiting for it happens here, where the boundary is not held and a
