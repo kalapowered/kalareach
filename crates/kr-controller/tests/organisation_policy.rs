@@ -1655,13 +1655,21 @@ async fn a_policy_denial_after_removal_does_not_recommend_installation() {
     let before = check(fixture.host.doctor().await);
     assert!(before.title().contains(notice), "{before:?}");
     assert_eq!(before.status, DoctorStatus::Ok);
+    // Each policy must name an adapter. Only their intersection is empty.
+    let now = fixture.now();
+    let second = Organisation::new(0x22, now - 2 * DAY_MS);
+    fixture.enrol_in(&second).await;
     apply(
         &fixture,
-        fixture.organisation.policy(2, 1, Some(&[]), fixture.now()),
+        fixture.organisation.policy(2, 1, Some(&[CODEX]), now),
         None,
     )
     .await
-    .expect("empty allowlist");
+    .expect("first policy");
+    let applied = apply(&fixture, second.policy(1, 1, Some(&[EXAMPLE]), now), None)
+        .await
+        .expect("second policy");
+    assert_eq!(applied.effective_adapter_allowlist, allowed(&[]));
     let mut client = fixture.host.client().await;
     let listed: wire::PluginListResult = calls::read(
         &mut client,
