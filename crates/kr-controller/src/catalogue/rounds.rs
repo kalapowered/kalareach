@@ -139,7 +139,12 @@ impl Controller {
         let said_once = repositories
             .iter()
             .any(|repository| repository.tester_not_trusted);
+        let mut tester = crate::config::catalogue::TesterExclusions::default();
         if let Some(snapshot) = self.current_snapshot(start).await {
+            for left in &snapshot.left_out {
+                tester.removed |= left.tester_repository_removed;
+                tester.untrusted |= left.tester_not_trusted;
+            }
             // The repositories whose index the computation could not read, which the advice names a
             // repair for.
             for unread in &snapshot.unread {
@@ -188,6 +193,7 @@ impl Controller {
         crate::catalogue::evidence::Evidence {
             repositories,
             warnings,
+            tester,
         }
     }
 

@@ -64,6 +64,15 @@ pub struct RepositoryEvidence {
     pub seed_updates: bool,
 }
 
+/// Independent reasons why the admissions excluded tester packages.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TesterExclusions {
+    /// The owner removed the tester repository.
+    pub removed: bool,
+    /// This build does not trust the catalogue for at least one installation.
+    pub untrusted: bool,
+}
+
 /// What a synchronised catalogue tells this host about itself.
 ///
 /// This is the seam. A catalogue client implements it, the controller holds one, and `kr doctor`
@@ -73,6 +82,11 @@ pub struct RepositoryEvidence {
 pub trait CatalogueEvidence: Send + Sync + std::fmt::Debug {
     /// The repositories this host has enrolled, in the order the catalogue lists them.
     fn repositories(&self) -> Vec<RepositoryEvidence>;
+
+    /// Which tester exclusions the admissions report.
+    fn tester_exclusions(&self) -> TesterExclusions {
+        TesterExclusions::default()
+    }
 
     /// What a person should know beyond the repositories: each package a worker said it would not
     /// read or bind, with its session and reason, and each set of admissions this host could not
@@ -135,21 +149,21 @@ pub fn disable_policy_in_force(
 /// force.
 #[must_use]
 pub fn check(source: Option<&dyn CatalogueEvidence>, budgets: EnrolmentBudgets) -> DoctorCheck {
-    let Some(source) = source else {
-        return DoctorCheck::new(
-            CHECK_ID,
-            "Catalogue metadata and its capability evidence",
-            DoctorStatus::NotApplicable,
-            Sentence::new().stated(NOT_SYNCHRONISED),
-            None,
-        );
+    let tester = source.map_or_else(
+        TesterExclusions::default,
+        CatalogueEvidence::tester_exclusions,
+    );
+    let title = if tester.removed {
+        "Catalogue metadata and its capability evidence. The owner removed the tester repository."
+    } else {
+        "Catalogue metadata and its capability evidence"
     };
-    let repositories = source.repositories();
-    let warnings = source.warnings();
+    let repositories = source.map_or_else(Vec::new, CatalogueEvidence::repositories);
+    let warnings = source.map_or_else(Vec::new, CatalogueEvidence::warnings);
     if repositories.is_empty() && warnings.is_empty() {
         return DoctorCheck::new(
             CHECK_ID,
-            "Catalogue metadata and its capability evidence",
+            title,
             DoctorStatus::NotApplicable,
             Sentence::new().stated(NOT_SYNCHRONISED),
             None,
@@ -192,18 +206,18 @@ pub fn check(source: Option<&dyn CatalogueEvidence>, budgets: EnrolmentBudgets) 
     }
     DoctorCheck::new(
         CHECK_ID,
-        "Catalogue metadata and its capability evidence",
+        title,
         if degraded {
             DoctorStatus::Warning
         } else {
             DoctorStatus::Ok
         },
         detail,
-        degraded.then_some(advice(&repositories)),
+        degraded.then_some(advice(&repositories, tester)),
     )
 }
 
-/// What the host does while a repository is degraded, which every advice begins with.
+/// What the host does while a repository is degraded.
 macro_rules! host_keeps {
     () => {
         "A repository that cannot reach its budget keeps its last good generation, an \
@@ -224,7 +238,7 @@ macro_rules! host_keeps {
 /// key of the tester set, and a pinned one, are left as they are by a newer build, and the advice
 /// does not promise the update for them. It never names a command that cannot work for the
 /// repository it speaks of.
-fn advice(repositories: &[RepositoryEvidence]) -> &'static str {
+fn advice(repositories: &[RepositoryEvidence], tester: TesterExclusions) -> &'static str {
     let unread = |tester: bool| {
         repositories
             .iter()
@@ -239,6 +253,20 @@ fn advice(repositories: &[RepositoryEvidence]) -> &'static str {
             .all(|repository| repository.seed_updates)
     });
     match (unread(false), updated) {
+        (false, None) if repositories.is_empty() => {
+            "Run `kr plugin list` to check which packages this host allows. Check the package \
+             limits in this host's configuration."
+        }
+        (false, None)
+            if tester.removed
+                || tester.untrusted
+                || repositories
+                    .iter()
+                    .any(|repository| repository.tester_not_trusted) =>
+        {
+            "Run `kr plugin list` to check which packages this host allows. For other packages, \
+             check the limits and budgets. Synchronise only repositories that support it."
+        }
         (false, None) => concat!(
             host_keeps!(),
             " Synchronise again, raise the budget or the package limit in this host's \

@@ -8,7 +8,7 @@
 
 use kr_plugin_catalogue::{Catalogue, CatalogueResult};
 
-use crate::config::catalogue::{CatalogueEvidence, RepositoryEvidence};
+use crate::config::catalogue::{CatalogueEvidence, RepositoryEvidence, TesterExclusions};
 
 /// What one reading of the catalogue and of the workers' reports gives the doctor.
 #[derive(Clone, Debug, Default)]
@@ -18,11 +18,17 @@ pub struct Evidence {
     /// Each package a worker refused and each set of admissions not handed over, as a person
     /// reads it.
     pub warnings: Vec<String>,
+    /// The reasons the admissions excluded tester packages.
+    pub tester: TesterExclusions,
 }
 
 impl CatalogueEvidence for Evidence {
     fn repositories(&self) -> Vec<RepositoryEvidence> {
         self.repositories.clone()
+    }
+
+    fn tester_exclusions(&self) -> TesterExclusions {
+        self.tester
     }
 
     fn warnings(&self) -> Vec<String> {

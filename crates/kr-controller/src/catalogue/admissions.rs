@@ -117,7 +117,7 @@ pub struct LeftOut {
     /// True when it is left out because this build does not honour the tester catalogue it came
     /// through: the doctor says that once for the repository and not again for each package.
     pub tester_not_trusted: bool,
-    /// This release is excluded solely because the owner removed the tester repository.
+    /// This release is excluded because the owner removed the tester repository.
     pub tester_repository_removed: bool,
     /// True when it is left out because the index of its catalogue cannot be read: the doctor
     /// says that once for the catalogue and not again for each package.

@@ -1022,7 +1022,7 @@ fn line(plugin: &PluginSummary) -> Line {
             // What the states above already say.
             PluginLeftOutReason::Disabled | PluginLeftOutReason::Revoked => {}
             PluginLeftOutReason::NotAllowed => {
-                states.push("not admitted: not among the adapters the organisation allows");
+                states.push("not admitted: this host does not allow it");
             }
             PluginLeftOutReason::Unsupported => states.push("not admitted: not for this host"),
             PluginLeftOutReason::Incomplete => {
@@ -1104,6 +1104,14 @@ mod tests {
     /// admission the answer does not say, says nothing more.
     #[test]
     fn a_line_says_why_the_host_leaves_a_package_out() {
+        let denied = summary(Nullable::some(PluginAdmission::LeftOut {
+            reason: PluginLeftOutReason::NotAllowed,
+            detail: "the owner removed its tester repository\nprivate message".to_owned(),
+        }));
+        assert_eq!(
+            line(&denied).text(),
+            "kalareach/example-declarative 0.1.0 from development (enabled, not admitted: this host does not allow it)"
+        );
         let past = summary(Nullable::some(PluginAdmission::LeftOut {
             reason: PluginLeftOutReason::PastALimit,
             detail: "past package_bytes".to_owned(),

@@ -109,6 +109,72 @@ fn the_default_output_shows_evidence_only_where_a_check_did_not_pass() {
     );
 }
 
+#[test]
+fn the_tester_removal_is_visible_beside_other_catalogue_results() {
+    use kr_controller::catalogue::evidence::Evidence;
+    use kr_controller::config::catalogue::{RepositoryEvidence, TesterExclusions, check};
+    use kr_protocol::hostinfo::configuration::EnrolmentBudgets;
+
+    let mut evidence = Evidence {
+        tester: TesterExclusions {
+            removed: true,
+            untrusted: false,
+        },
+        ..Evidence::default()
+    };
+    let render = |source: &Evidence, status, removed| {
+        let check = check(Some(source), EnrolmentBudgets::default());
+        assert_eq!(check.status, status);
+        assert_eq!(check.remedy().is_some(), status == DoctorStatus::Warning);
+        let report = HostDoctorResult::new(vec![check], configured());
+        let ordinary = text(&doctor_lines(&report, false));
+        let verbose = text(&doctor_lines(&report, true));
+        for output in [&ordinary, &verbose, &doctor(&report).json().to_string()] {
+            assert_eq!(
+                output
+                    .matches("The owner removed the tester repository.")
+                    .count(),
+                usize::from(removed),
+                "{output}"
+            );
+            assert!(!output.contains("private"), "{output}");
+            assert!(!output.contains("install the package again"), "{output}");
+        }
+        (ordinary, verbose)
+    };
+    let (empty, _) = render(&evidence, DoctorStatus::NotApplicable, true);
+    assert!(empty.contains("no catalogue is synchronised"));
+    evidence.repositories.push(RepositoryEvidence {
+        name: "private name".to_owned(),
+        generation: 7,
+        metadata_bytes: 123,
+        metadata_entries: 4,
+        cached_payload_bytes: 90,
+        capabilities: Vec::new(),
+        detail: "private detail".to_owned(),
+        degraded: false,
+        tester_not_trusted: false,
+        index_unread: false,
+        tester: false,
+        seed_updates: false,
+    });
+    let (healthy, verbose) = render(&evidence, DoctorStatus::Ok, true);
+    assert!(!healthy.contains("generation 7"));
+    assert!(verbose.contains("generation 7"));
+    evidence.warnings.push("private warning".to_owned());
+    let (mixed, _) = render(&evidence, DoctorStatus::Warning, true);
+    assert_eq!(mixed.matches("[message withheld,").count(), 2);
+    assert!(mixed.contains("generation 7") && mixed.contains("kr plugin list"));
+    evidence.tester.untrusted = true;
+    evidence.tester.removed = false;
+    let (untrusted, _) = render(&evidence, DoctorStatus::Warning, false);
+    assert!(untrusted.contains("kr plugin list"));
+    evidence.tester.removed = true;
+    evidence.repositories[0].index_unread = true;
+    let (unread, _) = render(&evidence, DoctorStatus::Warning, true);
+    assert!(unread.contains("kr plugin repo sync <catalogue>"));
+}
+
 /// KR-REQ-01.23: `--verbose` shows every check's evidence, including the ones that passed.
 #[test]
 fn verbose_shows_every_checks_evidence() {
