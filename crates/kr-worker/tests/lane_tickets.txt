@@ -29,6 +29,7 @@ set_wanted link sets two atomic flags the producers read; touches no registratio
 wants_native read
 wants_terminal read
 push_terminal queue puts an entry on the queue under the lane's lock
+push_terminal_read queue queues terminal output with its privacy mark
 push_native queue puts an entry on the queue under the lane's lock
 push_native_as queue puts an entry on the queue by `push`, private where the frame was made in privacy mode
 push queue the one function that numbers and queues an entry, called by both pushers
@@ -67,6 +68,10 @@ privacy_epoch read
 privacy_mark read
 unchanged_since read
 set_private link privacy mode turns on or off for the whole lane
+suspend_retention link suspends retention across the lane
+set_retention link sets the lane state and marks the connection
+retention read
+retention_suspended read
 is_private read
 privacy_changed read
 runtime_was_told hook
@@ -87,6 +92,8 @@ hold ticket
 holds hook
 restore_of pending P1c takes the held state for a restore, with no ticket yet
 replay_start read
+replay_intact read
+pause_extracted_replay hook
 replay_step pending P3 reads a step of the window for a replay, with no ticket yet
 dispose_held pending P1c drops a held state with no ticket yet
 states_held read
