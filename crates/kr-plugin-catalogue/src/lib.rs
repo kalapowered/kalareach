@@ -566,7 +566,10 @@ impl Catalogue {
                 db::SCHEMA_VERSION => records.unmarked_history()?,
                 version => version < db::MARKED_SCHEMA_VERSION,
             };
-            if !unmarked {
+            if !unmarked
+                || !records.setting_names(seed::TESTER_ORIGIN)?.is_empty()
+                || !records.setting_names(seed::LEFT_TESTER)?.is_empty()
+            {
                 return Ok(false);
             }
             for prefix in [seed::REMOVED, seed::PROVENANCE] {
@@ -1476,14 +1479,18 @@ impl Catalogue {
             let seeded = changes.has_setting(&mark)?
                 || changes.has_setting(&provenance)?
                 || changes.seeded_key(&current.key)?;
-            // A false development mark must not outlive the evidence against it.
-            if matches!(
-                changes.setting(&mark)?.as_deref(),
-                Some("1" | "development")
-            ) && (tester::origin(changes, &current.key)? == tester::Origin::Tester
-                || self.trust.permits_tester(&current.enrolment.root))
+            // Record the origin before deletion takes away the root and addresses.
+            if seeded
+                && (tester::origin(changes, &current.key)? == tester::Origin::Tester
+                    || self.trust.permits_tester(&current.enrolment.root))
             {
-                changes.delete_setting(&mark)?;
+                changes.keep_tester_origin(&current.key)?;
+                if matches!(
+                    changes.setting(&mark)?.as_deref(),
+                    Some("1" | "development")
+                ) {
+                    changes.delete_setting(&mark)?;
+                }
             }
             changes.remove_enrolment(&current.key)?;
             // Keep the owner's decision even when the mark was already missing.

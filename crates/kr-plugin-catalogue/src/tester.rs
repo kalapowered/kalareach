@@ -24,7 +24,9 @@ use kr_plugin_sdk::version::PackageVersion;
 use crate::db::Records;
 use crate::error::{CatalogueError, CatalogueResult};
 use crate::repository::EnrolmentKey;
-use crate::seed::{LEFT_TESTER, PROVENANCE, Permitted, SEEDED, SeedTrust, root_role};
+use crate::seed::{
+    LEFT_TESTER, PROVENANCE, Permitted, SEEDED, SeedTrust, TESTER_ORIGIN, root_role,
+};
 use crate::trust::Met;
 
 /// The value of the seed's record for an enrolment whose root the build trusted as a tester root.
@@ -360,9 +362,7 @@ pub enum Origin {
 ///
 /// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
 pub(crate) fn origin(records: &Records<'_>, key: &EnrolmentKey) -> CatalogueResult<Origin> {
-    if records.tester_lineage()?.as_ref() == Some(key)
-        || records.has_setting(&format!("{LEFT_TESTER}{key}"))?
-    {
+    if records.tester_lineage()?.as_ref() == Some(key) || records.tester_departed(key)? {
         return Ok(Origin::Tester);
     }
     Ok(
@@ -447,7 +447,7 @@ pub(crate) fn honours(
         Origin::Owner => true,
         Origin::Tester => {
             trust.permits_tester(root)
-                && !records.has_setting(&format!("{LEFT_TESTER}{key}"))?
+                && !records.tester_departed(key)?
                 && records.setting_names(crate::seed::REMOVED)?.is_empty()
         }
         Origin::Seeded => matches!(
@@ -473,7 +473,7 @@ pub(crate) fn dishonoured(
         keys.insert(key);
     }
     keys.extend(records.removed_seed_keys()?);
-    for prefix in [SEEDED, LEFT_TESTER, PROVENANCE] {
+    for prefix in [SEEDED, LEFT_TESTER, TESTER_ORIGIN, PROVENANCE] {
         for name in records.setting_names(prefix)? {
             keys.insert(EnrolmentKey::parse(&name[prefix.len()..])?);
         }
