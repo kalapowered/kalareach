@@ -327,10 +327,10 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
                  ON e.repository_id=i.repository_id WHERE e.repository_id='official'
                  AND e.active_generation IS NULL AND i.enrolment_key <> e.enrolment_key",
                 [],
-                |row| row.get::<_, usize>(0),
+                |row| row.get::<_, i64>(0),
             )
             .expect("installations from the original enrolment"),
-        installed
+        i64::try_from(installed).expect("the package count fits in SQLite")
     );
     assert_eq!(
         check.detail().matches("[message withheld,").count(),
