@@ -7039,6 +7039,152 @@ async fn rollback_checks_user_agent_removals_and_their_receipts_separately() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_user_journal_allows_rollback_to_a_version_two_reader() {
+    rollback_after_agent_change(AgentRecords::Ordinary).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protected_marker_alone_refuses_a_version_two_reader() {
+    rollback_after_agent_change(AgentRecords::Marker).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protected_journal_alone_refuses_a_version_two_reader() {
+    rollback_after_agent_change(AgentRecords::Journal).await;
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AgentRecords {
+    Ordinary,
+    Marker,
+    Journal,
+}
+
+#[cfg(unix)]
+async fn rollback_after_agent_change(records: AgentRecords) {
+    let mut host = Host::bare();
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    host.install(&two);
+    let controller = host.store.stable(Program::Controller);
+    host.start_daemon(&controller).await;
+    let directory = host.tree.environment().state_dir().join("agent-tools");
+    let journal = directory.join("codex-user.json");
+    let actions = directory.join("actions");
+    let request = [
+        "skill", "install", "--agent", "codex", "--scope", "user", "--json",
+    ];
+    let (out, answer) = host.kr_json(&request);
+    assert!(
+        out.status.success() && answer["ok"] == true,
+        "ordinary install"
+    );
+    let ordinary = std::fs::read(&journal).expect("ordinary journal");
+    let initial: Value = serde_json::from_slice(&ordinary).expect("JSON");
+    assert_eq!(initial["version"], 2);
+    assert_eq!(initial["state"], "installed");
+    let (out, answer) = host.kr_json(&[
+        "skill", "remove", "--agent", "codex", "--scope", "user", "--json",
+    ]);
+    assert!(out.status.success() && answer["ok"] == true, "remove");
+    let (out, answer) = host.kr_json(&request);
+    assert!(
+        out.status.success() && answer["ok"] == true,
+        "explicit reinstall"
+    );
+    assert!(host.stop_the_daemon().await);
+    let mut protected: Value =
+        serde_json::from_slice(&std::fs::read(&journal).expect("protected journal")).expect("JSON");
+    assert_eq!(protected["version"], 3);
+    // Model the stop before promotion. No removal has been superseded yet.
+    protected["state"] = Value::from("reinstalling");
+    protected
+        .as_object_mut()
+        .expect("journal")
+        .remove("superseded_removals");
+
+    // Keep only the explicit action and its digest. A version 2 marker
+    // carries no authority and does not itself prevent rollback.
+    let previous = host.tree.root().join("saved-receipts");
+    std::fs::rename(&actions, &previous).expect("save applied outcomes");
+    std::fs::create_dir(&actions).expect("marker directory");
+    let mut marker = None;
+    for entry in std::fs::read_dir(&previous).expect("list") {
+        let entry = entry.expect("entry");
+        let mut receipt: Value =
+            serde_json::from_slice(&std::fs::read(entry.path()).expect("receipt")).expect("JSON");
+        if receipt["user_protection"]["operation"] == "reinstallation" {
+            assert_eq!(receipt["state"], "applied");
+            assert_eq!(receipt["version"], 3);
+            receipt["state"] = Value::from("dispatching");
+            receipt["result"] = Value::Null;
+            if records != AgentRecords::Marker {
+                receipt
+                    .as_object_mut()
+                    .expect("map")
+                    .remove("user_protection");
+                receipt["version"] = Value::from(2);
+            }
+            let path = actions.join(entry.file_name());
+            let bytes = serde_json::to_vec(&receipt).expect("marker");
+            std::fs::write(&path, &bytes).expect("marker");
+            assert!(
+                marker.replace((path, bytes)).is_none(),
+                "one explicit action"
+            );
+        }
+    }
+    let (marker, marker_bytes) = marker.expect("explicit marker");
+    let bytes = if records == AgentRecords::Journal {
+        serde_json::to_vec(&protected).expect("protected")
+    } else {
+        ordinary
+    };
+    std::fs::write(&journal, &bytes).expect("journal for this control");
+    let mut stores = reading_a_store_at("agent-tools", 0, 2);
+    let action_store = stores
+        .iter_mut()
+        .find(|e| e.store == "agent-tool-actions")
+        .expect("action store");
+    action_store.version = 2;
+    action_store.migrates_from = 0;
+    action_store.reads_through = None;
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1).reading(stores);
+    host.put(&one);
+    let (out, answer) = host.roll_back_to(&one);
+    if records == AgentRecords::Ordinary {
+        assert!(out.status.success(), "ordinary version two refused");
+        assert_eq!(
+            host.store.current().expect("current"),
+            Some(one.name().clone())
+        );
+    } else {
+        assert_eq!(out.status.code(), Some(1));
+        let reason = answer["message"].as_str().expect("refusal");
+        let store = if records == AgentRecords::Journal {
+            "agent-tools"
+        } else {
+            "agent-tool-actions"
+        };
+        assert!(
+            reason.contains(store)
+                && reason.contains("records version 3")
+                && reason.contains("reads versions 0 to 2"),
+            "wrong store refusal"
+        );
+        assert_eq!(
+            host.store.current().expect("current"),
+            Some(two.name().clone())
+        );
+    }
+    assert_eq!(std::fs::read(&journal).expect("journal"), bytes);
+    assert_eq!(std::fs::read(marker).expect("marker"), marker_bytes);
+}
+
 /// KR-REQ-26.10: a rollback is refused, naming the document, when the configuration document is at a
 /// version the older release does not read: the document this build writes is at the configuration
 /// version, and a release that reads versions 1 to 2 cannot take it. Nothing is switched, and the document
