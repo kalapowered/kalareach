@@ -173,7 +173,7 @@ export function Palette({
     case 'starts':
       return (
         <div className="m-palette" data-testid="palette" data-state={lit ? 'lit' : 'unlit'}>
-          <p className="m-caption" id={headingId}>Run in Terminal</p>
+          <p className="m-caption m-shortcut-title" id={headingId}>Run in Terminal</p>
           <div className="m-starts" role="group" aria-label={CHIPS_NAME}>
             {state.offers.map((offer) => (
               <CommitButton

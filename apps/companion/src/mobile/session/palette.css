@@ -49,6 +49,12 @@
   color: var(--faint);
 }
 
+.m-palette > .m-shortcut-title {
+  font-size: calc(0.375rem + 8px);
+  line-height: 1.25;
+  text-align: start;
+}
+
 .m-starts {
   display: grid;
   gap: var(--gap-2);
