@@ -249,19 +249,25 @@ async fn a_tester_removal_needs_consistent_evidence_in_the_admission_snapshot() 
         .admission_plan(environment(), &[], &this_host())
         .expect("a plan");
     forget(&removal);
-    record(
-        &format!(
-            "removed:{}",
-            kr_plugin_catalogue::EnrolmentKey::generate().expect("a key")
-        ),
-        "1",
+    let other = format!(
+        "removed:{}",
+        kr_plugin_catalogue::EnrolmentKey::generate().expect("a key")
     );
+    assert_ne!(other, removal);
+    record(&other, "1");
     check(&catalogue, NotAdmittedReason::TesterCatalogueNotTrusted);
     assert_eq!(
         before.complete().expect("completed").not_admitted[0].reason,
         NotAdmittedReason::TesterRepositoryRemoved,
         "the plan keeps its own evidence"
     );
+    // Two removals contradict each other. Restore the original alone before
+    // testing each damaged value.
+    record(&removal, "1");
+    check(&catalogue, NotAdmittedReason::TesterCatalogueNotTrusted);
+    forget(&other);
+    check(&catalogue, NotAdmittedReason::TesterRepositoryRemoved);
+
     record(&removal, "0");
     check(&catalogue, NotAdmittedReason::TesterCatalogueNotTrusted);
     db.execute(
@@ -271,6 +277,7 @@ async fn a_tester_removal_needs_consistent_evidence_in_the_admission_snapshot() 
     .expect("unreadable value");
     check(&catalogue, NotAdmittedReason::TesterCatalogueNotTrusted);
     record(&removal, "1");
+    check(&catalogue, NotAdmittedReason::TesterRepositoryRemoved);
     for name in [
         format!("tester_left:{key}"),
         format!("seed_provenance:{key}"),
@@ -278,6 +285,7 @@ async fn a_tester_removal_needs_consistent_evidence_in_the_admission_snapshot() 
         record(&name, "1");
         check(&catalogue, NotAdmittedReason::TesterCatalogueNotTrusted);
         forget(&name);
+        check(&catalogue, NotAdmittedReason::TesterRepositoryRemoved);
     }
     db.pragma_update(None, "user_version", 2)
         .expect("wrong version");
