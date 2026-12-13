@@ -277,6 +277,8 @@ async fn a_forwarded_read_carries_its_caller_and_takes_the_links_next_identifier
             Nullable::some(U64::new(9))
         );
         assert_eq!(first.history, Some(scope));
+        assert!(!first.items_readable);
+        assert!(!heard[1].items_readable);
         assert_eq!(heard[1].request.request_id, RequestId::new(2));
         assert_eq!(heard[1].authority_deadline_boot_ms, Nullable::null());
         assert_eq!(heard[1].history, None);

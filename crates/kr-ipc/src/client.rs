@@ -1334,6 +1334,7 @@ impl<C: Codec> Client<C> {
                 actor: actor.clone(),
                 authority_deadline_boot_ms,
                 history: history.cloned(),
+                items_readable: false,
             },
         )))
         .await?;
