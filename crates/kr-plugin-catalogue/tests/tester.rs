@@ -1664,9 +1664,13 @@ async fn a_release_left_by_an_enrolment_not_honoured_is_retired_with_no_cap() {
         .sync(&hand_made)
         .await
         .expect("a verified generation");
-    install_from(&mut catalogue, &hand_made)
+    let installed = install_from(&mut catalogue, &hand_made)
         .await
         .expect("the owner's install over an installation this build does not honour");
+    assert!(
+        !installed.enabled,
+        "an unhonoured installation carried its enable"
+    );
     catalogue.trust_as(tester_trust_of(&generation));
     let replaced = states(&catalogue, std::slice::from_ref(&release));
     let left = replaced

@@ -970,7 +970,11 @@ impl Records<'_> {
         row: &rusqlite::Row<'_>,
         column: usize,
     ) -> rusqlite::Result<String> {
-        if name.starts_with(crate::seed::SEEDED) || name.starts_with("setup:decision:") {
+        if name.starts_with(crate::seed::SEEDED)
+            || name.starts_with(crate::seed::TESTER_ORIGIN)
+            || name.starts_with(crate::seed::LEFT_TESTER)
+            || name.starts_with("setup:decision:")
+        {
             return Ok(row.get_ref(column)?.as_str().unwrap_or_default().to_owned());
         }
         row.get(column)
@@ -1000,6 +1004,14 @@ impl Records<'_> {
                 |row| row.get(0),
             )
             .map_err(|source| self.failure(&source))
+    }
+
+    // Existence is enough to deny authority, even for an unreadable value.
+    pub(crate) fn tester_departed(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
+        self.transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE name IN ('tester_left:' || ?1, 'tester_origin:' || ?1))",
+            [key.as_str()], |row| row.get(0),
+        ).map_err(|source| self.failure(&source))
     }
 
     pub(crate) fn has_seed_decision(
@@ -1686,8 +1698,15 @@ impl Changes<'_> {
         Ok(())
     }
 
-    /// Forgets the record of a tester origin that the seed kept for an enrolment it took off an old
-    /// root, once no installation and no retired release of that enrolment's key remains.
+    pub(crate) fn keep_tester_origin(&self, key: &EnrolmentKey) -> CatalogueResult<()> {
+        if self.holds_key(key.as_str())? {
+            self.require_current_format()?;
+            self.put_setting(&format!("{}{key}", crate::seed::TESTER_ORIGIN), "1")?;
+        }
+        Ok(())
+    }
+
+    /// Forgets a tester origin once neither an installation nor a retired release holds its key.
     ///
     /// # Errors
     ///
@@ -1695,9 +1714,11 @@ impl Changes<'_> {
     pub fn forget_unused_tester_origins(&self) -> CatalogueResult<()> {
         // Only the rows of the kept keys are asked for, and by the key's text: a row of another key,
         // or a kept name that is no key, cannot stop a change that has nothing to do with them.
-        for name in self.setting_names(crate::seed::LEFT_TESTER)? {
-            if !self.holds_key(&name[crate::seed::LEFT_TESTER.len()..])? {
-                self.delete_setting(&name)?;
+        for prefix in [crate::seed::LEFT_TESTER, crate::seed::TESTER_ORIGIN] {
+            for name in self.setting_names(prefix)? {
+                if !self.holds_key(&name[prefix.len()..])? {
+                    self.delete_setting(&name)?;
+                }
             }
         }
         Ok(())

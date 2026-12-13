@@ -566,7 +566,10 @@ impl Catalogue {
                 db::SCHEMA_VERSION => records.unmarked_history()?,
                 version => version < db::MARKED_SCHEMA_VERSION,
             };
-            if !unmarked {
+            if !unmarked
+                || !records.setting_names(seed::TESTER_ORIGIN)?.is_empty()
+                || !records.setting_names(seed::LEFT_TESTER)?.is_empty()
+            {
                 return Ok(false);
             }
             for prefix in [seed::REMOVED, seed::PROVENANCE] {
@@ -1476,14 +1479,18 @@ impl Catalogue {
             let seeded = changes.has_setting(&mark)?
                 || changes.has_setting(&provenance)?
                 || changes.seeded_key(&current.key)?;
-            // A false development mark must not outlive the evidence against it.
-            if matches!(
-                changes.setting(&mark)?.as_deref(),
-                Some("1" | "development")
-            ) && (tester::origin(changes, &current.key)? == tester::Origin::Tester
-                || self.trust.permits_tester(&current.enrolment.root))
+            // Record the origin before deletion takes away the root and addresses.
+            if seeded
+                && (tester::origin(changes, &current.key)? == tester::Origin::Tester
+                    || self.trust.permits_tester(&current.enrolment.root))
             {
-                changes.delete_setting(&mark)?;
+                changes.keep_tester_origin(&current.key)?;
+                if matches!(
+                    changes.setting(&mark)?.as_deref(),
+                    Some("1" | "development")
+                ) {
+                    changes.delete_setting(&mark)?;
+                }
             }
             changes.remove_enrolment(&current.key)?;
             // Keep the owner's decision even when the mark was already missing.
@@ -3050,7 +3057,7 @@ impl Catalogue {
         let previous = self.installation(environment_id, plugin_id)?;
         let previous_honoured = self
             .db
-            .read(|records| replaced_is_honoured(&self.trust, records, previous.as_ref()))?;
+            .read(|records| may_inherit(&self.trust, records, previous.as_ref(), &enrolled.key))?;
         let confirmed = authority.owner_confirmed();
         check_installation(
             &entry,
@@ -3122,7 +3129,7 @@ impl Catalogue {
                 check_decided_under(id, &current.enrolment.ceiling, decided_under)?;
                 tester::refuse_unpinned(trust, changes, &key, &entry)?;
                 let previous = changes.installation(environment_id, plugin_id)?;
-                let previous_honoured = replaced_is_honoured(trust, changes, previous.as_ref())?;
+                let previous_honoured = may_inherit(trust, changes, previous.as_ref(), &key)?;
                 check_installation(
                     &entry,
                     &current.enrolment.ceiling,
@@ -3145,12 +3152,7 @@ impl Catalogue {
                 if let Some(previous) = &previous {
                     // Enabling the retained copy after a root change is not
                     // permission to enable a replacement, even at the same hash.
-                    installation.enabled = previous.enabled
-                        && !changes.has_setting(&format!(
-                            "{}{}",
-                            seed::LEFT_TESTER,
-                            previous.enrolment
-                        ))?;
+                    installation.enabled = previous.enabled && previous_honoured;
                     installation.pinned =
                         previous.pinned && previous.package_digest == entry.manifest_digest;
                     // The release the installation leaves may still be bound somewhere, and keeps
@@ -3475,7 +3477,7 @@ impl Catalogue {
                 .map(|(_, count)| count);
             // A release of an enrolment this build does not honour keeps no cap in its retirement,
             // and so does one whose enrolment's record cannot be read to say: the removal goes on.
-            let honoured = replaced_is_honoured(trust, changes, Some(&current)).unwrap_or(false);
+            let honoured = tester::honours(trust, changes, &current.enrolment).unwrap_or(false);
             changes.retire_release(&retired_from(&current, honoured))?;
             changes.uninstall(environment_id, plugin_id)?;
             // The first bundle to carry this plugin may arrive after the retirement is collected.
@@ -3765,16 +3767,23 @@ fn check_installation(
     )
 }
 
-/// Whether this build honours the enrolment the installation that an install replaces came
-/// through; true where there is none.
-fn replaced_is_honoured(
+/// A new tester key requires fresh consent even when the old key has lost
+/// its origin records. An owner move still honours the previous release.
+fn may_inherit(
     trust: &SeedTrust,
     records: &Records<'_>,
     previous: Option<&Installation>,
+    destination: &EnrolmentKey,
 ) -> CatalogueResult<bool> {
-    previous.map_or(Ok(true), |previous| {
-        tester::honours(trust, records, &previous.enrolment)
-    })
+    let Some(previous) = previous else {
+        return Ok(true);
+    };
+    if previous.enrolment != *destination
+        && tester::origin(records, destination)? == tester::Origin::Tester
+    {
+        return Ok(false);
+    }
+    tester::honours(trust, records, &previous.enrolment)
 }
 
 /// The refusal of a change to one installation's grant while an index that the change reaches

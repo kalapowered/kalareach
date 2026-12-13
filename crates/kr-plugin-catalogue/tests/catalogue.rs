@@ -3795,6 +3795,10 @@ async fn kr_req_11_11_a_move_to_a_wider_repository_is_an_increase_the_owner_conf
         .set_grant(environment(), &plugin(), InstallationGrant::none())
         .expect("the owner withdraws the grant");
 
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enable before the move");
     // The same package from the wider repository needs no grant for the tail, and may do what the
     // installation it replaces may no longer do.
     let refusal = install_as(&mut catalogue, &wide, "0.1.0", digest, &[], false)
@@ -3815,6 +3819,7 @@ async fn kr_req_11_11_a_move_to_a_wider_repository_is_an_increase_the_owner_conf
     let moved = install_as(&mut catalogue, &wide, "0.1.0", digest, &[], true)
         .await
         .expect("a move the owner confirmed");
+    assert!(moved.enabled, "the confirmed owner move lost its enable");
     assert_eq!(moved.repository, wide);
 }
 

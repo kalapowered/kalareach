@@ -49,6 +49,9 @@ pub const SEEDED: &str = "seeded:";
 /// them reads as the owner's.
 pub const LEFT_TESTER: &str = "tester_left:";
 
+/// A departed tester key cannot confer authority, whatever removed its enrolment.
+pub(crate) const TESTER_ORIGIN: &str = "tester_origin:";
+
 /// The prefix of the record that says the owner removed the enrolment the seed made.
 pub const REMOVED: &str = "removed:";
 
@@ -942,6 +945,18 @@ fn previous_choice(records: &Records<'_>, declined: &str) -> CatalogueResult<Opt
     if !records.removed_seed_keys()?.is_empty() {
         return Ok(Some("a removal record prevents automatic enrolment"));
     }
+    // Only a recorded rotation permits a successor. A lone origin cannot
+    // distinguish an interrupted rotation from a damaged owner removal.
+    for (prefix, paired) in [(TESTER_ORIGIN, LEFT_TESTER), (LEFT_TESTER, TESTER_ORIGIN)] {
+        for name in records.setting_names(prefix)? {
+            let key = &name[prefix.len()..];
+            if records.setting(&name)?.as_deref() != Some("1")
+                || records.setting(&format!("{paired}{key}"))?.as_deref() != Some("1")
+            {
+                return Ok(Some("the previous tester origin is unresolved"));
+            }
+        }
+    }
     if !records.setting_names(PROVENANCE)?.is_empty() {
         return Ok(Some("an earlier bundle already activated a repository"));
     }
@@ -985,7 +1000,7 @@ pub(crate) fn consistent_seed(records: &Records<'_>, enrolled: &Enrolled) -> Cat
     let provenance = format!("{PROVENANCE}{key}");
     if repository.id.as_str() != OFFICIAL
         || !records.setting_names(REMOVED)?.is_empty()
-        || records.has_setting(&format!("{LEFT_TESTER}{key}"))?
+        || records.tester_departed(key)?
         || records
             .setting_names(PROVENANCE)?
             .iter()
@@ -1386,6 +1401,7 @@ impl Catalogue {
                 changes.remove_enrolment(key)?;
                 changes.delete_setting(&format!("{SEEDED}{key}"))?;
                 changes.put_setting(&format!("{LEFT_TESTER}{key}"), "1")?;
+                changes.keep_tester_origin(key)?;
                 changes.delete_setting(&format!("{PROVENANCE}{key}"))?;
                 Ok((
                     installed.clone(),
@@ -1777,6 +1793,7 @@ impl Catalogue {
             for prefix in [
                 SEEDED,
                 LEFT_TESTER,
+                TESTER_ORIGIN,
                 REMOVED,
                 DECLINED,
                 SEED_INSTALLED,

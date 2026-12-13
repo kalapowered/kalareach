@@ -203,7 +203,7 @@ impl Records<'_> {
              AND EXISTS(SELECT 1 FROM settings WHERE name='setup:key' AND value=?2)
              AND EXISTS(SELECT 1 FROM settings WHERE name='seeded:' || ?2
                  AND value IN ('1','tester') AND value=(SELECT value FROM settings WHERE name='setup:lineage'))
-             AND NOT EXISTS(SELECT 1 FROM settings WHERE name='removed:' || ?2 OR name='tester_left:' || ?2)",
+             AND NOT EXISTS(SELECT 1 FROM settings WHERE name='removed:' || ?2 OR name='tester_left:' || ?2 OR name='tester_origin:' || ?2)",
              [environment.to_string(),key.to_string()],|row| row.get(0)).map_err(|source| self.failure(&source))
     }
 
@@ -310,6 +310,7 @@ impl Records<'_> {
         let consistent: bool = self.transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM settings WHERE name='seeded:' || ?1 AND value='tester')
              AND EXISTS(SELECT 1 FROM settings WHERE name='removed:' || ?1 AND value='1')
+             AND EXISTS(SELECT 1 FROM settings WHERE name='tester_origin:' || ?1 AND value='1')
              AND NOT EXISTS(SELECT 1 FROM enrolments WHERE enrolment_key=?1)
              AND NOT EXISTS(SELECT 1 FROM settings WHERE name='tester_left:' || ?1
                  OR name GLOB 'seed_provenance:*' OR name='setup:pending'
@@ -354,10 +355,11 @@ impl Records<'_> {
             return Ok(false);
         }
         let marker = self.setting(&format!("{}{original}", crate::seed::LEFT_TESTER))?;
+        let origin = self.setting(&format!("{}{original}", crate::seed::TESTER_ORIGIN))?;
         if self.holds_key(original.as_str())? {
-            return Ok(marker.as_deref() == Some("1"));
+            return Ok(marker.as_deref() == Some("1") && origin.as_deref() == Some("1"));
         }
-        Ok(marker.is_none() && has_rows)
+        Ok(marker.is_none() && origin.is_none() && has_rows)
     }
 
     // Only matching rows can corroborate a former key.
@@ -508,7 +510,7 @@ impl Changes<'_> {
             AND NOT EXISTS(SELECT 1 FROM installations)
             AND NOT EXISTS(SELECT 1 FROM retired_releases)
             AND NOT EXISTS(SELECT 1 FROM settings WHERE name GLOB 'seeded:*' OR name GLOB 'removed:*'
-                OR name GLOB 'seed_installed:*' OR name GLOB 'tester_left:*'
+                OR name GLOB 'seed_installed:*' OR name GLOB 'tester_left:*' OR name GLOB 'tester_origin:*'
                 OR (name GLOB 'setup:*' AND name NOT IN ('setup:pending','setup:checkpoint')))",
             [environment.to_string()], |row| row.get(0),
         ).map_err(|source| self.failure(&source))?;

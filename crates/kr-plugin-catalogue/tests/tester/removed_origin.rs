@@ -384,3 +384,241 @@ async fn a_removed_development_seed_keeps_its_recorded_cap() {
         );
     }
 }
+
+async fn contradictory_mark(store: Store, value: &str) {
+    let home = tempfile::tempdir().expect("directory");
+    let (db, installation, trust) = removed(home.path(), store).await;
+    let key = &installation.enrolment;
+    if !matches!(store, Store::Legacy) {
+        assert_eq!(setting(&db, "setup:lineage"), "tester");
+        assert_eq!(
+            setting(&db, "setup:key") == key.as_str(),
+            matches!(store, Store::Tracked)
+        );
+    }
+    assert_eq!(
+        db.execute(
+            "UPDATE settings SET value=?1 WHERE name=?2 AND value='tester'",
+            [value, &format!("seeded:{key}")],
+        )
+        .expect("replace the mark after removal"),
+        1
+    );
+
+    // Read both builds before the assertion so the first cannot mask the second.
+    let readers = [trust, no_tester_set()].map(|build| {
+        let mut catalogue = open(home.path());
+        catalogue.trust_as(build);
+        catalogue
+    });
+    let admitted = readers.each_ref().map(|catalogue| {
+        catalogue
+            .admissions(environment(), &[], &this_host())
+            .expect("admissions")
+            .packages
+            .len()
+    });
+    assert_eq!(
+        admitted,
+        [0, 0],
+        "a contradictory mark admitted a removed tester package (current, no tester)"
+    );
+    for catalogue in &readers {
+        check_refusal(catalogue, &installation);
+    }
+}
+
+#[tokio::test]
+async fn a_removed_format_three_tester_cannot_become_an_ordinary_seed() {
+    contradictory_mark(Store::Legacy, "1").await;
+}
+
+#[tokio::test]
+async fn a_removed_format_three_tester_cannot_become_a_development_seed() {
+    contradictory_mark(Store::Legacy, "development").await;
+}
+
+#[tokio::test]
+async fn a_removed_tester_replacement_cannot_become_an_ordinary_seed() {
+    contradictory_mark(Store::Replacement, "1").await;
+}
+
+#[tokio::test]
+async fn a_removed_tester_replacement_cannot_become_a_development_seed() {
+    contradictory_mark(Store::Replacement, "development").await;
+}
+
+#[tokio::test]
+async fn the_original_tester_lineage_outlives_a_contradictory_removal_mark() {
+    for value in ["1", "development"] {
+        contradictory_mark(Store::Tracked, value).await;
+    }
+}
+
+#[tokio::test]
+async fn genuine_development_removals_keep_their_grants_across_store_formats() {
+    for format in [2, 3, 4] {
+        let home = tempfile::tempdir().expect("directory");
+        let source = adapter(&home.path().join("source")).await;
+        let bundle = seed_bundle(&source);
+        let mut catalogue = if format == 3 {
+            // A scoped decision in a shared catalogue also raises the format to 3.
+            offline(home.path())
+        } else {
+            if format == 2 {
+                drop(offline(home.path()));
+            }
+            allocate(home.path());
+            open(home.path())
+        };
+        catalogue.trust_as(bundle.trust().clone());
+        let outcome = catalogue
+            .seed(&bundle, environment(), RepositoryBudgets::defaults())
+            .await;
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
+        let key = official_key(&catalogue);
+        let before = states(&catalogue, &[]);
+        assert_eq!(before.len(), 1);
+        assert!(!before[0].grant_cap.is_empty() && !before[0].ends_at_next_boundary);
+        catalogue
+            .remove_repository(&RepositoryId::new("official").expect("id"))
+            .expect("remove development repository");
+        let db = Connection::open(
+            catalogue
+                .root()
+                .join(kr_plugin_catalogue::db::DATABASE_FILE),
+        )
+        .expect("database");
+        let actual: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .expect("format");
+        assert_eq!(actual, format);
+        assert_eq!(setting(&db, &format!("removed:{key}")), "1");
+        assert_eq!(setting(&db, &format!("seeded:{key}")), "1");
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM settings WHERE name GLOB 'tester_origin:*'",
+                [],
+                |r| r.get::<_, u32>(0)
+            )
+            .expect("development origin"),
+            0
+        );
+        if format == 4 {
+            assert_eq!(setting(&db, "setup:lineage"), "1");
+            assert_eq!(setting(&db, "setup:key"), key.as_str());
+        }
+        for build in [no_tester_set(), another_tester_set()] {
+            catalogue.trust_as(build);
+            assert_eq!(
+                states(&catalogue, &[]),
+                before,
+                "development format {format}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_departure_record_never_explains_a_tester_removal() {
+    for store in [Store::Legacy, Store::Tracked, Store::Replacement] {
+        let home = tempfile::tempdir().expect("store");
+        let (db, installation, trust) = removed(home.path(), store).await;
+        let key = &installation.enrolment;
+        let name = format!("tester_origin:{key}");
+        for sql in [
+            "UPDATE settings SET value=X'ff' WHERE name=?1",
+            "UPDATE settings SET value='development' WHERE name=?1",
+            "DELETE FROM settings WHERE name=?1",
+        ] {
+            assert_eq!(
+                db.execute(sql, [&name]).expect("damage"),
+                1,
+                "missing departure record"
+            );
+            for build in [trust.clone(), no_tester_set()] {
+                let mut catalogue = open(home.path());
+                catalogue.trust_as(build);
+                check_refusal(&catalogue, &installation);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_departure_alone_keeps_a_removed_key_out_and_preserves_the_decision() {
+    let home = tempfile::tempdir().expect("store");
+    let (db, installation, trust) = removed(home.path(), Store::Legacy).await;
+    let key = &installation.enrolment;
+    let name = format!("tester_origin:{key}");
+    assert_eq!(
+        db.execute("UPDATE settings SET value=X'fe' WHERE name=?1", [&name])
+            .expect("damage"),
+        1,
+        "missing independent origin"
+    );
+    assert_eq!(
+        db.execute(
+            "DELETE FROM settings WHERE name IN (?1,?2)",
+            [format!("seeded:{key}"), format!("removed:{key}")]
+        )
+        .expect("lose other evidence"),
+        2
+    );
+    for build in [trust, no_tester_set()] {
+        let mut catalogue = open(home.path());
+        catalogue.trust_as(build);
+        check_refusal(&catalogue, &installation);
+        catalogue
+            .settle_tester_standing(&Owner::acting())
+            .expect("settle");
+        assert_eq!(
+            setting(&db, "tester_standing"),
+            key.as_str(),
+            "settlement missed the departure"
+        );
+    }
+    let next = adapter(&home.path().join("newer")).await;
+    let trust = tester_trust_of(&next);
+    let mut catalogue = open(home.path());
+    catalogue.trust_as(trust.clone());
+    let outcome = catalogue
+        .seed(
+            &seed_bundle_trusting(&next, trust),
+            environment(),
+            RepositoryBudgets::defaults(),
+        )
+        .await;
+    assert!(
+        !outcome.enrolled && catalogue.repositories().expect("records").is_empty(),
+        "a departure alone authorised a new root"
+    );
+}
+
+#[tokio::test]
+async fn collecting_a_departure_keeps_the_owner_removal() {
+    for store in [Store::Legacy, Store::Tracked, Store::Replacement] {
+        let home = tempfile::tempdir().expect("store");
+        let (db, installation, trust) = removed(home.path(), store).await;
+        let key = &installation.enrolment;
+        let name = format!("tester_origin:{key}");
+        assert_eq!(setting(&db, &name), "1");
+        let mut catalogue = open(home.path());
+        catalogue.trust_as(trust);
+        catalogue
+            .uninstall(environment(), &plugin())
+            .expect("uninstall");
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM settings WHERE name=?1",
+                [&name],
+                |row| row.get::<_, u32>(0)
+            )
+            .expect("records"),
+            0,
+            "unused departure survived"
+        );
+        assert_eq!(setting(&db, &format!("removed:{key}")), "1");
+        assert_eq!(setting(&db, &format!("seeded:{key}")), "tester");
+    }
+}

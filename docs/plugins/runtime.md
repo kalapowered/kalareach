@@ -1231,6 +1231,10 @@ allowed by the organisation's policy. To show this, the host must see both the t
 the removal record, and they must match the installation's enrolment key exactly. It must also
 find that the enrolment is no longer present. Missing metadata alone proves nothing.
 
+If an installation or retired release still uses the key, removal and root rotation record
+`tester_origin:<EnrolmentKey>=1`. This blocks admission until the last reference ends.
+The removal notice requires all three records to agree.
+
 If the catalogue is format 3, there must be no setup records present. If it is format 4, the
 retired tester history must be intact and consistent with the environment and the original
 enrolment key. Similarly if the root has been changed, the host must have evidence of what the

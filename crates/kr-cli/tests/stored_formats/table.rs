@@ -1057,6 +1057,7 @@ pub fn table() -> Vec<Store> {
                         "setup:origin=<EnvironmentId>|retired",
                         "setup:key=<EnrolmentKey>",
                         "setup:lineage=1|tester",
+                        "tester_origin:<EnrolmentKey>=1",
                         "setup:decision:<EnvironmentId>:<PluginId>=0:<PayloadDigest>|1:<PayloadDigest>|changed",
                     ]
                     .map(str::to_owned)
