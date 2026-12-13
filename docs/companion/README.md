@@ -184,8 +184,9 @@ may do. The launch surface is read again every few seconds while a session is on
 person takes control or gives it back, and after a launch.
 On desktop, if the prompt changes, your shortcuts won't work until you've reviewed the new
 prompt. On phone, Chat will use the prompt that was verified when you used the shortcut (or the
-first Terminal verifies if Chat had no verified prompt). If the prompt, input buffer or working
-directory changes before submission, the phone cancels the attempt.
+first Terminal verifies if Chat had no verified prompt). The phone cancels the attempt if it detects a
+change to the prompt, input buffer or working directory before submission. It also cancels a
+pending shortcut if the app pauses or loses contact or input permission.
 A launch quotes the
 prompt generation and the buffer revision of the newest read, and the host refuses a quote that has
 gone stale before anything is typed; every button is then disabled until the surface is read again.
