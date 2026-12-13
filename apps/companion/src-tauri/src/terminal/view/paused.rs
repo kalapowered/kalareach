@@ -28,6 +28,10 @@ struct Writer {
     writes: AtomicUsize,
     closed: AtomicBool,
     refuse: AtomicBool,
+    fault: AtomicBool,
+    expire: AtomicBool,
+    race: AtomicBool,
+    advanced: AtomicBool,
 }
 
 impl Writer {
@@ -63,6 +67,14 @@ impl Writer {
                 return SendOutcome::PartWent;
             }
             return SendOutcome::NoneWent;
+        }
+        // A second thread tries to advance the actual generation in the
+        // interval after admission but before the writer takes these bytes.
+        if self.race.load(Ordering::SeqCst) {
+            let advanced = std::thread::spawn(crate::launch::try_pause_shortcuts_for_test)
+                .join()
+                .expect("pause thread");
+            self.advanced.store(advanced, Ordering::SeqCst);
         }
         self.bytes
             .lock()
@@ -111,8 +123,22 @@ impl ControlTransport for Writer {
         wanted: &'a (dyn Fn() -> bool + Send + Sync),
     ) -> TransportFuture<'a, SendOutcome> {
         Box::pin(async move {
-            assert!(not_after > Instant::now());
+            let ControlFrame::Mutation(call) = frame else {
+                panic!("unexpected read")
+            };
+            let ttl = Duration::from_millis(call.requested_ttl_ms.get());
+            assert!(not_after > Instant::now() && not_after <= Instant::now() + ttl);
+            if self.fault.load(Ordering::SeqCst) {
+                return Err(kr_client::ClientError::ConnectionEnded);
+            }
+            if self.expire.load(Ordering::SeqCst) {
+                assert_eq!(not_after, Instant::now() + ttl);
+                tokio::time::sleep_until(not_after).await;
+                return Ok(SendOutcome::NoneWent);
+            }
             if self.refuse.load(Ordering::SeqCst) {
+                self.waiting.notify_one();
+                self.resume.notified().await;
                 return Ok(SendOutcome::NoneWent);
             }
             Ok(self.write(frame, wanted).await)
@@ -148,11 +174,17 @@ fn paired(prefix: bool) -> (View, Arc<Writer>) {
         writes: AtomicUsize::new(0),
         closed: AtomicBool::new(false),
         refuse: AtomicBool::new(false),
+        fault: AtomicBool::new(false),
+        expire: AtomicBool::new(false),
+        race: AtomicBool::new(false),
+        advanced: AtomicBool::new(false),
     });
     let size = Dimensions::new(80, 24);
     let session_id = SessionId::new(kr_ipc::new_uuid());
     let view = View {
-        wire: Wire::Paired(Paired::over(writer.clone(), None).unwrap()),
+        wire: Wire::Paired(
+            Paired::over(crate::places::placed_for_test(writer.clone()), None).unwrap(),
+        ),
         target: ActionTarget {
             environment_id: EnvironmentId::new(kr_ipc::new_uuid()),
             session_id: Nullable::some(session_id),
@@ -216,6 +248,8 @@ fn prepare_acquire(view: &mut View) {
 async fn acquire(prefix: bool, shortcut: bool) {
     let _serial = FOREGROUND.lock().await;
     let (mut view, writer) = paired(prefix);
+    let (publish, mut states) = tokio::sync::mpsc::unbounded_channel();
+    view.publish = Arc::new(move |state| publish.send(state).unwrap());
     if shortcut {
         prepare_acquire(&mut view);
     } else {
@@ -238,6 +272,16 @@ async fn acquire(prefix: bool, shortcut: bool) {
     assert_eq!(ending.is_some(), shortcut && prefix);
     if shortcut && !prefix {
         assert_eq!(view.lease.control().state, ControlState::Watching);
+        let TerminalViewState::Waiting { control, .. } =
+            states.try_recv().expect("cancellation was not published")
+        else {
+            panic!("wrong page state")
+        };
+        assert_eq!(control.state, ControlState::Watching);
+        assert_eq!(
+            control.ended.as_deref(),
+            Some("Start cancelled because the app paused.")
+        );
         assert_eq!(
             view.lease.control().ended.as_deref(),
             Some("Start cancelled because the app paused.")
@@ -343,15 +387,132 @@ async fn an_unsent_launch_is_definite_even_when_the_connection_has_ended() {
             writer.close();
         }
         let (tx, rx) = oneshot::channel();
-        assert_eq!(view.launch(press(true), tx).await.is_some(), closed);
+        assert!(
+            view.launch(press(true), tx).await.is_some(),
+            "stopped stream kept the view"
+        );
         assert!(view.launches.is_empty());
         let error = rx.await.unwrap().expect_err("no byte went");
         assert_eq!(error.code, ErrorCode::TerminalUnavailable);
         assert!(!error.message.contains("paused"));
         assert!(writer.bytes.lock().unwrap().is_empty());
         prepare_acquire(&mut view);
-        assert_eq!(view.dispatch().await.is_some(), closed);
+        writer.resume.notify_one();
+        assert!(
+            view.dispatch().await.is_some(),
+            "stopped stream kept the acquire"
+        );
         assert_eq!(view.lease.control().state, ControlState::Watching);
         assert!(view.lease.owed().is_none());
     }
+}
+
+async fn between_check_and_write(prefix: bool, launch: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(prefix);
+    writer.race.store(true, Ordering::SeqCst);
+    let write = async {
+        if launch {
+            let (reply, _rx) = oneshot::channel();
+            assert!(view.launch(press(true), reply).await.is_none());
+        } else {
+            prepare_acquire(&mut view);
+            assert!(view.dispatch().await.is_none());
+        }
+    };
+    let resume = async {
+        writer.waiting.notified().await;
+        writer.resume.notify_one();
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(biased;write,resume)
+    })
+    .await
+    .expect("stalled writer");
+    assert!(
+        !writer.advanced.load(Ordering::SeqCst),
+        "pause advanced after the final check"
+    );
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+    assert!(
+        crate::launch::try_pause_shortcuts_for_test(),
+        "pause stayed blocked after the poll"
+    );
+}
+
+#[tokio::test]
+async fn pause_at_first_acquire_write() {
+    between_check_and_write(false, false).await;
+}
+
+#[tokio::test]
+async fn pause_at_final_acquire_write() {
+    between_check_and_write(true, false).await;
+}
+
+#[tokio::test]
+async fn pause_at_first_launch_write() {
+    between_check_and_write(false, true).await;
+}
+
+#[tokio::test]
+async fn pause_at_final_launch_write() {
+    between_check_and_write(true, true).await;
+}
+
+#[tokio::test]
+async fn unknown_write_progress_ends_the_view_without_claiming_launch_failure() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    writer.fault.store(true, Ordering::SeqCst);
+    let (tx, rx) = oneshot::channel();
+    assert!(view.launch(press(true), tx).await.is_some());
+    view.end_launches();
+    assert_eq!(
+        rx.await.unwrap().unwrap_err().code,
+        ErrorCode::OutcomeUnknown
+    );
+    let (mut view, writer) = paired(false);
+    writer.fault.store(true, Ordering::SeqCst);
+    prepare_acquire(&mut view);
+    assert!(view.dispatch().await.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn deadline_without_delivery_keeps_the_connection_usable() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    writer.expire.store(true, Ordering::SeqCst);
+    let (tx, rx) = oneshot::channel();
+    assert!(view.launch(press(true), tx).await.is_none());
+    assert_eq!(
+        rx.await.unwrap().unwrap_err().code,
+        ErrorCode::TerminalUnavailable
+    );
+    prepare_acquire(&mut view);
+    assert!(view.dispatch().await.is_none());
+    assert_eq!(view.lease.control().state, ControlState::Watching);
+    assert!(writer.bytes.lock().unwrap().is_empty());
+    writer.resume.notify_one();
+    assert!(view.lease.request(2, true));
+    assert!(view.dispatch().await.is_none());
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_pause_after_the_last_writer_check_cannot_mask_a_stopped_stream() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    writer.refuse.store(true, Ordering::SeqCst);
+    let (tx, rx) = oneshot::channel();
+    let (ending, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.launch(press(true), tx), writer.pause())
+    })
+    .await
+    .expect("writer stopped");
+    assert!(ending.is_some());
+    let failure = rx.await.unwrap().unwrap_err();
+    assert_eq!(failure.code, ErrorCode::TerminalUnavailable);
+    assert!(!failure.message.contains("paused"));
+    assert!(writer.bytes.lock().unwrap().is_empty());
 }

@@ -430,6 +430,15 @@ impl Placed {
     }
 }
 
+#[cfg(all(test, feature = "testing"))]
+pub(crate) fn placed_for_test(inner: Arc<dyn ControlTransport>) -> Arc<dyn ControlTransport> {
+    let host = DeviceId::new(kr_ipc::new_uuid());
+    let place = Places::new(2)
+        .try_take(host, Kind::Other)
+        .expect("test place");
+    Placed::over(inner, place)
+}
+
 impl ControlTransport for Placed {
     fn supports_plugin_setup(&self) -> bool {
         self.inner.supports_plugin_setup()

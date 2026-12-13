@@ -196,22 +196,40 @@ impl Wire {
         let lifetime = Duration::from_millis(mutation.requested_ttl_ms.get());
         let frame = ControlFrame::Mutation(Box::new(mutation));
         if let (Self::Paired(paired), Some(expected)) = (&*self, foreground) {
-            let wanted = || crate::launch::foreground() == expected;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let vetoed = AtomicBool::new(false);
+            let wanted = || {
+                let current = crate::launch::foreground() == expected;
+                if !current {
+                    vetoed.store(true, Ordering::Relaxed);
+                }
+                current
+            };
             let deadline = tokio::time::Instant::now() + lifetime;
-            return match paired
-                .transport
-                .send_before(&frame, deadline, &wanted)
-                .await
-            {
+            let mut send = paired.transport.send_before(&frame, deadline, &wanted);
+            let (result, expired) = std::future::poll_fn(|cx| {
+                let _writing = crate::launch::shortcut_poll();
+                send.as_mut()
+                    .poll(cx)
+                    .map(|result| (result, tokio::time::Instant::now() >= deadline))
+            })
+            .await;
+            return match result {
                 Ok(SendOutcome::Whole) => Delivery::Sent,
-                Ok(SendOutcome::NoneWent) => Delivery::Unsent {
-                    reason: if wanted() {
-                        "This view's request could not be written."
-                    } else {
-                        "Start cancelled because the app paused."
-                    },
-                    closed: !paired.transport.can_send(),
-                },
+                Ok(SendOutcome::NoneWent) => {
+                    // A stopped control stream can leave the connection open.
+                    // Only a veto the writer saw or a deadline explains a
+                    // healthy withdrawal. A later pause proves neither.
+                    let paused = vetoed.load(Ordering::Relaxed);
+                    Delivery::Unsent {
+                        reason: if paused {
+                            "Start cancelled because the app paused."
+                        } else {
+                            "This view's request could not be written."
+                        },
+                        closed: !(paused || expired) || !paired.transport.can_send(),
+                    }
+                }
                 Ok(SendOutcome::PartWent) | Err(_) => Delivery::Lost,
             };
         }

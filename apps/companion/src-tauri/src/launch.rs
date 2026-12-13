@@ -22,13 +22,37 @@ use serde::{Deserialize, Serialize};
 // A generation can only veto a shortcut. It never goes to the host.
 static FOREGROUND: AtomicU32 = AtomicU32::new(0);
 
+static WRITING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Keep a pause out of the interval between admission and the stream write.
+/// Drop the guard on every pending poll, before waiting for capacity.
+pub(crate) fn shortcut_poll() -> std::sync::RwLockReadGuard<'static, ()> {
+    WRITING
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(crate) fn foreground() -> u32 {
     FOREGROUND.load(Ordering::SeqCst)
 }
 
 #[cfg(any(mobile, feature = "testing"))]
 fn advance_foreground() -> u32 {
+    advance_while_idle(
+        WRITING
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+#[cfg(any(mobile, feature = "testing"))]
+fn advance_while_idle(_idle: std::sync::RwLockWriteGuard<'_, ()>) -> u32 {
     FOREGROUND.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+}
+
+#[cfg(all(test, feature = "testing"))]
+pub(crate) fn try_pause_shortcuts_for_test() -> bool {
+    WRITING.try_write().map(advance_while_idle).is_ok()
 }
 
 /// Advance the native pause counter without a mobile event loop.
