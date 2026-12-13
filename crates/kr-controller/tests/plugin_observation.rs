@@ -3061,10 +3061,10 @@ async fn with_a_state_held(specs: Vec<Spec>, frames: &[serde_json::Value]) -> Op
 /// KR-REQ-24.24: a replay that ends before the runtime has confirmed it leaves the binding a fresh
 /// component that is given what the broker holds and nothing of what was replayed.
 ///
-/// A state of the component is held that covers two notifications and a request, and the runtime is
-/// lost. Two more notifications arrive while it is away. The restored component is given the first
-/// of them, and privacy mode begins and ends while it is. The replay ends at its next hand-over:
-/// the component is unbound, registered again with no state, and given the pending request alone.
+/// The saved state covers two notifications and a request. Two more notifications arrive
+/// while the runtime is down. Privacy mode starts after the restored component receives the
+/// first. The pump abandons the replay and drops its batch before privacy mode ends.
+/// The fresh component receives only the pending request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_24_24_a_replay_that_ends_early_leaves_a_fresh_component_given_the_baseline_alone() {
     let Some(world) = with_a_state_held(
