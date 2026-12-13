@@ -26,10 +26,15 @@ pub(crate) fn foreground() -> u32 {
     FOREGROUND.load(Ordering::SeqCst)
 }
 
+#[cfg(any(mobile, feature = "testing"))]
+fn advance_foreground() -> u32 {
+    FOREGROUND.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+}
+
 /// Advance the native pause counter without a mobile event loop.
 #[cfg(feature = "testing")]
 pub fn pause_shortcuts_for_test() {
-    FOREGROUND.fetch_add(1, Ordering::SeqCst);
+    advance_foreground();
 }
 
 /// The generation a shortcut takes from its palette.
@@ -42,15 +47,26 @@ pub fn shortcut_generation_for_test() -> u32 {
 pub(crate) fn pause_shortcuts(app: &tauri::AppHandle) {
     use tauri::Emitter as _;
 
-    let next = FOREGROUND.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let next = advance_foreground();
     let _ = app.emit("kr://shortcut-paused", next);
 }
 
 #[derive(Serialize)]
 pub(crate) struct PaletteRead {
-    pub foreground: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    foreground: Option<u32>,
     #[serde(flatten)]
-    pub answer: LaunchSurfaceAnswer,
+    answer: LaunchSurfaceAnswer,
+}
+
+impl PaletteRead {
+    pub(crate) fn new(read: kr_client::LaunchSurfaceRead, generation: u32) -> Self {
+        Self {
+            foreground: matches!(read, kr_client::LaunchSurfaceRead::Served(_))
+                .then_some(generation),
+            answer: read.into(),
+        }
+    }
 }
 
 /// What a read of a launch surface came to, as the page is told.

@@ -2325,7 +2325,8 @@ impl Page {
     fn take_if_free(&self, view: &str, number: u64) {
         self.input(
             view,
-            json!({"kind": "take", "number": number, "only_if_free": true}),
+            json!({"kind": "take", "number": number, "only_if_free": true,
+                "expected_foreground": companion_tauri::launch::shortcut_generation_for_test()}),
         )
         .expect("the take is taken");
     }
