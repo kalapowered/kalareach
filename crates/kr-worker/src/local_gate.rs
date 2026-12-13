@@ -14,8 +14,8 @@
 //! told: it refuses what is held exactly as `Closed` does, because a bound that carries a lease
 //! must not outlive the daemon that held the lease.
 //!
-//! Nothing here waits: a check is a read of the state under a lock that nothing else is taken
-//! under, two clock reads and an atomic, so it can be made where a lock or a writer is held.
+//! The UTC floor lookup can wait on storage. Release the gate lock before it
+//! and recheck the lease and clocks before allowing a write.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -209,13 +209,23 @@ impl LocalGate {
                 // The UTC remainder laid over the continuous clock as read above. Whichever end is
                 // earlier decides how long the work this allows may run.
                 let remaining = utc_deadline_ms.saturating_sub(self.time.settled_utc_ms());
-                let laid = boot_now.saturating_add(remaining);
+                let end = boot_deadline_ms.min(boot_now.saturating_add(remaining));
+                // The pathname check can block while the lease expires or the daemon
+                // tightens it. The settled UTC reading above includes the current floor.
+                self.recheck(bound, end)?;
                 Ok(Allowed {
-                    end_boot_ms: Some(boot_deadline_ms.min(laid)),
+                    end_boot_ms: Some(end),
                     end_utc_ms: Some(utc_deadline_ms),
                 })
             }
         }
+    }
+
+    fn recheck(&self, bound: Bound, end_boot_ms: u64) -> Result<(), Refused> {
+        if self.clock.boot_elapsed_ms() >= end_boot_ms || tightens(bound, self.lock().bound) {
+            return Err(Refused::Ended);
+        }
+        Ok(())
     }
 
     /// Whether a held method is allowed to a local caller now, decided as [`Self::check`] decides
@@ -244,7 +254,7 @@ impl LocalGate {
                 {
                     return Err(Refused::Ended);
                 }
-                Ok(())
+                self.recheck(bound, boot_deadline_ms)
             }
         }
     }
@@ -745,5 +755,91 @@ mod tests {
         );
         writes.answered(RequestId::new(9), false);
         assert!(matches!(writes.verdict(&response(9)), Verdict::Write));
+    }
+
+    #[derive(Clone, Copy)]
+    enum DuringLookup {
+        BootExpiry,
+        UtcExpiry,
+        Closed,
+        Unchanged,
+    }
+
+    async fn verdict_after_lookup(change: DuringLookup) {
+        let clock = kr_ipc::clock::ManualSharedClock::new();
+        let floor = Arc::new(kr_ipc::floor::SharedFloor::in_process(0));
+        let time = Arc::new(TimeContract::new(
+            kr_ipc::identity::boot_identity().expect("boot"),
+            "test",
+            crate::action::time::TimeSources::system().with_floor(Arc::clone(&floor)),
+        ));
+        let gate = Arc::new(LocalGate::open(Arc::new(clock.clone()), Arc::clone(&time)));
+        let deadline = time.settled_utc_ms() + 3_600_000;
+        gate.apply(
+            generation(1),
+            statement(
+                1,
+                LocalBound::Until {
+                    boot_deadline_ms: U64::new(1_000),
+                    utc_deadline_ms: U64::new(deadline),
+                },
+            ),
+        );
+        let writes = LocalWrites::new(Arc::clone(&gate), Arc::new(|| {}));
+        writes.set_local(true);
+        let request_id = RequestId::new(2);
+        writes.hold_request(request_id);
+        let frame = ControlFrame::Response(Response {
+            request_id,
+            outcome: Outcome::Ok(kr_protocol::envelope::ParamsValue::empty()),
+        });
+        let (looking, release) = time.arm_floor_look_stall(0);
+        let writer = tokio::task::spawn_blocking(move || writes.verdict(&frame));
+        tokio::time::timeout(std::time::Duration::from_secs(5), looking)
+            .await
+            .expect("lookup deadline")
+            .expect("lookup");
+        match change {
+            DuringLookup::BootExpiry => clock.advance(std::time::Duration::from_millis(1_000)),
+            DuringLookup::UtcExpiry => {
+                let _ = floor.raise(deadline);
+            }
+            DuringLookup::Closed => {
+                gate.apply(generation(1), statement(2, LocalBound::Closed));
+            }
+            DuringLookup::Unchanged => {}
+        }
+        drop(release);
+        let verdict = writer.await.expect("writer");
+        if matches!(change, DuringLookup::Unchanged) {
+            assert!(matches!(verdict, Verdict::Write));
+        } else {
+            assert!(
+                matches!(verdict, Verdict::Replace(answer) if matches!(answer.as_ref(),
+                    ControlFrame::Response(Response { request_id: id, outcome: Outcome::Error(error) })
+                    if *id == request_id && error.code == ErrorCode::PermissionDenied)),
+                "lease no longer valid after lookup"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn boot_expiry_during_the_floor_lookup_refuses_the_response() {
+        verdict_after_lookup(DuringLookup::BootExpiry).await;
+    }
+
+    #[tokio::test]
+    async fn utc_expiry_during_the_floor_lookup_refuses_the_response() {
+        verdict_after_lookup(DuringLookup::UtcExpiry).await;
+    }
+
+    #[tokio::test]
+    async fn closure_during_the_floor_lookup_refuses_the_response() {
+        verdict_after_lookup(DuringLookup::Closed).await;
+    }
+
+    #[tokio::test]
+    async fn a_current_bound_after_the_floor_lookup_allows_the_response() {
+        verdict_after_lookup(DuringLookup::Unchanged).await;
     }
 }

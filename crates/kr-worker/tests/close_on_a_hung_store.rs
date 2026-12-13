@@ -146,6 +146,23 @@ struct Host {
     _temp: kr_ipc::testing::TempHost,
 }
 
+// The first close owns the only gate that can start the drain.
+struct HeldClose(Option<kr_worker::runtime::CloseGate>);
+
+impl HeldClose {
+    fn release(&mut self) {
+        if let Some(gate) = self.0.take() {
+            gate.release();
+        }
+    }
+}
+
+impl Drop for HeldClose {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 impl Drop for Host {
     /// Stops the shell this fixture started, however the case ended.
     fn drop(&mut self) {
@@ -2116,6 +2133,7 @@ async fn a_read_of_a_session_whose_close_is_underway_and_nothing_holds_takes_it(
     let (acceptance, gate) = host
         .runtime
         .close(kr_protocol::session::ClosureReason::CloseRequested);
+    let gate = HeldClose(Some(gate));
     assert!(acceptance.initiated, "the close was admitted");
     assert_eq!(domain_state(&host), SessionState::Closing);
     drop(
@@ -2124,7 +2142,7 @@ async fn a_read_of_a_session_whose_close_is_underway_and_nothing_holds_takes_it(
             .expect("nothing holds the session once the close is admitted and its gate is kept"),
     );
     let (_, read) = read_within_its_bound(&mut reader, &host, "control closing").await;
-    gate.release();
+    drop(gate);
     assert_eq!(read.session.state, SessionState::Closing);
     assert!(
         read.launch_profile.0.is_some(),
@@ -2538,13 +2556,26 @@ async fn an_event_snapshot_does_not_copy_the_foreground_script() {
 // without replacing the process-wide panic hook.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn teardown_during_unwinding_finishes_an_active_drain() {
+    unwind_after_close(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn teardown_during_unwinding_releases_the_original_close_gate() {
+    unwind_after_close(true).await;
+}
+
+async fn unwind_after_close(held: bool) {
     let host = host().await;
     let runtime = Arc::clone(&host.runtime);
     let (accepted, gate) = runtime.close(kr_protocol::session::ClosureReason::CloseRequested);
+    let mut gate = HeldClose(Some(gate));
     assert!(accepted.initiated);
-    gate.release();
+    if !held {
+        gate.release();
+    }
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _host = host;
+        let _gate = gate;
         std::panic::resume_unwind(Box::new("fixture unwind"));
     }))
     .expect_err("the original panic propagates");

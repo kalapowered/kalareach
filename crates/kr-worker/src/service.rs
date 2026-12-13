@@ -712,6 +712,8 @@ pub struct WorkerService {
     #[cfg(feature = "testing")]
     read_reply_stall: crate::testing::Stall,
     #[cfg(feature = "testing")]
+    read_stamp_stall: crate::testing::Stall,
+    #[cfg(feature = "testing")]
     read_checks: std::sync::atomic::AtomicU64,
     /// A stop in a stream's delivery task, right after it has taken a change of the launch surface
     /// and before it reads the input domain, which this host's own tests arm to have further
@@ -1719,6 +1721,8 @@ impl WorkerService {
             delivery_frame_stall: Arc::new(crate::testing::Stall::default()),
             #[cfg(feature = "testing")]
             read_reply_stall: crate::testing::Stall::default(),
+            #[cfg(feature = "testing")]
+            read_stamp_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             read_checks: std::sync::atomic::AtomicU64::new(0),
             #[cfg(feature = "testing")]
@@ -3047,6 +3051,18 @@ impl WorkerService {
     #[must_use]
     pub fn read_checks(&self) -> u64 {
         self.read_checks.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Stops a local read after the privacy stamp and before its handler starts.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stall_stamped_read(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.read_stamp_stall.arm()
     }
 
     /// Stops a completed local read before its reply reaches the writer.
@@ -15184,6 +15200,8 @@ impl<'a> ReadPrivacy<'a> {
         service
             .read_checks
             .fetch_add(1, std::sync::atomic::Ordering::Release);
+        #[cfg(feature = "testing")]
+        service.read_stamp_stall.stand();
         Some(stamp)
     }
 
@@ -15430,6 +15448,14 @@ async fn write_frame_held(
                         return false;
                     }
                 }
+            }
+            // The first lease lookup may have exhausted the budget, including
+            // when it replaced this read with a refusal and cleared the hold.
+            if privacy.is_some() && started.elapsed() >= crate::runtime::ACCEPTANCE_WRITE_TIMEOUT {
+                if offered && !begun {
+                    sender.withdraw_unstarted();
+                }
+                return false;
             }
             // A frame an earlier writer offered and none of whose bytes went (its write was given
             // up while it waited for room) is nobody's to finish: this writer holds the turn, so it
