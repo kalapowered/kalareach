@@ -671,7 +671,7 @@ fn ended_by(refusal: &ProtocolError) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use kr_protocol::input::InputLeaseState;
     use kr_protocol::limits::MAX_INPUT_FRAME_LEN;
@@ -1018,7 +1018,10 @@ mod tests {
 
     /// The session's snapshot as a take only where the lease is free reads it: the lease at `epoch`,
     /// held by another attachment when `held`.
-    fn snapshot(epoch: u64, held: bool) -> Result<ParamsValue, ProtocolError> {
+    pub(in crate::terminal) fn snapshot(
+        epoch: u64,
+        held: bool,
+    ) -> Result<ParamsValue, ProtocolError> {
         use kr_protocol::attachment::GeometryState;
         use kr_protocol::ids::{
             AttachmentId, EnvironmentId, GeometryEpoch, SessionEpoch, SessionId,
