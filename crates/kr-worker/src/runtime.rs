@@ -2003,6 +2003,23 @@ impl SessionRuntime {
         (acceptance, gate)
     }
 
+    /// Cancels the tasks of a closed test session and waits for them to stop.
+    /// Call this on a blocking thread before shutting down the test executor.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn stop_tasks_for_tests(&self, deadline: Instant) -> bool {
+        for task in &self.tasks.0 {
+            task.abort();
+        }
+        while self.tasks.0.iter().any(|task| !task.is_finished()) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
     /// Whether the supervision is in the middle of a look at the session, for the host's own tests.
     /// It compiles to nothing without the `testing` feature, and no shipped build enables it.
     #[cfg(feature = "testing")]
