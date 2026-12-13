@@ -4092,19 +4092,17 @@ async fn a_file_of_the_agents_this_host_cannot_read_is_the_requests_own_refusal(
     let (temp, controller, _clock) = daemon().await;
     let (connection_id, actor_id) = admitted(&controller).await;
     let project = tempfile::TempDir::new().expect("a project directory of this test's own");
-    // The skill's documentation is a directory where the installation would put a file, which
-    // reading as a file refuses.
-    let skills = project
-        .path()
-        .join(".agents")
-        .join("skills")
-        .join(kr_protocol::skill::SKILL_NAME);
-    std::fs::create_dir_all(skills.join("SKILL.md")).expect("a directory stands in the way");
-
+    // The server configuration has to be UTF-8. This is a real read failure
+    // even for a host that can read every file on the machine.
+    let config = project.path().join(".codex").join("config.toml");
+    std::fs::create_dir(config.parent().expect("a parent")).expect("configuration directory");
+    let bytes = [0xff_u8, 0xfe];
+    std::fs::write(&config, bytes).expect("invalid UTF-8");
+    let request = installation_in(&temp, project.path());
     let refused = controller
         .agent_tools_change(
             &actor_id,
-            &installation_in(&temp, project.path()),
+            &request,
             Method::AgentToolsInstall,
             carried_on(&controller, connection_id),
         )
@@ -4113,10 +4111,83 @@ async fn a_file_of_the_agents_this_host_cannot_read_is_the_requests_own_refusal(
         !refused.is_copied() && refused.origin() != crate::given::Origin::Withheld,
         "nothing about the request's own files names a record"
     );
+    let error = refused
+        .into_answer_for_test()
+        .expect_err("the read must fail");
     assert!(matches!(
-        refused.into_answer_for_test(),
-        Err(crate::error::ControllerError::Storage { .. })
+        error,
+        crate::error::ControllerError::Storage { .. }
     ));
+    assert_eq!(
+        error.to_protocol_error().code,
+        ErrorCode::StorageUnavailable
+    );
+    assert_eq!(
+        std::fs::read(&config).expect("original configuration"),
+        bytes
+    );
+    assert!(!project.path().join(".agents").try_exists().expect("skills"));
+    assert_no_installation(&controller, &actor_id, request.action_id);
+}
+
+fn assert_no_installation(controller: &Controller, actor: &ActorId, action: ActionId) {
+    let state = controller.paths.state_dir();
+    assert!(
+        !crate::agent_tools::holds_installation_action(state, actor, action)
+            .expect("the action record can be checked")
+    );
+    assert!(installation_record(state).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_directory_at_the_skill_file_is_refused_before_any_installation_write() {
+    let (temp, controller, _clock) = daemon().await;
+    let (connection_id, actor_id) = admitted(&controller).await;
+    let project = tempfile::TempDir::new().expect("a project directory of this test's own");
+    let skills = project
+        .path()
+        .join(".agents")
+        .join("skills")
+        .join(kr_protocol::skill::SKILL_NAME);
+    let directory = skills.join("SKILL.md");
+    std::fs::create_dir_all(&directory).expect("a directory stands in the way");
+    let kept = directory.join("kept");
+    std::fs::write(&kept, b"unchanged").expect("a file in that directory");
+
+    let request = installation_in(&temp, project.path());
+    let refused = controller
+        .agent_tools_change(
+            &actor_id,
+            &request,
+            Method::AgentToolsInstall,
+            carried_on(&controller, connection_id),
+        )
+        .await;
+    assert!(!refused.is_copied() && refused.origin() != crate::given::Origin::Withheld);
+    let error = refused
+        .into_answer_for_test()
+        .expect_err("a directory is not a skill file");
+    assert!(
+        matches!(&error, crate::error::ControllerError::PermissionDenied { detail }
+        if detail.contains("SKILL.md") && detail.contains("this host did not write it"))
+    );
+    assert_eq!(error.to_protocol_error().code, ErrorCode::PermissionDenied);
+    assert!(
+        directory
+            .symlink_metadata()
+            .expect("the directory remains")
+            .is_dir()
+    );
+    assert_eq!(std::fs::read(&kept).expect("original file"), b"unchanged");
+    assert_eq!(std::fs::read_dir(&skills).expect("skill files").count(), 1);
+    assert!(
+        !project
+            .path()
+            .join(".codex")
+            .try_exists()
+            .expect("configuration")
+    );
+    assert_no_installation(&controller, &actor_id, request.action_id);
 }
 
 use super::the_end_of_a_write_is_told_under_its_authority::not_shown;
