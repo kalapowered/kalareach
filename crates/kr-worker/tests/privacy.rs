@@ -1139,13 +1139,20 @@ fn launch(
     )
 }
 
-/// Waits until the session's shell has printed something, and fails with how long it waited.
-async fn first_output(runtime: &kr_worker::runtime::SessionRuntime) {
+/// A pre-existing cursor cannot stand in for new output. The screen works even when retention is off.
+async fn screen_shows(runtime: &kr_worker::runtime::SessionRuntime, marker: &str) {
     let started = tokio::time::Instant::now();
-    while runtime.session().output_cursor() == 0 {
+    while !runtime
+        .session()
+        .engine()
+        .visible_text()
+        .lines
+        .iter()
+        .any(|line| line == marker)
+    {
         assert!(
             started.elapsed() < FIRST_OUTPUT,
-            "the shell printed nothing in {:?}",
+            "the shell did not display {marker} in {:?}",
             started.elapsed()
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -1156,7 +1163,9 @@ async fn first_output(runtime: &kr_worker::runtime::SessionRuntime) {
 async fn end(runtime: &std::sync::Arc<kr_worker::runtime::SessionRuntime>) {
     let (_, gate) = runtime.close(kr_protocol::session::ClosureReason::CloseRequested);
     gate.release();
-    let _ = tokio::time::timeout(FIRST_OUTPUT, runtime.wait_closed()).await;
+    tokio::time::timeout(FIRST_OUTPUT, runtime.wait_closed())
+        .await
+        .expect("the session closed");
 }
 
 /// A session launched while privacy mode is on holds the generation before its shell runs, so none
@@ -1173,7 +1182,7 @@ async fn a_session_launched_under_privacy_mode_retains_none_of_what_its_shell_fi
         std::fs::create_dir_all(journal.parent().expect("a parent")).expect("the directory");
         let runtime = start_printing(&temp, session_id, journal.clone(), privacy)
             .unwrap_or_else(|failure| panic!("the session launches: {:?}", failure.error));
-        first_output(&runtime).await;
+        screen_shows(&runtime, "printed before any notice").await;
         {
             let session = runtime.session();
             assert!(session.output_cursor() > 0, "the shell's output arrived");
@@ -1235,7 +1244,20 @@ async fn a_launch_under_privacy_mode_that_cannot_be_recorded_does_not_start_a_sh
     let journal = blocked(&temp, session_id);
     let runtime = start_printing(&temp, session_id, journal, launched(2, false))
         .unwrap_or_else(|failure| panic!("an off launch starts: {:?}", failure.error));
-    first_output(&runtime).await;
+    screen_shows(&runtime, "printed before any notice").await;
+    {
+        let session = runtime.session();
+        assert!(session.privacy_cleanup_failure().is_some());
+        assert_eq!(session.retained_output_bytes(), 0);
+        assert!(
+            session
+                .history_page(0, 4096)
+                .unwrap()
+                .bytes
+                .as_slice()
+                .is_empty()
+        );
+    }
     end(&runtime).await;
 }
 
@@ -1489,33 +1511,50 @@ fn a_session_reopened_under_privacy_mode_serves_no_retained_byte_before_its_firs
     assert_eq!(told(&reopened), owing, "and a reader is told the same");
 }
 
-/// Makes the stored privacy record unreadable before the next open.
-fn unreadable_privacy_config(earlier_output: bool) -> (kr_ipc::testing::TempHost, SessionConfig) {
-    let (temp, mut session) = session_on_disk();
-    let session_id = session.summary().session_id;
-    if earlier_output {
-        session.ingest_output(&[b'x'; 4096]).expect("output");
-    }
-    drop(session);
-    let journal = temp.environment().journal_database(session_id);
-    rusqlite::Connection::open(&journal)
-        .expect("the journal")
-        .execute(
-            "UPDATE privacy SET generation = 'unreadable' WHERE id = 1",
-            [],
-        )
-        .expect("the record is made unreadable");
-    let config = config_at(&temp, session_id, journal);
-    (temp, config)
+fn damage_privacy(journal: &std::path::Path) {
+    assert_eq!(
+        rusqlite::Connection::open(journal)
+            .expect("journal")
+            .execute(
+                "UPDATE privacy SET generation = 'unreadable' WHERE id = 1",
+                []
+            )
+            .expect("the record is made unreadable"),
+        1
+    );
+}
+
+// The first read fails during creation. No earlier session ran here.
+fn fresh_with_unreadable_privacy() -> (kr_ipc::testing::TempHost, Session, SessionId) {
+    let temp = kr_ipc::testing::TempHost::create();
+    let id = SessionId::new(kr_ipc::new_uuid());
+    let path = temp.environment().journal_database(id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut config = config_at(&temp, id, path);
+    // The first two foreground reads must see the same image.
+    config.shell.program = "/bin/sleep".to_owned();
+    config.shell.arguments = vec!["60".to_owned()];
+    let session = Session::open_with_initial_journal(config, |path| {
+        drop(kr_worker::journal::Journal::open(path).expect("new journal"));
+        damage_privacy(path);
+    })
+    .expect("session");
+    (temp, session, id)
 }
 
 fn reopened_with_an_unreadable_privacy_record(
     earlier_output: bool,
 ) -> (kr_ipc::testing::TempHost, Session, SessionId) {
-    let (temp, config) = unreadable_privacy_config(earlier_output);
-    let session_id = config.session_id;
-    let reopened = Session::open(config).expect("opens again");
-    (temp, reopened, session_id)
+    let (temp, mut session) = session_on_disk();
+    let id = session.id();
+    if earlier_output {
+        session.ingest_output(&[b'x'; 4096]).expect("output");
+    }
+    drop(session);
+    let journal = temp.environment().journal_database(id);
+    damage_privacy(&journal);
+    let reopened = Session::open(config_at(&temp, id, journal)).expect("opens again");
+    (temp, reopened, id)
 }
 
 fn put_the_privacy_record_right(
@@ -1542,13 +1581,17 @@ async fn a_delayed_name_cannot_outlive_recovery_at_the_same_generation() {
     use kr_worker::application::{Following, Producer};
 
     const BOUND: Duration = Duration::from_secs(30);
-    let (temp, mut config) = unreadable_privacy_config(false);
-    let id = config.session_id;
-    // A stable image for both pairs of foreground reads.
-    config.shell.program = "/bin/sleep".to_owned();
-    config.shell.arguments = vec!["60".to_owned()];
-    let runtime = kr_worker::runtime::start(config, Arc::new(kr_ipc::clock::SystemSharedClock))
+    let (temp, mut session, id) = fresh_with_unreadable_privacy();
+    session
+        .launch()
         .expect("a session with its privacy record unreadable");
+    let runtime = Arc::new(
+        kr_worker::runtime::SessionRuntime::start(
+            session,
+            Arc::new(kr_ipc::clock::SystemSharedClock),
+        )
+        .expect("runtime"),
+    );
     let producer = Producer::new(Arc::downgrade(&runtime));
     let agents = Arc::new(kr_worker::signals::Agents::new(
         Arc::new(kr_worker::notices::SessionNotices::default()),
@@ -1661,7 +1704,7 @@ fn a_session_that_cannot_read_its_state_serves_no_byte_and_keeps_its_history_who
 
 #[test]
 fn a_session_that_reads_its_state_as_off_retains_what_arrives_after_it() {
-    let (temp, mut session, session_id) = reopened_with_an_unreadable_privacy_record(false);
+    let (temp, mut session, session_id) = fresh_with_unreadable_privacy();
     session.ingest_output(b"during").expect("output");
     assert_eq!(
         session.retained_output_bytes(),
@@ -2548,7 +2591,7 @@ async fn a_fresh_off_launch_owns_its_first_command_before_the_first_notice() {
     let path = temp.environment().journal_database(id);
     std::fs::create_dir_all(path.parent().expect("parent")).expect("journal directory");
     let runtime = start_printing(&temp, id, path, launched(2, false)).expect("fresh launch");
-    first_output(&runtime).await;
+    screen_shows(&runtime, "printed before any notice").await;
     {
         let mut session = runtime.session();
         let recorded = session.journal().unwrap().read_privacy().unwrap().unwrap();
@@ -2674,26 +2717,57 @@ async fn a_recovered_off_launch_requires_the_recorded_generation() {
         .unwrap();
     session.disable_privacy(PrivacyGeneration::new(4)).unwrap();
     session.ingest_output(b"keep").expect("output");
+    let original = session.journal().unwrap().read_privacy().unwrap();
     drop(session);
-    for generation in [6, 2] {
-        let result = start_printing(&temp, id, path.clone(), launched(generation, false));
-        let Err(failure) = result else {
-            end(&result.unwrap()).await;
-            panic!("recovery ignored conflicting off generation");
-        };
-        assert!(!failure.shell_may_run);
+    for privacy in [
+        launched(4, false),
+        launched(6, false),
+        launched(2, false),
+        launched(5, true),
+    ] {
+        refuse_root(&temp, id, privacy).await;
+        assert_spool(&temp, id, b"keep");
+        let journal = kr_worker::journal::Journal::open_read_only(&path).unwrap();
+        assert_eq!(journal.read_privacy().unwrap(), original);
+        assert!(journal.read_closure(id).unwrap().is_none());
     }
-    let runtime = start_printing(&temp, id, path, launched(4, false)).expect("matching recovery");
+    for generation in [6, 2, 4] {
+        let mut recovered = Session::open(config_at(&temp, id, path.clone())).expect("recovery");
+        let applied = recovered.take_launch_privacy(&launched(generation, false));
+        if generation == 4 {
+            applied.expect("matching recovery");
+            assert_eq!(
+                recovered.history_page(0, 4).unwrap().bytes.as_slice(),
+                b"keep"
+            );
+        } else {
+            assert!(
+                applied.is_err(),
+                "recovery ignored conflicting off generation"
+            );
+        }
+        assert_eq!(
+            recovered.journal().unwrap().read_privacy().unwrap(),
+            original
+        );
+        assert!(
+            recovered.ingest_output(b"new").is_err(),
+            "recovery accepted new bytes"
+        );
+        assert_spool(&temp, id, b"keep");
+    }
+    damage_privacy(&path);
+    refuse_root(&temp, id, launched(4, false)).await;
+    assert_spool(&temp, id, b"keep");
+    let mut recovered = Session::open(config_at(&temp, id, path)).expect("recovery");
+    assert!(recovered.privacy_cleanup_failure().is_some());
+    assert_eq!(recovered.retained_output_bytes(), 0);
+    put_the_privacy_record_right(&temp, id, 4, 0);
+    recovered.collect_expired();
     assert_eq!(
-        runtime
-            .session()
-            .history_page(0, 4)
-            .unwrap()
-            .bytes
-            .as_slice(),
+        recovered.history_page(0, 4).unwrap().bytes.as_slice(),
         b"keep"
     );
-    end(&runtime).await;
 }
 
 #[test]
@@ -2758,15 +2832,16 @@ async fn a_new_journal_cannot_vouch_for_an_existing_spool() {
     let mut session = Session::open(config).expect("old spool");
     session.ingest_output(b"earlier output").expect("output");
     drop(session);
-    let runtime = start_printing(&temp, id, path, launched(2, false)).expect("degraded launch");
-    {
-        let mut session = runtime.session();
-        session.collect_expired();
-        assert_eq!(session.retained_output_bytes(), 0, "orphaned spool visible");
-        assert!(session.disable_privacy(PrivacyGeneration::new(2)).is_err());
-        assert!(segments(&temp, id) > 0);
-    }
-    end(&runtime).await;
+    refuse_root(&temp, id, launched(2, false)).await;
+    assert!(!path.exists(), "orphan acquired a journal");
+    assert_spool(&temp, id, b"earlier output");
+    let mut session = Session::open(config_at(&temp, id, path.clone())).expect("store recovery");
+    session.collect_expired();
+    assert_eq!(session.retained_output_bytes(), 0, "orphaned spool visible");
+    assert!(session.disable_privacy(PrivacyGeneration::new(2)).is_err());
+    assert!(segments(&temp, id) > 0);
+    assert!(!path.exists());
+    assert_spool(&temp, id, b"earlier output");
 }
 
 #[test]
@@ -2935,4 +3010,152 @@ fn a_session_opened_for_recovery_cannot_launch_a_shell() {
     }
     assert!(recovered.closure().is_none());
     assert!(!temp.root().join("second-shell").exists());
+}
+
+fn assert_spool(temp: &kr_ipc::testing::TempHost, id: SessionId, expected: &[u8]) {
+    use kr_worker::history::{OutputHistory, SpoolLayout};
+    let history =
+        OutputHistory::read_spool(temp.environment().session_spool(id), SpoolLayout::DEFAULT)
+            .expect("archive");
+    assert_eq!(history.next_cursor(), expected.len() as u64);
+    assert_eq!(history.page(0, 4096).unwrap().bytes.as_slice(), expected);
+    assert!(
+        history
+            .page(history.next_cursor(), 1)
+            .unwrap()
+            .bytes
+            .as_slice()
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_discard_boundary_does_not_start_a_new_stream() {
+    let (temp, mut session) = session_on_disk();
+    let id = session.id();
+    session.ingest_output(b"keep").unwrap();
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .unwrap();
+    assert_eq!(segments(&temp, id), 0);
+    drop(session);
+    refuse_root(&temp, id, launched(1, true)).await;
+    let path = temp.environment().journal_database(id);
+    let mut recovered = Session::open(config_at(&temp, id, path)).expect("recovery");
+    assert_eq!(recovered.output_cursor(), 4);
+    assert_eq!(recovered.retained_output_bytes(), 0);
+    assert!(recovered.ingest_output(b"NEXT").is_err());
+    assert_eq!(recovered.output_cursor(), 4);
+    assert!(recovered.privacy().is_enabled());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_new_session_receives_the_next_shell_output() {
+    let (temp, mut previous) = session_on_disk();
+    previous.ingest_output(b"old").unwrap();
+    let earlier = previous.id();
+    drop(previous);
+    refuse_root(&temp, earlier, launched(0, false)).await;
+    let id = SessionId::new(kr_ipc::new_uuid());
+    let resume = temp.root().join("resume");
+    let mut config = marker_config(&temp, id);
+    let marker = kr_worker::testing::shell_quoted(&temp.root().join("second-shell"));
+    let go = kr_worker::testing::shell_quoted(&resume);
+    config.shell = kr_worker::testing::posix_script(&format!(
+        "printf started > {marker}; printf keep; n=0; while [ ! -f {go} ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done; [ -f {go} ] && printf NEXT-7f31; sleep 30"
+    ));
+    let runtime = launch(config, launched(2, false)).expect("fresh");
+    screen_shows(&runtime, "keep").await;
+    assert_eq!(
+        std::fs::read(temp.root().join("second-shell")).unwrap(),
+        b"started"
+    );
+    #[cfg(unix)]
+    assert_eq!(runtime.session().output_cursor(), 4);
+    let identity = runtime.session().root_identity().expect("root");
+    std::fs::write(resume, b"go").unwrap();
+    screen_shows(&runtime, "keepNEXT-7f31").await;
+    {
+        let session = runtime.session();
+        assert_eq!(session.root_identity().unwrap(), identity);
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                session.history_page(4, 4096).unwrap().bytes.as_slice(),
+                b"NEXT-7f31"
+            );
+            assert_eq!(session.output_cursor(), 13);
+            assert_eq!(session.engine().settled_cursor(), 13);
+            assert_eq!(session.engine().output_cursor(), 13);
+        }
+    }
+    end(&runtime).await;
+    assert_spool(&temp, earlier, b"old");
+    let path = temp.environment().journal_database(id);
+    let read_closure = || {
+        kr_worker::journal::Journal::open_read_only(&path)
+            .unwrap()
+            .read_closure(id)
+            .unwrap()
+            .expect("closure")
+    };
+    let original = read_closure();
+    drop(runtime);
+    std::fs::remove_file(temp.root().join("second-shell")).unwrap();
+    refuse_root(&temp, id, launched(2, false)).await;
+    assert_eq!(read_closure(), original);
+}
+
+#[test]
+fn an_initial_journal_fixture_cannot_run_over_an_old_identity() {
+    let (temp, session) = session_on_disk();
+    let id = session.id();
+    drop(session);
+    assert!(
+        Session::open_with_initial_journal(marker_config(&temp, id), |_| panic!(
+            "old journal reached the callback"
+        ))
+        .is_err()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_journal_sidecar_alone_blocks_a_new_execution() {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let temp = kr_ipc::testing::TempHost::create();
+        let id = SessionId::new(kr_ipc::new_uuid());
+        let path = temp.environment().journal_database(id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        std::fs::write(&sidecar, b"earlier").unwrap();
+        refuse_root(&temp, id, launched(0, false)).await;
+        assert!(
+            !path.exists() && !temp.environment().session_spool(id).exists(),
+            "sidecar was treated as new"
+        );
+        assert_eq!(std::fs::read(&sidecar).unwrap(), b"earlier");
+    }
+}
+
+#[test]
+fn a_recovered_session_cannot_feed_output_or_start_the_runtime() {
+    let (temp, session) = session_on_disk();
+    let id = session.id();
+    drop(session);
+    let mut session = Session::open(marker_config(&temp, id)).unwrap();
+    assert!(
+        session.ingest_output(b"new").is_err(),
+        "recovery accepted new bytes"
+    );
+    assert_eq!(session.output_cursor(), 0);
+    assert!(session.engine().visible_text().lines.is_empty());
+    assert!(
+        kr_worker::runtime::SessionRuntime::start(
+            session,
+            std::sync::Arc::new(kr_ipc::clock::SystemSharedClock)
+        )
+        .is_err()
+    );
+    assert_spool(&temp, id, b"");
 }
