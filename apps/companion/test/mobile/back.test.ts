@@ -47,7 +47,7 @@ describe('what is new among the things that wait', () => {
 })
 
 describe('what the bar says of where a session is', () => {
-  const where: Where = { title: 'reconnect', application: 'Codex', folder: 'kalareach', computer: 'studio' }
+  const where: Where = { title: 'reconnect', application: 'Codex', listedAt: 50, folder: 'kalareach', computer: 'studio' }
 
   it('titles the bar with the list’s words, or with the plain word where no list named the session', () => {
     expect(titleOf(where)).toBe('reconnect')

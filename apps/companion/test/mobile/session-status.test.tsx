@@ -42,7 +42,7 @@ function Bar({ sessionId, connected }: { readonly sessionId: string; readonly co
       openings.end(sessionId, token)
     }
   }, [openings, sessionId])
-  useSessionStatus(sessionId, connected, null)
+  useSessionStatus(sessionId, connected, null, null)
   return null
 }
 
@@ -87,10 +87,11 @@ async function delayed() {
       pending.push((session) => resolve({ ...read, session }))
     })
   }
+  const listedAt = Date.now()
   const view = renderHook(
     (environmentId: string | null) => ({
       ...useApp(),
-      ...useSessionStatus(FIRST, environmentId !== null, environmentId)
+      ...useSessionStatus(FIRST, environmentId !== null, environmentId, listedAt)
     }),
     {
       initialProps: busy.environment_id as string | null,

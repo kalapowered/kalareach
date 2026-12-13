@@ -176,6 +176,7 @@ function draw(
       <BackStackProvider source={port}>
         <Opened host={host} session={session} token={OPENING} grantId={given.grantId ?? null} />
         <CloseSession
+          agent={session === SESSION ? 'Claude Code' : null}
           sessionId={session}
           holdsClose={given.holdsClose ?? true}
           target={44}
@@ -1127,20 +1128,18 @@ describe('a close that left and of which nobody knows what became', () => {
   })
 
   it('has sent nothing where the failure comes before the call: the sheet stays with its reason and the close is offered again', async () => {
-    // The sheet reads the session as it opens, for the name of the agent, and gets an ordinary answer.
     // The read that the close makes has no session in it: the subject of the close cannot be made.
     let reads = 0
     const { closes, onClosed } = draw({
       read: () => {
         reads += 1
-        const answer = reads === 1 ? { session: { application: null, application_state: null } } : {}
-        return Promise.resolve(answer as never)
+        return Promise.resolve({} as never)
       }
     })
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
     const reason = await screen.findByTestId('close-session-refusal')
-    expect(reads, 'one read as the sheet opened, one for the close').toBe(2)
+    expect(reads, 'only the confirmed close requests the session epoch').toBe(1)
     // The sheet's own words for a close that was not done, and not the engine's ("Cannot read properties of undefined").
     expect(reason.textContent).toBe('Not closed. Try again.')
     expect(closes).toHaveLength(0)

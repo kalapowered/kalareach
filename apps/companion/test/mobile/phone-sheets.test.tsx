@@ -274,7 +274,7 @@ const SHEETS: readonly PhoneSheet[] = [
         frame(
           <>
             <Opened port={port} token="opening-one" />
-            <CloseSession sessionId={SESSION} holdsClose target={44} onClosed={noop} />
+            <CloseSession sessionId={SESSION} agent={null} holdsClose target={44} onClosed={noop} />
           </>
         )
       )

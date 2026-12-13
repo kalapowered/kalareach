@@ -12,16 +12,17 @@ import { ask } from './call'
 
 interface Answer {
   readonly scope: { readonly sessionId: string | undefined }
-  readonly askedAt: number
-  readonly status: Status
-  readonly application: string | null
+  readonly askedAt: number | null
+  readonly status: Status | null
+  readonly application: string | null | undefined
 }
 
 /** The bar and caption share one answer. Only the initial wait may show the list's application. */
 export function useSessionStatus(
   sessionId: string | undefined,
   connected: boolean | null,
-  environmentId: string | null
+  environmentId: string | null,
+  listedAt: number | null
 ): { status: Status | null; application: string | null | undefined } {
   const { port, openings, sessionAnswers } = useApp()
   const subscribe = useCallback((listener: () => void) => openings.subscribe(listener), [openings])
@@ -34,7 +35,12 @@ export function useSessionStatus(
   )
   const [answer, setAnswer] = useState<Answer | null>(null)
 
-  if (answer !== null && answer.scope.sessionId !== sessionId) setAnswer(null)
+  // Bind the list name to the first opening before its read answers.
+  if (answer !== null && answer.scope.sessionId !== sessionId) {
+    setAnswer(null)
+  } else if (answer === null && sessionId !== undefined && (opening?.standing != null || connected === false)) {
+    setAnswer({ scope, askedAt: listedAt, status: null, application: open && connected !== false ? undefined : null })
+  }
 
   useEffect(() => {
     const { sessionId, open, token, port, environmentId } = scope
@@ -47,8 +53,14 @@ export function useSessionStatus(
     function start(draft: boolean) {
       const order = ++requested
       const askedAt = Date.now()
-      return (session: SessionReadResult['session']) => {
-        if (!live || order <= accepted || session.session_id !== sessionId) return
+      return (session: SessionReadResult['session'] | null) => {
+        if (!live || order <= accepted) return
+        if (session === null) {
+          live = false
+          setAnswer({ scope, askedAt: null, status: null, application: null })
+          return
+        }
+        if (session.session_id !== sessionId) return
         if (environmentId !== null && session.environment_id !== environmentId) return
         if (!openings.isCurrent(session.session_id, token)) return
         accepted = order
@@ -66,7 +78,10 @@ export function useSessionStatus(
       return ask(() => port.sessionRead({ session_id: sessionId })).then(
         (read) => receive(read.session),
         (failure: unknown) => {
-          if (failureCode(failure) === 'PERMISSION_DENIED') cadence.stop()
+          if (failureCode(failure) === 'PERMISSION_DENIED') {
+            receive(null)
+            cadence.stop()
+          }
         }
       )
     }, ATTENTION_READ_CADENCE_MS)
@@ -79,7 +94,8 @@ export function useSessionStatus(
   }, [scope, sessionAnswers, openings])
 
   const current = answer?.scope === scope ? answer : null
-  const fresh = useFresh(current?.askedAt ?? null)
-  if (current !== null && fresh) return { status: current.status, application: current.application }
-  return { status: null, application: answer?.scope.sessionId === sessionId ? null : undefined }
+  const fresh = useFresh(answer === null ? listedAt : (current?.askedAt ?? null))
+  if (!fresh || connected === false) return { status: null, application: null }
+  if (current !== null) return { status: current.status, application: current.application }
+  return { status: null, application: answer === null ? undefined : null }
 }

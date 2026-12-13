@@ -75,7 +75,7 @@ interface Row {
   /** The application in front in the session, or null for a shell. */
   readonly application: string | null
   readonly status: Status
-  /** The application, the views attached and the stock shell label, as far as each is known. */
+  /** The views attached and the stock shell label, where known. */
   readonly meta: string
 }
 
@@ -98,10 +98,7 @@ function rowOf(session: SessionListResult['sessions'][number]): Row {
     createdAtMs: Number(session.created_at_ms),
     application: applicationName(session),
     status: sessionStatus(session),
-    // The application in the foreground comes first, as it does in the desktop's list. A stock
-    // shell is labelled wherever the session is listed.
     meta: [
-      applicationName(session),
       session.state === 'live' ? viewsAttached(session.attachment_count) : null,
       session.shell_mode === 'native_compat' ? 'Stock shell' : null
     ]
@@ -420,6 +417,8 @@ export function MobileSessions({
       {hasRows ? (
         <ul className="pl-list" aria-labelledby={heading === null ? undefined : 'own-sessions-heading'}>
           {rows.map((row) => {
+            const application = fresh && !failure?.refused ? row.application : null
+            const meta = [application, row.meta].filter(Boolean).join(' · ')
             const described = descriptions.get(row.id)
             const label = sourceLabel(described)
             const activity = activityLine(described)
@@ -436,7 +435,8 @@ export function MobileSessions({
                   onClick={() => {
                     onOpen(row.id, undefined, {
                       title: shownTitle(row.directory ?? `Session ${row.number}`, described),
-                      application: row.application,
+                      application,
+                      listedAt: readAt,
                       folder: row.directory,
                       computer: several ? inUseName : null
                     })
@@ -473,7 +473,7 @@ export function MobileSessions({
                         ) : null}
                       </span>
                     ) : null}
-                    {row.meta ? <span className="pl-meta">{row.meta}</span> : null}
+                    {meta ? <span className="pl-meta">{meta}</span> : null}
                   </span>
                 </button>
               </li>
