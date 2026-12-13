@@ -3469,3 +3469,112 @@ fn a_damaged_enable_does_not_authorise_deletion_when_the_session_reopens() {
         );
     }
 }
+
+#[test]
+fn editing_an_off_record_cannot_authorise_a_disputed_release() {
+    let (temp, mut session) = session_on_disk();
+    let id = session.id();
+    session
+        .enable_privacy(PrivacyGeneration::new(3), &mut [])
+        .expect("enable");
+    session
+        .disable_privacy(PrivacyGeneration::new(4))
+        .expect("release");
+    session.ingest_output(b"public").expect("output");
+    settle_two_receipts(&mut session);
+    session
+        .disable_privacy(PrivacyGeneration::new(6))
+        .expect_err("missed enabling");
+    put_the_privacy_record_right(&temp, id, 6, 0);
+    session.collect_expired();
+    assert_eq!(
+        session.retained_output_bytes(),
+        0,
+        "edited off record released output"
+    );
+    assert!(
+        session.disable_privacy(PrivacyGeneration::new(6)).is_err(),
+        "acknowledged a disputed release"
+    );
+    assert!(reads(&session).result_of_the_applied.is_none());
+    assert_eq!(
+        what_the_store_holds(&temp, id).result_of_the_applied,
+        whole().result_of_the_applied
+    );
+    assert!(segments(&temp, id) > 0);
+    assert!(
+        session
+            .enable_privacy(PrivacyGeneration::new(5), &mut [])
+            .is_err()
+    );
+    put_the_privacy_record_right(&temp, id, 7, 1);
+    session.collect_expired();
+    assert!(
+        segments(&temp, id) > 0,
+        "an edited on row authorised cleanup"
+    );
+    assert!(!session.privacy().is_enabled());
+    session
+        .enable_privacy(PrivacyGeneration::new(7), &mut [])
+        .expect("actual enable");
+    assert!(
+        what_the_store_holds(&temp, id)
+            .result_of_the_applied
+            .is_none()
+    );
+    assert_eq!(segments(&temp, id), 0);
+    session
+        .disable_privacy(PrivacyGeneration::new(8))
+        .expect("fresh release");
+    session.ingest_output(b"new").expect("fresh output");
+    assert_eq!(session.retained_output_bytes(), 3);
+}
+
+#[test]
+fn a_matching_enable_adopts_the_repaired_time_and_both_heads() {
+    let (temp, mut session, id) = reopened_with_an_unreadable_privacy_record(true);
+    session
+        .take_launch_privacy(&launched(2, false))
+        .expect("degraded launch");
+    let path = temp.environment().journal_database(id);
+    let _questions = kr_worker::questions::Questions::open(Some(&path), id, SessionEpoch::V1)
+        .expect("questions");
+    let db = rusqlite::Connection::open(path).expect("store");
+    db.execute_batch("UPDATE privacy SET generation=3,enabled=1,recorded_at_ms=17,questions_head=2,host_events_head=4 WHERE id=1;
+        INSERT INTO question_events(sequence,kind,question_id,record,recorded_at_ms) VALUES(3,'raised',zeroblob(16),X'00',18);
+        INSERT INTO host_events(sequence,kind,detail,output_cursor,recorded_at_ms) VALUES(5,'bell','after',45,19);").expect("repair and later events");
+    let record = || {
+        db.query_row(
+            "SELECT recorded_at_ms,questions_head,host_events_head FROM privacy WHERE id=1",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .expect("time and heads")
+    };
+    assert_eq!(record(), (17, 2, 4));
+    assert!(
+        session
+            .enable_privacy(PrivacyGeneration::new(2), &mut [])
+            .is_err()
+    );
+    for _ in 0..2 {
+        let enabled = session
+            .enable_privacy(PrivacyGeneration::new(3), &mut [])
+            .expect("matching enable");
+        assert_eq!(
+            record(),
+            (17, 2, 4),
+            "matching enable rewrote the original boundary"
+        );
+        assert_eq!(enabled.at_ms.get(), 17, "wrong enable time");
+        assert!(session.privacy().is_enabled());
+        assert_eq!(segments(&temp, id), 0);
+        assert!(session.disable_privacy(PrivacyGeneration::new(3)).is_err());
+    }
+}

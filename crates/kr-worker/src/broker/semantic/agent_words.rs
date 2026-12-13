@@ -779,6 +779,61 @@ mod tests {
     }
 
     #[test]
+    fn suspended_words_preserve_the_prior_identity_and_route_until_enabling() {
+        let (mut log, lane) = log();
+        let held = instance();
+        let write = |log: &mut SemanticLog, item: &str, mark: PrivacyMark| {
+            log.append_agent_words(
+                &an_entry(),
+                words_of(held, item, "said"),
+                held,
+                Some(&thread()),
+                TimestampMs::new(1),
+                under(1),
+                mark,
+            )
+        };
+        let before = lane.privacy_mark();
+        let cursor = write(&mut log, "original", before).expect("original");
+        let epoch = lane.privacy_epoch();
+        log.after_spend = Some(|lane| lane.suspend_retention());
+        assert_eq!(
+            write(&mut log, "delayed", before),
+            Err(WordsRefused::PrivacyChanged)
+        );
+        let during = lane.privacy_mark();
+        assert!(lane.is_private());
+        assert_eq!(lane.privacy_epoch(), epoch + 1);
+        assert!(!lane.unchanged_since(before));
+        assert_eq!(
+            write(&mut log, "later", during),
+            Err(WordsRefused::PrivacyChanged)
+        );
+        assert_eq!(log.next_cursor().get(), 4);
+        assert_eq!(log.entries.len(), 1, "suspension erased earlier words");
+        assert_eq!(log.words_seen.len(), 1);
+        assert_eq!(log.words_seen[0].1, "original");
+        assert_eq!(log.routed_by.len(), 1);
+        assert_eq!(log.routing_package_of(cursor), Some(&package()));
+        lane.set_private(true);
+        assert_eq!(
+            lane.privacy_epoch(),
+            epoch + 2,
+            "enabling did not advance the epoch"
+        );
+        assert_eq!(log.discard().entries, 1);
+        assert!(log.words_seen.is_empty() && log.routed_by.is_empty());
+        lane.set_private(false);
+        assert_eq!(lane.privacy_epoch(), epoch + 3);
+        assert!(!lane.unchanged_since(during));
+        assert_eq!(
+            write(&mut log, "later", during),
+            Err(WordsRefused::PrivacyChanged)
+        );
+        assert!(log.words_seen.is_empty() && log.routed_by.is_empty());
+    }
+
+    #[test]
     fn privacy_mode_keeps_no_words_and_enabling_it_removes_what_was_kept() {
         let (mut log, lane) = log();
         let held = instance();

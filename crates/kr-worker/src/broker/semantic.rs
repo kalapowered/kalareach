@@ -39,7 +39,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::broker::observation::{ObservationLane, PrivacyMark};
+use crate::broker::observation::{ObservationLane, PrivacyMark, RetentionState};
 
 use kr_protocol::agent::AgentSnapshotEntry;
 use kr_protocol::ids::{AgentBindingRevision, AgentThreadId, AgentTurnId, StreamCursor};
@@ -142,7 +142,7 @@ pub struct Replay {
     pub entries: Vec<AgentSnapshotEntry>,
     /// Where a reader continues, when a limit stopped this part.
     pub continuation: Option<SemanticContinuation>,
-    /// True when the range the reader asked for had been evicted.
+    /// True when an entry in the requested range was evicted or never retained.
     pub history_gap: bool,
     /// How many entries the history filter withheld that the actor is told of.
     pub withheld: u64,
@@ -559,9 +559,12 @@ impl SemanticLog {
         privacy: PrivacyMark,
     ) -> Result<(StreamCursor, Retention), Exhausted> {
         // Once private, this entry still leaves a gap if retention resumes during the write.
-        let private = self.lane.is_private();
+        let state = self.lane.retention();
         let cursor = self.spend()?;
-        if private {
+        if state == RetentionState::Suspended {
+            return Ok((cursor, Retention::Stale));
+        }
+        if state == RetentionState::Private {
             self.discard();
             return Ok((cursor, Retention::Private));
         }
@@ -575,7 +578,7 @@ impl SemanticLog {
         // the check so a complete on/off cycle during its flag read also invalidates the mark.
         let epoch = self.lane.privacy_epoch();
         if !self.lane.unchanged_since(privacy) || self.lane.privacy_epoch() != epoch {
-            if self.lane.is_private() {
+            if self.lane.retention() == RetentionState::Private {
                 self.discard();
                 return Ok((cursor, Retention::Private));
             }
@@ -644,8 +647,10 @@ impl SemanticLog {
         carried: SnapshotCarried,
     ) -> Result<Replay, Uncarried> {
         let requested = from.map_or(1, |cursor| cursor.get().saturating_add(1));
-        let history_gap = requested < self.first_retained.get();
+        let mut history_gap = requested < self.first_retained.get();
         let start = requested.max(self.first_retained.get());
+        let mut expected = start;
+        let mark = self.lane.privacy_mark();
 
         let allowance = max_bytes.min(MAX_SEMANTIC_SNAPSHOT_BYTES);
         let mut budget = SemanticBudget::with_max_bytes(allowance);
@@ -656,9 +661,16 @@ impl SemanticLog {
         let mut resume_at = None;
         let mut ended = false;
         for (cursor, entry) in &self.entries {
+            if !self.lane.unchanged_since(mark) {
+                break;
+            }
             if cursor.get() < start {
                 continue;
             }
+            // An omitted cursor is a gap. An entry withheld by a grant
+            // still occupies its cursor and is counted only by the filter.
+            history_gap |= cursor.get() > expected;
+            expected = cursor.get().saturating_add(1);
             if !filter.admits(*cursor, entry) {
                 if filter.is_counted_when_withheld(*cursor, entry) {
                     withheld += 1;
@@ -702,6 +714,18 @@ impl SemanticLog {
             entries.push(admitted);
             consumed = *cursor;
         }
+        if !self.lane.unchanged_since(mark) {
+            return Ok(Replay {
+                entries: Vec::new(),
+                continuation: None,
+                history_gap: requested < self.next,
+                withheld: 0,
+                consumed: from.unwrap_or_else(|| StreamCursor::new(0)),
+                resume_at: None,
+                carried: None,
+            });
+        }
+        history_gap |= continuation.is_none() && expected < self.next;
         let carried = (continuation.is_some() && !ended).then(|| carried.with(&budget));
         Ok(Replay {
             entries,
@@ -841,6 +865,56 @@ mod tests {
         assert_eq!(replay.entries.len(), 1);
         assert_eq!(replay.entries[0].text, "fresh");
         assert_eq!(replay.consumed, fresh);
+    }
+
+    #[test]
+    fn suspension_withholds_a_replay_even_when_it_starts_inside_the_filter() {
+        struct Suspend(Arc<ObservationLane>);
+        impl HistoryFilter for Suspend {
+            fn admits(&self, _: StreamCursor, _: &AgentSnapshotEntry) -> bool {
+                self.0.suspend_retention();
+                true
+            }
+        }
+        let mut log = log(3);
+        let from = Some(StreamCursor::new(1));
+        let page = whole(&log, from, &Suspend(Arc::clone(&log.lane)));
+        assert!(
+            page.entries.is_empty(),
+            "released a replay across suspension"
+        );
+        assert_eq!(page.consumed, StreamCursor::new(1));
+        assert!(page.continuation.is_none());
+        assert_eq!(page.withheld, 0);
+        assert!(whole(&log, from, &EverythingAdmitted).entries.is_empty());
+        assert_eq!(log.discard().entries, 3, "suspension discarded a replay");
+    }
+
+    #[test]
+    fn an_internal_stale_cursor_is_a_gap_not_a_withheld_entry() {
+        let mut log = log(3);
+        let mark = log.lane.privacy_mark();
+        log.lane.set_private(true);
+        log.lane.set_private(false);
+        let stale = log
+            .append_reported(
+                HistoryKind::Notification,
+                "stale",
+                TimestampMs::new(4),
+                first(),
+                mark,
+            )
+            .expect("spent");
+        assert_eq!(stale.get(), 4);
+        said(&mut log, "fresh", 5);
+        let replay = whole(&log, Some(StreamCursor::new(3)), &EverythingAdmitted);
+        assert!(replay.history_gap, "missing internal cursor not reported");
+        assert_eq!(replay.withheld, 0);
+        assert_eq!(replay.entries.len(), 1);
+        assert_eq!(replay.entries[0].node.get(), 5);
+        assert_eq!(replay.consumed.get(), 5);
+        let after = whole(&log, Some(stale), &EverythingAdmitted);
+        assert!(!after.history_gap);
     }
 
     #[test]
