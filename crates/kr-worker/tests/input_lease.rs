@@ -144,6 +144,12 @@ async fn close_session(runtime: &Arc<SessionRuntime>) {
     if cfg!(unix) {
         let (_, gate) = runtime.close(ClosureReason::CloseRequested);
         gate.release();
+        wait_for_unix_closure(runtime).await;
+    }
+}
+
+async fn wait_for_unix_closure(runtime: &SessionRuntime) {
+    if cfg!(unix) {
         tokio::time::timeout(LIVENESS_DEADLINE, runtime.wait_closed())
             .await
             .expect("the session closes before its runtime stops");
@@ -691,7 +697,7 @@ async fn a_takeover_is_immediate_and_the_previous_epoch_is_invalid_at_once() {
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    close_session(&runtime).await;
 }
 
 /// A prompt that can be answered twice, so a test can tell "answered once" from "cannot answer".
@@ -813,6 +819,7 @@ async fn a_takeover_ends_the_other_lease_and_the_approval_executes_once() {
 
     drop(first);
     drop(second);
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -859,7 +866,7 @@ async fn a_write_without_the_lease_is_refused_and_never_acquires_it() {
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.63: a network client cannot assert that it is local.
@@ -984,6 +991,7 @@ async fn a_forwarded_caller_claiming_a_network_ingress_is_refused_the_lease() {
 
     drop(local);
     drop(daemon);
+    wired.close().await;
 }
 
 /// KR-REQ-08.60, KR-REQ-23.36: the encoder check refuses over the wire, with its own code.
@@ -1031,6 +1039,7 @@ async fn an_incompatible_controller_is_refused_the_lease_over_the_wire() {
         .expect("a terminal that implements the protocol");
 
     drop(client);
+    wired.close().await;
 }
 
 /// KR-REQ-08.61, KR-REQ-08.64: a lease the host ends by itself reports what it interrupted.
@@ -1158,7 +1167,6 @@ async fn with_no_paste_mode_on() -> (
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plain_escape_is_not_held_when_the_mode_is_off_and_no_paste_is_open() {
     let (_host, runtime, id, epoch) = with_no_paste_mode_on().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
 
     let accepted = {
         let mut session = runtime.session();
@@ -1171,6 +1179,7 @@ async fn a_plain_escape_is_not_held_when_the_mode_is_off_and_no_paste_is_open() 
         "nothing is held: the mode is off and no paste is open"
     );
     assert_eq!(accepted.forwarded_bytes, 1);
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.64: and the Escape reaches the application at once.
@@ -1181,7 +1190,6 @@ async fn a_plain_escape_is_not_held_when_the_mode_is_off_and_no_paste_is_open() 
 )]
 async fn a_plain_escape_reaches_the_application_with_no_paste_prefix_hold() {
     let (_host, runtime, id, epoch) = with_no_paste_mode_on().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
 
     runtime
         .session()
@@ -1193,6 +1201,7 @@ async fn a_plain_escape_reaches_the_application_with_no_paste_prefix_hold() {
         contains(&seen, b"kr-ready.\x1b"),
         "and it arrived at once: {seen:?}"
     );
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.64, KR-PERF-002: a delimiter split across frames is recognised once, payload kept.
@@ -1222,7 +1231,6 @@ async fn a_delimiter_split_across_frames_reaches_the_application_once_with_its_p
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     retained_within(&runtime, b"kr-ready.", LIVENESS_DEADLINE).await;
 
     // Four bytes of the start delimiter, then the rest with its payload behind it.
@@ -1256,6 +1264,7 @@ async fn a_delimiter_split_across_frames_reaches_the_application_once_with_its_p
         contains(&seen, b"\x1b[200~pasted\x1b[201~"),
         "with the payload it arrived with, in order: {seen:?}"
     );
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.64: a paste open at a takeover is closed before the new lease's first byte.
@@ -1393,7 +1402,6 @@ async fn an_incomplete_delimiter_is_discarded_on_source_loss_and_counted() {
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     retained_within(&runtime, b"kr-ready.", LIVENESS_DEADLINE).await;
 
     {
@@ -1468,6 +1476,7 @@ async fn an_incomplete_delimiter_is_discarded_on_source_loss_and_counted() {
         4,
         "reported to whoever takes the keys next"
     );
+    close_session(&runtime).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1499,7 +1508,6 @@ async fn focus_scrollback_replies_and_an_idle_window_never_seize_the_lease() {
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     retained_within(&runtime, b"kr-ready.", LIVENESS_DEADLINE).await;
 
     // An idle window opens. It observes and it takes nothing.
@@ -1539,6 +1547,7 @@ async fn focus_scrollback_replies_and_an_idle_window_never_seize_the_lease() {
         assert_eq!(session.lease().epoch.get(), epoch);
         assert_eq!(session.lease().holder.as_ref(), Some(&holder));
     }
+    close_session(&runtime).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1615,51 +1624,53 @@ async fn nothing_journals_a_keystroke_and_reaching_the_terminal_is_not_an_effect
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
 
-    let mut session = wired.runtime.session();
-    let seen = retained(&session);
-    assert!(
-        !contains(&seen, secret),
-        "the retained stream is what the application wrote, and it wrote none of this"
-    );
-    assert!(
-        !contains(&seen, b"kr-secret"),
-        "not even a fragment of it: an output snapshot is not an input journal"
-    );
-    // Nor is there a receipt carrying them. `input.write` is an ordered stream, not a recorded
-    // action: a retry of a keystroke is a keystroke typed twice, which nothing may do for a person.
-    let journal = session
-        .journal_mut()
-        .expect("this session retains receipts");
-    let events = journal
-        .events_after(0, 1_000)
-        .expect("reads the receipt events");
-    assert!(
-        !events.is_empty(),
-        "the attach and the acquire are recorded"
-    );
-    let mut methods = Vec::new();
-    for event in events {
-        let receipt = journal
-            .read(event.actor_id.clone(), event.action_id)
-            .expect("reads the receipt")
-            .expect("the event names a receipt");
-        methods.push(receipt.method.as_str().to_owned());
+    {
+        let mut session = wired.runtime.session();
+        let seen = retained(&session);
+        assert!(
+            !contains(&seen, secret),
+            "the retained stream is what the application wrote, and it wrote none of this"
+        );
+        assert!(
+            !contains(&seen, b"kr-secret"),
+            "not even a fragment of it: an output snapshot is not an input journal"
+        );
+        // Nor is there a receipt carrying them. `input.write` is an ordered stream, not a recorded
+        // action: a retry of a keystroke is a keystroke typed twice, which nothing may do for a person.
+        let journal = session
+            .journal_mut()
+            .expect("this session retains receipts");
+        let events = journal
+            .events_after(0, 1_000)
+            .expect("reads the receipt events");
+        assert!(
+            !events.is_empty(),
+            "the attach and the acquire are recorded"
+        );
+        let mut methods = Vec::new();
+        for event in events {
+            let receipt = journal
+                .read(event.actor_id.clone(), event.action_id)
+                .expect("reads the receipt")
+                .expect("the event names a receipt");
+            methods.push(receipt.method.as_str().to_owned());
+        }
+        assert!(
+            methods
+                .iter()
+                .any(|method| method == Method::SessionAttach.as_str()),
+            "the attach is one of them: {methods:?}"
+        );
+        assert!(
+            !methods
+                .iter()
+                .any(|method| method == Method::InputWrite.as_str()),
+            "and no receipt names a keystroke: {methods:?}"
+        );
     }
-    assert!(
-        methods
-            .iter()
-            .any(|method| method == Method::SessionAttach.as_str()),
-        "the attach is one of them: {methods:?}"
-    );
-    assert!(
-        !methods
-            .iter()
-            .any(|method| method == Method::InputWrite.as_str()),
-        "and no receipt names a keystroke: {methods:?}"
-    );
-    drop(session);
 
     drop(client);
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1676,18 +1687,14 @@ struct Wired {
     controller: Arc<ControllerIdentity>,
     /// The boot identity a generation token is signed over.
     boot: kr_protocol::identity::BootIdentity,
-    // These end the serving task when the fixture is dropped and, on Unix alone, ask for the
-    // session's close then, whether or not a case closed it. On Windows the shell ends with the
-    // session's job and the guard asks for no close.
-    _serving: kr_ipc::testing::Serving,
-    closing: kr_worker::testing::ClosedOnDrop,
+    serving: kr_ipc::testing::Serving,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
 
 impl Wired {
-    async fn close(mut self) {
-        self.closing.disarm();
+    async fn close(self) {
+        drop(self.serving);
         close_session(&self.runtime).await;
     }
 
@@ -1768,10 +1775,8 @@ async fn wired_for(script: &str, backend: Option<kr_term::policy::Backend>) -> W
         .expect("a worker service"),
     );
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
-    let closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     Wired {
-        _serving: serving,
-        closing,
+        serving,
         _temp: temp,
         service,
         runtime,
@@ -2091,6 +2096,7 @@ async fn the_input_methods_check_the_encoder_the_lease_epoch_and_the_sequence() 
     );
 
     drop(client);
+    wired.close().await;
 }
 
 /// The word the answer names as `provenance` on the wire, when it names one.
@@ -2206,6 +2212,7 @@ async fn the_answers_to_a_write_and_an_interrupt_say_terminal_input_and_a_releas
     assert!(!released.lease.holder.is_present());
 
     drop(client);
+    wired.close().await;
 }
 
 /// KR-REQ-23.36: an attachment without the input capability cannot type, whatever it holds.
@@ -2270,6 +2277,7 @@ async fn an_attachment_without_the_input_capability_cannot_write() {
     );
 
     drop(client);
+    wired.close().await;
 }
 
 /// KR-REQ-08.65: a frame that is not this connection's business is refused rather than ignored.
@@ -2373,6 +2381,7 @@ async fn an_idle_connection_that_never_acquires_leaves_the_lease_where_it_was() 
 
     drop(holder);
     drop(idle);
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2411,7 +2420,6 @@ async fn a_batch_whose_authority_ran_out_while_it_waited_is_never_written() {
     let runtime = Arc::new(
         SessionRuntime::start(session, std::sync::Arc::new(clock.clone())).expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     retained_within(&runtime, b"kr-ready.", Duration::from_secs(10)).await;
     let deadline = kr_ipc::clock::SharedClock::boot_elapsed_ms(&clock) + 1_000;
 
@@ -2505,6 +2513,7 @@ async fn a_batch_whose_authority_ran_out_while_it_waited_is_never_written() {
         contains(&seen, b"kr-inside"),
         "what the epoch wrote before the drop stands: {seen:?}"
     );
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.62 and KR-REQ-08.64, in part.
@@ -2514,7 +2523,6 @@ async fn a_batch_whose_authority_ran_out_while_it_waited_is_never_written() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_batch_of_the_next_epoch_is_written_after_an_epoch_dropped_one() {
     let (_host, runtime, clock, _session_id, holder, epoch) = echoing_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     let deadline = kr_ipc::clock::SharedClock::boot_elapsed_ms(&clock) + 1_000;
     {
         let mut session = runtime.session();
@@ -2562,6 +2570,7 @@ async fn the_first_batch_of_the_next_epoch_is_written_after_an_epoch_dropped_one
         !contains(&seen, b"kr-expired"),
         "the dropped batch was never written: {seen:?}"
     );
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.62 and KR-REQ-08.64, in part.
@@ -2609,7 +2618,6 @@ async fn what_follows_a_batch_the_writer_abandons_part_way_is_not_written() {
     let runtime = Arc::new(
         SessionRuntime::start(session, std::sync::Arc::new(clock.clone())).expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     retained_within(&runtime, b"kr-ready.", Duration::from_secs(10)).await;
     let deadline = kr_ipc::clock::SharedClock::boot_elapsed_ms(&clock) + 1_000;
     let frame = [b'q'; FRAME];
@@ -2682,6 +2690,7 @@ async fn what_follows_a_batch_the_writer_abandons_part_way_is_not_written() {
         !contains(&seen, b"kr-after"),
         "nothing of the epoch after the abandoned batch reaches the pseudo-terminal"
     );
+    close_session(&runtime).await;
 }
 
 /// The device-status question an application asks, and the answer the host owes it.
@@ -4094,7 +4103,6 @@ async fn a_discarded_prefix_takes_its_authority_deadline_with_it() {
     let runtime = Arc::new(
         SessionRuntime::start(session, std::sync::Arc::new(clock.clone())).expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     retained_within(&runtime, b"kr-ready.", Duration::from_secs(10)).await;
     let deadline = kr_ipc::clock::SharedClock::boot_elapsed_ms(&clock) + 1_000;
 
@@ -4128,6 +4136,7 @@ async fn a_discarded_prefix_takes_its_authority_deadline_with_it() {
         "the next holder's input is not fenced by a deadline the previous holder's prefix \
          carried: {seen:?}"
     );
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.64, in part.
@@ -4159,7 +4168,6 @@ async fn a_prefix_made_only_of_the_newer_bytes_keeps_the_newer_deadline() {
     let runtime = Arc::new(
         SessionRuntime::start(session, std::sync::Arc::new(clock.clone())).expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     retained_within(&runtime, b"kr-ready.", Duration::from_secs(10)).await;
     let now = kr_ipc::clock::SharedClock::boot_elapsed_ms(&clock);
     let early = now + 1_000;
@@ -4218,6 +4226,7 @@ async fn a_prefix_made_only_of_the_newer_bytes_keeps_the_newer_deadline() {
         Duration::from_secs(10),
     )
     .await;
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.64, in part.
@@ -4499,6 +4508,7 @@ async fn a_reply_comes_after_the_end_of_a_paste_whose_closing_batch_the_writer_d
         .close(ClosureReason::CloseRequested)
         .1
         .release();
+    wait_for_unix_closure(&case.runtime).await;
 }
 
 /// KR-REQ-08.64, in part.
@@ -4535,6 +4545,7 @@ async fn the_end_of_a_lease_before_the_writer_ends_the_paste_it_dropped_reports_
         .close(ClosureReason::CloseRequested)
         .1
         .release();
+    wait_for_unix_closure(&case.runtime).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4610,6 +4621,7 @@ async fn a_prefix_waits_for_its_deadline_from_the_write_whatever_held_the_sessio
     );
 
     drop(client);
+    wired.close().await;
 }
 
 /// KR-PERF-002: a lone Escape reaches the application at its deadline while the worker is reading
@@ -4673,6 +4685,7 @@ async fn a_lone_escape_is_forwarded_at_its_deadline_while_the_session_s_processe
     resume.send(()).expect("lets the observation go");
     watchdog.join().expect("the watchdog ends");
     drop(client);
+    wired.close().await;
 }
 
 /// A root program that keeps what it reads in `received` as well as echoing it, with bracketed
@@ -4813,6 +4826,7 @@ async fn a_lone_escape_reaches_the_application_while_the_session_s_output_is_wai
     resume.send(()).expect("lets the write go");
     watchdog.join().expect("the watchdog ends");
     drop(client);
+    wired.close().await;
 }
 
 /// KR-PERF-002: a lone Escape reaches the application while a question's caller is being
@@ -4909,6 +4923,7 @@ async fn a_lone_escape_reaches_the_application_while_a_question_s_caller_is_bein
     watchdog.join().expect("the watchdog ends");
     let _ = asking.await;
     drop(client);
+    wired.close().await;
 }
 
 /// KR-REQ-11.63: an answer to a question is never inserted into the session's terminal.
@@ -5037,6 +5052,7 @@ async fn an_answer_to_a_question_is_never_inserted_into_the_terminal() {
 
     drop(client);
     drop(owner);
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5176,6 +5192,7 @@ async fn a_run_of_the_disclosed_checks_sends_nothing_to_the_sessions_terminal() 
 
     drop(daemon);
     drop(client);
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5292,6 +5309,7 @@ async fn output_is_readable_from_the_session_while_it_is_waiting_on_the_disk() {
     resume.send(()).expect("lets the write go");
     watchdog.join().expect("the watchdog ends");
     drop(client);
+    wired.close().await;
 }
 
 /// What a held prefix's path records: each acquisition of the session with the instants it began
@@ -5396,6 +5414,7 @@ async fn the_recorder_keeps_each_acquisition_on_a_held_prefix_s_path() {
     );
 
     drop(client);
+    wired.close().await;
 }
 
 /// KR-REQ-07.13: a process the session started is recorded by an observation made with the session
@@ -5447,6 +5466,11 @@ async fn a_process_the_session_started_is_recorded_by_an_observation_made_with_t
     })
     .await
     .expect("the process the shell started was recorded");
+    let mut drained = wired.runtime.watch_drain_end();
+    wired.close().await;
+    drained
+        .try_recv()
+        .expect("the worker drained before its host directory was removed");
 }
 
 /// KR-REQ-07.13: a closure goes on once the observation of the session's processes that was under
@@ -5669,9 +5693,8 @@ impl Rig {
     }
 
     async fn close(self) {
-        let Self { client, wired, .. } = self;
-        drop(client);
-        drop(wired);
+        drop(self.client);
+        self.wired.close().await;
     }
 }
 
@@ -6785,7 +6808,6 @@ async fn a_keystroke_after_a_close_is_refused_without_waiting_for_the_session() 
     tokio::time::timeout(LIVENESS_DEADLINE, rig.wired.runtime.wait_closed())
         .await
         .expect("the closure completed");
-    rig.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -7269,6 +7291,7 @@ async fn a_client_that_goes_after_a_key_sent_behind_its_mutation_leaves_nothing_
     })
     .await
     .expect("the connection's attachment was given up");
+    wired.close().await;
 }
 
 /// A paired device's attachment on the control daemon's proxy link to the worker, holding the
@@ -7606,6 +7629,11 @@ struct Typing {
 }
 
 impl Typing {
+    async fn close(self) {
+        drop(self.client);
+        self.wired.close().await;
+    }
+
     async fn start(backend: Option<kr_term::policy::Backend>) -> Self {
         let wired = wired_for("stty raw -echo; printf 'kr-ready.'; exec cat", backend).await;
         retained_within(&wired.runtime, b"kr-ready.", LIVENESS_DEADLINE).await;
@@ -7761,8 +7789,7 @@ async fn key_records_reach_the_terminal_as_legacy_input_in_the_mode_the_applicat
     typing.write(ctrl_i).await.expect("accepted");
     typing.bytes(b"kr-j.").await;
     assert_eq!(typing.received_between(b"kr-i.", b"kr-j.").await, b"\t");
-    drop(typing.client);
-    typing.wired.close().await;
+    typing.close().await;
 }
 
 /// KR-REQ-08.53: records written to a session whose backend asked for them are spelled in the
@@ -7802,8 +7829,7 @@ async fn key_records_reach_the_terminal_as_records_while_the_backend_asks_for_th
     typing.write(keys()).await.expect("accepted");
     typing.bytes(b"kr-f.").await;
     assert_eq!(typing.received_between(b"kr-e.", b"kr-f.").await, b"a");
-    drop(typing.client);
-    typing.wired.close().await;
+    typing.close().await;
 }
 
 /// KR-REQ-08.53: bytes and key records on one lease are one ordered stream, and a write refused for
@@ -7846,6 +7872,7 @@ async fn bytes_and_key_records_share_one_stream_and_a_refused_write_spends_no_nu
         b"",
         "nothing of the refused write reached the terminal"
     );
+    typing.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -7966,6 +7993,7 @@ async fn a_key_behind_a_living_mutation_waits_through_the_hold_and_is_answered_a
         "the application did not receive the key: {:?}",
         rig.received()
     );
+    drop(service);
     rig.close().await;
 }
 
@@ -8014,7 +8042,7 @@ async fn keys_behind_a_mutation_whose_client_has_gone_do_not_reach_the_applicati
     let Rig {
         client,
         _kept,
-        wired: _wired,
+        wired,
         ..
     } = rig;
     drop(client);
@@ -8035,6 +8063,8 @@ async fn keys_behind_a_mutation_whose_client_has_gone_do_not_reach_the_applicati
         "a key behind a mutation whose client had gone entered the input domain"
     );
     boundary.release();
+    drop(service);
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -8184,6 +8214,7 @@ async fn a_frame_refused_for_room_keeps_its_sequence_and_arrives_once_and_in_ord
         &expected,
         "the terminal was given every accepted frame once and in order, and the refused ones not at all",
     );
+    typing.close().await;
 }
 
 /// The queue for the terminal is bounded in frames beside bytes: a program that does not read is
@@ -8233,6 +8264,7 @@ async fn the_queue_for_the_terminal_is_bounded_in_frames_as_well_as_in_bytes() {
         &expected,
         "every accepted frame reached the terminal once",
     );
+    typing.close().await;
 }
 
 /// A frame is charged what the worker stores for it. A key record of a few bytes on the wire spells
@@ -8272,6 +8304,7 @@ async fn a_key_record_is_charged_the_bytes_it_spells_and_not_the_bytes_it_takes_
     );
 
     release.send(()).expect("the writer is waiting");
+    typing.close().await;
 }
 
 /// Waits until the room holds `cost`, which the writer reaches by itself once it is let go.
@@ -8345,6 +8378,7 @@ async fn the_room_is_charged_while_the_worker_holds_a_write_and_whole_when_it_is
         &expected,
         "the terminal was given every write once and in order",
     );
+    typing.close().await;
 }
 
 /// A lease that ends does not give its room back at once, because the worker still holds what the
@@ -8422,4 +8456,6 @@ async fn the_room_of_an_ended_lease_comes_back_when_the_writer_drops_what_it_que
         &expected,
         "nothing the ended lease queued was written, and the new holder's writes were",
     );
+    drop(other);
+    typing.close().await;
 }
