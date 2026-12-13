@@ -1462,3 +1462,46 @@ async fn the_release_of_an_action_lets_the_link_go_of_that_action_alone() {
         "and the named link's book is as it was"
     );
 }
+
+#[test]
+fn only_the_matching_background_role_receives_the_correlated_refusal() {
+    use kr_protocol::attention::AttentionSourcesRequest;
+    use kr_protocol::describe::DescriptionFactsRequest;
+    use kr_protocol::envelope::{ControlFrame, Outcome, Response};
+    use kr_protocol::ids::RequestId;
+    use kr_protocol::local::ControllerConnectionRole as Role;
+    use kr_protocol::scalars::SecretBytes32;
+
+    let source = ControlFrame::AttentionSources(AttentionSourcesRequest {
+        request_id: RequestId::new(7),
+        questions_after: U64::ZERO,
+        approvals_after: U64::ZERO,
+        host_events_after: U64::ZERO,
+        receipts_after: U64::ZERO,
+        max_records: U64::new(1),
+        wait_ms: U64::ZERO,
+        fingerprint_key: SecretBytes32::from_bytes([19; 32]),
+        recorded_generation: Nullable::null(),
+    });
+    let facts = ControlFrame::DescriptionFacts(DescriptionFactsRequest {
+        request_id: RequestId::new(8),
+        after: U64::ZERO,
+        wait_ms: U64::ZERO,
+        generation: Nullable::null(),
+    });
+    for (frame, role, id, other) in [
+        (source, Role::Attention, 7, Role::Descriptions),
+        (facts, Role::Descriptions, 8, Role::Attention),
+    ] {
+        let answer = scripted_worker::background_refusal(Some(role), &frame);
+        assert!(
+            matches!(answer,Some(ControlFrame::Response(Response{request_id,outcome:Outcome::Error(error)}))
+            if request_id==RequestId::new(id) && error.code==ErrorCode::UnsupportedCapability)
+        );
+        for unrelated in [None, Some(Role::Authority), Some(Role::Proxy), Some(other)] {
+            assert!(scripted_worker::background_refusal(unrelated, &frame).is_none());
+        }
+        let unexpected = ControlFrame::ControllerRole(role);
+        assert!(scripted_worker::background_refusal(Some(role), &unexpected).is_none());
+    }
+}

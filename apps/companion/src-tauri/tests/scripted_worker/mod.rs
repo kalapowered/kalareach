@@ -33,7 +33,9 @@ use kr_protocol::ids::{
     ActionWindowId, AttachmentId, BootEpoch, BuildId, ConnectionId, EnvironmentId, EventSequence,
     EventType, GeometryEpoch, RequestId, SessionEpoch, SessionId, StreamId,
 };
-use kr_protocol::local::{LocalBuild, LocalClientKind, LocalHelloAck, LocalPeer, LocalRole};
+use kr_protocol::local::{
+    ControllerConnectionRole, LocalBuild, LocalClientKind, LocalHelloAck, LocalPeer, LocalRole,
+};
 use kr_protocol::method::Method;
 use kr_protocol::projection::{
     CellRendition, CellRun, CharsetState, KittyKeyboardState, MarginState, PaletteProvenance,
@@ -450,6 +452,7 @@ impl ScriptedWorker {
                         session_id,
                         connection_id,
                         pending: None,
+                        role: controller.then_some(ControllerConnectionRole::Authority),
                         reads: controller.then(|| session_read_of(&descriptor)),
                     };
                     if controller {
@@ -461,6 +464,7 @@ impl ScriptedWorker {
                         // takes the role by sending it back.
                         let mut next = link.reader.read_message::<ControlFrame>().await;
                         if let Ok(ControlFrame::ControllerRole(role)) = next {
+                            link.role = Some(role);
                             if link
                                 .writer
                                 .write_message(&ControlFrame::ControllerRole(role))
@@ -573,6 +577,8 @@ pub struct Link {
     connection_id: ConnectionId,
     /// The call that arrived on a control daemon's link before the link was handed over.
     pending: Option<Call>,
+    /// The controller declares its role before presenting its generation.
+    role: Option<ControllerConnectionRole>,
     /// What a control daemon's link is answered when it reads the session, which it does on every
     /// link it opens, whether for the host's own read or to adopt the worker.
     reads: Option<kr_protocol::session::SessionReadResult>,
@@ -710,6 +716,30 @@ fn call_of(frame: ControlFrame) -> Result<Call, Box<ControlFrame>> {
     }
 }
 
+// These dedicated background connections have no source in the scripted
+// worker. Give the daemon a correlated refusal and leave the test's calls alone.
+pub(super) fn background_refusal(
+    role: Option<ControllerConnectionRole>,
+    frame: &ControlFrame,
+) -> Option<ControlFrame> {
+    let request_id = match (role?, frame) {
+        (ControllerConnectionRole::Attention, ControlFrame::AttentionSources(request)) => {
+            request.request_id
+        }
+        (ControllerConnectionRole::Descriptions, ControlFrame::DescriptionFacts(request)) => {
+            request.request_id
+        }
+        _ => return None,
+    };
+    Some(ControlFrame::Response(Response {
+        request_id,
+        outcome: Outcome::Error(ProtocolError::new(
+            ErrorCode::UnsupportedCapability,
+            "The scripted worker does not serve this source.",
+        )),
+    }))
+}
+
 impl Link {
     /// The identity the worker gave this connection.
     pub fn connection_id(&self) -> ConnectionId {
@@ -739,6 +769,10 @@ impl Link {
         }
         loop {
             let frame = self.reader.read_message::<ControlFrame>().await.ok()?;
+            if let Some(refusal) = background_refusal(self.role, &frame) {
+                self.writer.write_message(&refusal).await.ok()?;
+                continue;
+            }
             if let (ControlFrame::Request(request), Some(read)) = (&frame, &self.reads)
                 && request.method == Method::SessionRead.into()
             {
