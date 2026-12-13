@@ -2903,7 +2903,7 @@ async fn a_policy_that_moves_sends_every_worker_a_round_at_once() {
     );
 }
 
-/// Stop the first computation or exchange at a specific point. Dropping the sender releases it.
+/// Stop the first computation or exchange at a specific point. A timeout cannot release an operation unnoticed.
 fn pause_at(
     controller: &Controller,
     point: kr_controller::catalogue::TestingPoint,
@@ -2916,7 +2916,11 @@ fn pause_at(
         if at == point && first.swap(false, std::sync::atomic::Ordering::SeqCst) {
             let _ = entered.send(());
             tokio::task::block_in_place(|| {
-                let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+                released
+                    .lock()
+                    .expect("the channel")
+                    .recv_timeout(PATIENCE)
+                    .expect("the test released the operation");
             });
         }
     });
@@ -2994,7 +2998,7 @@ async fn a_retry_covers_an_origin_reported_while_the_packages_were_checked() {
             .iter()
             .any(|package| package.plugin_id == installed.plugin_id)
     );
-    drop(release);
+    release.send(()).expect("the operation is still paused");
     let result = earlier.await.expect("the computation ended");
     assert!(result.is_some(), "the retry must read the updated reports");
     let retried = result.expect("the retry");
@@ -3043,7 +3047,7 @@ async fn a_new_report_invalidates_a_frame_before_reservation_and_after_the_link_
         ..hosted.example.clone()
     };
     assert!(controller.report_ending_binding(member, retired.clone()));
-    drop(release);
+    release.send(()).expect("the operation is still paused");
     assert_eq!(
         reserved.await.expect("round"),
         None,
@@ -3112,7 +3116,7 @@ async fn a_partial_result_during_an_exchange_prevents_reconciliation() {
     paused(entering).await;
     damage(&index_documents(&hosted.tree.environment()));
     assert!(read_with_example(&hosted).await.is_partial());
-    drop(release);
+    release.send(()).expect("the operation is still paused");
     assert_eq!(round.await.expect("round"), Some(Acceptance::Partial));
     assert_eq!(hosted.pending().await.len(), 1);
 }
@@ -3127,9 +3131,14 @@ async fn a_repair_prevents_a_delayed_partial_frame_from_ending_a_binding() {
     let docs = index_documents(&hosted.tree.environment());
     damage(&docs);
     let (entering, release) = pause_at(controller, TestingPoint::Recorded);
-    let round = {
+    let delayed = {
         let controller = Arc::clone(controller);
-        tokio::spawn(async move { controller.single_admissions_round(member, None).await })
+        tokio::spawn(async move {
+            controller
+                .catalogue()
+                .snapshot_within(&[], tokio::time::Instant::now() + PATIENCE)
+                .await
+        })
     };
     paused(entering).await;
     repair(&docs);
@@ -3138,8 +3147,19 @@ async fn a_repair_prevents_a_delayed_partial_frame_from_ending_a_binding() {
         Some(Acceptance::Reconciled)
     );
     let before = controller.frames_sent();
-    drop(release);
-    let _ = round.await.expect("round");
+    release.send(()).expect("the operation is still paused");
+    let partial = delayed
+        .await
+        .expect("the computation ended")
+        .expect("the snapshot completed within its deadline");
+    assert!(partial.is_partial());
+    let stale = controller
+        .single_admissions_round(member, Some(partial))
+        .await;
+    assert_eq!(
+        stale, None,
+        "the superseded partial snapshot must not reach the worker"
+    );
     assert_eq!(
         controller.frames_sent(),
         before,
@@ -3166,7 +3186,11 @@ async fn equivalent_partial_checks_share_an_epoch_and_keep_the_readable_package(
     let released = Mutex::new(released);
     controller.catalogue().at_testing_point(move |point| {
         if point == TestingPoint::PackageChecks && entered.send(()).is_ok() {
-            let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+            released
+                .lock()
+                .expect("the channel")
+                .recv_timeout(PATIENCE)
+                .expect("the test released the operation");
         }
     });
     let checks: Vec<_> = (0..6)
@@ -3184,7 +3208,11 @@ async fn equivalent_partial_checks_share_an_epoch_and_keep_the_readable_package(
     })
     .await
     .expect("the wait ends");
-    drop(release);
+    for _ in 0..6 {
+        release
+            .send(())
+            .expect("the package checks are still paused");
+    }
     let mut results = Vec::new();
     for check in checks {
         results.push(check.await.expect("the computation ended"));
@@ -3229,7 +3257,7 @@ async fn a_partial_refresh_marks_a_busy_worker_pending_before_the_link_returns()
             .is_partial()
     );
     let pending = hosted.pending().await;
-    drop(release);
+    release.send(()).expect("the operation is still paused");
     assert_eq!(round.await.expect("round"), None);
     assert_eq!(
         pending.len(),
@@ -3257,7 +3285,7 @@ async fn another_observation_of_the_same_fault_invalidates_an_unfinished_repair(
     damage(&documents);
     let repeated = controller.snapshot_of_reports().await.expect("fault again");
     assert_eq!(repeated, initial);
-    drop(release);
+    release.send(()).expect("the operation is still paused");
     let result = checking
         .await
         .expect("computation ended")
@@ -3285,7 +3313,7 @@ async fn a_session_still_accepts_terminal_input_when_its_launch_snapshot_expires
             .await
             .expect("the partial snapshot");
         assert!(snapshot.is_partial());
-        drop(release);
+        release.send(()).expect("the operation is still paused");
     });
     let created = hosted.session().await;
     change.await.expect("the index changed before launch");
@@ -3330,7 +3358,7 @@ async fn publication_rechecks_reports_even_without_another_catalogue_computation
         ..hosted.example.clone()
     };
     assert!(controller.report_ending_binding(member, retired.clone()));
-    drop(release);
+    release.send(()).expect("the operation is still paused");
     let result = checking.await.expect("the computation ended");
     assert!(
         result.is_some(),
@@ -3339,4 +3367,112 @@ async fn publication_rechecks_reports_even_without_another_catalogue_computation
     let fresh = result.expect("the retry");
     assert_eq!(fresh.epoch, control.epoch);
     assert!(fresh.covered().contains(&key_of(&retired)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_whole_repair_supersedes_a_partial_plan_still_checking_packages() {
+    use kr_controller::catalogue::{TestingPoint, bridge::Acceptance};
+    let hosted = Hosted::start().await;
+    let member = settled(&hosted).await;
+    let controller = hosted.controller();
+    let original = read_with_example(&hosted).await;
+    assert!(!original.is_partial());
+    let documents = index_documents(&hosted.tree.environment());
+    assert!(!documents.is_empty());
+    damage(&documents);
+    let (entering, release) = pause_at(controller, TestingPoint::PackageChecks);
+    let earlier = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.snapshot_of_reports().await })
+    };
+    paused(entering).await;
+    repair(&documents);
+    let repaired = controller
+        .snapshot_of_reports()
+        .await
+        .expect("a fresh repair");
+    assert_eq!(repaired.revision, original.revision);
+    assert!(!repaired.is_partial() && !repaired.packages.is_empty());
+    assert_eq!(
+        controller
+            .single_admissions_round(member, Some(repaired.clone()))
+            .await,
+        Some(Acceptance::Reconciled)
+    );
+    let before = controller.frames_sent();
+    assert!(hosted.pending().await.is_empty());
+    release.send(()).expect("the earlier check is still paused");
+    let later = earlier
+        .await
+        .expect("the computation ended")
+        .expect("the retry finished within its deadline");
+    assert_eq!(
+        later, repaired,
+        "the delayed plan must not undo the verified repair"
+    );
+    assert!(hosted.pending().await.is_empty());
+    passes(&hosted, 1).await;
+    assert_eq!(
+        controller.frames_sent(),
+        before,
+        "an obsolete fault must not trigger another pass"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_round_reserved_before_a_disable_cannot_send_the_old_revision() {
+    use kr_controller::catalogue::{TestingPoint, bridge::Acceptance};
+    let hosted = Hosted::start().await;
+    let member = settled(&hosted).await;
+    let controller = hosted.controller();
+    let original = controller
+        .snapshot_of_reports()
+        .await
+        .expect("admissions before disable");
+    assert!(!original.is_partial() && !original.packages.is_empty());
+    let (entering, release) = pause_at(controller, TestingPoint::Reserved);
+    let round = {
+        let controller = Arc::clone(controller);
+        let snapshot = original.clone();
+        tokio::spawn(async move {
+            controller
+                .single_admissions_round(member, Some(snapshot))
+                .await
+        })
+    };
+    paused(entering).await;
+    controller
+        .catalogue()
+        .catalogue()
+        .lock()
+        .await
+        .set_enabled(hosted.environment_id, &plugin(), false)
+        .await
+        .expect("the installation is disabled");
+    let revision = controller
+        .catalogue()
+        .admission_revision()
+        .await
+        .expect("the new revision");
+    assert!(revision > original.revision);
+    release.send(()).expect("the reservation is still paused");
+    let result = round.await.expect("the round ended");
+    assert_eq!(
+        result, None,
+        "the old revision must be withheld before transmission"
+    );
+    assert_eq!(hosted.pending().await.len(), 1);
+    let current = controller
+        .snapshot_of_reports()
+        .await
+        .expect("admissions after disable");
+    assert_eq!(current.revision, revision);
+    assert!(!current.is_partial() && current.packages.is_empty());
+    assert_eq!(
+        controller
+            .single_admissions_round(member, Some(current))
+            .await,
+        Some(Acceptance::Reconciled)
+    );
+    assert!(hosted.pending().await.is_empty());
 }
