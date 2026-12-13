@@ -291,19 +291,20 @@ export function VoiceRoute({
    * The platform's own touch target, resolved where the tokens look for it.
    *
    * `--target` is 44 on iOS and 48 on Android, and `styles/mobile.css` sets both from
-   * `:root[data-surface]`. This screen is reached without the mobile shell around it, so it names
-   * the surface on the root element itself; without that a phone would draw desktop-sized controls.
+   * `:root[data-surface]`. The phone shell owns that selector while it is mounted.
+   * A standalone route can also supply it.
    */
   useEffect(() => {
-    if (typeof document === 'undefined') return
+    if (typeof document === 'undefined' || embedded) return
     const root = document.documentElement
     const previous = root.dataset.surface
+    if (previous === surface) return
     root.dataset.surface = surface
     return () => {
       if (previous === undefined) delete root.dataset.surface
       else root.dataset.surface = previous
     }
-  }, [surface])
+  }, [surface, embedded])
 
   /**
    * Which input device the person last used.

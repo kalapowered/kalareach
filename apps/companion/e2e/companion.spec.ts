@@ -4422,6 +4422,15 @@ test.describe("the phone's tab bar", () => {
         await onPhone(page, surface, seen)
         const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('button')
         await expect(tabs).toHaveCount(3)
+        await expect(page.locator('html')).toHaveAttribute('data-surface', surface)
+        await page.evaluate(async () => { await document.fonts.ready })
+        // Setting the phone spacing at mount must not start the toast's padding transition.
+        const initial = await page.locator('.m-main').evaluate((list) =>
+          list.getAnimations().filter((animation) =>
+            animation instanceof CSSTransition && animation.transitionProperty.startsWith('padding')
+          ).length
+        )
+        expect(initial).toBe(0)
         const placed = await tabs.evaluateAll((buttons) =>
           buttons.map((button) => {
             const label = Array.from(button.children).find(
@@ -4725,6 +4734,26 @@ test.describe("the phone's tab bar", () => {
         const next = placed[index + 1]
         if (next !== undefined) expect.soft(next.label.left, `${each.text} does not run into ${next.text}`).toBeGreaterThanOrEqual(each.label.right - 0.5)
       }
+    })
+  }
+
+  for (const surface of ['ios', 'android'] as const) {
+    test('keeps phone spacing and keyboard focus with reduced motion on ' + surface, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await onPhone(page, surface, { width: 320, height: 720, scale: '200%' })
+      const nav = page.getByRole('navigation', { name: 'Sections' })
+      const needs = nav.getByRole('button', { name: /^Needs you/ })
+      await expect(needs).toBeVisible()
+      await expect(page.locator('html')).toHaveAttribute('data-surface', surface)
+      await expectRootSize(page, '200%')
+      const list = page.locator('.m-main')
+      await expect(list).toHaveCSS('padding-block-end', '36px')
+      await needs.focus()
+      await expect(needs).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(needs).toHaveAttribute('aria-current', 'page')
+      await expect(needs).toBeFocused()
+      expect(await list.evaluate((element) => element.getAnimations().length)).toBe(0)
     })
   }
 
