@@ -54,10 +54,13 @@ impl Controller {
             .snapshot_within(&live, start + WORKER_EXCHANGE)
             .await
         {
-            Ok(snapshot) => {
+            Ok(snapshot) => self.catalogue.with_snapshot_epoch(|epoch| {
+                if snapshot.epoch != epoch {
+                    return None;
+                }
                 self.settle_index_note(&snapshot);
                 Some(snapshot)
-            }
+            }),
             Err(error) => {
                 self.note_admissions(format!(
                     "the admissions could not be computed: {}",
@@ -218,14 +221,25 @@ impl Controller {
                     .unwrap_or(0),
             ),
         };
-        let frame = self.plugin_bridge.first_frame(
-            session_id,
-            snapshot.revision,
-            snapshot.covered(),
-            snapshot.withheld.clone(),
-        );
-        self.plugin_bridge
-            .note_snapshot(session_id, frame, snapshot.epoch, Recipient::Launch);
+        let Some((frame, snapshot)) = self.catalogue.with_snapshot_epoch(|epoch| {
+            // An overtaken launch can still start the terminal. It gets no candidates
+            // until the first round after registration.
+            let snapshot = if snapshot.epoch == epoch {
+                snapshot
+            } else {
+                Snapshot::nothing(snapshot.revision)
+            };
+            let frame = self.plugin_bridge.first_frame(
+                session_id,
+                snapshot.revision,
+                snapshot.epoch,
+                snapshot.covered(),
+                snapshot.withheld.clone(),
+            )?;
+            Some((frame, snapshot))
+        }) else {
+            return Vec::new();
+        };
         let environment_id = self.paths.environment_id();
         match snapshot.parts(environment_id, frame, Recipient::Launch) {
             Ok(parts) => parts,
@@ -266,12 +280,24 @@ impl Controller {
             Some(snapshot) => snapshot,
             None => self.current_snapshot(tokio::time::Instant::now()).await?,
         };
-        let frame = self.plugin_bridge.next_frame(
-            session_id,
-            snapshot.revision,
-            snapshot.covered(),
-            snapshot.withheld.clone(),
-        )?;
+        let covered = snapshot.covered();
+        let withheld = snapshot.withheld.clone();
+        let frame = self.catalogue.with_snapshot_epoch(|epoch| {
+            if snapshot.epoch != epoch {
+                self.plugin_bridge.require_epoch(session_id, epoch);
+                return None;
+            }
+            self.plugin_bridge.next_frame(
+                session_id,
+                snapshot.revision,
+                snapshot.epoch,
+                covered,
+                withheld,
+            )
+        })?;
+        #[cfg(feature = "testing")]
+        self.catalogue
+            .reached(crate::catalogue::TestingPoint::Reserved);
         // A wait for the link that runs out is not a loss of the path: another operation holds it.
         let Ok(Ok(mut link)) =
             tokio::time::timeout(WORKER_EXCHANGE, self.worker_client_of(session_id)).await
@@ -279,8 +305,6 @@ impl Controller {
             return self.unanswered(session_id);
         };
         let recipient = Recipient::for_link(link.client());
-        self.plugin_bridge
-            .note_snapshot(session_id, frame, snapshot.epoch, recipient);
         let parts = match snapshot.parts(self.paths.environment_id(), frame, recipient) {
             Ok(parts) => parts,
             Err(why) => {
@@ -289,6 +313,21 @@ impl Controller {
                 return self.unanswered(session_id);
             }
         };
+        // The link wait and encoding both run outside the locks. A partial snapshot
+        // published meanwhile must prevent this frame from supplying any candidates.
+        let current = self.catalogue.with_snapshot_epoch(|epoch| {
+            if snapshot.epoch != epoch {
+                self.plugin_bridge.require_epoch(session_id, epoch);
+                return false;
+            }
+            self.plugin_bridge
+                .note_recipient(session_id, frame, recipient);
+            true
+        });
+        if !current {
+            link.give_back();
+            return self.unanswered(session_id);
+        }
         let answered = link
             .client()
             .exchange_admissions(parts, WORKER_EXCHANGE)
@@ -318,7 +357,10 @@ impl Controller {
                 .flat_map(|part| part.refusals.iter().cloned())
                 .collect(),
         };
-        Some(self.plugin_bridge.accept(session_id, report))
+        Some(self.catalogue.with_snapshot_epoch(|epoch| {
+            self.plugin_bridge.require_epoch(session_id, epoch);
+            self.plugin_bridge.accept(session_id, report)
+        }))
     }
 
     fn unanswered(&self, session_id: SessionId) -> Option<Acceptance> {
@@ -415,7 +457,12 @@ impl Controller {
             revision,
             live: self.plugin_bridge.live(),
             counts: self.plugin_bridge.counts_since(mark, revision),
-            admissions: if for_answer { snapshot } else { None },
+            admissions: snapshot.filter(|snapshot| {
+                for_answer
+                    && self
+                        .catalogue
+                        .with_snapshot_epoch(|epoch| epoch == snapshot.epoch)
+            }),
         }
     }
 

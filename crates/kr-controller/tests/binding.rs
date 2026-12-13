@@ -2122,26 +2122,60 @@ async fn a_whole_result_that_began_before_a_partial_one_is_carried_by_no_frame_a
         .expect("the limit's change ends");
 }
 
-/// A whole result whose computation ended, and was recorded, before an index became unreadable can
-/// still be carried by a frame taken after a partial one: the computation's end checks that no
-/// partial result was recorded since it began, and the frame is taken later. That frame is sent,
-/// and it does not end what the worker is owed: the next pass asks again, and once the index reads
-/// again one whole frame of a later computation ends the need. The computation of a pass is held
-/// after it was recorded, the index is damaged, a computation for another set of live releases
-/// takes the recorded result out of the cache, and a list refresh sends its partial frame; the
-/// first computation is then let go. Every wait has its own bound.
+/// Once a refresh sends a partial update, a whole result recorded before it may no longer
+/// supply candidates. A legacy worker must stay unbound and pending until a fresh snapshot
+/// verifies the package at the same revision.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_worker_is_owed() {
-    use kr_controller::catalogue::TestingPoint;
+    use kr_controller::catalogue::{TestingPoint, admissions::Recipient};
     use kr_protocol::hostinfo::configuration::{Change, ConfiguredEnrolmentBudgets};
     let hosted = Hosted::start().await;
-    let member = hosted.session().await.session.session_id;
+    let created = hosted.session().await;
+    let member = created.session.session_id;
     assert!(hosted.counted_once_known().await.is_present());
     let controller = Arc::clone(hosted.controller());
     let frames = || controller.frames_sent();
     let whole_frames = || controller.whole_frames_sent();
     let ended = || !controller.admission_round_out(member);
+    let descriptor = kr_ipc::descriptor::read_all(&hosted.tree.environment())
+        .expect("the worker directory")
+        .pop()
+        .expect("one worker")
+        .descriptor
+        .expect("published");
+    assert_eq!(descriptor.session_id, member);
+    let endpoint = kr_ipc::paths::Endpoint::from_path(&descriptor.endpoint).expect("an endpoint");
+    let link = kr_ipc::client::BoundLink::connect(&endpoint, build())
+        .await
+        .expect("the worker hello");
+    let recipient = Recipient::for_link(&link);
+    drop(link);
+    eprintln!("catalogue recipient {recipient:?}");
+    let legacy = recipient == Recipient::Legacy;
+
+    let program = hosted.tree.root().join("example-agent");
+    kr_ipc::testing::place_and_start_once(
+        &std::env::current_exe().expect("the test program"),
+        &program,
+        &["--exact", "the_stand_in_program", "--test-threads", "1"],
+    );
+    let running = hosted.tree.root().join("stand-in-running");
+    let _typing = hosted
+        .type_into(
+            &created,
+            &format!(
+                "{STAND_IN}=120 {STAND_IN_RUNNING}='{}' '{}' --exact the_stand_in_program \
+                 --test-threads 1\n",
+                running.display(),
+                program.display()
+            ),
+        )
+        .await;
+    started_as(&running).await;
+    assert_eq!(hosted.counted_as(1).await, Nullable::some(U64::new(1)));
     passes(&hosted, 2).await;
+    let live = controller.reported_releases();
+    assert_eq!(live.len(), 1);
 
     // The first computation to be recorded, which is the pass that the limit's new revision asks
     // for, holds there until the test lets it go: its result is whole and is in the cache.
@@ -2163,7 +2197,7 @@ async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_work
         tokio::spawn(async move {
             controller
                 .apply_configuration(&Change::Enrolment(ConfiguredEnrolmentBudgets {
-                    package_bytes: Nullable::some(1),
+                    package_bytes: Nullable::some(1024 * 1024),
                     ..ConfiguredEnrolmentBudgets::default()
                 }))
                 .await
@@ -2174,6 +2208,20 @@ async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_work
         .await
         .expect("the wait ends")
         .expect("the pass's computation was recorded");
+
+    let held = controller
+        .catalogue()
+        .snapshot_within(
+            std::slice::from_ref(&live[0].0),
+            tokio::time::Instant::now() + PATIENCE,
+        )
+        .await
+        .expect("the cached result");
+    assert!(
+        held.packages
+            .iter()
+            .any(|package| package.plugin_id == plugin())
+    );
 
     // The index is damaged. A computation for another set of live releases holds a release back
     // and takes the recorded whole result out of the cache; a list refresh then meets the index as
@@ -2193,6 +2241,8 @@ async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_work
         .await
         .expect("computed");
     assert!(partial.is_partial(), "{partial:?}");
+    assert_eq!(partial.revision, held.revision);
+    assert!(partial.epoch > held.epoch);
     let (whole_before, frames_before) = (whole_frames(), frames());
     let listed = hosted.summary().await;
     let (reason, _) = left_out(&listed);
@@ -2208,8 +2258,19 @@ async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_work
         "the refresh's frame is partial"
     );
 
-    // The first computation is let go: its whole result was recorded before the damage, and the
-    // frame it makes is taken after the partial one. The frame is sent; the worker is still owed.
+    let remaining = if legacy { Vec::new() } else { live };
+    assert_eq!(controller.reported_releases(), remaining);
+    assert_eq!(
+        listed.live_bindings,
+        if legacy {
+            Nullable::null()
+        } else {
+            Nullable::some(U64::new(1))
+        }
+    );
+    assert_eq!(hosted.pending().await.len(), usize::from(legacy));
+
+    // Release the earlier computation while the index is still unreadable.
     assert!(
         pass_began.elapsed() < PASS_BOUND_FROM_ITS_START,
         "the pass began {:?} ago, so its own bound may have ended its computation before it was \
@@ -2223,9 +2284,19 @@ async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_work
     .await;
     until("no round is out", ended).await;
     assert_eq!(
+        controller.reported_releases(),
+        remaining,
+        "an old candidate must not rebind the instance"
+    );
+    assert_eq!(
+        hosted.pending().await.len(),
+        usize::from(legacy),
+        "an old report cannot restore known counts"
+    );
+    assert_eq!(
         whole_frames(),
-        whole_before + 1,
-        "the held computation's whole result was carried by a frame taken after the partial one"
+        whole_before,
+        "a stale result must not get a new frame"
     );
     let before = frames();
     passes(&hosted, 1).await;
@@ -2242,15 +2313,152 @@ async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_work
     until("no round is out", ended).await;
     assert_eq!(
         whole_frames(),
-        whole_before + 2,
+        whole_before + 1,
         "one more whole frame is sent once the index reads again"
     );
     let settled = frames();
     passes(&hosted, 2).await;
     assert_eq!(frames(), settled, "the whole frame cleared what was owed");
-    let _ = tokio::time::timeout(PATIENCE, limit)
+    assert_eq!(
+        controller
+            .catalogue()
+            .admission_revision()
+            .await
+            .expect("revision"),
+        held.revision
+    );
+    assert!(hosted.pending().await.is_empty());
+    assert_eq!(hosted.counted_as(1).await, Nullable::some(U64::new(1)));
+    tokio::time::timeout(PATIENCE, limit)
         .await
-        .expect("the limit's change ends");
+        .expect("the limit's change ends")
+        .expect("the change task")
+        .expect("the new limit");
+}
+
+/// A reserved round can lose its snapshot while it waits for the worker's link. Its
+/// report must not replace the last live report, and the next pass must retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_snapshot_overtaken_during_the_link_wait_does_not_reach_the_worker() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start().await;
+    let member = hosted.session().await.session.session_id;
+    assert!(hosted.counted_once_known().await.is_present());
+    passes(&hosted, 2).await;
+    let controller = hosted.controller();
+    let (entered, entering) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::Reserved && entered.send(()).is_ok() {
+            tokio::task::block_in_place(|| {
+                let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+            });
+        }
+    });
+
+    // The marker makes a pass due. The worker's own next report omits it.
+    assert!(controller.report_ending_binding(member, hosted.example.clone()));
+    let before = controller.passes_done();
+    controller.ask_for_admissions_pass();
+    tokio::task::spawn_blocking(move || entering.recv_timeout(PATIENCE))
+        .await
+        .expect("the wait ends")
+        .expect("the frame is reserved");
+    assert!(controller.admission_round_out(member));
+    let documents = index_documents(&hosted.tree.environment());
+    damage(&documents);
+    let newer = controller
+        .catalogue()
+        .snapshot_within(&[], tokio::time::Instant::now() + PATIENCE)
+        .await
+        .expect("the changed live set");
+    assert!(newer.is_partial());
+    drop(release);
+    until("the reserved round ends", || {
+        controller.passes_done() > before && !controller.admission_round_out(member)
+    })
+    .await;
+    assert_eq!(
+        controller.reported_releases(),
+        vec![(hosted.example.clone(), true)],
+        "the obsolete frame must not elicit a new report"
+    );
+    assert_eq!(hosted.pending().await.len(), 1);
+    passes(&hosted, 1).await;
+    assert!(
+        controller.reported_releases().is_empty(),
+        "a fresh partial round reaches the worker"
+    );
+    repair(&documents);
+    assert_eq!(
+        hosted.counted_once_known().await,
+        Nullable::some(U64::new(0))
+    );
+}
+
+/// A partial plan can include candidates from a second catalogue. If that catalogue's
+/// index fails before the plan finishes, those candidates also need a new check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_partial_plan_cannot_republish_candidates_from_another_damaged_index() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start_with_second().await;
+    let documents = index_documents(&hosted.tree.environment());
+    let second = hosted.second.as_ref().expect("the second catalogue");
+    damage(&documents_of(&documents, &second.origin.enrolment_key));
+    let controller = hosted.controller();
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let initial = controller
+        .catalogue()
+        .snapshot_within(&[], deadline)
+        .await
+        .expect("one unreadable index");
+    assert!(initial.is_partial());
+    assert!(
+        initial
+            .packages
+            .iter()
+            .any(|package| package.plugin_id == plugin())
+    );
+
+    let (entered, entering) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::PackageChecks && entered.send(()).is_ok() {
+            let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+        }
+    });
+    let first = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.catalogue().snapshot_within(&[], deadline).await })
+    };
+    tokio::task::spawn_blocking(move || entering.recv_timeout(PATIENCE))
+        .await
+        .expect("the wait ends")
+        .expect("the original plan is ready");
+    damage(&documents_of(
+        &documents,
+        &hosted.example.origin.enrolment_key,
+    ));
+    let latest = controller
+        .catalogue()
+        .snapshot_within(&[], deadline)
+        .await
+        .expect("two unreadable indexes");
+    assert!(latest.is_partial() && latest.packages.is_empty());
+    drop(release);
+    let result = first
+        .await
+        .expect("the task ends")
+        .expect("the plan is retried");
+    assert!(
+        result.packages.is_empty(),
+        "the earlier plan must not restore the first candidate"
+    );
+    assert_eq!(result.withheld, latest.withheld);
+    assert_eq!(result.revision, latest.revision);
+    assert!(result.epoch > latest.epoch);
 }
 
 /// A refresh whose one computation of the admissions fails starts no round from it: a round that

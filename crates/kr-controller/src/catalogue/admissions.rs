@@ -244,10 +244,8 @@ impl Snapshot {
             if self.withheld.contains(&key) {
                 match recipient {
                     Recipient::Explicit => state.revocation_unknown = true,
-                    Recipient::Legacy => {
-                        state.grant_cap.clear();
-                        state.ends_at_next_boundary = true;
-                    }
+                    // The end blocks new work. Validated work still needs its recorded grants.
+                    Recipient::Legacy => state.ends_at_next_boundary = true,
                     // No binding exists yet. Keep the launch frame readable by every worker.
                     Recipient::Launch => continue,
                 }

@@ -7,9 +7,8 @@
 //! process identity the kernel can be asked about.
 //!
 //! A member is reconciled at a revision when its accepted report names a frame this daemon
-//! generation sent it at that revision, without a legacy end, and every live release received
-//! a state. Anything else
-//! is pending, and pending is what protects: a reclaim that needs room waits while a member is
+//! generation sent it at that revision and at the current epoch, without a legacy end, and every
+//! live release received a state. A reclaim that needs room waits while a member is
 //! pending, because that member may hold a release nothing here describes. A member leaves only when
 //! its worker is known to have ended, never on a timer.
 //!
@@ -108,7 +107,7 @@ pub enum Acceptance {
     Ignored,
     /// Used, and the member is reconciled at the frame's revision.
     Reconciled,
-    /// An older worker applied an end without checking the index. Retry on the cadence.
+    /// The report predates a partial snapshot or answers a legacy end. Retry on the cadence.
     Partial,
     /// Used, and it lists a release the frame did not cover: the member is sent the next round.
     Discovered,
@@ -121,8 +120,7 @@ struct SentFrame {
     /// The releases that still need an index check, even after the worker applied their caps.
     withheld: BTreeSet<ReleaseKey>,
     legacy_end: bool,
-    /// Where the snapshot the frame was made from stood among the module's snapshots, as the round
-    /// that took the frame recorded it; nought until then.
+    /// The snapshot epoch when this frame was reserved, before waiting for a link.
     epoch: u64,
 }
 
@@ -146,9 +144,8 @@ struct Member {
     /// no older than the newest partial one: whatever became of the answer to the partial frame,
     /// the set it was sent is not the whole set.
     partial_sent: Option<FrameId>,
-    /// Where the newest partial snapshot sent this member stood among the module's snapshots.
-    /// A whole frame made from an earlier one was computed before that snapshot found what it
-    /// found, and does not end the need.
+    /// The newest partial snapshot known to this member. Even after repair, earlier
+    /// computations cannot supply candidates or reconcile a report.
     partial_epoch: u64,
 }
 
@@ -166,14 +163,28 @@ impl Member {
         }
     }
 
-    /// Keeps the record of a frame about to be sent, and of the need a partial one makes.
+    fn require_epoch(&mut self, epoch: u64) {
+        if epoch > self.partial_epoch {
+            self.partial_epoch = epoch;
+            if let Some(accepted) = &mut self.accepted {
+                accepted.reconciled_at = None;
+            }
+        }
+    }
+
+    /// Reserve the epoch and frame together. A failed link still leaves a partial update due.
     fn sending(
         &mut self,
         revision: u64,
+        epoch: u64,
         generation: ControllerGeneration,
         covered: BTreeSet<ReleaseKey>,
         withheld: BTreeSet<ReleaseKey>,
-    ) -> FrameId {
+    ) -> Option<FrameId> {
+        if epoch < self.partial_epoch {
+            return None;
+        }
+        self.require_epoch(epoch);
         let frame = FrameId {
             generation,
             revision: U64::new(revision),
@@ -188,12 +199,12 @@ impl Member {
             covered,
             withheld,
             legacy_end: false,
-            epoch: 0,
+            epoch,
         });
         while self.sent.len() > KEPT_FRAMES {
             self.sent.pop_front();
         }
-        frame
+        Some(frame)
     }
 
     fn reconciled(&self, revision: u64) -> bool {
@@ -399,7 +410,7 @@ impl WorkerBridge {
     /// Takes the next frame for a recorded member at `revision`, keeping its record with the
     /// releases the frame covers, and marks a round in flight: the round that takes it owns it
     /// until its answer is used or it ends without one. `None` for a member not sent rounds, and
-    /// for one with a round already in flight, so two rounds never retire each other's records.
+    /// for one with a round already in flight or a snapshot older than the member requires.
     ///
     /// A fifth record retires the oldest, so a member that never answers costs a bounded record.
     ///
@@ -409,6 +420,7 @@ impl WorkerBridge {
         &self,
         session_id: SessionId,
         revision: u64,
+        epoch: u64,
         covered: BTreeSet<ReleaseKey>,
         withheld: BTreeSet<ReleaseKey>,
     ) -> Option<FrameId> {
@@ -419,7 +431,7 @@ impl WorkerBridge {
         }
         #[cfg(feature = "testing")]
         let whole = withheld.is_empty();
-        let frame = member.sending(revision, self.generation, covered, withheld);
+        let frame = member.sending(revision, epoch, self.generation, covered, withheld)?;
         member.in_flight = true;
         #[cfg(feature = "testing")]
         self.count_frame(whole);
@@ -427,15 +439,17 @@ impl WorkerBridge {
     }
 
     /// Takes the frame of a worker's first snapshot, which travels with its specification before
-    /// the worker is recorded: the member is claimed, and nothing answers this frame.
+    /// the worker is recorded. Launch omits withheld states. An obsolete snapshot gets no frame.
     #[must_use]
     pub fn first_frame(
         &self,
         session_id: SessionId,
         revision: u64,
-        covered: BTreeSet<ReleaseKey>,
+        epoch: u64,
+        mut covered: BTreeSet<ReleaseKey>,
         withheld: BTreeSet<ReleaseKey>,
-    ) -> FrameId {
+    ) -> Option<FrameId> {
+        covered.retain(|key| !withheld.contains(key));
         let mut members = self.members();
         let member = members
             .members
@@ -443,25 +457,21 @@ impl WorkerBridge {
             .or_insert_with(|| Member::new(Standing::Claimed, None));
         #[cfg(feature = "testing")]
         let whole = withheld.is_empty();
-        let frame = member.sending(revision, self.generation, covered, withheld);
+        let frame = member.sending(revision, epoch, self.generation, covered, withheld)?;
         #[cfg(feature = "testing")]
         self.count_frame(whole);
-        frame
+        Some(frame)
     }
 
-    /// Records, for a frame just taken, where the snapshot it was made from stood among the
-    /// module's snapshots (`epoch`): a whole frame ends the need that a partial one made only if
-    /// its snapshot is no older than the newest partial one's. The check that a computation's
-    /// result is whole is made where the computation ends, and a frame is taken after it: a
-    /// partial computation can end and send its frame between the two. A caller that never notes a
-    /// frame's epoch gets the order of the frames alone, as before the epochs.
-    pub fn note_snapshot(
-        &self,
-        session_id: SessionId,
-        frame: FrameId,
-        epoch: u64,
-        recipient: Recipient,
-    ) {
+    /// A newer partial snapshot overtook a round before it finished.
+    pub(crate) fn require_epoch(&self, session_id: SessionId, epoch: u64) {
+        if let Some(member) = self.members().members.get_mut(&session_id) {
+            member.require_epoch(epoch);
+        }
+    }
+
+    /// Record the projection selected by the link that will carry this frame.
+    pub fn note_recipient(&self, session_id: SessionId, frame: FrameId, recipient: Recipient) {
         let mut members = self.members();
         let Some(member) = members.members.get_mut(&session_id) else {
             return;
@@ -469,10 +479,8 @@ impl WorkerBridge {
         let Some(sent) = member.sent.iter_mut().find(|sent| sent.frame == frame) else {
             return;
         };
-        sent.epoch = epoch;
         if !sent.withheld.is_empty() {
             sent.legacy_end = recipient == Recipient::Legacy;
-            member.partial_epoch = member.partial_epoch.max(epoch);
         }
     }
 
@@ -515,11 +523,9 @@ impl WorkerBridge {
         if member.standing != Standing::Recorded {
             return Acceptance::Ignored;
         }
-        if member
-            .accepted
-            .as_ref()
-            .is_some_and(|accepted| report.report_seq <= accepted.report.report_seq)
-        {
+        if member.accepted.as_ref().is_some_and(|accepted| {
+            report.report_seq <= accepted.report.report_seq || report.frame < accepted.report.frame
+        }) {
             return Acceptance::Ignored;
         }
         let Some(sent) = member.sent.iter().find(|sent| sent.frame == report.frame) else {
@@ -528,28 +534,22 @@ impl WorkerBridge {
         // Only a state sent to the worker can carry a withdrawal. Knowing that an index was
         // unreadable is not evidence that the worker applied the cap.
         let covered = report.releases().is_subset(&sent.covered);
-        let legacy_end = sent.legacy_end;
-        let reconciled_at = (covered && !legacy_end).then(|| sent.frame.revision.get());
-        let (frame, whole, epoch) = (sent.frame, sent.withheld.is_empty(), sent.epoch);
+        let pending = sent.legacy_end
+            || sent.epoch < member.partial_epoch
+            || member.partial_sent.is_some_and(|held| sent.frame < held);
+        let reconciled_at = (covered && !pending).then(|| sent.frame.revision.get());
+        if reconciled_at.is_some() && sent.withheld.is_empty() {
+            member.partial_sent = None;
+        }
         member.accepted = Some(Accepted {
             report,
             reconciled_at,
             used: uses,
         });
-        // An accepted report that names a whole frame at or above the newest partial one sent,
-        // made from a snapshot no older than that partial one's, ends the need that frame made;
-        // nothing short of that does.
-        if whole
-            && epoch >= member.partial_epoch
-            && member.partial_sent.is_some_and(|held| frame >= held)
-        {
-            member.partial_sent = None;
-            member.partial_epoch = 0;
-        }
         members.uses = uses;
         if !covered {
             Acceptance::Discovered
-        } else if legacy_end {
+        } else if pending {
             Acceptance::Partial
         } else {
             Acceptance::Reconciled
@@ -864,14 +864,14 @@ mod tests {
         let member = session(9);
         bridge.claimed(member, Some(process(9)));
         bridge.fenced(member);
-        let _ = bridge.first_frame(member, 1, BTreeSet::new(), BTreeSet::new());
+        let _ = bridge.first_frame(member, 1, 0, BTreeSet::new(), BTreeSet::new());
         bridge.recorded(member, process(9));
         assert!(bridge.holds(member));
         assert!(bridge.recorded_members().is_empty(), "never sent a round");
         assert_eq!(bridge.to_check(), vec![(member, Some(process(9)))]);
         assert!(
             bridge
-                .next_frame(member, 1, BTreeSet::new(), BTreeSet::new())
+                .next_frame(member, 1, 0, BTreeSet::new(), BTreeSet::new())
                 .is_none()
         );
         bridge.ended(member);
@@ -900,7 +900,7 @@ mod tests {
         let member = recorded(&bridge, 1);
         assert_eq!(bridge.live_packages(5).pending.len(), 1);
         let frame = bridge
-            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .next_frame(member, 5, 0, BTreeSet::new(), BTreeSet::new())
             .expect("a recorded member is sent rounds");
         assert_eq!(
             bridge.accept(member, report(frame, 1, Vec::new())),
@@ -916,17 +916,17 @@ mod tests {
         let bridge = known_bridge(3);
         let member = recorded(&bridge, 1);
         let first = bridge
-            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .next_frame(member, 5, 0, BTreeSet::new(), BTreeSet::new())
             .expect("a frame");
         assert!(
             bridge
-                .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+                .next_frame(member, 5, 0, BTreeSet::new(), BTreeSet::new())
                 .is_none(),
             "one round at a time: a second is not taken while the first is out"
         );
         bridge.unanswered(member);
         let second = bridge
-            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .next_frame(member, 5, 0, BTreeSet::new(), BTreeSet::new())
             .expect("a frame");
         // The newer answer is used first; the older arrives late and is dropped.
         assert_eq!(
@@ -957,7 +957,7 @@ mod tests {
         let frames: Vec<FrameId> = (0..10)
             .map(|_| {
                 let frame = bridge
-                    .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+                    .next_frame(member, 5, 0, BTreeSet::new(), BTreeSet::new())
                     .expect("a frame");
                 bridge.unanswered(member);
                 frame
@@ -985,7 +985,7 @@ mod tests {
         let bridge = known_bridge(3);
         let member = recorded(&bridge, 1);
         let frame = bridge
-            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .next_frame(member, 5, 0, BTreeSet::new(), BTreeSet::new())
             .expect("a frame");
         assert_eq!(
             bridge.accept(member, report(frame, 1, vec![binding(release(1), false)])),
@@ -994,7 +994,7 @@ mod tests {
         assert_eq!(bridge.live_packages(5).pending.len(), 1);
         let covered: BTreeSet<ReleaseKey> = std::iter::once(key_of(&release(1))).collect();
         let next = bridge
-            .next_frame(member, 5, covered, BTreeSet::new())
+            .next_frame(member, 5, 0, covered, BTreeSet::new())
             .expect("a frame");
         assert_eq!(
             bridge.accept(member, report(next, 2, vec![binding(release(1), false)])),
@@ -1014,12 +1014,12 @@ mod tests {
         bridge.closed(closed, false);
         assert!(
             bridge
-                .next_frame(fenced, 5, BTreeSet::new(), BTreeSet::new())
+                .next_frame(fenced, 5, 0, BTreeSet::new(), BTreeSet::new())
                 .is_none()
         );
         assert!(
             bridge
-                .next_frame(closed, 5, BTreeSet::new(), BTreeSet::new())
+                .next_frame(closed, 5, 0, BTreeSet::new(), BTreeSet::new())
                 .is_none()
         );
         assert_eq!(bridge.to_check().len(), 2);
@@ -1028,7 +1028,7 @@ mod tests {
         bridge.recorded(fenced, process(1));
         assert!(
             bridge
-                .next_frame(fenced, 5, BTreeSet::new(), BTreeSet::new())
+                .next_frame(fenced, 5, 0, BTreeSet::new(), BTreeSet::new())
                 .is_none()
         );
         bridge.ended(fenced);
@@ -1046,7 +1046,7 @@ mod tests {
         let member = recorded(&bridge, 1);
         let covered: BTreeSet<ReleaseKey> = std::iter::once(key_of(&release(1))).collect();
         let frame = bridge
-            .next_frame(member, 5, covered.clone(), BTreeSet::new())
+            .next_frame(member, 5, 0, covered.clone(), BTreeSet::new())
             .expect("a frame");
         bridge.accept(member, report(frame, 1, vec![binding(release(1), false)]));
         let mark = bridge.mark();
@@ -1055,7 +1055,7 @@ mod tests {
             "the report is older than the read"
         );
         let frame = bridge
-            .next_frame(member, 5, covered, BTreeSet::new())
+            .next_frame(member, 5, 0, covered, BTreeSet::new())
             .expect("a frame");
         bridge.accept(
             member,
@@ -1087,7 +1087,7 @@ mod tests {
         let installed = |key: &ReleaseKey| *key == key_of(&release(1));
 
         let frame = bridge
-            .next_frame(member, 5, covered.clone(), BTreeSet::new())
+            .next_frame(member, 5, 0, covered.clone(), BTreeSet::new())
             .expect("a frame");
         bridge.accept(member, report(frame, 1, vec![binding(release(1), false)]));
         assert!(
@@ -1096,7 +1096,7 @@ mod tests {
         );
 
         let frame = bridge
-            .next_frame(member, 5, covered.clone(), BTreeSet::new())
+            .next_frame(member, 5, 0, covered.clone(), BTreeSet::new())
             .expect("a frame");
         assert_eq!(
             bridge.accept(member, report(frame, 2, vec![binding(release(1), true)])),
@@ -1108,7 +1108,7 @@ mod tests {
         );
 
         let frame = bridge
-            .next_frame(member, 5, covered, BTreeSet::new())
+            .next_frame(member, 5, 0, covered, BTreeSet::new())
             .expect("a frame");
         bridge.accept(member, report(frame, 3, Vec::new()));
         assert!(
@@ -1132,7 +1132,7 @@ mod tests {
         let member = recorded(&bridge, 1);
         let installed = |_: &ReleaseKey| true;
         let whole = bridge
-            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .next_frame(member, 5, 0, BTreeSet::new(), BTreeSet::new())
             .expect("a frame");
         assert_eq!(
             bridge.accept(member, report(whole, 1, Vec::new())),
@@ -1141,7 +1141,7 @@ mod tests {
         assert!(!bridge.needs_round(member, 5, &installed), "the control");
 
         let partial = bridge
-            .next_frame(member, 5, BTreeSet::new(), keys(&[release(2)]))
+            .next_frame(member, 5, 0, BTreeSet::new(), keys(&[release(2)]))
             .expect("a frame");
         bridge.unanswered(member);
         assert!(
@@ -1150,7 +1150,7 @@ mod tests {
         );
 
         let repaired = bridge
-            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .next_frame(member, 5, 0, BTreeSet::new(), BTreeSet::new())
             .expect("a frame");
         assert!(repaired > partial, "{repaired:?} {partial:?}");
         assert_eq!(
@@ -1172,17 +1172,17 @@ mod tests {
         let member = recorded(&bridge, 1);
         let installed = |_: &ReleaseKey| true;
         let before = bridge
-            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .next_frame(member, 5, 0, BTreeSet::new(), BTreeSet::new())
             .expect("a frame");
         bridge.unanswered(member);
         let partial = bridge
-            .next_frame(member, 5, BTreeSet::new(), keys(&[release(2)]))
+            .next_frame(member, 5, 0, BTreeSet::new(), keys(&[release(2)]))
             .expect("a frame");
         assert!(before < partial);
 
         assert_eq!(
             bridge.accept(member, report(before, 1, Vec::new())),
-            Acceptance::Reconciled
+            Acceptance::Partial
         );
         assert!(
             bridge.needs_round(member, 5, &installed),
@@ -1198,54 +1198,117 @@ mod tests {
         );
 
         let above = bridge
-            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .next_frame(member, 5, 0, BTreeSet::new(), BTreeSet::new())
             .expect("a frame");
         bridge.accept(member, report(above, 3, Vec::new()));
         assert!(!bridge.needs_round(member, 5, &installed));
     }
 
-    /// A second partial frame made from an older snapshot than the first one leaves what the
-    /// member is owed as it was: a whole frame made from a snapshot between the two, answered above
-    /// both frames, ends nothing, and one made from a snapshot as new as the newest partial one's
-    /// ends the need.
     #[test]
     fn a_later_partial_frame_from_an_older_snapshot_does_not_lower_what_the_member_is_owed() {
         let bridge = known_bridge(3);
         let member = recorded(&bridge, 1);
         let installed = |_: &ReleaseKey| true;
         let newest = bridge
-            .next_frame(member, 5, BTreeSet::new(), keys(&[release(2)]))
+            .next_frame(member, 5, 5, BTreeSet::new(), keys(&[release(2)]))
             .expect("a frame");
-        bridge.note_snapshot(member, newest, 5, Recipient::Explicit);
+        bridge.note_recipient(member, newest, Recipient::Explicit);
         bridge.unanswered(member);
-        let older = bridge
-            .next_frame(member, 5, BTreeSet::new(), keys(&[release(2)]))
-            .expect("a frame");
-        bridge.note_snapshot(member, older, 3, Recipient::Explicit);
-        bridge.unanswered(member);
-
-        let between = bridge
-            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
-            .expect("a frame");
-        bridge.note_snapshot(member, between, 4, Recipient::Explicit);
-        assert_eq!(
-            bridge.accept(member, report(between, 1, Vec::new())),
-            Acceptance::Reconciled
+        assert!(
+            bridge
+                .next_frame(member, 5, 3, BTreeSet::new(), keys(&[release(2)]))
+                .is_none()
         );
         assert!(
-            bridge.needs_round(member, 5, &installed),
-            "a whole frame from a snapshot older than the newest partial one's ends no need"
+            bridge
+                .next_frame(member, 5, 4, BTreeSet::new(), BTreeSet::new())
+                .is_none()
         );
+        assert!(bridge.needs_round(member, 5, &installed));
 
         let current = bridge
-            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .next_frame(member, 5, 5, BTreeSet::new(), BTreeSet::new())
             .expect("a frame");
-        bridge.note_snapshot(member, current, 5, Recipient::Explicit);
-        bridge.accept(member, report(current, 2, Vec::new()));
-        assert!(
-            !bridge.needs_round(member, 5, &installed),
-            "the control: a whole frame from a snapshot as new as the newest partial one's does"
+        assert_eq!(
+            bridge.accept(member, report(current, 2, Vec::new())),
+            Acceptance::Reconciled
         );
+        assert!(!bridge.needs_round(member, 5, &installed));
+        assert!(
+            bridge
+                .next_frame(member, 5, 4, BTreeSet::new(), BTreeSet::new())
+                .is_none(),
+            "repair cannot let another obsolete result through"
+        );
+        assert!(!bridge.needs_round(member, 5, &installed));
+    }
+
+    #[test]
+    fn a_failed_link_cannot_let_an_older_snapshot_supply_candidates_or_counts() {
+        let bridge = known_bridge(3);
+        let member = recorded(&bridge, 1);
+        let mark = bridge.mark();
+        let earlier = bridge
+            .next_frame(member, 7, 3, keys(&[release(1)]), BTreeSet::new())
+            .expect("before the fault");
+        bridge.accept(member, report(earlier, 1, vec![binding(release(1), false)]));
+        assert!(bridge.counts_since(mark, 7).is_some());
+
+        let partial = bridge
+            .next_frame(member, 7, 5, keys(&[release(1)]), keys(&[release(1)]))
+            .expect("partial");
+        // The link fails before its recipient is known.
+        bridge.unanswered(member);
+        assert!(
+            bridge
+                .next_frame(member, 7, 3, keys(&[release(1)]), BTreeSet::new())
+                .is_none(),
+            "no frame for the obsolete candidates"
+        );
+        assert!(!bridge.in_flight(member));
+        assert!(bridge.needs_round(member, 7, &|_| true));
+        assert!(
+            bridge.counts_since(mark, 7).is_none(),
+            "the old count expired at reservation"
+        );
+        assert_eq!(bridge.live_packages(7).pending.len(), 1);
+        assert_eq!(bridge.live_packages(7).releases.len(), 1);
+        assert_eq!(
+            bridge.accept(member, report(earlier, 2, Vec::new())),
+            Acceptance::Partial
+        );
+        assert!(bridge.counts_since(mark, 7).is_none());
+
+        let fresh = bridge
+            .next_frame(member, 7, 5, BTreeSet::new(), BTreeSet::new())
+            .expect("repair");
+        assert_eq!(fresh.round.get(), partial.round.get() + 1);
+        assert_eq!(
+            bridge.accept(member, report(fresh, 3, Vec::new())),
+            Acceptance::Reconciled
+        );
+        assert!(!bridge.needs_round(member, 7, &|_| true));
+        assert!(bridge.counts_since(mark, 7).expect("known").is_empty());
+    }
+
+    #[test]
+    fn a_report_in_flight_when_an_index_fails_cannot_restore_counts() {
+        let bridge = known_bridge(3);
+        let member = recorded(&bridge, 1);
+        let mark = bridge.mark();
+        let frame = bridge
+            .next_frame(member, 7, 3, keys(&[release(1)]), BTreeSet::new())
+            .expect("sent");
+        bridge.require_epoch(member, 4);
+        assert_eq!(
+            bridge.accept(member, report(frame, 1, vec![binding(release(1), false)])),
+            Acceptance::Partial
+        );
+        assert!(bridge.counts_since(mark, 7).is_none());
+        assert!(bridge.needs_round(member, 7, &|_| true));
+        let live = bridge.live_packages(7);
+        assert_eq!(live.releases.len(), 1);
+        assert_eq!(live.pending.len(), 1);
     }
 
     /// The first frame of a snapshot that holds a release back makes the same record as any
@@ -1256,13 +1319,49 @@ mod tests {
         let member = recorded(&bridge, 1);
         let installed = |_: &ReleaseKey| true;
         let whole = bridge
-            .next_frame(member, 5, BTreeSet::new(), BTreeSet::new())
+            .next_frame(member, 5, 0, BTreeSet::new(), BTreeSet::new())
             .expect("a frame");
         bridge.accept(member, report(whole, 1, Vec::new()));
         assert!(!bridge.needs_round(member, 5, &installed), "the control");
 
-        let _ = bridge.first_frame(member, 5, BTreeSet::new(), keys(&[release(2)]));
+        assert!(
+            bridge
+                .first_frame(member, 5, 4, BTreeSet::new(), keys(&[release(2)]))
+                .is_some()
+        );
+        assert!(
+            bridge
+                .first_frame(member, 5, 3, keys(&[release(2)]), BTreeSet::new())
+                .is_none()
+        );
+        assert!(
+            bridge
+                .next_frame(member, 5, 3, BTreeSet::new(), BTreeSet::new())
+                .is_none()
+        );
         assert!(bridge.needs_round(member, 5, &installed));
+    }
+
+    #[test]
+    fn a_launch_that_omits_a_state_cannot_cover_its_discovery() {
+        let bridge = known_bridge(3);
+        let member = session(1);
+        bridge.claimed(member, Some(process(1)));
+        let launch = bridge
+            .first_frame(member, 5, 4, keys(&[release(2)]), keys(&[release(2)]))
+            .expect("launch");
+        bridge.recorded(member, process(1));
+        assert!(
+            bridge
+                .next_frame(member, 5, 3, BTreeSet::new(), BTreeSet::new())
+                .is_none()
+        );
+        assert_eq!(
+            bridge.accept(member, report(launch, 1, vec![binding(release(2), false)])),
+            Acceptance::Discovered
+        );
+        assert_eq!(bridge.live_packages(5).pending.len(), 1);
+        assert!(bridge.needs_round(member, 5, &|_| true));
     }
 
     /// A worker can account for a release with an unreadable index only after it receives the
@@ -1272,7 +1371,7 @@ mod tests {
         let bridge = known_bridge(3);
         let member = recorded(&bridge, 1);
         let missing = bridge
-            .next_frame(member, 5, keys(&[release(1)]), keys(&[release(2)]))
+            .next_frame(member, 5, 0, keys(&[release(1)]), keys(&[release(2)]))
             .expect("a frame");
         assert_eq!(
             bridge.accept(member, report(missing, 1, vec![binding(release(2), false)])),
@@ -1284,6 +1383,7 @@ mod tests {
             .next_frame(
                 member,
                 5,
+                0,
                 keys(&[release(1), release(2)]),
                 keys(&[release(2)]),
             )
@@ -1310,7 +1410,7 @@ mod tests {
         );
 
         let next = bridge
-            .next_frame(member, 5, keys(&[release(1)]), keys(&[release(2)]))
+            .next_frame(member, 5, 0, keys(&[release(1)]), keys(&[release(2)]))
             .expect("a frame");
         assert_eq!(
             bridge.accept(member, report(next, 3, vec![binding(release(3), false)])),
@@ -1324,27 +1424,67 @@ mod tests {
     fn a_legacy_end_keeps_the_member_pending_until_a_verified_round() {
         let bridge = known_bridge(3);
         let member = recorded(&bridge, 1);
+        let mark = bridge.mark();
         let frame = bridge
-            .next_frame(member, 5, keys(&[release(1)]), keys(&[release(1)]))
+            .next_frame(member, 5, 1, keys(&[release(1)]), keys(&[release(1)]))
             .expect("a frame");
-        bridge.note_snapshot(member, frame, 1, Recipient::Legacy);
+        bridge.note_recipient(member, frame, Recipient::Legacy);
         assert_eq!(
             bridge.accept(member, report(frame, 1, Vec::new())),
             Acceptance::Partial
         );
         assert!(bridge.needs_round(member, 5, &|_| true));
         assert_eq!(bridge.live_packages(5).pending.len(), 1);
+        assert!(bridge.counts_since(mark, 5).is_none());
+        assert!(
+            bridge
+                .next_frame(member, 5, 0, keys(&[release(1)]), BTreeSet::new())
+                .is_none()
+        );
+
+        let discovery = bridge
+            .next_frame(member, 5, 1, keys(&[release(1)]), BTreeSet::new())
+            .expect("a fresh snapshot");
+        bridge.note_recipient(member, discovery, Recipient::Legacy);
+        assert_eq!(
+            bridge.accept(
+                member,
+                report(discovery, 2, vec![binding(release(2), false)])
+            ),
+            Acceptance::Discovered
+        );
+        assert!(bridge.needs_round(member, 5, &|_| true));
+        assert_eq!(bridge.live_packages(5).pending.len(), 1);
+        assert!(bridge.counts_since(mark, 5).is_none());
 
         let repaired = bridge
-            .next_frame(member, 5, keys(&[release(1)]), BTreeSet::new())
+            .next_frame(
+                member,
+                5,
+                1,
+                keys(&[release(1), release(2)]),
+                BTreeSet::new(),
+            )
             .expect("the complete frame");
-        bridge.note_snapshot(member, repaired, 1, Recipient::Legacy);
+        bridge.note_recipient(member, repaired, Recipient::Legacy);
         assert_eq!(
-            bridge.accept(member, report(repaired, 2, Vec::new())),
+            bridge.accept(
+                member,
+                report(repaired, 3, vec![binding(release(2), false)])
+            ),
             Acceptance::Reconciled
         );
         assert!(!bridge.needs_round(member, 5, &|_| true));
         assert!(bridge.live_packages(5).pending.is_empty());
+        assert_eq!(
+            bridge.counts_since(mark, 5).expect("known")[&key_of(&release(2))].1,
+            1
+        );
+        assert_eq!(
+            bridge.accept(member, report(frame, 4, Vec::new())),
+            Acceptance::Ignored
+        );
+        assert!(!bridge.needs_round(member, 5, &|_| true));
     }
 
     /// A report that lists nothing, answering a frame that holds a release back, leaves nothing
@@ -1356,7 +1496,7 @@ mod tests {
         let installed = |_: &ReleaseKey| true;
         let mark = bridge.mark();
         let frame = bridge
-            .next_frame(member, 5, BTreeSet::new(), keys(&[release(2)]))
+            .next_frame(member, 5, 0, BTreeSet::new(), keys(&[release(2)]))
             .expect("a frame");
         assert_eq!(
             bridge.accept(member, report(frame, 1, Vec::new())),
