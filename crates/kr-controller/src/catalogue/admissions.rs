@@ -112,14 +112,20 @@ pub struct LeftOut {
     pub reason: PluginLeftOutReason,
     /// Why, for a person, naming the package and its hash.
     pub detail: String,
-    /// True when it is left out because this build does not honour the tester catalogue it came
-    /// through: the doctor says that once for the repository and not again for each package.
-    pub tester_not_trusted: bool,
-    /// This release is excluded because the owner removed the tester repository.
-    pub tester_repository_removed: bool,
+    /// The local reason behind the wire's shared NotAllowed status.
+    pub(crate) denial: Option<Denial>,
     /// True when it is left out because the index of its catalogue cannot be read: the doctor
     /// says that once for the catalogue and not again for each package.
     pub index_unread: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Denial {
+    Policy,
+    Untrusted,
+    Removed,
+    Pin,
+    ReplacementAvailable,
 }
 
 impl Snapshot {
@@ -405,32 +411,34 @@ pub fn wire(
     let mut left_out: Vec<LeftOut> = admissions
         .not_admitted
         .iter()
-        .map(|refused| LeftOut {
-            package_digest: digest(refused.package_digest),
-            plugin_id: refused.plugin_id.clone(),
-            reason: match refused.reason {
-                NotAdmittedReason::Disabled => PluginLeftOutReason::Disabled,
-                NotAdmittedReason::Revoked(_) => PluginLeftOutReason::Revoked,
-                // The wire has one word for a package this host does not allow; the detail carries
-                // the true reason, which the doctor reads: this build does not trust the tester
-                // catalogue.
-                NotAdmittedReason::NotAllowed
-                | NotAdmittedReason::TesterCatalogueNotTrusted
-                | NotAdmittedReason::TesterRepositoryRemoved
-                | NotAdmittedReason::TesterPackageNotPinned(_) => PluginLeftOutReason::NotAllowed,
-                NotAdmittedReason::Unsupported { .. } => PluginLeftOutReason::Unsupported,
-                NotAdmittedReason::Incomplete(_) | NotAdmittedReason::IndexUnreadable(_) => {
-                    PluginLeftOutReason::Incomplete
+        .map(|refused| {
+            // Several local decisions share the same status on the wire.
+            // Keep the distinction for the doctor's advice.
+            let denied = |why| (PluginLeftOutReason::NotAllowed, Some(why));
+            let (reason, denial) = match refused.reason {
+                NotAdmittedReason::Disabled => (PluginLeftOutReason::Disabled, None),
+                NotAdmittedReason::Revoked(_) => (PluginLeftOutReason::Revoked, None),
+                NotAdmittedReason::NotAllowed => denied(Denial::Policy),
+                NotAdmittedReason::TesterCatalogueNotTrusted => denied(Denial::Untrusted),
+                NotAdmittedReason::TesterRepositoryRemoved => denied(Denial::Removed),
+                NotAdmittedReason::TesterReplacementAvailable(_) => {
+                    denied(Denial::ReplacementAvailable)
                 }
-                NotAdmittedReason::PastALimit(_) => PluginLeftOutReason::PastALimit,
-            },
-            detail: refused.detail(),
-            tester_repository_removed: refused.reason == NotAdmittedReason::TesterRepositoryRemoved,
-            tester_not_trusted: matches!(
-                refused.reason,
-                NotAdmittedReason::TesterCatalogueNotTrusted
-            ),
-            index_unread: matches!(refused.reason, NotAdmittedReason::IndexUnreadable(_)),
+                NotAdmittedReason::TesterPackageNotPinned(_) => denied(Denial::Pin),
+                NotAdmittedReason::Unsupported { .. } => (PluginLeftOutReason::Unsupported, None),
+                NotAdmittedReason::Incomplete(_) | NotAdmittedReason::IndexUnreadable(_) => {
+                    (PluginLeftOutReason::Incomplete, None)
+                }
+                NotAdmittedReason::PastALimit(_) => (PluginLeftOutReason::PastALimit, None),
+            };
+            LeftOut {
+                package_digest: digest(refused.package_digest),
+                plugin_id: refused.plugin_id.clone(),
+                reason,
+                detail: refused.detail(),
+                denial,
+                index_unread: matches!(refused.reason, NotAdmittedReason::IndexUnreadable(_)),
+            }
         })
         .collect();
     let mut packages = Vec::new();
@@ -442,8 +450,7 @@ pub fn wire(
                 plugin_id: package.plugin_id.clone(),
                 reason: PluginLeftOutReason::Unrecordable,
                 detail: unrecordable_detail(&package.plugin_id, package.package_digest, why),
-                tester_not_trusted: false,
-                tester_repository_removed: false,
+                denial: None,
                 index_unread: false,
             }),
         }

@@ -1613,3 +1613,177 @@ fn a_store_of_applied_policies_reads_back_the_bytes_the_host_wrote() {
         KEPT
     );
 }
+
+#[allow(dead_code)]
+#[path = "../../kr-plugin-catalogue/tests/support/mod.rs"]
+mod generations;
+
+async fn removed_tester_and_healthy_repository() -> (Fixture, tempfile::TempDir, PathBuf) {
+    let fixture = Fixture::start().await;
+    let (lock, files) = generations::committed_tester_bundle();
+    let trust = generations::tester_trust_of_files(&files, &[CODEX, CLAUDE_CODE]);
+    let bundle = kr_plugin_catalogue::SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
+        .expect("tester bundle");
+    let module = fixture.host.controller().catalogue();
+    module.catalogue().lock().await.trust_as(trust);
+    let result = module.seed(&bundle).await;
+    assert_eq!(result.installed.len(), 2, "{}", result.report());
+    module
+        .catalogue()
+        .lock()
+        .await
+        .remove_repository(&RepositoryId::new("official").expect("id"))
+        .expect("remove");
+
+    // The retained packages still hold the tester publisher's name.
+    let repository = tempfile::tempdir().expect("repository");
+    let source = repository.path().join("example");
+    std::fs::create_dir(&source).expect("source");
+    let presentation = kr_plugin_sdk::example::example_presentation_json();
+    let mut manifest = kr_plugin_sdk::example::example_manifest_for(presentation.as_bytes());
+    manifest.publisher_id = kr_plugin_sdk::ids::PublisherId::new("acme").expect("publisher");
+    std::fs::write(
+        source.join(kr_plugin_sdk::package::MANIFEST_FILE),
+        serde_json::to_vec(&manifest).expect("manifest"),
+    )
+    .expect("write manifest");
+    std::fs::write(
+        source.join(kr_plugin_sdk::package::PRESENTATION_FILE),
+        presentation,
+    )
+    .expect("write presentation");
+    let generation = generations::Generation::build(
+        repository.path(),
+        generations::GenerationSpec {
+            package: Some(source),
+            ..generations::GenerationSpec::default()
+        },
+    )
+    .await;
+    let mut catalogue = module.catalogue().lock().await;
+    let id = RepositoryId::new("independent").expect("id");
+    let environment = fixture.host.environment_id;
+    catalogue
+        .enrol(
+            Enrolment::new(
+                id.clone(),
+                RepositoryKind::Local,
+                generation.metadata_url(),
+                generation.targets_url(),
+                generation.root_bytes(),
+                kr_plugin_sdk::limits::RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("repository"),
+            true,
+        )
+        .expect("enrol");
+    catalogue.sync(&id).await.expect("generation");
+    let digest = generation.manifest_digest();
+    let plugin = manifest.plugin_id();
+    catalogue
+        .install(
+            &id,
+            environment,
+            &plugin,
+            &manifest.version,
+            digest,
+            InstallationGrant::none(),
+        )
+        .await
+        .expect("install");
+    catalogue
+        .set_enabled(environment, &plugin, true)
+        .await
+        .expect("enable");
+    let package = catalogue.store(&id).expect("store").package_dir(digest);
+    drop(catalogue);
+    (fixture, repository, package)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_denial_after_removal_does_not_recommend_installation() {
+    use kr_protocol::hostinfo::DoctorStatus;
+
+    let (fixture, _repository, _) = removed_tester_and_healthy_repository().await;
+    let notice = "The owner removed the tester repository.";
+    let check = |report: kr_protocol::hostinfo::HostDoctorResult| {
+        report
+            .checks
+            .into_iter()
+            .find(|check| check.id() == "catalogue")
+            .expect("catalogue check")
+    };
+    let before = check(fixture.host.doctor().await);
+    assert!(before.title().contains(notice), "{before:?}");
+    assert_eq!(before.status, DoctorStatus::Ok);
+    // Each policy must name an adapter. Only their intersection is empty.
+    let now = fixture.now();
+    let second = Organisation::new(0x22, now - 2 * DAY_MS);
+    fixture.enrol_in(&second).await;
+    apply(
+        &fixture,
+        fixture.organisation.policy(2, 1, Some(&[CODEX]), now),
+        None,
+    )
+    .await
+    .expect("first policy");
+    let applied = apply(&fixture, second.policy(1, 1, Some(&[EXAMPLE]), now), None)
+        .await
+        .expect("second policy");
+    assert_eq!(applied.effective_adapter_allowlist, allowed(&[]));
+    let mut client = fixture.host.client().await;
+    let listed: wire::PluginListResult = calls::read(
+        &mut client,
+        Method::PluginList,
+        &wire::PluginListParams {
+            environment_id: fixture.host.environment_id,
+        },
+    )
+    .await
+    .expect("plugins");
+    assert_eq!(listed.plugins.len(), 3);
+    for plugin in listed.plugins {
+        assert!(
+            matches!(plugin.admission.0, Some(wire::PluginAdmission::LeftOut {reason:wire::PluginLeftOutReason::NotAllowed, ref detail}) if detail.contains("organisation allows"))
+        );
+    }
+    drop(client);
+    let denied = check(fixture.host.doctor().await);
+    assert_eq!(denied.status, DoctorStatus::Warning);
+    assert!(!denied.title().contains(notice));
+    let advice = denied.remedy().expect("advice");
+    assert!(
+        advice.contains("organisation")
+            && !advice.contains("install")
+            && !advice.contains("Synchronise"),
+        "wrong policy remedy: {advice}"
+    );
+    fixture.host.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_separate_incomplete_package_keeps_its_repair_after_removal() {
+    let (fixture, _repository, package) = removed_tester_and_healthy_repository().await;
+    std::fs::rename(&package, package.with_file_name("aside")).expect("move package");
+    let report = fixture.host.doctor().await;
+    let check = report
+        .checks
+        .into_iter()
+        .find(|check| check.id() == "catalogue")
+        .expect("check");
+    assert_eq!(check.status, kr_protocol::hostinfo::DoctorStatus::Warning);
+    assert!(
+        check
+            .title()
+            .contains("The owner removed the tester repository.")
+    );
+    assert!(
+        check
+            .remedy()
+            .expect("advice")
+            .contains("install the package again"),
+        "missing unrelated repair"
+    );
+    fixture.host.stop().await;
+}

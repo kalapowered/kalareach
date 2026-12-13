@@ -112,13 +112,13 @@ fn the_default_output_shows_evidence_only_where_a_check_did_not_pass() {
 #[test]
 fn the_tester_removal_is_visible_beside_other_catalogue_results() {
     use kr_controller::catalogue::evidence::Evidence;
-    use kr_controller::config::catalogue::{RepositoryEvidence, TesterExclusions, check};
+    use kr_controller::config::catalogue::{Exclusions, RepositoryEvidence, check};
     use kr_protocol::hostinfo::configuration::EnrolmentBudgets;
 
     let mut evidence = Evidence {
-        tester: TesterExclusions {
+        exclusions: Exclusions {
             removed: true,
-            untrusted: false,
+            ..Exclusions::default()
         },
         ..Evidence::default()
     };
@@ -138,7 +138,18 @@ fn the_tester_removal_is_visible_beside_other_catalogue_results() {
                 "{output}"
             );
             assert!(!output.contains("private"), "{output}");
-            assert!(!output.contains("install the package again"), "{output}");
+            let repair = removed
+                && status == DoctorStatus::Warning
+                && !source.exclusions.untrusted
+                && source
+                    .repositories
+                    .iter()
+                    .all(|repo| !repo.tester && !repo.index_unread);
+            assert_eq!(
+                output.contains("install the package again"),
+                repair,
+                "wrong unrelated remedy: {output}"
+            );
         }
         (ordinary, verbose)
     };
@@ -164,12 +175,29 @@ fn the_tester_removal_is_visible_beside_other_catalogue_results() {
     evidence.warnings.push("private warning".to_owned());
     let (mixed, _) = render(&evidence, DoctorStatus::Warning, true);
     assert_eq!(mixed.matches("[message withheld,").count(), 2);
-    assert!(mixed.contains("generation 7") && mixed.contains("kr plugin list"));
-    evidence.tester.untrusted = true;
-    evidence.tester.removed = false;
+    assert!(mixed.contains("generation 7") && mixed.contains("install the package again"));
+    evidence.repositories[0].tester = true;
+    let (tester, _) = render(&evidence, DoctorStatus::Warning, true);
+    assert!(tester.contains("kr plugin list"));
+    evidence.exclusions.removed = false;
+    evidence.exclusions.pin = true;
+    let (pinned, _) = render(&evidence, DoctorStatus::Warning, false);
+    assert!(pinned.contains("kr plugin repo list") && !pinned.contains("install"));
+    evidence.exclusions.pin = false;
+    evidence.exclusions.replacement = true;
+    let (available, _) = render(&evidence, DoctorStatus::Warning, false);
+    assert!(available.contains("install that release"));
+    evidence.exclusions.replacement = false;
+    evidence.exclusions.policy = true;
+    let (denied, _) = render(&evidence, DoctorStatus::Warning, false);
+    assert!(denied.contains("organisation") && !denied.contains("install"));
+    evidence.exclusions.policy = false;
+    evidence.repositories[0].tester = false;
+    evidence.exclusions.untrusted = true;
+    evidence.exclusions.removed = false;
     let (untrusted, _) = render(&evidence, DoctorStatus::Warning, false);
     assert!(untrusted.contains("kr plugin list"));
-    evidence.tester.removed = true;
+    evidence.exclusions.removed = true;
     evidence.repositories[0].index_unread = true;
     let (unread, _) = render(&evidence, DoctorStatus::Warning, true);
     assert!(unread.contains("kr plugin repo sync <catalogue>"));

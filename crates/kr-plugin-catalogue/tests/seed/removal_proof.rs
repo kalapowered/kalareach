@@ -267,10 +267,135 @@ async fn a_replacement_needs_the_original_marker_until_the_last_reference_is_col
         .expect("collect");
     assert!(!has_record(&cat, "tester_left:"));
     check(&cat, true, "collected marker and original history");
+    let decision = format!("setup:decision:{}:{}", environment(), plugin());
+    let stale = format!("1:{}", first.package_digest);
+    assert_eq!(
+        db.execute(
+            "UPDATE settings SET value=?1 WHERE name=?2 AND value='changed'",
+            [&stale, &decision]
+        )
+        .expect("restore stale decision"),
+        1
+    );
+    check(&cat, false, "stale decision for the old repository");
+    db.execute(
+        "UPDATE settings SET value='changed' WHERE name=?1",
+        [&decision],
+    )
+    .expect("restore replacement");
+    check(&cat, true, "replacement restored");
     db.execute("INSERT INTO enrolments VALUES (?1, 'other', 'damaged', '', '', X'00', '{}','[]',NULL,NULL,0)",[original.as_str()]).expect("old enrolment");
     check(&cat, false, "old enrolment still exists");
     db.execute("DELETE FROM enrolments", []).expect("restore");
     db.execute("DELETE FROM setup_history", [])
         .expect("lose history");
     check(&cat, false, "no evidence of the old key");
+}
+
+#[tokio::test]
+async fn a_never_installed_decision_cannot_explain_a_retained_installation() {
+    let home = tempfile::tempdir().expect("directory");
+    let (cat, db) = removed(home.path()).await;
+    db.execute_batch(
+        "UPDATE setup_history SET seeded=0;
+         UPDATE settings SET value='0:' || (SELECT package_digest FROM setup_history)
+         WHERE name GLOB 'setup:decision:*'",
+    )
+    .expect("stale decision");
+    check(&cat, false, "never installed but still present");
+    db.execute_batch(
+        "UPDATE setup_history SET seeded=1;
+         UPDATE settings SET value='1:' || (SELECT package_digest FROM setup_history)
+         WHERE name GLOB 'setup:decision:*'",
+    )
+    .expect("restore");
+    check(&cat, true, "untouched installation restored");
+}
+
+#[tokio::test]
+async fn a_different_digest_cannot_prove_an_untouched_installation() {
+    let home = tempfile::tempdir().expect("directory");
+    let (cat, db) = removed(home.path()).await;
+    db.execute(
+        "UPDATE setup_history SET package_digest=?1",
+        [PayloadDigest::of(b"other").to_string()],
+    )
+    .expect("change digest");
+    db.execute_batch(
+        "UPDATE settings SET value='1:' || (SELECT package_digest FROM setup_history)
+         WHERE name GLOB 'setup:decision:*'",
+    )
+    .expect("matching stale decision");
+    check(&cat, false, "different retained digest");
+    db.execute_batch("UPDATE settings SET value='changed' WHERE name GLOB 'setup:decision:*'")
+        .expect("record change");
+    check(&cat, true, "changed installation");
+}
+
+#[tokio::test]
+async fn a_binary_seed_decision_does_not_block_a_new_generation() {
+    let home = tempfile::tempdir().expect("directory");
+    let mut cat = offline(home.path());
+    let generation = Generation::build(home.path(), agent_spec(1)).await;
+    let trust = support::tester_trust_of(&generation);
+    let first = seed_bundle_trusting(&generation, trust.clone());
+    cat.trust_as(trust.clone());
+    let outcome = cat.seed(&first, environment(), budgets()).await;
+    assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+    let original = installed(&cat).expect("installation");
+    assert_eq!(history(&cat, original.package_digest), Some(UntouchedSeed));
+    drop(cat);
+
+    let db = old_connection(home.path());
+    let name = format!("seed_installed:{}", plugin());
+    assert_eq!(
+        db.execute("UPDATE settings SET value=X'FF' WHERE name=?1", [&name])
+            .expect("damage"),
+        1
+    );
+    generation.rewrite_with(agent_spec(2)).await;
+    let next = seed_bundle_trusting(&generation, trust.clone());
+    assert_eq!(
+        support::root_keys(first.highest_root()),
+        support::root_keys(next.highest_root())
+    );
+    for first_start in [true, false] {
+        let mut cat = offline(home.path());
+        cat.trust_as(trust.clone());
+        let result = cat.seed(&next, environment(), budgets()).await;
+        assert!(
+            result.failure.is_none(),
+            "binary decision blocked the next generation: {}",
+            result.report()
+        );
+        assert_eq!(result.activated, first_start.then_some(next.generation()));
+        assert_eq!(
+            cat.active(&original.repository)
+                .expect("records")
+                .expect("active")
+                .index_digest,
+            next.index_digest()
+        );
+        assert!(result.installed.is_empty());
+        assert_eq!(installed(&cat).as_ref(), Some(&original));
+        assert_eq!(
+            db.query_row(
+                "SELECT hex(value) FROM settings WHERE name=?1",
+                [&name],
+                |row| row.get::<_, String>(0)
+            )
+            .expect("opaque decision"),
+            "FF"
+        );
+        assert_eq!(
+            cat.setup_history(
+                environment(),
+                &plugin(),
+                &original.enrolment,
+                original.package_digest
+            )
+            .expect("history"),
+            None
+        );
+    }
 }

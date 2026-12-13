@@ -24,7 +24,7 @@ use kr_plugin_sdk::version::PackageVersion;
 use crate::db::Records;
 use crate::error::{CatalogueError, CatalogueResult};
 use crate::repository::EnrolmentKey;
-use crate::seed::{LEFT_TESTER, Permitted, SEEDED, SeedTrust, root_role};
+use crate::seed::{LEFT_TESTER, PROVENANCE, Permitted, SEEDED, SeedTrust, root_role};
 use crate::trust::Met;
 
 /// The value of the seed's record for an enrolment whose root the build trusted as a tester root.
@@ -361,17 +361,21 @@ pub enum Origin {
 /// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
 pub(crate) fn origin(records: &Records<'_>, key: &EnrolmentKey) -> CatalogueResult<Origin> {
     if records.tester_lineage()?.as_ref() == Some(key)
-        || records.setting(&format!("{LEFT_TESTER}{key}"))?.is_some()
+        || records.has_setting(&format!("{LEFT_TESTER}{key}"))?
     {
         return Ok(Origin::Tester);
     }
     Ok(
         match records.setting(&format!("{SEEDED}{key}"))?.as_deref() {
-            // A removal outlives the repository. Without the matching seed mark
-            // we cannot establish that its releases came from a non-tester root.
-            None if records.has_seed_removal(key)? => Origin::Tester,
+            // Either record rules out an owner enrolment, even if the mark
+            // disappeared before removal. Neither record grants standing.
+            None if records.has_seed_removal(key)?
+                || records.has_setting(&format!("{PROVENANCE}{key}"))? =>
+            {
+                Origin::Tester
+            }
             None => Origin::Owner,
-            Some("1" | "development") => Origin::Seeded,
+            Some("1" | "development") if !records.tester_address(key)? => Origin::Seeded,
             Some(_) => Origin::Tester,
         },
     )
@@ -407,7 +411,7 @@ impl SeedTrust {
 /// the tester set, an enrolment the seed made under another set stands only where this build
 /// trusts its root: a kept development store gives no tester Allow and Deny. Everything else
 /// stands, as it did before the mark: the owner's enrolments and, in a build without the set,
-/// every seeded one, neither of which reads the enrolment's own record to say so.
+/// every seed with a consistent non-tester mark.
 ///
 /// # Errors
 ///
@@ -418,9 +422,7 @@ pub(crate) fn honours(
     key: &EnrolmentKey,
 ) -> CatalogueResult<bool> {
     let origin = origin(records, key)?;
-    // Nothing of the enrolment's own record is read where the answer does not depend on its root:
-    // the owner's enrolment, and a seeded one in a build with no tester set, as before the mark;
-    // and a tester one in a build with no tester set, which no record makes honoured.
+    // Owner enrolments and builds without tester keys need no root check.
     if origin == Origin::Owner || (origin == Origin::Seeded && trust.tester().is_none()) {
         return Ok(true);
     }
@@ -443,8 +445,15 @@ pub(crate) fn honours(
     let root = &enrolled.enrolment.root;
     Ok(match origin {
         Origin::Owner => true,
-        Origin::Tester => trust.permits_tester(root),
-        Origin::Seeded => trust.permit_met(root, Met::Rotation).is_ok(),
+        Origin::Tester => {
+            trust.permits_tester(root)
+                && !records.has_setting(&format!("{LEFT_TESTER}{key}"))?
+                && records.setting_names(crate::seed::REMOVED)?.is_empty()
+        }
+        Origin::Seeded => matches!(
+            trust.permit_met(root, Met::Rotation),
+            Ok(Permitted::Development | Permitted::Production)
+        ),
     })
 }
 
@@ -464,8 +473,8 @@ pub(crate) fn dishonoured(
         keys.insert(key);
     }
     keys.extend(records.removed_seed_keys()?);
-    for prefix in [SEEDED, LEFT_TESTER] {
-        for (name, _) in records.settings_with_prefix(prefix)? {
+    for prefix in [SEEDED, LEFT_TESTER, PROVENANCE] {
+        for name in records.setting_names(prefix)? {
             keys.insert(EnrolmentKey::parse(&name[prefix.len()..])?);
         }
     }
@@ -594,8 +603,17 @@ pub(crate) fn refuse_unpinned(
     let Some(set) = trust.tester() else {
         return Ok(());
     };
-    if origin(records, key)? != Origin::Tester {
-        return Ok(());
+    match origin(records, key)? {
+        Origin::Owner => return Ok(()),
+        Origin::Seeded
+            if !records
+                .enrolment_by_key(key)?
+                .is_some_and(|held| trust.permits_tester(&held.enrolment.root)) =>
+        {
+            return Ok(());
+        }
+        Origin::Tester if honours(trust, records, key)? => {}
+        _ => return Err(refusal("an installation with conflicting seed records")),
     }
     set.pin()
         .check(entry)

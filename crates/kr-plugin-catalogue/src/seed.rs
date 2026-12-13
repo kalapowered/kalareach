@@ -29,7 +29,7 @@ use tough::schema::{RoleType, Root, Signed};
 
 use crate::authority::{Authority, Effect, committed};
 use crate::ceiling::InstallationGrant;
-use crate::db::{Changes, Records};
+use crate::db::{Changes, Enrolled, Records};
 use crate::error::{CatalogueError, CatalogueResult};
 use crate::install::Installation;
 use crate::repository::{CapabilityCeiling, Enrolment, EnrolmentKey, RepositoryId, RepositoryKind};
@@ -942,6 +942,9 @@ fn previous_choice(records: &Records<'_>, declined: &str) -> CatalogueResult<Opt
     if !records.removed_seed_keys()?.is_empty() {
         return Ok(Some("a removal record prevents automatic enrolment"));
     }
+    if !records.setting_names(PROVENANCE)?.is_empty() {
+        return Ok(Some("an earlier bundle already activated a repository"));
+    }
     if records.has_setting(declined)? {
         return Ok(Some("the seed previously declined this root"));
     }
@@ -972,6 +975,78 @@ fn owners_enrolment(
         }
     }
     Ok(None)
+}
+
+// A mark can move to another key. It cannot by itself authorise a seed
+// to edit an owner's repository, even one with the official name.
+pub(crate) fn consistent_seed(records: &Records<'_>, enrolled: &Enrolled) -> CatalogueResult<bool> {
+    let key = &enrolled.key;
+    let repository = &enrolled.enrolment;
+    let provenance = format!("{PROVENANCE}{key}");
+    if repository.id.as_str() != OFFICIAL
+        || !records.setting_names(REMOVED)?.is_empty()
+        || records.has_setting(&format!("{LEFT_TESTER}{key}"))?
+        || records
+            .setting_names(PROVENANCE)?
+            .iter()
+            .any(|name| name != &provenance)
+    {
+        return Ok(false);
+    }
+    let marks = records.settings_with_prefix(SEEDED)?;
+    let [(name, value)] = marks.as_slice() else {
+        return Ok(false);
+    };
+    if name != &format!("{SEEDED}{key}") {
+        return Ok(false);
+    }
+    match value.as_str() {
+        crate::tester::MARK => {
+            // A tester root cannot sync independently of its bundle. The
+            // generation and its provenance therefore change together.
+            let original = records.tester_lineage()?.as_ref() == Some(key);
+            let as_enrolled = repository.kind == RepositoryKind::Official
+                && repository.metadata_url.as_str() == crate::tester::UNSERVED_METADATA_URL
+                && repository.targets_url.as_str() == crate::tester::UNSERVED_TARGETS_URL;
+            if !original && !as_enrolled {
+                return Ok(false);
+            }
+            let Some(active) = enrolled.active else {
+                return Ok(!records.has_setting(&provenance)?);
+            };
+            Ok(records
+                .setting(&provenance)?
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .is_some_and(|source| source["generation"].as_u64() == Some(active.generation)))
+        }
+        "1" | "development" => {
+            Ok(crate::tester::origin(records, key)? == crate::tester::Origin::Seeded)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn inconsistent_seed() -> CatalogueError {
+    CatalogueError::Untrusted {
+        detail: "the seed records disagree with the enrolled repository".to_owned(),
+    }
+}
+
+fn check_replacement(
+    records: &Records<'_>,
+    key: &EnrolmentKey,
+    trust: &SeedTrust,
+) -> CatalogueResult<Enrolled> {
+    let current = records
+        .enrolment_by_key(key)?
+        .ok_or_else(inconsistent_seed)?;
+    if !consistent_seed(records, &current)?
+        || records.setting(&format!("{SEEDED}{key}"))?.as_deref() != Some(crate::tester::MARK)
+        || trust.permits_tester(&current.enrolment.root)
+    {
+        return Err(inconsistent_seed());
+    }
+    Ok(current)
 }
 
 // Both root-change transactions must account for the installations and
@@ -1061,17 +1136,12 @@ impl Catalogue {
                 return Ok(());
             }
         };
-        // A cut that carries a tester root this build trusts moves a store seeded under another
-        // tester root off that root first, so that the seed below finds no enrolment of it.
-        if permitted == Permitted::Tester {
-            self.leave_tester_roots_this_build_does_not_trust(bundle, outcome)?;
-        }
         let (bundle_keys, _) = root_role(bundle.highest_root(), Met::Bundle)?;
         let seeded = self
             .db
             .read(|records| records.settings_with_prefix(SEEDED))?;
-        let enrolled = if let Some((name, _)) = seeded.first() {
-            // The seed made an enrolment, once. It resumes that one and nothing else.
+        let mut resume = None;
+        if let Some((name, value)) = seeded.first() {
             let key = EnrolmentKey::parse(&name[SEEDED.len()..])?;
             let Some(enrolled) = self.db.read(|records| records.enrolment_by_key(&key))? else {
                 outcome
@@ -1079,6 +1149,26 @@ impl Catalogue {
                     .push("the repository the seed enrolled is no longer enrolled".to_owned());
                 return Ok(());
             };
+            let tester = value == crate::tester::MARK;
+            if !self
+                .db
+                .read(|records| consistent_seed(records, &enrolled))?
+                || (!tester && bundle.trust.permits_tester(&enrolled.enrolment.root))
+            {
+                outcome.notes.push(inconsistent_seed().to_string());
+                return Ok(());
+            }
+            if tester != (permitted == Permitted::Tester) {
+                outcome.notes.push("did not resume the seeded repository: the bundle belongs to a different root set".to_owned());
+                return Ok(());
+            }
+            if tester && !bundle.trust.permits_tester(&enrolled.enrolment.root) {
+                self.leave_tester_root(bundle, &key, outcome)?;
+            } else {
+                resume = Some(enrolled);
+            }
+        }
+        let enrolled = if let Some(enrolled) = resume {
             // The root the enrolment trusts now has to be one this build trusts too, or the seed
             // does nothing to it: a build never moves a seeded enrolment under a root it does not
             // name.
@@ -1121,6 +1211,7 @@ impl Catalogue {
                 &*self.broker,
                 &mut Change::new(&SeedAuthority),
                 |changes| {
+                    crate::require_seeded_in(changes, &enrolled.key)?;
                     changes.track_packages(environment_id, &enrolled.key, bundle.packages())?;
                     Ok(((), Transition::SeedRecorded))
                 },
@@ -1226,7 +1317,7 @@ impl Catalogue {
         Ok(())
     }
 
-    /// Takes each tester enrolment of a root this build does not trust off that root, in two
+    /// Retires a tester enrolment whose root this build no longer trusts, in two
     /// commits that are each safe to find at a restart.
     ///
     /// The first disables every installation of the enrolment, in every environment, keeps its
@@ -1238,107 +1329,88 @@ impl Catalogue {
     /// honours nothing of them, for as long as one of them exists. Both commits disable any
     /// installations they find, including those another writer added between commits. A restart
     /// after the second finds no enrolment of that root. The owner must confirm the grants
-    /// again when installing from the new root. The new installation inherits the disabled
-    /// state of the previous one until the owner enables it.
+    /// again when installing from the new root. The replacement stays disabled
+    /// until the owner enables it, even if the owner enabled the old copy.
     ///
     /// An enrolment that the owner removed is not touched: it has no root to compare, and admission
     /// already leaves out what came through it.
-    fn leave_tester_roots_this_build_does_not_trust(
+    fn leave_tester_root(
         &mut self,
         bundle: &SeedBundle,
+        key: &EnrolmentKey,
         outcome: &mut SeedOutcome,
     ) -> CatalogueResult<()> {
-        let untrusted: Vec<EnrolmentKey> = self.db.read(|records| {
-            let mut found = Vec::new();
-            for (name, value) in records.settings_with_prefix(SEEDED)? {
-                if value.as_str() != crate::tester::MARK {
-                    continue;
+        let disabled = committing(
+            &mut self.db,
+            &*self.broker,
+            &mut Change::new(&SeedAuthority),
+            |changes| {
+                check_replacement(changes, key, &bundle.trust)?;
+                let changed = disable_tester_releases(changes, key, &mut changes.installations()?)?;
+                if changed {
+                    changes.raise_admission_revision()?;
                 }
-                let key = EnrolmentKey::parse(&name[SEEDED.len()..])?;
-                if records
-                    .enrolment_by_key(&key)?
-                    .is_some_and(|held| !bundle.trust.permits_tester(&held.enrolment.root))
-                {
-                    found.push(key);
-                }
-            }
-            Ok(found)
-        })?;
-        for key in untrusted {
-            let disabled = committing(
-                &mut self.db,
-                &*self.broker,
-                &mut Change::new(&SeedAuthority),
-                |changes| {
-                    let changed =
-                        disable_tester_releases(changes, &key, &mut changes.installations()?)?;
-                    if changed {
-                        changes.raise_admission_revision()?;
+                Ok((changed, Transition::SeedRecorded))
+            },
+        )?;
+        outcome.committed |= disabled;
+        #[cfg(any(test, feature = "testing"))]
+        self.stop_if(SeedPoint::AfterTesterRootDisabled)?;
+        let removed = committing(
+            &mut self.db,
+            &*self.broker,
+            &mut Change::new(&SeedAuthority),
+            |changes| {
+                let current = check_replacement(changes, key, &bundle.trust)?;
+                // An installation can arrive or be enabled between the
+                // commits. Removal itself raises the admission revision.
+                let mut installations = changes.installations()?;
+                disable_tester_releases(changes, key, &mut installations)?;
+                let mut installed = Vec::new();
+                for installation in installations {
+                    if installation.enrolment != *key {
+                        continue;
                     }
-                    Ok((changed, Transition::SeedRecorded))
-                },
-            )?;
-            outcome.committed |= disabled;
-            #[cfg(any(test, feature = "testing"))]
-            self.stop_if(SeedPoint::AfterTesterRootDisabled)?;
-            let removed = committing(
-                &mut self.db,
-                &*self.broker,
-                &mut Change::new(&SeedAuthority),
-                |changes| {
-                    let Some(current) = changes.enrolment_by_key(&key)? else {
-                        return Ok((Vec::new(), Transition::SeedRecorded));
-                    };
-                    // An installation can arrive or be enabled between the
-                    // commits. Removal itself raises the admission revision.
-                    let mut installations = changes.installations()?;
-                    disable_tester_releases(changes, &key, &mut installations)?;
-                    let mut installed = Vec::new();
-                    for installation in installations {
-                        if installation.enrolment != key {
-                            continue;
+                    let plugin = installation.plugin_id;
+                    // A global decision in a shared store can belong to another
+                    // environment. Only clear this installation's own seed record.
+                    let name = match self.environment {
+                        Some(owner) if owner == installation.environment_id => {
+                            format!("{SEED_INSTALLED}{plugin}")
                         }
-                        let plugin = installation.plugin_id;
-                        // A global decision in a shared store can belong to another
-                        // environment. Only clear this installation's own seed record.
-                        let name = match self.environment {
-                            Some(owner) if owner == installation.environment_id => {
-                                format!("{SEED_INSTALLED}{plugin}")
-                            }
-                            _ => scoped_decision(installation.environment_id, &plugin),
-                        };
-                        changes.clear_seed_installation(&name)?;
-                        installed.push(plugin);
-                    }
-                    changes.remove_enrolment(&key)?;
-                    changes.delete_setting(&format!("{SEEDED}{key}"))?;
-                    changes.put_setting(&format!("{LEFT_TESTER}{key}"), "1")?;
-                    changes.delete_setting(&format!("{PROVENANCE}{key}"))?;
-                    Ok((
-                        installed.clone(),
-                        Transition::Removed {
-                            enrolment: current.enrolment,
-                            installed,
-                        },
-                    ))
-                },
-            )?;
-            outcome.committed = true;
-            let names: Vec<String> = removed.iter().map(ToString::to_string).collect();
-            outcome.notes.push(if names.is_empty() {
-                "the tester catalogue changed its root: the enrolment of the old root was removed"
-                    .to_owned()
-            } else {
-                format!(
-                    "the tester catalogue changed its root: {} disabled; installing each again \
+                        _ => scoped_decision(installation.environment_id, &plugin),
+                    };
+                    changes.clear_seed_installation(&name)?;
+                    installed.push(plugin);
+                }
+                changes.remove_enrolment(key)?;
+                changes.delete_setting(&format!("{SEEDED}{key}"))?;
+                changes.put_setting(&format!("{LEFT_TESTER}{key}"), "1")?;
+                changes.delete_setting(&format!("{PROVENANCE}{key}"))?;
+                Ok((
+                    installed.clone(),
+                    Transition::Removed {
+                        enrolment: current.enrolment,
+                        installed,
+                    },
+                ))
+            },
+        )?;
+        outcome.committed = true;
+        let names: Vec<String> = removed.iter().map(ToString::to_string).collect();
+        outcome.notes.push(if names.is_empty() {
+            "the tester catalogue changed its root: the enrolment of the old root was removed"
+                .to_owned()
+        } else {
+            format!(
+                "the tester catalogue changed its root: {} disabled; installing each again \
                      from the new catalogue, with the owner's confirmation, and then enabling \
                      it, restores it",
-                    names.join(", ")
-                )
-            });
-            #[cfg(any(test, feature = "testing"))]
-            self.stop_if(SeedPoint::AfterTesterRootRemoved)?;
-        }
+                names.join(", ")
+            )
+        });
+        #[cfg(any(test, feature = "testing"))]
+        self.stop_if(SeedPoint::AfterTesterRootRemoved)?;
         Ok(())
     }
 
@@ -1580,11 +1652,8 @@ impl Catalogue {
             &mut Change::new(&SeedAuthority),
             |changes| {
                 // Read again, inside the commit: what an owner did meanwhile decides.
-                changes
-                    .enrolment_by_key(&key)?
-                    .ok_or_else(|| CatalogueError::NotFound {
-                        detail: format!("{id} was removed while the seed installed {plugin_id}"),
-                    })?;
+                crate::require_seeded_in(changes, &key)?;
+                crate::tester::refuse_unpinned(&bundle.trust, changes, &key, &entry)?;
                 if changes.seed_decided(environment_id, plugin_id)? {
                     return Ok((Seeded::Settled, Transition::SeedRecorded));
                 }

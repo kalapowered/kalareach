@@ -9,6 +9,9 @@
 #[allow(dead_code)]
 mod support;
 
+#[path = "seed/origin_integrity.rs"]
+mod origin_integrity;
+
 #[path = "seed/removal_proof.rs"]
 mod removal_proof;
 
@@ -3802,10 +3805,7 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
         );
     }
     catalogue.trust_as(second_trust.clone());
-    catalogue
-        .set_enabled(environment(), &plugin(), false)
-        .await
-        .expect("the old installation is disabled again");
+    assert!(installed(&catalogue).expect("old installation").enabled);
 
     // The owner's confirmed install from the new root and an enable bring the agent back; the old
     // root's release, which a worker still holds, keeps an empty cap and an end at the next
@@ -3855,10 +3855,7 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
         .expect("the owner's confirmed install from the new root");
     let replacement = installed(&catalogue).expect("installed");
     assert_eq!(replacement.enrolment, new_key);
-    assert!(
-        !replacement.enabled,
-        "the old installation's disabled state is copied: the agent needs an enable"
-    );
+    assert!(!replacement.enabled, "the replacement needs its own enable");
     let new_origin = ReleaseOrigin::of(&replacement);
     let held = [live_release(&installation)];
     let states = release_states(&catalogue, &held);
