@@ -708,19 +708,20 @@ pub(crate) fn plan(
             if reason == NotAdmittedReason::TesterCatalogueNotTrusted
                 && let Some(set) = trust.tester()
                 && installation.repository.as_str() == crate::seed::OFFICIAL
-                && records.removed_tester_repository(&installation.enrolment)?
+                && records.removed_tester_repository(&installation.enrolment, environment_id)
             {
-                reason = if !permitted(&installation.plugin_id) {
-                    NotAdmittedReason::NotAllowed
-                } else if let Err(why) = set.pin().named(
-                    &installation.plugin_id,
-                    &installation.version,
-                    installation.package_digest,
-                ) {
-                    NotAdmittedReason::TesterPackageNotPinned(why)
-                } else {
-                    NotAdmittedReason::TesterRepositoryRemoved
-                };
+                if !permitted(&installation.plugin_id) {
+                    reason = NotAdmittedReason::NotAllowed;
+                } else if set
+                    .pin()
+                    .packages()
+                    .iter()
+                    .any(|package| package.plugin_id == installation.plugin_id)
+                {
+                    // Removal deletes the authenticated generation. Only the supported
+                    // identifier matters for this notice, never a claim about a build.
+                    reason = NotAdmittedReason::TesterRepositoryRemoved;
+                }
             }
             not_admitted.push(refuse(reason));
             continue;
