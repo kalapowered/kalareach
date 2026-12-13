@@ -138,6 +138,9 @@ for (const [surface, size] of [
     await panel.getByTestId('delete-account-open').click()
     const card = panel.getByTestId('delete-account')
     await expect(panel.getByTestId('delete-account-before')).toBeVisible()
+    await expect(card.getByTestId('delete-account-deleted')).toContainText('remove your computer listings')
+    await expect(card.getByTestId('delete-account-kept')).toContainText('up to 35 days')
+    await expect(card.getByTestId('delete-account-kept')).toContainText('which device stored a backup, for 7 years')
     // The panel's other cards are gone from the page, not drawn behind the step.
     await expect(panel.getByText('Working without an account')).toBeHidden()
     expect(await overrunning(page, '[data-testid="delete-account"]')).toEqual([])

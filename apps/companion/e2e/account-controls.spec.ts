@@ -722,7 +722,7 @@ const DELETION_PREVIEW = {
     { kind: 'money_owed' }
   ],
   deleted: ['sign_ins', 'passkeys_and_address', 'backup_records', 'recovery_bundle', 'device_registrations'],
-  kept: ['billing_records', 'relay_records', 'recovery_copies', 'other_services'],
+  kept: ['billing_records', 'relay_records', 'device_records', 'recovery_copies', 'other_services'],
   unlisted: false,
   kept_records_years: 7,
   backup_file_days: 7,
@@ -747,6 +747,7 @@ for (const form of [...PHONES, ...DESKTOPS]) {
     await atTheAccount(page, form, signedInAndReadyToDelete)
     await page.getByTestId('delete-account-open').click()
     await expect(page.getByTestId('delete-account-before')).toBeVisible()
+    await expect(page.getByTestId('delete-account-kept')).toContainText('up to 35 days')
     const asked = await measured(page)
     for (const key of ['delete-account-send-code', 'delete-account-cancel']) {
       expect(asked.keys, `the first step shows ${key}`).toContain(key)

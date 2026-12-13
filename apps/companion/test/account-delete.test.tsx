@@ -167,7 +167,20 @@ describe('reading what deleting does', () => {
 })
 
 describe('what stays', () => {
-  it('says how long, in years, for everything the service keeps for the account', async () => {
+  it('separates deleted listings, the short block on new listings and the device records kept for years', async () => {
+    const setup = await phone()
+    await reading(setup)
+    const deleted = within(setup.panel).getByTestId('delete-account-deleted')
+    const kept = within(setup.panel).getByTestId('delete-account-kept')
+    expect(deleted).toHaveTextContent('remove your computer listings and the records that link them to your sign-ins')
+    expect(deleted).toHaveTextContent('Notifications on them may stop until they register again')
+    expect(kept).toHaveTextContent('the time you deleted your account for up to 35 days')
+    const changed = describeKept('device_records', { ...PLAIN_DELETION_PREVIEW, kept_records_years: 5 })
+    expect(changed).toContain('up to 35 days')
+    expect(changed).toContain('which device stored a backup, for 5 years')
+  })
+
+  it('shows the years from the preview for records subject to that period', async () => {
     const setup = await phone()
     await reading(setup)
     const kept = within(setup.panel).getByTestId('delete-account-kept')

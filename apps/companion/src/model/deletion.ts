@@ -180,15 +180,14 @@ export function describeDeleted(kind: DeletedKind, preview: DeletionPreview): st
     case 'organisation_memberships':
       return 'Your organisation memberships end. Hosts your organisation manages need an account to connect.'
     case 'device_registrations':
-      return "The notification registrations and settings copies of the devices your account's records name are deleted. Notifications on them may stop until they register again."
+      return "When you delete your account, we remove your computer listings and the records that link them to your sign-ins. The notification registrations and settings copies of the devices your account's records name are deleted. Notifications on them may stop until they register again."
   }
 }
 
-/**
- * One thing a deletion leaves, in words. Everything the service keeps for the account is deleted
- * after the same number of years, which the preview carries; what belongs to an organisation stays
- * with the organisation.
- */
+// The hosted service's MACHINE_FENCE_KEPT_DAYS includes the sweep interval.
+const MACHINE_FENCE_KEPT_DAYS = 35
+
+/** The preview gives the retention period in years for usage records. */
 export function describeKept(kind: KeptKind, preview: DeletionPreview): string {
   const years = String(preview.kept_records_years)
   switch (kind) {
@@ -205,7 +204,7 @@ export function describeKept(kind: KeptKind, preview: DeletionPreview): string {
     case 'organisation_records':
       return 'Records that belong to an organisation stay with the organisation.'
     case 'device_records':
-      return `Records that name your devices' keys stay for ${years} years, and are then deleted.`
+      return `To ensure the listings stay deleted, we keep your account identifier and the time you deleted your account for up to ${String(MACHINE_FENCE_KEPT_DAYS)} days. We also keep other records that tie device keys to your account, such as which device stored a backup, for ${years} years. Those records are then deleted.`
     case 'recovery_copies':
       return 'Our own recovery copies of the service hold deleted data for a short time. The privacy policy gives the period.'
     case 'other_services':
