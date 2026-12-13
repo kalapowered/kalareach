@@ -1195,7 +1195,9 @@ impl Stage {
     /// what it was given. A direct client planted to take the raw output from where it arrived is
     /// handed these bytes as they are.
     pub(crate) fn ingest(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let _ = self.session.ingest_output(bytes);
+        self.session
+            .ingest_output(bytes)
+            .map_err(|error| format!("the session refused output: {error}"))?;
         if let Some(reference) = self.reference.as_mut() {
             reference.feed(bytes, 0);
         }

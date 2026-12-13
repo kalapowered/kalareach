@@ -274,7 +274,9 @@ async fn the_last_character_a_session_wrote_reaches_its_attachment_before_the_cl
 
     // Output that stops part way through a run of text, as a program that prints without a newline
     // and exits leaves it, and the shell's own end straight after it.
-    session.ingest_output(b"kr-last-words");
+    session
+        .ingest_output(b"kr-last-words")
+        .expect("the session accepts output");
     session.note_shell_exit(kr_worker::pty::ShellExit {
         code: 0,
         signal: None,
@@ -1850,7 +1852,9 @@ async fn a_controller_whose_keys_cannot_be_established_is_refused_the_keys() {
     );
 
     // And the other direction: the application asks for all keys as escape codes.
-    session.ingest_output(b"\x1b[=8;1u");
+    session
+        .ingest_output(b"\x1b[=8;1u")
+        .expect("the session accepts output");
     let refused = session
         .acquire_input(undeclared, ConnectionId::new(kr_ipc::new_uuid()), None)
         .expect_err("the keys it would send are not the keys the application reads");

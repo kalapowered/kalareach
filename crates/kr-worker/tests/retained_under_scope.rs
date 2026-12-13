@@ -68,11 +68,13 @@ fn next_request() -> RequestId {
 
 struct Host {
     service: Arc<WorkerService>,
+    config: SessionConfig,
     session_id: SessionId,
     environment_id: kr_protocol::ids::EnvironmentId,
     journal_path: std::path::PathBuf,
     endpoint: kr_ipc::paths::Endpoint,
     controller: Arc<ControllerIdentity>,
+    worker_key: kr_protocol::scalars::AuthorisationKey,
     boot: kr_protocol::identity::BootIdentity,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
@@ -91,27 +93,13 @@ impl Host {
 }
 
 async fn host() -> Host {
-    host_over(
-        kr_ipc::testing::TempHost::create(),
-        SessionId::new(kr_ipc::new_uuid()),
-        1,
-        None,
-        |_| {},
-    )
-    .await
+    running("exec cat").await
 }
 
-/// A host over the environment of `temp`, for `session_id`, serving the endpoint of display
-/// `display` and vouched for by `controller` where an earlier host of the environment made one.
-/// `prepare` is given the journal's path after its directory exists and before the session opens,
-/// so that a test can leave the journal in a state the open then reads.
-async fn host_over(
-    temp: kr_ipc::testing::TempHost,
-    session_id: SessionId,
-    display: u64,
-    controller: Option<Arc<ControllerIdentity>>,
-    prepare: impl FnOnce(&std::path::Path),
-) -> Host {
+async fn running(script: &str) -> Host {
+    let temp = kr_ipc::testing::TempHost::create();
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let display = 1;
     let environment = temp.environment();
     let environment_id = temp.environment_id();
     let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
@@ -126,20 +114,21 @@ async fn host_over(
         )
         .expect("a session key"),
     );
-    let controller = controller.unwrap_or_else(|| {
+    let worker_key = *identity.public_key();
+    let controller = {
         let store =
             kr_crypto::store::open_store_in(&environment.secrets_dir()).expect("a secret store");
         Arc::new(
             ControllerIdentity::initialise(store.store.as_ref(), environment_id)
                 .expect("a controller identity"),
         )
-    });
+    };
     let config = SessionConfig {
         session_id,
         session_epoch: SessionEpoch::V1,
         environment_id,
         display_number: DisplayNumber::new(display),
-        shell: kr_worker::testing::posix_script("exec cat"),
+        shell: kr_worker::testing::posix_script(script),
         shell_mode: ShellMode::NativeCompat,
         worker_profile: WorkerProfile::HeadlessUser,
         desktop: DesktopBinding::none(),
@@ -156,8 +145,7 @@ async fn host_over(
     if let Some(parent) = journal_path.parent() {
         std::fs::create_dir_all(parent).expect("the journal directory");
     }
-    prepare(&journal_path);
-    let mut session = TerminalSession::open(config).expect("opens the session");
+    let mut session = TerminalSession::open(config.clone()).expect("opens the session");
     session.launch().expect("launches the shell");
     let runtime = Arc::new(
         SessionRuntime::start(session, Arc::new(kr_ipc::clock::SystemSharedClock))
@@ -186,36 +174,54 @@ async fn host_over(
     tokio::spawn(Arc::clone(&service).serve(listener));
     Host {
         _temp: temp,
+        config,
         service,
         session_id,
         environment_id,
         journal_path,
         endpoint,
         controller,
+        worker_key,
         boot,
     }
 }
 
 /// A control daemon of generation 1, which the worker accepts.
 async fn daemon(host: &Host) -> BoundLink {
+    daemon_at(host, 1).await
+}
+
+async fn daemon_at(host: &Host, generation: u64) -> BoundLink {
     let mut daemon = within(
         "the daemon's connection",
         BoundLink::connect(&host.endpoint, build()),
     )
     .await
     .expect("connects as the daemon");
+    within(
+        "the worker's proof",
+        daemon.challenge_worker(
+            &host.worker_key,
+            host.session_id,
+            SessionEpoch::V1,
+            &host.endpoint.as_text(),
+        ),
+    )
+    .await
+    .expect("the same worker answers");
     let identity = Arc::clone(&host.controller);
     let boot = host.boot.clone();
-    within(
+    let accepted = within(
         "the worker's answer to the generation",
         daemon.present_generation(move |nonce| {
             identity
-                .generation_token(ControllerGeneration::new(1), &boot, nonce)
+                .generation_token(ControllerGeneration::new(generation), &boot, nonce)
                 .map_err(kr_ipc::IpcError::from)
         }),
     )
     .await
     .expect("the worker accepts the generation");
+    assert_eq!(accepted.generation, ControllerGeneration::new(generation));
     daemon
 }
 
@@ -1185,12 +1191,96 @@ async fn kr_req_23_34_a_workflow_ingress_reaches_neither_a_read_of_a_receipt_nor
 // The fence on a settled result while its removal is owed or the privacy state cannot be read
 // ---------------------------------------------------------------------------------------------
 
-/// A device answers a question and the session ends; a second host then opens over the same
-/// journal, which `prepare` has changed before its session opens. Returns the second host, the
-/// answer's parameters, its action, and the bytes the first session kept as its result.
-async fn reopened_after_an_answer(
-    prepare: impl FnOnce(&std::path::Path),
-) -> (Host, QuestionAnswerParams, ActionId, Vec<u8>) {
+async fn expect_output(runtime: &SessionRuntime, expected: &[u8]) {
+    within("the shell's output", async {
+        loop {
+            let page = runtime
+                .session()
+                .history_page(0, 64)
+                .expect("the output reads");
+            assert!(expected.starts_with(page.bytes.as_slice()));
+            if page.bytes.as_slice() == expected {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_controller_adopts_the_live_worker_and_continues_its_output() {
+    use kr_protocol::attachment::{
+        AttachMode, AttachmentCapability, SessionAttachParams, SessionAttachResult,
+    };
+    let host =
+        running("stty -echo -echonl && printf keep && read -r line && printf second && exec cat")
+            .await;
+    let first = daemon(&host).await;
+    let runtime = host.service.runtime();
+    expect_output(runtime, b"keep").await;
+    drop(first);
+    let _second = daemon_at(&host, 2).await;
+    let mut client = owner(&host).await;
+    let mut requested = CanonicalSet::new();
+    requested.insert(AttachmentCapability::ObserveTerminal);
+    requested.insert(AttachmentCapability::Input);
+    let attached: SessionAttachResult = within(
+        "terminal attachment",
+        client.mutate(
+            Method::SessionAttach,
+            action(),
+            host.target(),
+            &SessionAttachParams {
+                session_id: host.session_id,
+                mode: AttachMode::Terminal,
+                claim_geometry: false,
+                dimensions: Nullable::some(Dimensions::new(80, 24)),
+                terminal_profile_id: Nullable::some("xterm-256color".to_owned()),
+                requested,
+            },
+        ),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect("attaches")
+    .to_typed()
+    .expect("decodes");
+    let mut keys = within(
+        "the input lease",
+        common::take_the_keys(
+            &mut client,
+            host.environment_id,
+            host.session_id,
+            attached.attachment.attachment_id,
+        ),
+    )
+    .await;
+    keys.type_bytes(runtime, b"go\n");
+    expect_output(runtime, b"keepsecond").await;
+    {
+        let session = runtime.session();
+        assert_eq!(session.retained_output_bytes(), 10);
+        assert_eq!(
+            session
+                .history_page(4, 64)
+                .expect("next page")
+                .bytes
+                .as_slice(),
+            b"second"
+        );
+    }
+    let (_, gate) = runtime.close(kr_protocol::session::ClosureReason::CloseRequested);
+    gate.release();
+    let closed = within("the worker closes", runtime.wait_closed()).await;
+    assert_eq!(closed.session_id, host.session_id);
+    assert_eq!(
+        closed.reason,
+        kr_protocol::session::ClosureReason::CloseRequested
+    );
+}
+
+async fn answered_question() -> (Host, QuestionAnswerParams, ActionId, Vec<u8>) {
     let first = host().await;
     let mut daemon = daemon(&first).await;
     let asked = ask(&first, "fenced");
@@ -1208,23 +1298,71 @@ async fn reopened_after_an_answer(
     .await
     .expect("answered");
     let stored = kept(&first, &device("phone").actor_id, answered).expect("a result is kept");
-    let (_, gate) = first
-        .service
-        .runtime()
-        .close(kr_protocol::session::ClosureReason::CloseRequested);
-    gate.release();
-    let _ = tokio::time::timeout(LIVENESS_DEADLINE, first.service.runtime().wait_closed()).await;
-    let Host {
-        _temp: temp,
-        session_id,
-        controller,
-        ..
-    } = first;
-    let second = host_over(temp, session_id, 2, Some(controller), prepare).await;
-    (second, params, answered, stored)
+    drop(daemon);
+    (first, params, answered, stored)
 }
 
-/// What the second host answers a device that reads the receipt and a device that asks again with
+async fn fenced_after_an_answer(
+    prepare: impl FnOnce(&Host),
+) -> (Host, QuestionAnswerParams, ActionId, Vec<u8>) {
+    let answered = answered_question().await;
+    let host = &answered.0;
+    prepare(host);
+    assert!(
+        host.service
+            .runtime()
+            .session()
+            .privacy_cleanup_failure()
+            .is_some()
+    );
+    answered
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_session_recovers_the_answer_only_after_its_privacy_record_reads_off() {
+    let (host, _, answered, stored) = answered_question().await;
+    let runtime = host.service.runtime();
+    let (_, gate) = runtime.close(kr_protocol::session::ClosureReason::CloseRequested);
+    gate.release();
+    let closed = within("the session closes", runtime.wait_closed()).await;
+    assert_eq!(
+        closed.reason,
+        kr_protocol::session::ClosureReason::CloseRequested
+    );
+    corrupt_generation(&host);
+    let mut session = TerminalSession::open(host.config.clone()).expect("opens for recovery");
+    assert!(session.launch().is_err());
+    let actor = device("phone").actor_id;
+    let journal = session.journal().expect("the journal");
+    assert_eq!(
+        journal
+            .read(actor.clone(), answered)
+            .expect("the receipt reads")
+            .expect("the answer")
+            .state,
+        ReceiptState::Applied
+    );
+    assert_eq!(
+        journal
+            .read_result(&actor, answered)
+            .expect("the result reads"),
+        None
+    );
+    assert_eq!(kept(&host, &actor, answered), Some(stored.clone()));
+    set_record(&host, 0, 0);
+    session.collect_expired();
+    assert!(session.privacy_cleanup_failure().is_none());
+    assert_eq!(
+        session
+            .journal()
+            .expect("the journal")
+            .read_result(&actor, answered)
+            .expect("the result reads"),
+        Some(stored)
+    );
+}
+
+/// What a device reads from the receipt and what it sees when it asks again with
 /// the same payload: the question each shows, or `None` where the result is not shown.
 async fn what_the_readers_show(
     host: &Host,
@@ -1276,14 +1414,14 @@ fn the_question() -> Option<String> {
     Some("Push the branch anyway?".to_owned())
 }
 
-fn put_the_record_right(host: &Host, generation: i64, enabled: i64) {
+fn set_record(host: &Host, generation: i64, enabled: i64) {
     rusqlite::Connection::open(&host.journal_path)
         .expect("the journal")
         .execute(
             "UPDATE privacy SET generation = ?1, enabled = ?2 WHERE id = 1",
             [generation, enabled],
         )
-        .expect("the record is put right");
+        .expect("the record changes");
 }
 
 fn collect(host: &Host) -> bool {
@@ -1292,8 +1430,8 @@ fn collect(host: &Host) -> bool {
     session.privacy_cleanup_failure().is_none()
 }
 
-fn make_the_record_unreadable(journal: &std::path::Path) {
-    rusqlite::Connection::open(journal)
+fn corrupt_generation(host: &Host) {
+    rusqlite::Connection::open(&host.journal_path)
         .expect("the journal")
         .execute(
             "UPDATE privacy SET generation = 'unreadable' WHERE id = 1",
@@ -1302,13 +1440,24 @@ fn make_the_record_unreadable(journal: &std::path::Path) {
         .expect("the record is made unreadable");
 }
 
+fn make_the_record_unreadable(host: &Host) {
+    set_record(host, -1, 0);
+    let mut session = host.service.runtime().session();
+    assert!(
+        session
+            .disable_privacy(kr_worker::privacy::PrivacyGeneration::new(2))
+            .is_err()
+    );
+    session.collect_expired();
+    assert!(session.journal().unwrap().read_privacy().is_err());
+}
+
 /// A session that cannot read its privacy state shows neither `action.read` nor a duplicate of
 /// the action the result it kept, and shows both whole once the state reads as off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_result_is_not_shown_while_the_state_cannot_be_read_and_is_shown_again_when_it_reads_off()
 {
-    let (host, params, answered, stored) =
-        reopened_after_an_answer(make_the_record_unreadable).await;
+    let (host, params, answered, stored) = fenced_after_an_answer(make_the_record_unreadable).await;
     let mut daemon = daemon(&host).await;
     assert!(
         host.service
@@ -1327,7 +1476,13 @@ async fn a_result_is_not_shown_while_the_state_cannot_be_read_and_is_shown_again
         "the store still holds what no reader is shown"
     );
 
-    put_the_record_right(&host, 0, 0);
+    set_record(&host, 0, 0);
+    assert!(!collect(&host));
+    assert_eq!(
+        what_the_readers_show(&host, &mut daemon, &params, answered).await,
+        (None, None)
+    );
+    set_record(&host, 2, 0);
     assert!(collect(&host));
     assert_eq!(
         what_the_readers_show(&host, &mut daemon, &params, answered).await,
@@ -1343,13 +1498,18 @@ async fn a_result_is_not_shown_while_the_state_cannot_be_read_and_is_shown_again
 /// The same session, whose state then reads as on, removes the result and every reader agrees.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_result_is_removed_when_a_state_that_could_not_be_read_reads_on() {
-    let (host, params, answered, _) = reopened_after_an_answer(make_the_record_unreadable).await;
+    let (host, params, answered, _) = fenced_after_an_answer(make_the_record_unreadable).await;
     let mut daemon = daemon(&host).await;
     assert_eq!(
         what_the_readers_show(&host, &mut daemon, &params, answered).await,
         (None, None)
     );
-    put_the_record_right(&host, 1, 1);
+    set_record(&host, 3, 1);
+    host.service
+        .runtime()
+        .session()
+        .enable_privacy(kr_worker::privacy::PrivacyGeneration::new(3), &mut [])
+        .expect("privacy enabled");
     assert!(collect(&host));
     assert_eq!(
         what_the_readers_show(&host, &mut daemon, &params, answered).await,
@@ -1358,31 +1518,21 @@ async fn a_result_is_removed_when_a_state_that_could_not_be_read_reads_on() {
     assert_eq!(kept(&host, &device("phone").actor_id, answered), None);
 }
 
-/// A session reopened under privacy mode whose store refuses the removal owes it: no reader is
-/// shown the result, the store still holds it, and the removal when the store accepts it leaves
-/// the readers saying the same.
-///
-/// This host serves its endpoint, and serving starts maintenance on its own, so a pass can retry
-/// the cleanup and raise the fence itself before the case's first read. The case therefore does not
-/// pin the fence raised at the open;
-/// `a_session_reopened_under_privacy_mode_serves_no_receipt_content_before_its_first_pass` in
-/// `privacy.rs`, which runs no service, does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_result_is_not_shown_while_its_removal_is_owed() {
-    let (host, params, answered, stored) = reopened_after_an_answer(|journal| {
-        let store = rusqlite::Connection::open(journal).expect("the journal");
-        store
-            .execute(
-                "UPDATE privacy SET generation = 1, enabled = 1 WHERE id = 1",
-                [],
-            )
-            .expect("privacy mode is recorded as on");
+    let (host, params, answered, stored) = fenced_after_an_answer(|host| {
+        let store = rusqlite::Connection::open(&host.journal_path).expect("the journal");
         store
             .execute_batch(
                 "CREATE TRIGGER refuse_removal BEFORE DELETE ON results
                  BEGIN SELECT RAISE(ABORT, 'the store refuses'); END;",
             )
             .expect("the store is made to refuse");
+        host.service
+            .runtime()
+            .session()
+            .enable_privacy(kr_worker::privacy::PrivacyGeneration::new(1), &mut [])
+            .expect("privacy enabled");
     })
     .await;
     let mut daemon = daemon(&host).await;

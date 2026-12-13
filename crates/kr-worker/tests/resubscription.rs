@@ -247,7 +247,9 @@ fn subscription(host: &Host, attachment_id: AttachmentId) -> EventsSubscribePara
 /// does: the two steps the worker takes with a batch its read loop hands over.
 fn write_output(host: &Host, bytes: &[u8]) {
     let mut session = host.runtime.session();
-    let _ = session.ingest_output(bytes);
+    session
+        .ingest_output(bytes)
+        .expect("the session accepts output");
     let _ = session.quiesce_output();
 }
 

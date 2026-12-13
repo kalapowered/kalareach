@@ -424,7 +424,9 @@ const TIMER_SLACK: Duration = Duration::from_millis(250);
 #[cfg(unix)]
 fn write_output(host: &Host, bytes: &[u8]) {
     let mut session = host.runtime.session();
-    let _ = session.ingest_output(bytes);
+    session
+        .ingest_output(bytes)
+        .expect("the session accepts output");
     let _ = session.quiesce_output();
 }
 

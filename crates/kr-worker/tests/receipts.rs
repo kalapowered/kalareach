@@ -76,7 +76,7 @@ async fn host() -> Host {
     host_prepared(|_| {}).await
 }
 
-/// Starts a host whose journal already holds whatever `prepare` writes into it.
+/// Seeds a new journal before the session first reads it.
 ///
 /// That is what a host that has run before looks like: the records are there before the session
 /// opens, and the host's recovery and its own maintenance are what act on them. A test that wrote
@@ -127,7 +127,6 @@ async fn host_on(
     if let Some(parent) = journal_path.parent() {
         std::fs::create_dir_all(parent).expect("the journal directory");
     }
-    prepare(&journal_path);
     let config = SessionConfig {
         time: time(&environment),
         ..session_config(&environment, session_id)
@@ -136,7 +135,8 @@ async fn host_on(
         .journal_path
         .clone()
         .expect("the harness journals its session");
-    let mut session = Session::open(config).expect("opens the session");
+    let mut session =
+        Session::open_with_initial_journal(config, prepare).expect("opens the session");
     session.launch().expect("launches the shell");
     let runtime = Arc::new(
         SessionRuntime::start(
@@ -5426,7 +5426,11 @@ async fn a_refusal_the_host_could_decide_leaves_a_rejection_rather_than_an_uncer
         .expect("decodes");
     // The application negotiates the Kitty keyboard protocol, which is what makes the plain
     // terminal's ordinary encoding insufficient: the two mean different keys.
-    host.service.runtime().session().ingest_output(b"\x1b[>5u");
+    host.service
+        .runtime()
+        .session()
+        .ingest_output(b"\x1b[>5u")
+        .expect("the session accepts output");
     let acquire = MutationRequest {
         method: Method::InputAcquire.into(),
         params: ParamsValue::from_typed(&kr_protocol::input::InputAcquireParams {

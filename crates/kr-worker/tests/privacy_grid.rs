@@ -116,17 +116,29 @@ impl Rig {
         Self::around(temp, session_id, session)
     }
 
-    /// The same session, opened again over the stores it left.
-    fn reopened(self) -> Self {
-        let Self {
-            session,
-            temp,
-            session_id,
-            ..
-        } = self;
-        drop(session);
-        let session = Session::open(config(&temp, session_id)).expect("opens the session again");
+    fn with_initial_privacy(prepare: impl FnOnce(&std::path::Path)) -> Self {
+        let temp = kr_ipc::testing::TempHost::create();
+        let session_id = SessionId::new(kr_ipc::new_uuid());
+        let session = Session::open_with_initial_journal(config(&temp, session_id), |path| {
+            kr_worker::journal::Journal::open(path).expect("the privacy table");
+            prepare(path);
+        })
+        .expect("opens the session");
         Self::around(temp, session_id, session)
+    }
+
+    fn with_unreadable_privacy() -> Self {
+        let rig = Self::with_initial_privacy(|path| {
+            rusqlite::Connection::open(path)
+                .expect("the journal")
+                .execute(
+                    "UPDATE privacy SET generation = 'unreadable' WHERE id = 1",
+                    [],
+                )
+                .expect("the record is made unreadable");
+        });
+        assert!(rig.session.privacy_cleanup_failure().is_some());
+        rig
     }
 
     fn around(
@@ -157,7 +169,9 @@ impl Rig {
     }
 
     fn print(&mut self, bytes: &str) {
-        let _ = self.session.ingest_output(bytes.as_bytes());
+        self.session
+            .ingest_output(bytes.as_bytes())
+            .expect("the session accepts output");
     }
 
     fn enable(&mut self) {
@@ -399,7 +413,24 @@ fn nothing_comes_back_when_privacy_mode_goes_off_and_new_rows_are_kept() {
 fn a_session_opened_under_privacy_mode_keeps_no_rows() {
     let mut rig = Rig::open();
     rig.enable();
-    let mut rig = rig.reopened();
+    let Rig {
+        session,
+        temp,
+        session_id,
+        ..
+    } = rig;
+    drop(session);
+    let mut recovered = Session::open(config(&temp, session_id)).expect("opens again");
+    assert!(recovered.privacy().is_enabled());
+    assert!(recovered.ingest_output(b"while").is_err());
+    assert_eq!(recovered.retained_output_bytes(), 0);
+
+    let mut rig = Rig::with_initial_privacy(|path| {
+        kr_worker::journal::Journal::open(path)
+            .expect("the journal")
+            .record_privacy(1, true, kr_ipc::now_ms())
+            .expect("privacy starts on");
+    });
     assert!(rig.session.privacy().is_enabled());
 
     rig.print(&run("while"));
@@ -427,20 +458,8 @@ fn a_session_opened_under_privacy_mode_keeps_no_rows() {
 
 #[test]
 fn a_session_that_cannot_read_its_state_keeps_no_rows_until_it_reads_off() {
-    let rig = Rig::open();
-    let (temp, session_id) = (rig.temp, rig.session_id);
-    drop(rig.session);
-    let journal = temp.environment().journal_database(session_id);
-    rusqlite::Connection::open(&journal)
-        .expect("the journal")
-        .execute(
-            "UPDATE privacy SET generation = 'unreadable' WHERE id = 1",
-            [],
-        )
-        .expect("the record is made unreadable");
-    let session = Session::open(config(&temp, session_id)).expect("opens again");
-    let mut rig = Rig::around(temp, session_id, session);
-
+    let mut rig = Rig::with_unreadable_privacy();
+    let journal = rig.temp.environment().journal_database(rig.session_id);
     rig.print(&run("unknown"));
     let scrolled = rig.scrolled(1000);
     assert!(!numbers(&scrolled, "unknown").is_empty());
@@ -474,19 +493,8 @@ fn a_session_that_cannot_read_its_state_keeps_no_rows_until_it_reads_off() {
 
 #[test]
 fn a_session_that_cannot_read_its_state_keeps_none_when_the_retry_reads_it_on() {
-    let rig = Rig::open();
-    let (temp, session_id) = (rig.temp, rig.session_id);
-    drop(rig.session);
-    let journal = temp.environment().journal_database(session_id);
-    rusqlite::Connection::open(&journal)
-        .expect("the journal")
-        .execute(
-            "UPDATE privacy SET generation = 'unreadable' WHERE id = 1",
-            [],
-        )
-        .expect("the record is made unreadable");
-    let session = Session::open(config(&temp, session_id)).expect("opens again");
-    let mut rig = Rig::around(temp, session_id, session);
+    let mut rig = Rig::with_unreadable_privacy();
+    let journal = rig.temp.environment().journal_database(rig.session_id);
     rig.print(&run("unknown"));
 
     // The record reads as on: the rows stay out of the grid.
@@ -887,7 +895,9 @@ impl Owned {
     }
 
     fn print(&mut self, bytes: &str) {
-        let _ = self.session.ingest_output(bytes.as_bytes());
+        self.session
+            .ingest_output(bytes.as_bytes())
+            .expect("the session accepts output");
     }
 
     fn enable(&mut self) {
