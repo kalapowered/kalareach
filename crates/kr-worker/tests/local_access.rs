@@ -1774,7 +1774,17 @@ async fn the_second_statement_meets_a_pending_withdrawal(
     } else {
         closed(2)
     };
-    let (acknowledged, _daemon_end) = start_the_statement(daemon, first);
+    // The second connection replaces this one while its answer is on hold.
+    // Keep the original task so teardown can check how it ended.
+    let acknowledged = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&acknowledged);
+    let pending = tokio::spawn(async move {
+        let answer = daemon.announce_local_access(first).await;
+        if answer.is_ok() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        answer
+    });
     let waiting = Arc::clone(&world.service);
     let answered = Arc::clone(&acknowledged);
     if !holds_by(deadline, move || {
@@ -1802,6 +1812,10 @@ async fn the_second_statement_meets_a_pending_withdrawal(
         return Err("the statement never reached the end of its wait");
     }
 
+    if pending.is_finished() {
+        return Err("the first connection ended before its replacement");
+    }
+
     // The second statement arrives while the first has not run its withdrawal.
     let (second, statement) = if repeated {
         (world.authority(generation).await, first)
@@ -1822,6 +1836,12 @@ async fn the_second_statement_meets_a_pending_withdrawal(
         .await
         .expect("the session is read");
     go_statement.send(()).expect("lets the first statement go");
+    match ends_by(deadline, pending).await {
+        Some(Ok(Ok(_) | Err(kr_ipc::IpcError::PeerClosed))) => {}
+        Some(Ok(Err(_))) => return Err("the replaced connection failed"),
+        Some(Err(_)) => return Err("the first statement task failed"),
+        None => return Err("the first statement did not end after replacement"),
+    }
     let window = tokio::task::spawn_blocking(move || {
         attach_ended
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
