@@ -30273,7 +30273,7 @@
         },
         {
           "const": "not_allowed",
-          "description": "The organisation's allowlist does not name its package.",
+          "description": "The host refuses this package under its tester catalogue rules or an organisation's policy.",
           "type": "string"
         },
         {

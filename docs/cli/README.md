@@ -2481,6 +2481,10 @@ request for the list ends the command with exit status 8 and `UNSUPPORTED_CAPABI
 | `kr plugin repo pin <repository> [--generation <n>]` | Holds it at one generation, or releases it |
 | `kr plugin repo remove <repository>` | Stops trusting its root; what was installed from it stays installed |
 
+`kr plugin list` reports “not admitted: this host does not allow it” for both policy and tester
+exclusions. Check `kr doctor` for the [tester repository
+notice](../plugins/runtime.md#the-tester-catalogue).
+
 Adopting a repository's trust root is a decision for the owner, and section 10 says this account's
 own identity is not the owner's confirmation. So when you run `kr plugin repo add`, the command does
 not add the repository right away. It asks the host for a challenge that names this exact request,

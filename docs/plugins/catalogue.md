@@ -469,13 +469,18 @@ binding closes.
 `plugin.list` counts each installation's live bindings, and every release a worker still holds that
 no installation describes, from reports every worker makes after the read began. While a worker
 has not answered, a count is null rather than a guess. It also says whether the admissions in force
-let new bindings use each installation and, where they do not, why: disabled, revoked, not among the
-adapters the organisation allows, not for this host, not whole in the store, past a package limit,
+let new bindings use each installation and, where they do not, why: disabled, revoked, not allowed
+by the host, not for this host, not whole in the store, past a package limit,
 or a record the host cannot hand to a worker, each by kind and in words that name the package. An
 installation whose enrolment's index cannot be read is listed as not whole (or as disabled, or as
 not among the adapters the organisation allows, where the host's own records say so), and shows no
 revocation. For an incomplete installation, the answer and the desktop companion name the cause.
 `kr plugin list` reports an incomplete installation in text and JSON without the cause.
+
+The host may refuse a package because of an organisation's policy, because it no longer trusts a
+tester catalogue, because the owner removed the tester repository or because the package doesn't
+match the tester pin. All of these use the same refusal code, `not_allowed`. The `plugin.list`
+response gives the specific reason in `detail`.
 
 If a worker without support for unknown revocations responds to a partial snapshot, the host
 still reports the counts as unknown. Even if a worker is retaining a warning for a revoked
