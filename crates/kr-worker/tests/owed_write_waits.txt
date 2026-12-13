@@ -30,7 +30,6 @@ site crates/kr-worker/src/history.rs append_deferred append 1  # the spool's own
 site crates/kr-worker/src/history.rs resume append 1  # the spool's own append, in the resumption of a stopped spool
 site crates/kr-worker/src/history.rs open_segment append 1  # the open options of a segment file
 site crates/kr-worker/src/output_times.rs flush append 1  # a vector's own append
-site crates/kr-worker/src/broker/semantic.rs append_reported append 1  # the semantic log, which is not a history
 site crates/kr-worker/src/broker/mod.rs note append 1  # the semantic log
 site crates/kr-worker/src/broker/mod.rs observe append 1  # the semantic log
 
