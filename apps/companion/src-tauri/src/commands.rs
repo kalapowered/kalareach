@@ -2189,7 +2189,23 @@ pub async fn draft_set_text(
 fn submitted_close(
     answer: std::result::Result<kr_client::Settled, kr_client::ClientError>,
 ) -> Result<Settled> {
-    submitted_as::<kr_protocol::session::SessionCloseResult>(answer)
+    // Registration failed before this mutation could leave. A failed send
+    // instead returns SubmissionUncertain, with its action identity.
+    if let Err(kr_client::ClientError::ConnectionEnded) = answer {
+        return Err(kr_client::ClientError::ConnectionEnded.into());
+    }
+    submitted_as::<kr_protocol::session::SessionCloseResult>(answer).map_err(|error| {
+        // A worker link may fail after the daemon forwarded the close. A
+        // malformed result also gives no proof that the host refused it.
+        if error.code == kr_protocol::error::ErrorCode::ResourceUnavailable {
+            CommandError::stated(
+                kr_protocol::error::ErrorCode::OutcomeUnknown,
+                "The host did not confirm the close.",
+            )
+        } else {
+            error
+        }
+    })
 }
 
 session_mutate_command!(
@@ -4594,6 +4610,27 @@ mod tests {
             );
             assert!(answer.receipt.is_none() && !answer.answer_lost);
         }
+    }
+
+    #[test]
+    fn a_close_distinguishes_lost_contact_before_dispatch_from_an_unconfirmed_result() {
+        use kr_protocol::error::{ErrorCode, ProtocolError};
+
+        let before = submitted_close(Err(kr_client::ClientError::ConnectionEnded))
+            .expect_err("not submitted");
+        assert_eq!(before.code, ErrorCode::ResourceUnavailable);
+        let after = submitted_close(Err(kr_client::ClientError::Host(ProtocolError::new(
+            ErrorCode::ResourceUnavailable,
+            "worker disconnected",
+        ))))
+        .expect_err("no confirmed result");
+        assert_eq!(after.code, ErrorCode::OutcomeUnknown);
+        let refused = submitted_close(Err(kr_client::ClientError::Host(ProtocolError::new(
+            ErrorCode::PermissionDenied,
+            "not permitted",
+        ))))
+        .expect_err("access refused");
+        assert_eq!(refused.code, ErrorCode::PermissionDenied);
     }
 
     #[test]

@@ -113,6 +113,42 @@ for (const surface of SURFACES) {
   })
 }
 
+for (const phase of ['read', 'submitted'] as const) {
+  test(`a reconnect during the close ${phase} never restores the old sheet`, async ({ page }) => {
+    await openInControl(page, 'android', SIZES[0], 2)
+    await page.getByRole('button', { name: 'Session actions' }).click()
+    await page.getByRole('button', { name: 'Close session', exact: true }).click()
+    const held = await page.evaluateHandle((step) => {
+      const host = window.krTestHost!
+      if (step === 'read') return host.hold('sessionRead')
+      host.withCloseAnswer('held')
+      return null
+    }, phase)
+    const calls = async (): Promise<number> =>
+      await page.evaluate(() => window.krTestHost!.standings.carried.filter((call) => call.command === 'sessionClose').length)
+    await page.getByTestId('close-session-confirm').click()
+    if (phase === 'read') await expect.poll(async () => await held.evaluate((gate) => gate?.count)).toBeGreaterThan(0)
+    else await expect.poll(calls).toBe(1)
+    await page.evaluate((id) => {
+      window.krTestHost!.standings.say(id, { state: 'reconnecting', capacity: false, reason: 'Contact lost.' })
+    }, SESSION)
+    await expect(page.getByRole('button', { name: 'Session actions' })).toHaveCount(0)
+    await expect(page.getByRole('dialog', { name: 'Close this session?' })).toHaveCount(0)
+    if (phase === 'read') await held.evaluate((gate) => gate?.release())
+    else await page.evaluate(() => window.krTestHost!.answerHeldCloses())
+    await expect(page.locator('.toast')).toContainText(phase === 'read' ? 'Not closed.' : /Session \d+ closed\./)
+    await page.evaluate((id) => {
+      window.krTestHost!.standings.say(id, {
+        state: 'open', via: 'owner', grant_id: '', actions: ['session.close'],
+        includes_live_screen: true, history_from_ms: null, ends_at_ms: null
+      })
+    }, SESSION)
+    await expect(page.getByRole('button', { name: 'Session actions' })).toBeVisible()
+    await expect(page.getByRole('dialog', { name: 'Close this session?' })).toHaveCount(0)
+    expect(await calls()).toBe(phase === 'read' ? 0 : 1)
+  })
+}
+
 for (const size of CASES) {
   const { surface } = size
   // The narrowest phone at the largest text is the session's low-room state: there the row of agent starts is
