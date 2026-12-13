@@ -232,7 +232,14 @@ impl Controller {
         pass: &mut Pass,
     ) {
         let archive = self.archive();
-        let held = kr_worker::history::retained_bytes_under(&archive.paths().spool_dir());
+        let held = match kr_worker::history::retained_bytes_under(&archive.paths().spool_dir()) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                pass.failures
+                    .push(format!("could not measure retained host output: {error}"));
+                return;
+            }
+        };
         let mut excess = held.saturating_sub(retention.host_cap_bytes);
         if excess == 0 {
             return;

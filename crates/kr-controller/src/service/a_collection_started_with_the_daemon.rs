@@ -366,7 +366,7 @@ async fn a_closed_session_whose_workers_process_still_runs_is_left_alone_until_i
 async fn the_host_wide_cap_holds_with_live_sessions_and_closed_ones_together() {
     let retention = OutputRetention::new(Duration::from_secs(7 * 24 * 60 * 60), 64, 1 << 20);
     let measured = |archive: &ArchiveService| {
-        kr_worker::history::retained_bytes_under(&archive.paths().spool_dir())
+        kr_worker::history::retained_bytes_under(&archive.paths().spool_dir()).expect("host total")
     };
     for collector_first in [true, false] {
         let temp = TempHost::create();
