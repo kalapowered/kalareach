@@ -294,6 +294,9 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
         DoctorStatus::NotApplicable,
         "no repository is enrolled again and nothing is warned about: {catalogue:?}"
     );
+    let notice = "The owner removed the tester repository.";
+    assert_eq!(catalogue.title().contains(notice), tester, "{catalogue:?}");
+    assert_eq!(catalogue.remedy(), None);
     drop(second);
 
     // A new enrolment under the old name lacks a generation. Only that issue warrants a warning.
@@ -306,6 +309,7 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
         .find(|check| check.id() == "catalogue")
         .expect("catalogue");
     assert_eq!(check.status, DoctorStatus::Warning);
+    assert!(!check.title().contains(notice));
     assert_eq!(
         check.detail().matches("[message withheld,").count(),
         1,
@@ -346,6 +350,8 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
             .find(|check| check.id() == "catalogue")
             .expect("catalogue");
         assert_eq!(check.status, DoctorStatus::Warning);
+        assert!(!check.title().contains(notice));
+        assert!(check.remedy().expect("advice").contains("kr plugin list"));
         assert_eq!(
             check.detail().matches("[message withheld,").count(),
             installed
@@ -371,6 +377,8 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
             DoctorStatus::Warning,
             "unproven removal must warn"
         );
+        assert!(!check.title().contains(notice));
+        assert!(!check.remedy().expect("advice").contains("install"));
         assert_eq!(
             check.detail().matches("[message withheld,").count(),
             installed

@@ -1338,6 +1338,7 @@ fn the_doctor_answer_fits_one_response_frame() {
         Some(&crate::catalogue::evidence::Evidence {
             repositories: Vec::new(),
             warnings: notes,
+            tester: Default::default(),
         }),
         kr_protocol::hostinfo::configuration::EnrolmentBudgets::default(),
     );
