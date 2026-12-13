@@ -40,7 +40,7 @@ async fn confirmed(catalogue: &mut Catalogue) -> Installation {
             &plugin(),
             &version(),
             digest,
-            InstallationGrant::with([PluginCapability::TranscriptTail]),
+            requested_grant(),
             None,
             &mut Change::new(&Owner::confirming()),
         )
@@ -204,7 +204,7 @@ async fn a_moved_mark_cannot_remove_an_owner_repository() {
                 &plugin(),
                 &version(),
                 mine.manifest_digest(),
-                InstallationGrant::with([PluginCapability::TranscriptTail]),
+                requested_grant(),
                 None,
                 &mut Change::new(&Owner::confirming()),
             )
@@ -486,4 +486,11 @@ async fn an_enable_cannot_cross_enrolments_at_the_same_digest() {
         result,
         Err(CatalogueError::InvalidArgument { .. })
     ));
+}
+
+fn requested_grant() -> InstallationGrant {
+    InstallationGrant::with([
+        PluginCapability::TranscriptTail,
+        PluginCapability::TerminalInput,
+    ])
 }

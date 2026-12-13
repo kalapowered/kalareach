@@ -3855,10 +3855,7 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
         .expect("the owner's confirmed install from the new root");
     let replacement = installed(&catalogue).expect("installed");
     assert_eq!(replacement.enrolment, new_key);
-    assert!(
-        !replacement.enabled,
-        "the replacement needs its own enable"
-    );
+    assert!(!replacement.enabled, "the replacement needs its own enable");
     let new_origin = ReleaseOrigin::of(&replacement);
     let held = [live_release(&installation)];
     let states = release_states(&catalogue, &held);
