@@ -2355,8 +2355,8 @@ too, and so is any action a worker could not show did not run before the revocat
 method, the state the action stands in, the revision of that state, the failure recorded for it and
 whether a result is still retained. It changes no receipt. Reading a live session's receipt does
 have one effect: the session's worker notes, for you, the revision it showed. That note is what the
-worker checks when a later request names the action, so a worker that restarted, or that let the
-note go for room after 1,024 reads, has to be asked again. The daemon and the archive note nothing.
+worker checks when a later request names the action, so a worker that let the note go for room
+after 1,024 reads has to be asked again. The daemon and the archive note nothing.
 
 Where the receipt is kept decides what `--session` does. An action a live session performed is kept
 by that session's worker, and the command asks the worker directly. An action a closed session
@@ -3279,10 +3279,11 @@ earlier registry may come back if the computer stops before the disk writes the 
 
 ## `kr host import-journals`
 
-A session's journal is brought forward to this build's schema when its worker opens it, and by the
-daemon once the session has no worker left; a read of a closed session migrates nothing while a
-worker may still own the journal. This happens only from the oldest version this build's
-migrations cover. A journal older than that is refused wherever it is opened, and the refusal names
+The worker creates each new journal with the current schema. Once no worker can still own a
+session, the daemon’s archive can migrate its existing journal under the session’s recovery
+lock. A read of a closed session migrates nothing while a worker may still own the journal. This
+happens only from the oldest version this build's migrations cover.
+A journal older than that is refused wherever it is opened, and the refusal names
 this command. It imports every such journal in this installation's environment once, forward only,
 each in one transaction, and leaves every other journal alone:
 

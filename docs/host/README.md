@@ -1900,9 +1900,12 @@ qualification may not do.
    environment variables the session starts with (see *The environment a session starts with*),
    taken from memory, whose environment they are and the names of the configured ones among them,
    its own public key, its generation and the privacy state in force.
-6. The worker binds its endpoint, creates the pseudo-terminal, applies the privacy state, launches
-   the root shell and reports itself ready. The daemon records the worker's public key inside the
-   same transaction that marks the session live, then publishes the descriptor.
+6. The worker binds its endpoint and creates the pseudo-terminal. Before starting the root
+   shell, it records the privacy generation and mode in the journal for the new session. It then
+   opens the broker ledger, the recorder for that ledger, and the question ledger for that
+   journal, and checks the privacy record again. It then launches the root shell. Only once the
+   worker process indicates that it is ready, the daemon records the public key and marks the
+   session as live in a single transaction, and publishes the session descriptor.
 
 Each new execution is given a new session identifier, and starts with an empty output spool at
 cursor zero. On launch, the worker attempts to create the output spool directory for the
@@ -1910,6 +1913,11 @@ session. The session will not launch if the directory already exists, even if it
 damaged, or if all of its segments have been evicted. The session will also not launch if the
 journal file already exists at the expected path, even if the spool directory is missing. This
 also applies if the path is a link or if a SQLite sidecar exists.
+
+Even without the journal and the spool, the existence of the output time index will prevent the
+session from launching. The worker will check for the existence of the output time index, the
+various SQLite sidecars, the unfinished output time index and its rollback journal, as well as a
+link at any of these paths.
 
 A matching privacy record will not authorise a new execution for a session. When the worker
 finds an occupied store, it will not attempt to recover the journal or modify the privacy
@@ -3297,9 +3305,9 @@ while it was inside a dispatch transition, and then fenced them once, as one, fi
 both under the higher revision and has nothing under the lower one. Asked about the lower one, it
 answers with no evidence, because an empty page would read as a revocation that found nothing to
 take back. Only a fence that ran to its end and named nothing is answered as an empty page. The
-worker remembers the newest 256 of those in memory, and a worker that restarted fences the revision
-again when it is asked. The result of the higher revision then says that the worker cannot say what
-its fence named for the lower one, and it still names every action the joined fence took.
+worker remembers the newest 256 of those in memory. The result of the higher revision then says
+that the worker cannot say what its fence named for the lower one, and it still names every
+action the joined fence took.
 
 The daemon keeps its reports the same way, one per revocation rather than one per worker. An older
 revocation's result names what that revocation's fence named, and a newer one's lists are a
@@ -4868,7 +4876,7 @@ among such outcomes the one admitted last comes first.
 The revision has to be one the caller was shown. The worker remembers, in memory and for a bounded
 number of receipts, the revision of each receipt that `action.read` answered to each actor, and a
 request that quotes any other revision is refused although the number is right: it is a number
-anyone can write. A worker that restarted, or let the entry go for room, has not shown it, and the
+anyone can write. A worker that let the entry go for room has not shown it, and the
 caller reads the receipt again. The bound is one for all callers. When it is reached, the oldest
 entry of the actor that holds the most goes, so an actor that reads a great many receipts gives up
 its own oldest entries first and pushes out another actor's only while that actor holds at least as
@@ -5007,10 +5015,11 @@ read stays faulted until the store itself says its pages are sound.
 
 Migrations are forward-only, transactional and keyed by a schema version.
 `kr_worker::persistence::migration::LADDER` is the list of steps, each one transaction, each moving
-one version. A worker that opens its own journal brings it forward through them, and so does the
-daemon's archive, under the session's recovery lock, once no worker of the session can remain. A
-reader that opens a closed journal read-only does not: the migration waits for the lock and for the
-worker to be gone. The ladder is a window: it starts at version 2. A store a newer build wrote is
+one version. The worker creates each new journal with the current schema. Once no worker can
+still own a session, the daemon’s archive can migrate its existing journal under the session’s
+recovery lock. A reader that opens a closed journal read-only does not: the migration waits for
+the lock and for the worker to be gone. The ladder is a window: it starts at version 2.
+A store a newer build wrote is
 refused rather than read, because reading it would mean guessing what a column this build does not
 know about means. A store older than the ladder is refused too, wherever it is opened, and the
 refusal names `kr host import-journals`: the explicit importer, which reads exactly the two shapes
@@ -6079,23 +6088,27 @@ When the tick's first notice reaches the worker, it already has the generation, 
 store joins at that notice. If privacy mode has changed after the specification was read, the worker
 learns about it the same way it does for any other session, via the tick.
 
-When a current worker creates a fresh journal and output spool, it records the launch generation
-before starting the shell, even if privacy mode is off.
+For a [first launch](#creating-a-session), even with privacy mode off, a working journal is
+required. If the worker cannot prepare the stores or confirm the privacy record, it will not
+launch the shell. For example, if there is a directory where the journal should be created, the
+worker will not be able to launch the session. Once this has been confirmed, the issue can be
+resolved and a new session can be created. Repeating the original request cannot start another
+shell.
 
-If the worker creates a fresh spool and finds no evidence of a previous journal, a [first
-launch](#creating-a-session) with privacy mode off can proceed even if the worker cannot create
-a usable journal (eg. because there is a directory at the journal path). In this case, output
-can be shown in the live terminal but no output will be stored in the output history while the
-privacy state is unresolved. The session can still be stopped with an authorised stop message.
-When privacy mode is enabled, the shell will only be launched after the privacy generation has
-been durably recorded.
+For a live session, if the [journal stops working](#when-the-journal-stops-answering), the lease
+holder can still type and interrupt the running program. However, to attach to the session, or
+even to obtain a new lease, a working journal is required. The worker will still accept an
+authorised request to stop the session and report the closure as volatile
+(`durability=volatile`). If the worker cannot record a request to turn privacy mode on, cleanup
+remains outstanding. The daemon refuses to turn privacy mode off while a live session still owes
+cleanup.
 
-If a running worker already has privacy mode off and receives a newer off generation, it cannot
-confirm what happened in between. It will stop retaining output and withhold output history and
-the content of receipts. It will keep the generation that it has recorded but it will not erase
-its previous history on the strength of that gap. A repaired record that matches the expected
-off generation can make earlier history available again. When the worker receives a valid
-request to enable privacy mode later, it will perform the usual steps to clean up the session.
+If the worker has a record that privacy mode was off, and the daemon indicates that it is off
+for a later privacy generation, it is possible that privacy mode was turned on in between. The
+worker will stop retaining new output, and will not provide older output, agent history, or
+receipt content. The gap alone does not erase the earlier records. A matching off record cannot
+settle the dispute. The worker will require a newer request to turn privacy mode on, and to
+complete the cleanup, before it will accept a request to turn privacy mode off again.
 
 The report says complete only when every subsystem has nothing outstanding and every obligation has
 ended. A step a store refused is owed, with the store's reason, and the tick tries it again on a
@@ -6174,9 +6187,8 @@ a spool file this host could not unlink are both content privacy mode was asked 
 not, and they are kept apart: each is retried on the host's own maintenance tick and cleared only
 by its own success, so a redaction that works does not settle a spool that did not empty.
 
-When the worker opens the stores again for maintenance and the record says privacy mode is on,
-it must finish cleaning up retained output and settled receipt content. If the privacy record
-cannot be read, the worker withholds that content until the privacy state can be ascertained.
+Once the worker has ended, the [archive](#the-archive-service) takes recovery ownership before
+it cleans up the closed session. It does not start a replacement worker or shell.
 
 What stays is named rather than silently retained, in two places. The report's `kept` list names
 what the three services that privacy mode takes through the steps keep, each with its reason: the record of each backup generation
@@ -7075,8 +7087,8 @@ stand for another whose level is within a second of it, at the lower level and t
 can refuse a confirmation by up to a second that the readings it took would not have refused. It
 keeps at most sixteen, lets the oldest go past that, and refuses a confirmation made at or before
 the time of the latest it let go. Neither accepts a confirmation that a reading refused, and the
-next action of the owner, published without delay, follows. A worker that restarts begins its
-readings again. The worker must also have found no rollback against a reading it proved at or after
+next action of the owner, published without delay, follows. The worker must also have found no
+rollback against a reading it proved at or after
 the time the owner spoke. That reading is its mark carried forward by the continuous clock or, when
 the worker has no mark, the checkpoint it began with. An owner who corrects a clock that ran ahead
 of the truth is followed all the same, because the worker proved that clock before the owner spoke.
@@ -7094,10 +7106,8 @@ the clock reads now, because such a confirmation was made before the rollback an
 seen it. One made after that time ends the distrust if every reading taken since it was made agrees
 with it, and a clock that fell behind the owner's word by more than five seconds and the rate
 allowance since, even if it reads right again, does not. This is so whether the worker meets the
-confirmation in the look that found the rollback, in a later look or after a restart, and whether or
-not the clock reads right again by the worker's second reading of the look. A worker that restarts
-on a journal that records its clock as distrusted answers only to a confirmation made after it
-restarted. A later action of the owner ends that distrust.
+confirmation in the look that found the rollback or in a later look, and whether or
+not the clock reads right again by the worker's second reading of the look.
 
 A session's worker reads its clocks inside a short bracket, two readings of the continuous clock
 around the others. A reading held up for more than 250 ms decides nothing, but the wall clock it
@@ -7119,8 +7129,8 @@ worker that began with nothing recorded, such as a new session, and has met no c
 found no rollback follows the first confirmation it meets, whether the owner made it or the daemon
 states it again. For a restatement it answers to its own reading of the clock whatever the age of
 that reading, and it does not lower that reading. A look that finds nothing, or half of a
-publication, does not end that. A worker that has looked at a confirmation, has found a rollback, or
-restarted on a journal recording its clock follows no restatement, so such a worker that distrusts
+publication, does not end that. A worker that has looked at a confirmation or has found a rollback
+follows no restatement, so such a worker that distrusts
 its clock waits for another action of the owner when a publication did not complete. An exact retry
 of an action that did not publish answers from the record and publishes nothing. If the daemon stops
 after the commit of a second confirmation and before it publishes it, the floor keeps showing the
@@ -7206,10 +7216,11 @@ rest is fixed words, so the record keeps no command line. A page carries the wor
 its own beside the words, and the words stay behind privacy mode like those of any host event, so
 a session in privacy mode still raises what the work is about and serves none of its words. The
 record's number is the version of the turn's result and the identity of the command. It only
-goes up, and a worker started again over the journal goes on from it, so a turn that ends
-again, even under the same turn identifier, is a later version and new review work, and two
-commands that read alike are two failures. Each failed command is an item of its own, so two
-failures are never counted as one repeat, however close together they come. A session that closes
+goes up, so a turn that ends again, even under the same turn identifier, is a later version and
+new review work, and two commands that read alike are two failures. Each failed command is an
+item of its own, so two failures are never counted as one repeat, however close together they
+come.
+A session that closes
 writes what it has queued before it commits its closure. When the journal refuses a record, the
 worker keeps it queued and writes it once the journal takes writes again. A session that closes
 while the journal still refuses it loses the record with the worker, and the closure the worker
@@ -7217,7 +7228,7 @@ writes says it is not durable. A worker that ends first, in a crash, loses it to
 the daemon writes over that death says it is durable: the field says that the closure itself was
 written durably, and the daemon cannot see what the worker held queued. A command can be recorded
 twice if its report is repeated after sixty-four later commands have pushed its block out of
-the blocks the session holds, or after the worker started again, and a report that a command
+the blocks the session holds, and a report that a command
 ended is missed when it has no start and reuses the prompt generation of a block the session
 holds as ended. A block that is left out (while privacy mode is on, in a state the session cannot
 read, or by the clock's rule after a turn-off) is remembered by one slot alone: the newest line the
@@ -7934,8 +7945,9 @@ exits, so there is no start value left to read, and the identity carries a reser
 the reading never happened. Such an identity always reads as ended, which is what it is, and it
 never matches a live process that inherits the identifier.
 
-If the journal is unavailable the closure still happens (storage failure must not prevent an
-authorised stop), and the reply says `durability=volatile` rather than claiming otherwise.
+If the journal becomes unavailable during a live session, the closure still happens (storage
+failure must not prevent an authorised stop), and the reply says `durability=volatile` rather
+than claiming otherwise.
 
 The control daemon watches a closing worker and writes the tombstone and removes the descriptor
 once the kernel agrees the worker has gone. A worker that disappears without a close request is
