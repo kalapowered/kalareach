@@ -9,6 +9,9 @@
 #[allow(dead_code)]
 mod support;
 
+#[path = "seed/removal_proof.rs"]
+mod removal_proof;
+
 #[path = "seed/setup_action.rs"]
 mod setup_action;
 
@@ -5755,10 +5758,11 @@ async fn the_removal_reason_requires_matching_uncontradicted_tester_evidence() {
             kr_plugin_catalogue::tester::TesterPin::new(Vec::new()),
         ),
     ));
-    assert!(matches!(
+    assert_eq!(
         reason(&catalogue),
-        NotAdmittedReason::TesterPackageNotPinned(_)
-    ));
+        NotAdmittedReason::TesterCatalogueNotTrusted,
+        "unsupported identifiers must still warn"
+    );
     catalogue.trust_as(bundle.trust().clone());
     catalogue
         .set_allowed_adapters(Some(BTreeSet::new()), &Owner::acting())

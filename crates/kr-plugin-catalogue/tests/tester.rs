@@ -3030,3 +3030,74 @@ fn the_compiled_set_holds_the_root_role_key_alone() {
     assert_eq!(native.os, OperatingSystem::MacOs);
     assert_eq!(native.architecture, Architecture::Aarch64);
 }
+
+#[tokio::test]
+async fn removal_proves_no_match_to_a_later_tester_pin() {
+    let home = tempfile::tempdir().expect("directory");
+    let generation = Generation::build(
+        home.path(),
+        GenerationSpec {
+            builds: vec![build("original")],
+            ..GenerationSpec::default()
+        },
+    )
+    .await;
+    let mut catalogue = offline(home.path());
+    let trust = tester_trust_of(&generation);
+    catalogue.trust_as(trust.clone());
+    let outcome = catalogue
+        .seed(
+            &seed_bundle_trusting(&generation, trust),
+            environment(),
+            RepositoryBudgets::defaults(),
+        )
+        .await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    let installed = catalogue
+        .installation(environment(), &plugin())
+        .expect("records")
+        .expect("installed");
+    catalogue
+        .remove_repository(&installed.repository)
+        .expect("remove");
+    let revision = catalogue.admission_revision().expect("revision");
+    let mut variants = planted_pins(&generation);
+    variants.push((
+        "absent build",
+        trusting_a_pin_edited_by(&generation, |packages| packages[0].builds.clear()),
+    ));
+    variants.push((
+        "changed build",
+        trusting_a_pin_edited_by(&generation, |packages| {
+            packages[0].builds[0].executable_digest = PayloadDigest::of(b"changed")
+        }),
+    ));
+    variants.push((
+        "different ID",
+        trusting_a_pin_edited_by(&generation, |packages| {
+            packages[0].plugin_id = PluginId::new("kalareach/another").expect("id")
+        }),
+    ));
+    for (case, later) in variants {
+        catalogue.trust_as(later);
+        let answer = catalogue
+            .admissions(environment(), &[], &this_host())
+            .expect("answer");
+        assert!(answer.packages.is_empty() && answer.withheld.is_empty());
+        assert_eq!(answer.revision, revision);
+        assert_eq!(answer.releases.len(), 1);
+        let state = &answer.releases[0];
+        assert!(
+            state.grant_cap.is_empty() && state.ends_at_next_boundary && state.revocation.is_none()
+        );
+        assert_eq!(answer.not_admitted.len(), 1);
+        let left = &answer.not_admitted[0];
+        let reason = if matches!(case, "no package" | "different ID") {
+            NotAdmittedReason::TesterCatalogueNotTrusted
+        } else {
+            NotAdmittedReason::TesterRepositoryRemoved
+        };
+        assert_eq!(left.reason, reason, "removal after pin change: {case}");
+        assert!(!left.detail().contains(tester::INSTALL_AGAIN));
+    }
+}
