@@ -5642,6 +5642,12 @@ impl Session {
         self.history.deferred_discard_watch()
     }
 
+    /// Sets the time of the only spool segment in a retention test.
+    #[cfg(feature = "testing")]
+    pub fn set_segment_time(&mut self, at: kr_protocol::scalars::TimestampMs) {
+        self.history.set_segment_time(at);
+    }
+
     /// Returns the handle to the time index of this session's output, for a pass of maintenance to
     /// write beyond the session's lock.
     #[must_use]
