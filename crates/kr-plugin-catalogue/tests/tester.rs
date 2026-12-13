@@ -8,6 +8,9 @@
 #[allow(dead_code)]
 mod support;
 
+#[path = "tester/removed_origin.rs"]
+mod removed_origin;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
