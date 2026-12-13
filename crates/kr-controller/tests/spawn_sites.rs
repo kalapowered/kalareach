@@ -713,6 +713,61 @@ fn a_helpers_call_is_keyed_by_the_argument_at_the_parameters_place() {
 }
 
 #[test]
+fn awaiting_a_helper_still_forwards_the_callers_work() {
+    let source = r"
+        impl Pool {
+            async fn serve(&self) {
+                self.outer(|| final_read()).await;
+                self.hold(0, || direct_read()).await;
+            }
+            async fn outer(&self, work: impl FnOnce()) {
+                Pool::within(self, || unused(), work).await;
+            }
+            async fn within(&self, other: impl FnOnce(), read: impl FnOnce()) {
+                self.hold(other, read).await;
+            }
+            async fn data_only(&self, data: impl FnOnce()) {
+                self.hold(data, || fixed()).await;
+            }
+            async fn hold(&self, data: impl FnOnce(), job: impl FnOnce()) {
+                let task = tokio::task::spawn_blocking(move || job());
+                wait_until(limit, task).await;
+            }
+        }
+    ";
+    let tree = daemon_with(source);
+    let roster = roster_of(
+        "helper | hold | crates/daemon/src/lib.rs | direct read\n\
+         helper | within | crates/daemon/src/lib.rs | forwards a read\n\
+         helper | outer | crates/daemon/src/lib.rs | forwards a read\n",
+    );
+    let mut helpers = helpers_of(&tree, &roster);
+    helpers.sort();
+    assert_eq!(helpers, ["hold@1", "outer@0", "within@1"]);
+    let calls = starts_of(&tree, &roster);
+    assert_eq!(
+        calls,
+        [
+            ".outer closure{final_read}",
+            ".hold closure{direct_read}",
+            "Pool::within work",
+            ".hold read",
+            ".hold closure{fixed}",
+            "tokio::task::spawn_blocking closure{job}",
+        ]
+    );
+
+    let direct = roster_of("helper | hold | crates/daemon/src/lib.rs | direct read\n");
+    let missing = problems_of(&tree, &direct);
+    assert!(
+        missing
+            .iter()
+            .any(|p| p.contains("`within`") && p.contains("no helper line")),
+        "{missing:?}"
+    );
+}
+
+#[test]
 fn a_class_that_the_source_decides_must_agree_with_the_source() {
     let awaited = daemon_with("async fn serve() { tokio::task::spawn_blocking(work).await; }\n");
     let row = |class: &str| {
