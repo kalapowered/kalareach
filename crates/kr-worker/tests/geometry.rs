@@ -488,7 +488,9 @@ async fn the_invisible_default_and_every_page_bound_are_what_section_eight_state
     // has more than a page in it rather than against an empty one.
     let line = vec![b'x'; 4_096];
     for _ in 0..768 {
-        session.ingest_output(&line);
+        session
+            .ingest_output(&line)
+            .expect("the session accepts output");
     }
     let page = session
         .history_page(0, u64::MAX)

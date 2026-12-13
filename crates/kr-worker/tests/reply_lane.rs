@@ -196,10 +196,14 @@ impl Fixture {
         clock: &ManualSharedClock,
         waited: Duration,
     ) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
-        let _ = self.session.ingest_output(b"\x1b[?2004h");
+        self.session
+            .ingest_output(b"\x1b[?2004h")
+            .expect("the session accepts output");
         self.type_bytes(PASTE_OPEN);
         let _ = self.replies();
-        let _ = self.session.ingest_output(QUESTION);
+        self.session
+            .ingest_output(QUESTION)
+            .expect("the session accepts output");
         let at_the_question = self.replies();
         clock.advance(waited);
         self.type_bytes(PASTE_CLOSE);
@@ -250,10 +254,16 @@ async fn a_reply_that_waited_over_two_seconds_behind_a_paste_is_dropped_at_its_d
  {
     let (clock, time) = manual();
     let mut fixture = Fixture::new(time);
-    let _ = fixture.session.ingest_output(b"\x1b[?2004h");
+    fixture
+        .session
+        .ingest_output(b"\x1b[?2004h")
+        .expect("the session accepts output");
     fixture.type_bytes(PASTE_OPEN);
     let _ = fixture.replies();
-    let _ = fixture.session.ingest_output(QUESTION);
+    fixture
+        .session
+        .ingest_output(QUESTION)
+        .expect("the session accepts output");
     assert!(
         fixture.replies().is_empty(),
         "the reply does not land inside the paste"
@@ -311,7 +321,10 @@ async fn answers_past_their_share_wait_in_the_lane_and_are_let_out_when_places_c
             .count()
     };
 
-    let _ = fixture.session.ingest_output(&QUESTION.repeat(share));
+    fixture
+        .session
+        .ingest_output(&QUESTION.repeat(share))
+        .expect("the session accepts output");
     // The batches stay in hand, as they are while the writer holds them, so what they are charged
     // is still charged when the room is read.
     let mut in_hand = kr_worker::testing::take_pending_input(&mut fixture.session);
@@ -319,7 +332,10 @@ async fn answers_past_their_share_wait_in_the_lane_and_are_let_out_when_places_c
 
     // A second later, the rate allows more questions, and the share is spent.
     clock.advance(Duration::from_secs(1));
-    let _ = fixture.session.ingest_output(&QUESTION.repeat(10));
+    fixture
+        .session
+        .ingest_output(&QUESTION.repeat(10))
+        .expect("the session accepts output");
     assert_eq!(
         answers(&kr_worker::testing::take_pending_input(
             &mut fixture.session
@@ -361,10 +377,16 @@ async fn a_wall_clock_stepped_forward_does_not_drop_a_reply_that_has_waited_half
     let wall = ManualWallClock::new(1_790_000_000_000);
     time.wall = Arc::new(wall.clone());
     let mut fixture = Fixture::new(time);
-    let _ = fixture.session.ingest_output(b"\x1b[?2004h");
+    fixture
+        .session
+        .ingest_output(b"\x1b[?2004h")
+        .expect("the session accepts output");
     fixture.type_bytes(PASTE_OPEN);
     let _ = fixture.replies();
-    let _ = fixture.session.ingest_output(QUESTION);
+    fixture
+        .session
+        .ingest_output(QUESTION)
+        .expect("the session accepts output");
     wall.set(1_790_000_000_000 + 3_600_000);
     clock.advance(Duration::from_millis(500));
     fixture.type_bytes(PASTE_CLOSE);
@@ -381,10 +403,16 @@ async fn a_wall_clock_stepped_back_does_not_keep_a_reply_that_has_waited_over_tw
     let wall = ManualWallClock::new(1_790_000_000_000);
     time.wall = Arc::new(wall.clone());
     let mut fixture = Fixture::new(time);
-    let _ = fixture.session.ingest_output(b"\x1b[?2004h");
+    fixture
+        .session
+        .ingest_output(b"\x1b[?2004h")
+        .expect("the session accepts output");
     fixture.type_bytes(PASTE_OPEN);
     let _ = fixture.replies();
-    let _ = fixture.session.ingest_output(QUESTION);
+    fixture
+        .session
+        .ingest_output(QUESTION)
+        .expect("the session accepts output");
     wall.set(1_790_000_000_000 - 3_600_000);
     clock.advance(Duration::from_millis(2_100));
     fixture.type_bytes(PASTE_CLOSE);
@@ -400,7 +428,10 @@ async fn a_takeover_counts_the_holders_keystrokes_and_leaves_the_hosts_answer_al
     let (_clock, time) = manual();
     let mut fixture = Fixture::new(time);
     fixture.type_bytes(b"abc");
-    let _ = fixture.session.ingest_output(QUESTION);
+    fixture
+        .session
+        .ingest_output(QUESTION)
+        .expect("the session accepts output");
 
     let discarded = fixture.seized_by_another();
 
@@ -492,7 +523,9 @@ impl Fixture {
 
     /// The application writes `output`, which asks the questions in it.
     fn application_writes(&mut self, output: &[u8]) {
-        let _ = self.session.ingest_output(output);
+        self.session
+            .ingest_output(output)
+            .expect("the session accepts output");
     }
 
     /// Everything queued for the terminal since the last call, in the order it is written: what the

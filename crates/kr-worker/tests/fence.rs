@@ -7672,7 +7672,9 @@ async fn an_answer_leaves_the_lane_with_the_lanes_deadline() {
     session.launch().expect("launches the shell");
     let before = clock.boot_elapsed_ms();
     // The terminal's own question about what it is talking to, which the host answers itself.
-    session.ingest_output(b"\x1b[c");
+    session
+        .ingest_output(b"\x1b[c")
+        .expect("the session accepts output");
     let after = clock.boot_elapsed_ms();
     let replies: Vec<_> = kr_worker::testing::take_pending_input(&mut session)
         .into_iter()
@@ -7723,7 +7725,9 @@ async fn answers_that_outrun_one_drain_of_the_lane_reach_the_terminal_in_the_ord
                 Arc::new(kr_transport::clock::ManualClock::new()) as Arc<_>,
             ));
         }
-        session.ingest_output(&asked);
+        session
+            .ingest_output(&asked)
+            .expect("the session accepts output");
         let mut handed = Vec::new();
         for batch in kr_worker::testing::take_pending_input(&mut session) {
             if let kr_worker::session::InputBatch::Reply { bytes, .. } = batch {
@@ -7761,7 +7765,9 @@ async fn answers_that_outrun_one_drain_of_the_lane_reach_the_terminal_in_the_ord
 /// when the program in the terminal asks what it is talking to.
 fn the_host_answers_the_application(wired: &Wired) {
     let mut session = wired.runtime.session();
-    session.ingest_output(b"\x1b[c");
+    session
+        .ingest_output(b"\x1b[c")
+        .expect("the session accepts output");
     wired.runtime.flush_input();
 }
 
@@ -7912,7 +7918,9 @@ async fn output_the_host_has_no_answer_for_leaves_the_fence_standing() {
     let fence = fenced(&mut wired, 1, 1).await;
     {
         let mut session = wired.runtime.session();
-        session.ingest_output(b"plain output\r\n");
+        session
+            .ingest_output(b"plain output\r\n")
+            .expect("the session accepts output");
         wired.runtime.flush_input();
     }
     {
@@ -8056,7 +8064,11 @@ async fn the_hosts_answer_goes_ahead_of_the_keys_the_root_editor_holds_and_apart
     let holder = holder_over(&mut client, &wired).await;
     let fence = fenced(&mut wired, 1, 1).await;
     // The application turns bracketed paste on, which is when the person's input is framed.
-    wired.runtime.session().ingest_output(b"\x1b[?2004h");
+    wired
+        .runtime
+        .session()
+        .ingest_output(b"\x1b[?2004h")
+        .expect("the session accepts output");
     let target = wired.target();
     let session_id = wired.session_id;
     let prompt = fence.prompt_generation;
@@ -8096,7 +8108,11 @@ async fn the_hosts_answer_goes_ahead_of_the_keys_the_root_editor_holds_and_apart
     );
     // The application asks while it is. Its answer is kept back, so it is not queued for the
     // terminal and cannot land inside the paste.
-    wired.runtime.session().ingest_output(b"\x1b[c");
+    wired
+        .runtime
+        .session()
+        .ingest_output(b"\x1b[c")
+        .expect("the session accepts output");
     wired.runtime.flush_input();
     assert_eq!(
         wired
@@ -8438,7 +8454,9 @@ fn the_host_answers_the_applications_question(
     kind: ShellKind,
 ) {
     let before = session.fence().expect("a driver").host_reply_bytes();
-    session.ingest_output(b"\x1b[c");
+    session
+        .ingest_output(b"\x1b[c")
+        .expect("the session accepts output");
     shell.runtime.flush_input();
     let driver = session.fence().expect("a driver");
     assert!(
@@ -8811,8 +8829,12 @@ async fn a_hosts_answers_stay_out_of_a_real_readers_line(
             .host_reply_bytes();
         {
             let mut session = shell.runtime.session();
-            session.ingest_output(MOVE_THE_CURSOR);
-            session.ingest_output(question);
+            session
+                .ingest_output(MOVE_THE_CURSOR)
+                .expect("the session accepts output");
+            session
+                .ingest_output(question)
+                .expect("the session accepts output");
         }
         shell.runtime.flush_input();
         let answered = shell
@@ -9028,7 +9050,11 @@ async fn a_real_powershell_editor_reads_its_cursor_report_whole_while_the_host_a
     .await
     .expect("the editor never began a read");
     for _ in 0..8 {
-        shell.runtime.session().ingest_output(b"\x1b[c");
+        shell
+            .runtime
+            .session()
+            .ingest_output(b"\x1b[c")
+            .expect("the session accepts output");
         shell.runtime.flush_input();
         tokio::task::yield_now().await;
     }

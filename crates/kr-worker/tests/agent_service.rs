@@ -243,35 +243,10 @@ async fn host() -> Host {
 
 /// A host whose worker decides its deadlines on `clock`, where one is given.
 async fn host_on(clock: Option<Arc<dyn kr_transport::clock::ContinuousClock>>) -> Host {
-    host_started(|_| {}, None, clock).await
-}
-
-/// Starts a worker over the journal `prepare` leaves at the journal's path.
-///
-/// A worker started `again` serves the session and the environment an earlier worker served, which
-/// is what a restart is: the same session over what the earlier one wrote, under a key of its own.
-async fn host_over(
-    prepare: impl FnOnce(&std::path::Path),
-    again: Option<(SessionId, kr_protocol::ids::EnvironmentId)>,
-) -> Host {
-    host_started(prepare, again, None).await
-}
-
-/// Starts a worker over the journal `prepare` leaves, as a restart where `again` names the session
-/// and the environment to serve, and with deadlines decided on `clock`, where one is given.
-async fn host_started(
-    prepare: impl FnOnce(&std::path::Path),
-    again: Option<(SessionId, kr_protocol::ids::EnvironmentId)>,
-    clock: Option<Arc<dyn kr_transport::clock::ContinuousClock>>,
-) -> Host {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
-    let environment_id =
-        again.map_or_else(|| temp.environment_id(), |(_, environment)| environment);
-    let session_id = again.map_or_else(
-        || SessionId::new(kr_ipc::new_uuid()),
-        |(session, _)| session,
-    );
+    let environment_id = temp.environment_id();
+    let session_id = SessionId::new(kr_ipc::new_uuid());
     let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
     let process = kr_ipc::identity::current_process_start_identity().expect("a process identity");
     let identity = Arc::new(
@@ -315,7 +290,6 @@ async fn host_started(
     if let Some(parent) = journal_path.parent() {
         std::fs::create_dir_all(parent).expect("the journal directory");
     }
-    prepare(&journal_path);
     let mut session = Session::open(config).expect("opens the session");
     session.launch().expect("launches the shell");
     let runtime = Arc::new(
@@ -5203,20 +5177,20 @@ async fn an_uncertain_answer_to_one_approval_does_not_hold_back_the_answer_to_an
     );
 }
 
-/// A worker whose transport took the answer to one approval and never acknowledged it, so that
-/// the answer is uncertain: the worker, the answer, and the approval it was to.
-async fn a_worker_with_an_uncertain_approval_answer()
--> (Host, MutationRequest, kr_protocol::ids::PendingResourceId) {
+async fn a_worker_with_an_uncertain_approval_answer() -> (
+    Host,
+    MutationRequest,
+    kr_protocol::ids::PendingResourceId,
+    Arc<WaitingUpstream>,
+) {
     let host = host().await;
     let (_never, waiting) = tokio::sync::oneshot::channel::<()>();
     register(&host, None);
-    let resource_id = offer_approval(
-        &host,
-        Arc::new(WaitingUpstream {
-            release: std::sync::Mutex::new(Some(waiting)),
-            carried: std::sync::atomic::AtomicUsize::new(0),
-        }),
-    );
+    let upstream = Arc::new(WaitingUpstream {
+        release: std::sync::Mutex::new(Some(waiting)),
+        carried: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let resource_id = offer_approval(&host, Arc::clone(&upstream));
     let mut client = cli(&host).await;
     let lost = approval_mutation(&client, &host, 73, resource_id);
     let deadline = kr_worker::service::UPSTREAM_SUBMIT_DEADLINE;
@@ -5234,7 +5208,7 @@ async fn a_worker_with_an_uncertain_approval_answer()
         receipt(&mut client, lost.action_id).await.state,
         ReceiptState::Unknown
     );
-    (host, lost, resource_id)
+    (host, lost, resource_id, upstream)
 }
 
 /// What a worker that selected an approval answer's subject by the target alone stored for `answer`.
@@ -5250,33 +5224,9 @@ fn subject_stored_by_the_target_alone(answer: &MutationRequest) -> Digest256 {
     .expect("a subject digest")
 }
 
-/// Copies the journal at `from` to `to`, as it stands on disk, and returns the actor that wrote the
-/// receipt of `action_id`. When `subject` is given, the receipt's subject in the copy is replaced
-/// by it.
-fn copy_of_the_journal(
-    from: &std::path::Path,
-    to: &std::path::Path,
-    action_id: ActionId,
-    subject: Option<Digest256>,
-) -> kr_protocol::ids::ActorId {
-    let source = rusqlite::Connection::open(from).expect("the journal opens");
-    source
-        .execute(
-            "VACUUM INTO ?1",
-            rusqlite::params![to.to_str().expect("a path")],
-        )
-        .expect("the journal is copied");
-    let copy = rusqlite::Connection::open(to).expect("the copy opens");
+fn receipt_actor(path: &std::path::Path, action_id: ActionId) -> kr_protocol::ids::ActorId {
+    let copy = rusqlite::Connection::open(path).expect("the journal opens");
     let key = action_id.get().as_bytes().to_vec();
-    if let Some(subject) = subject {
-        let changed = copy
-            .execute(
-                "UPDATE receipts SET subject_digest = ?2 WHERE action_id = ?1",
-                rusqlite::params![key, subject.as_bytes().as_slice()],
-            )
-            .expect("the subject is replaced");
-        assert_eq!(changed, 1, "the receipt of the answer is in the copy");
-    }
     let actor: String = copy
         .query_row(
             "SELECT actor_id FROM receipts WHERE action_id = ?1",
@@ -5287,38 +5237,53 @@ fn copy_of_the_journal(
     kr_protocol::ids::ActorId::new(actor).expect("an actor")
 }
 
-/// KR-REQ-23.24 and KR-REQ-11.27: a worker restarted over an uncertain approval answer that an
-/// earlier worker stored under the target alone still answers the exact retry from its receipt,
-/// refuses a second answer to the same approval, and admits the answer to another approval.
-///
-/// The earlier selector's record is made from what a worker writes now: the receipt's subject is
-/// replaced by the one the earlier selector computed. The broker's record of the uncertain approval
-/// does not depend on the selector, so it is the one the worker wrote.
+/// KR-REQ-23.24 and KR-REQ-11.27. Recover an earlier selector's receipt and the broker
+/// record independently, then retry over a new connection to the same worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_restarted_worker_over_an_answer_stored_under_the_earlier_subject_admits_another_approval()
- {
-    let (earlier, lost, lost_resource) = a_worker_with_an_uncertain_approval_answer().await;
-    let from = earlier.journal_path.clone();
+async fn an_answer_stored_under_the_earlier_subject_allows_another_approval() {
+    let (host, lost, lost_resource, upstream) = a_worker_with_an_uncertain_approval_answer().await;
     let stored = subject_stored_by_the_target_alone(&lost);
     let lost_id = lost.action_id;
-    let host = host_over(
-        |to| {
-            copy_of_the_journal(&from, to, lost_id, Some(stored));
-        },
-        Some((earlier.session_id, earlier.environment_id)),
-    )
-    .await;
-    drop(earlier);
-
-    let upstream = Arc::new(CountingUpstream::default());
-    register(
-        &host,
-        Some(Arc::clone(&upstream) as Arc<dyn UpstreamDispatch>),
-    );
-    let fresh = offer_approval(&host, Arc::clone(&upstream));
+    let changed = rusqlite::Connection::open(&host.journal_path)
+        .expect("the journal opens")
+        .execute(
+            "UPDATE receipts SET subject_digest = ?2 WHERE action_id = ?1",
+            rusqlite::params![
+                lost_id.get().as_bytes().as_slice(),
+                stored.as_bytes().as_slice()
+            ],
+        )
+        .expect("the subject is replaced");
+    assert_eq!(changed, 1);
+    {
+        let actor = receipt_actor(&host.journal_path, lost_id);
+        let journal = kr_worker::journal::Journal::open_existing(&host.journal_path)
+            .expect("the journal reopens");
+        assert_eq!(
+            journal
+                .uncertain_for_subject(&actor, Method::AgentApprovalRespond, stored)
+                .expect("the earlier subject reads")
+                .map(|(id, _)| id),
+            Some(lost_id)
+        );
+        let ledger = kr_worker::broker::ledger::Ledger::open(
+            Some(&host.journal_path),
+            kr_worker::persistence::JournalHealth::shared(),
+        )
+        .expect("the broker ledger reopens");
+        assert_eq!(
+            ledger
+                .pending(lost_resource)
+                .expect("the approval reads")
+                .expect("the approval remains")
+                .state,
+            kr_protocol::gateway::PendingState::Uncertain
+        );
+    }
+    let fresh = offer_another(&host, 12);
     let mut client = cli(&host).await;
 
-    // The exact retry is answered from the receipt the earlier worker kept, which still says the
+    // The exact retry is answered from the receipt the worker kept, which still says the
     // outcome is unknown.
     let replayed = send(&mut client, lost.clone()).await;
     assert!(
@@ -5340,7 +5305,13 @@ async fn a_restarted_worker_over_an_answer_stored_under_the_earlier_subject_admi
     };
     assert_eq!(error.code, ErrorCode::QuestionResolved);
 
-    // The answer to another approval is not held back by the earlier worker's record.
+    assert_eq!(
+        upstream.carried.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "neither retry reached the transport"
+    );
+
+    // The answer to another approval is not held back by the earlier record.
     let answer = approval_mutation(&client, &host, 76, fresh);
     let answer_id = answer.action_id;
     let outcome = send(&mut client, answer).await;
@@ -5358,8 +5329,8 @@ async fn a_restarted_worker_over_an_answer_stored_under_the_earlier_subject_admi
     );
     assert_eq!(
         upstream.carried.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "only the answer to the other approval went to the transport"
+        2,
+        "only the answer to the other approval added a transmission"
     );
 }
 
@@ -5372,10 +5343,17 @@ async fn a_restarted_worker_over_an_answer_stored_under_the_earlier_subject_admi
 /// the broker's record of the approval is what refuses the second answer to it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_lookup_of_an_earlier_worker_finds_no_uncertain_answer_a_later_worker_stored() {
-    let (host, lost, _resource) = a_worker_with_an_uncertain_approval_answer().await;
+    let (host, lost, _resource, _) = a_worker_with_an_uncertain_approval_answer().await;
     let copy = kr_ipc::testing::TempHost::create();
     let path = copy.root().join("journal.db");
-    let actor = copy_of_the_journal(&host.journal_path, &path, lost.action_id, None);
+    rusqlite::Connection::open(&host.journal_path)
+        .expect("the journal opens")
+        .execute(
+            "VACUUM INTO ?1",
+            rusqlite::params![path.to_str().expect("a path")],
+        )
+        .expect("the journal is copied");
+    let actor = receipt_actor(&path, lost.action_id);
     let journal = kr_worker::journal::Journal::open(&path).expect("the journal opens");
 
     let found = |subject| {

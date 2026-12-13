@@ -1453,7 +1453,9 @@ async fn the_first_notification_that_is_not_a_gap_is_never_the_event() {
         let mut session = hosted.runtime.session();
         // More than the session keeps in memory (1 MiB), so that what its spool gives up is gone.
         for _ in 0..160 {
-            session.ingest_output(&[b'x'; 8192]);
+            session
+                .ingest_output(&[b'x'; 8192])
+                .expect("the session accepts output");
         }
         let retained = session.retained_output_bytes();
         let evicted = session.apply_output_retention(

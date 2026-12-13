@@ -740,7 +740,9 @@ async fn kr_req_23_48_a_subscription_is_cut_to_its_readers_frame_and_told_what_i
     {
         let mut session = host.runtime.session();
         for _ in 0..32 {
-            session.ingest_output(&[b'x'; 8192]);
+            session
+                .ingest_output(&[b'x'; 8192])
+                .expect("the session accepts output");
         }
         let held = session.retained_output_bytes();
         let taken = session.apply_output_retention(
@@ -1242,7 +1244,9 @@ async fn kr_req_23_48_retained_history_is_served_to_the_owner_and_a_device_withi
     let host = host().await;
     {
         let mut session = host.runtime.session();
-        session.ingest_output(b"kr-retained-output");
+        session
+            .ingest_output(b"kr-retained-output")
+            .expect("the session accepts output");
     }
     let params = kr_protocol::recovery::HistoryPageParams {
         session_id: host.session_id,
@@ -1300,7 +1304,9 @@ async fn kr_req_23_48_a_device_is_not_served_the_output_of_a_closed_session_its_
     let host = host().await;
     {
         let mut session = host.runtime.session();
-        session.ingest_output(b"kr-retained-output");
+        session
+            .ingest_output(b"kr-retained-output")
+            .expect("the session accepts output");
     }
     let params = kr_protocol::recovery::HistoryPageParams {
         session_id: host.session_id,

@@ -3233,7 +3233,10 @@ async fn the_writer_ends_the_paste_it_abandons_part_way_before_a_reply_is_writte
     })
     .await;
     // The accepted stream says the paste is closed, so the answer is let out behind the frames.
-    rig.runtime.session().ingest_output(b"\x1b[5n");
+    rig.runtime
+        .session()
+        .ingest_output(b"\x1b[5n")
+        .expect("the session accepts output");
     rig.runtime.flush_input();
     rig.let_the_application_read().await;
 
@@ -3670,7 +3673,10 @@ async fn the_keyboard_mode_release_counts_what_the_root_editors_machine_holds_in
 
     // The application asks for every key as an escape code, which the attached terminal does not
     // produce.
-    rig.runtime.session().ingest_output(b"\x1b[=8;1u");
+    rig.runtime
+        .session()
+        .ingest_output(b"\x1b[=8;1u")
+        .expect("the session accepts output");
     let ended = next_window(&mut lane)
         .await
         .ended

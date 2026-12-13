@@ -106,7 +106,9 @@ impl Fixture {
 
     /// Gives the session output as its terminal would.
     fn output(&mut self, bytes: &[u8]) {
-        let _ = self.session.ingest_output(bytes);
+        self.session
+            .ingest_output(bytes)
+            .expect("the session accepts output");
     }
 
     /// The host events the session's journal holds, as (kind, output cursor).

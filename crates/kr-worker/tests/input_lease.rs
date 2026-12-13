@@ -166,7 +166,9 @@ fn count(haystack: &[u8], needle: &[u8]) -> usize {
 /// the only thing that knows what an application negotiated, and the re-evaluation has to run off
 /// what it decided.
 fn negotiates(session: &mut Session, bytes: &[u8]) {
-    session.ingest_output(bytes);
+    session
+        .ingest_output(bytes)
+        .expect("the session accepts output");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1053,7 +1055,9 @@ async fn a_lease_the_host_ends_reports_its_interrupted_input_to_the_next_holder(
         assert!(session.paste_open());
         // Now the application turns on a protocol this terminal cannot produce. Nobody asked for
         // the release, so there is no answer for it to be reported in.
-        session.ingest_output(b"\x1b[=8;1u");
+        session
+            .ingest_output(b"\x1b[=8;1u")
+            .expect("the session accepts output");
         assert!(
             !session.lease().holder.is_present(),
             "the keys were taken from it"
@@ -1278,7 +1282,9 @@ async fn a_paste_open_when_the_mode_was_turned_off_is_still_closed_before_the_ne
             .expect("the start and part of the body");
         assert!(session.paste_open(), "the paste is open");
         // The application turns canonical paste mode off with a paste still open.
-        session.ingest_output(b"\x1b[?2004l");
+        session
+            .ingest_output(b"\x1b[?2004l")
+            .expect("the session accepts output");
         assert!(
             session.paste_open(),
             "and the framing is still tracked, because the paste has not been terminated"
@@ -3038,7 +3044,9 @@ async fn a_takeover_stops_the_keystrokes_waiting_for_the_terminal_and_not_the_ho
         session
             .write_input(holder, epoch, 0, b"kr-stale", None, Instant::now())
             .expect("accepted under the lease then in force");
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
         let taker = attach(&mut session, &terminal(session_id, Some("xterm-256color")));
         let taken = session
             .acquire_input(taker, connection(), None)
@@ -3093,7 +3101,9 @@ async fn the_answers_a_writer_has_written_leave_their_share_free_for_the_next_se
 
     {
         let mut session = runtime.session();
-        session.ingest_output(&STATUS_QUESTION.repeat(256));
+        session
+            .ingest_output(&STATUS_QUESTION.repeat(256))
+            .expect("the session accepts output");
         runtime.flush_input();
     }
     until_the_room_holds(&room, kr_worker::input_room::Cost::default()).await;
@@ -3109,7 +3119,9 @@ async fn the_answers_a_writer_has_written_leave_their_share_free_for_the_next_se
     {
         clock.advance(Duration::from_secs(1));
         let mut session = runtime.session();
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
         // The writer is serial and the application echoes in order, so once this key has come
         // back, every answer in front of it has come back or was never written.
         session
@@ -3143,14 +3155,20 @@ async fn answers_held_behind_a_paste_are_all_written_when_it_ends_though_more_th
 
     {
         let mut session = runtime.session();
-        session.ingest_output(b"\x1b[?2004h");
+        session
+            .ingest_output(b"\x1b[?2004h")
+            .expect("the session accepts output");
         session
             .write_input(holder, epoch, 0, b"\x1b[200~pasted", None, Instant::now())
             .expect("the paste opens");
         runtime.flush_input();
-        session.ingest_output(&STATUS_QUESTION.repeat(256));
+        session
+            .ingest_output(&STATUS_QUESTION.repeat(256))
+            .expect("the session accepts output");
         clock.advance(Duration::from_secs(1));
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
         session
             .write_input(holder, epoch, 1, b"\x1b[201~", None, Instant::now())
             .expect("the paste ends");
@@ -3196,8 +3214,12 @@ async fn room_given_back_between_the_pumps_reading_and_its_waiting_still_brings_
 
     let (early_stopped, release_early) = {
         let mut session = runtime.session();
-        session.ingest_output(b"\x1b[?2004h");
-        session.ingest_output(&STATUS_QUESTION.repeat(256));
+        session
+            .ingest_output(b"\x1b[?2004h")
+            .expect("the session accepts output");
+        session
+            .ingest_output(&STATUS_QUESTION.repeat(256))
+            .expect("the session accepts output");
         runtime.flush_input();
         // The first bytes of the sequence that opens a paste, and no more: the recogniser holds
         // them, and an answer written now would land inside what the application reads as one key.
@@ -3206,7 +3228,9 @@ async fn room_given_back_between_the_pumps_reading_and_its_waiting_still_brings_
             .expect("the first bytes of a key sequence are held");
         runtime.flush_input();
         clock.advance(Duration::from_secs(1));
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
         // The 257th answer's deadline is new, so the pump is asked for one pass of its own, with
         // the gate shut by the held bytes. That pass takes the session when this block ends and is
         // the first to reach the stop: nothing else has asked the pump for anything.
@@ -3312,10 +3336,14 @@ async fn an_answer_that_waits_for_room_is_dropped_at_its_deadline_with_nothing_e
 
     {
         let mut session = runtime.session();
-        session.ingest_output(&STATUS_QUESTION.repeat(256));
+        session
+            .ingest_output(&STATUS_QUESTION.repeat(256))
+            .expect("the session accepts output");
         runtime.flush_input();
         clock.advance(Duration::from_secs(1));
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
     }
     tokio::time::timeout(Duration::from_secs(20), writer_stopped)
         .await
@@ -3376,11 +3404,15 @@ async fn an_answer_is_dropped_when_the_lanes_clock_passes_its_deadline_after_the
 
     {
         let mut session = runtime.session();
-        session.ingest_output(&STATUS_QUESTION.repeat(256));
+        session
+            .ingest_output(&STATUS_QUESTION.repeat(256))
+            .expect("the session accepts output");
         runtime.flush_input();
         clock.advance(Duration::from_secs(1));
         // Offered at one second, so its deadline is at three.
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
     }
     tokio::time::timeout(Duration::from_secs(20), writer_stopped)
         .await
@@ -3445,10 +3477,14 @@ async fn room_given_back_after_the_pumps_pass_has_ended_brings_the_waiting_answe
 
     let (pump_stopped, release_pump) = {
         let mut session = runtime.session();
-        session.ingest_output(&STATUS_QUESTION.repeat(256));
+        session
+            .ingest_output(&STATUS_QUESTION.repeat(256))
+            .expect("the session accepts output");
         runtime.flush_input();
         clock.advance(Duration::from_secs(1));
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
         // The pump's pass that follows the answer's first wait takes the session when this block
         // ends: it is the first pass to reach the stop.
         runtime.input().pump_hold().arm_blocking()
@@ -3534,7 +3570,9 @@ async fn the_room_a_lane_gives_back_when_it_ends_brings_the_waiting_answer_out()
     // read the room and before it says that the answer waits.
     let (pump_stopped, release_pump) = {
         let mut session = runtime.session();
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
         runtime.input().pump_hold().arm_blocking()
     };
     tokio::time::timeout(Duration::from_secs(20), pump_stopped)
@@ -3592,12 +3630,16 @@ async fn an_answer_behind_an_open_paste_is_dropped_at_its_deadline_by_the_pump_a
 
     {
         let mut session = runtime.session();
-        session.ingest_output(b"\x1b[?2004h");
+        session
+            .ingest_output(b"\x1b[?2004h")
+            .expect("the session accepts output");
         session
             .write_input(holder, epoch, 0, b"\x1b[200~pasted", None, Instant::now())
             .expect("the paste opens");
         runtime.flush_input();
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
         assert!(
             session.engine().replies_pending(),
             "the answer waits behind the open paste"
@@ -3686,9 +3728,13 @@ async fn an_answer_that_the_end_of_a_cursor_hold_frees_behind_an_open_paste_is_d
     let offered_at = kr_ipc::clock::SharedClock::boot_elapsed_ms(&clock);
     {
         let mut session = runtime.session();
-        session.ingest_output(b"\x1b[?2004h");
+        session
+            .ingest_output(b"\x1b[?2004h")
+            .expect("the session accepts output");
         // Offered at zero, so its deadline is at two seconds, once it ages.
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
         assert!(
             session.engine().replies_pending(),
             "the answer waits for the cursor report"
@@ -3755,7 +3801,9 @@ async fn an_answer_that_the_end_of_a_cursor_hold_frees_with_no_room_is_dropped_a
 
     {
         let mut session = runtime.session();
-        session.ingest_output(&STATUS_QUESTION.repeat(256));
+        session
+            .ingest_output(&STATUS_QUESTION.repeat(256))
+            .expect("the session accepts output");
         runtime.flush_input();
     }
     tokio::time::timeout(Duration::from_secs(20), writer_stopped)
@@ -3769,7 +3817,9 @@ async fn an_answer_that_the_end_of_a_cursor_hold_frees_with_no_room_is_dropped_a
     {
         let mut session = runtime.session();
         // Offered at one second, so its deadline is at three, once it ages.
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
         assert!(
             session.engine().replies_pending(),
             "the answer waits for the cursor report"
@@ -3833,10 +3883,14 @@ async fn a_writer_that_ends_on_a_failed_write_gives_back_the_room_it_held_and_th
 
     {
         let mut session = runtime.session();
-        session.ingest_output(&STATUS_QUESTION.repeat(256));
+        session
+            .ingest_output(&STATUS_QUESTION.repeat(256))
+            .expect("the session accepts output");
         runtime.flush_input();
         clock.advance(Duration::from_secs(1));
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
     }
     tokio::time::timeout(Duration::from_secs(20), writer_stopped)
         .await
@@ -3896,7 +3950,9 @@ async fn what_a_harness_takes_and_settles_is_given_back_as_a_written_batch_is() 
     session
         .write_input(holder, epoch, 0, b"keys", None, Instant::now())
         .expect("accepted");
-    session.ingest_output(STATUS_QUESTION);
+    session
+        .ingest_output(STATUS_QUESTION)
+        .expect("the session accepts output");
     let room = session.input().lock().input_room();
     let unwritten = session.input().lock().unwritten_replies();
 
@@ -3952,7 +4008,9 @@ async fn authority_that_ends_while_a_batch_waits_stops_the_keystrokes_and_not_th
                 Instant::now(),
             )
             .expect("accepted while the grant stood");
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
         clock.advance(Duration::from_millis(1_500));
         runtime.flush_input();
     }
@@ -4300,7 +4358,9 @@ impl PasteLeftOpen {
                 Instant::now(),
             )
             .expect("accepted");
-        session.ingest_output(STATUS_QUESTION);
+        session
+            .ingest_output(STATUS_QUESTION)
+            .expect("the session accepts output");
         self.clock.advance(Duration::from_millis(1_500));
         self.runtime.flush_input();
     }
