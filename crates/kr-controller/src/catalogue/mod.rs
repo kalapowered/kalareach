@@ -1148,7 +1148,18 @@ impl CatalogueModule {
     /// Returns `RESOURCE_UNAVAILABLE` when the catalogue stays busy past `deadline`, and the refusal
     /// the catalogue decided when the record cannot be read.
     pub async fn admission_revision_within(&self, deadline: tokio::time::Instant) -> Answer<u64> {
-        self.read_within(deadline, |catalogue| {
+        self.hold_revision_within(deadline)
+            .await
+            .map(|(revision, _)| revision)
+    }
+
+    /// Keep the revision stable until the caller checks the snapshot against the reports.
+    /// Drop the guard before waiting for anything else.
+    pub(crate) async fn hold_revision_within(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Answer<(u64, tokio::sync::OwnedMutexGuard<Catalogue>)> {
+        self.read_holding(deadline, |catalogue| {
             catalogue.admission_revision().map_err(ProtocolError::from)
         })
         .await
@@ -1576,6 +1587,16 @@ impl CatalogueModule {
         deadline: tokio::time::Instant,
         read: impl FnOnce(&Catalogue) -> Answer<T> + Send + 'static,
     ) -> Answer<T> {
+        self.read_holding(deadline, read)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    async fn read_holding<T: Send + 'static>(
+        &self,
+        deadline: tokio::time::Instant,
+        read: impl FnOnce(&Catalogue) -> Answer<T> + Send + 'static,
+    ) -> Answer<(T, tokio::sync::OwnedMutexGuard<Catalogue>)> {
         let catalogue = tokio::time::timeout_at(deadline, Arc::clone(&self.catalogue).lock_owned())
             .await
             .map_err(|_| busy())?;
@@ -1586,7 +1607,7 @@ impl CatalogueModule {
             if let Some(hook) = hook {
                 (hook.0)(TestingPoint::Records);
             }
-            read(&catalogue)
+            read(&catalogue).map(|result| (result, catalogue))
         });
         tokio::time::timeout_at(deadline, task)
             .await
