@@ -52,7 +52,7 @@ use kr_worker::persistence::WorkClass;
 use kr_worker::session::InputBatch;
 use serde::{Deserialize, Serialize};
 
-use crate::journal::{JournalFixture, Made};
+use crate::journal::JournalFixture;
 use crate::restore::{Form, Stage, Strategy};
 use crate::screen::Line;
 use crate::time::SimulatedTime;
@@ -491,7 +491,7 @@ fn replay_between(
     let time = SimulatedTime::new(trace.wall_ms);
     let journal = match trace.journal.as_deref() {
         Some(name) => {
-            Some(JournalHome::made(name).map_err(|what| stopped(None, Cause::Malformed, what))?)
+            Some(JournalHome::new(name).map_err(|what| stopped(None, Cause::Malformed, what))?)
         }
         None => None,
     };
@@ -501,7 +501,7 @@ fn replay_between(
         Vec::new(),
         strategy,
         time.worker_sources(),
-        journal.as_ref().map(JournalHome::path),
+        journal.as_ref().map(|home| (home.path(), &home.fixture)),
     )
     .map_err(|what| stopped(None, Cause::Malformed, what))?;
     let mut replay = Replay {
@@ -544,22 +544,21 @@ struct Replay {
     gaps: (usize, usize),
 }
 
-/// A kept journal fixture made with its fault in a directory of its own, which goes with this.
+/// The SQL fixture and its private directory, retained until the session closes.
 struct JournalHome {
     directory: tempfile::TempDir,
+    fixture: JournalFixture,
 }
 
 impl JournalHome {
-    fn made(name: &str) -> Result<Self, String> {
+    fn new(name: &str) -> Result<Self, String> {
         let fixture =
             JournalFixture::load(&crate::journal::directory().join(format!("{name}.json")))?;
         let directory = tempfile::Builder::new()
             .prefix("kr-faults-trace-journal-")
             .tempdir()
             .map_err(|error| format!("a directory for journal {name}: {error}"))?;
-        let home = Self { directory };
-        fixture.make(&home.path(), Made::WithFault)?;
-        Ok(home)
+        Ok(Self { directory, fixture })
     }
 
     fn path(&self) -> std::path::PathBuf {
@@ -1262,6 +1261,37 @@ mod tests {
             unchanged.is_ok(),
             "the same trace replays without it: {unchanged:?}"
         );
+    }
+
+    #[test]
+    fn a_new_trace_session_has_resolved_the_fixture_receipts_at_its_first_output() {
+        use kr_protocol::receipt::ReceiptState;
+
+        let mut trace =
+            Trace::load(&directory().join("full-journal-keeps-native-input.json")).unwrap();
+        trace.steps.truncate(1);
+        let mut read = false;
+        replay_between(&trace, Strategy::Product, &mut |step, path| {
+            assert_eq!(step, 0);
+            let journal = Journal::open_read_only(path.expect("kept journal")).unwrap();
+            let actor = crate::journal::actor().unwrap();
+            for (byte, state) in [
+                (1, ReceiptState::Rejected),
+                (2, ReceiptState::Unknown),
+                (3, ReceiptState::Applied),
+            ] {
+                let id = kr_worker::journal::action_id_from([byte; 16]);
+                let receipt = journal
+                    .read(actor.clone(), id)
+                    .unwrap()
+                    .expect("missing fixture action");
+                assert_eq!(receipt.state, state);
+            }
+            read = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(read, "the trace did not reach the first output");
     }
 
     #[test]

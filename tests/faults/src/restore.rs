@@ -63,6 +63,7 @@ use kr_worker::output::{OutputDelivery, OutputStream};
 use kr_worker::session::{InputBatch, Session};
 
 use crate::corpus::{self, Corpus};
+use crate::journal::{JournalFixture, Made};
 use crate::screen::{Parts, View};
 use crate::terminal::{Performed, Terminal};
 
@@ -717,20 +718,32 @@ fn stride(until: &[usize], at_once: usize) -> usize {
 }
 
 impl Stage {
-    /// Opens a session of `columns` by `rows` on the clocks `time`, keeping its journal at
-    /// `journal` when one is named; `bytes` is what [`Stage::feed`] reads from.
+    /// Opens a fresh session on the supplied clocks and seeds its journal when
+    /// the trace names a fixture. [`Stage::feed`] reads from `bytes`.
     pub(crate) fn open(
         columns: u16,
         rows: u16,
         bytes: Vec<u8>,
         strategy: Strategy,
         time: TimeSources,
-        journal: Option<std::path::PathBuf>,
+        journal: Option<(std::path::PathBuf, &JournalFixture)>,
     ) -> Result<Self, String> {
-        let config = crate::session::config(columns, rows, time, journal);
+        let (path, fixture) = journal.unzip();
+        let config = crate::session::config(columns, rows, time, path);
         let session_id = config.session_id;
-        let mut session =
-            Session::open(config).map_err(|error| format!("the session did not open: {error}"))?;
+        let opened = if let Some(fixture) = fixture {
+            // A file that exists before open identifies a recovered session,
+            // which cannot launch a shell. Seed the new journal before migration.
+            let mut prepared = Ok(());
+            let session = Session::open_with_initial_journal(config, |path| {
+                prepared = fixture.make(path, Made::WithFault);
+            });
+            prepared?;
+            session
+        } else {
+            Session::open(config)
+        };
+        let mut session = opened.map_err(|error| format!("the session did not open: {error}"))?;
         session
             .launch()
             .map_err(|error| format!("the session's program did not start: {error}"))?;
