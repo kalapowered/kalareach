@@ -519,7 +519,43 @@ async fn busy_partial_snapshot() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn busy_before_read_session() {
-    exercise(Method::SessionRead, Pause::BeforeRead, Change::Busy).await;
+    use kr_protocol::session::{SessionReadParams, SessionReadResult};
+
+    // Hold the session through the reply. Releasing it after the stamp
+    // races the bounded take and can yield either form of the answer.
+    let host = ready_host().await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    name_and_command(&host, "private command");
+    let request = SessionReadParams {
+        session_id: host.session_id,
+    };
+    let endpoint = host.endpoint.as_text();
+    let held = hold(&host).await;
+    let previous = host.service.read_checks();
+    let reply = tokio::time::timeout(
+        kr_worker::published::TAKE_BOUND + std::time::Duration::from_secs(2),
+        client.request(Method::SessionRead, &request),
+    )
+    .await;
+    let stamped = host.service.read_checks() > previous;
+    held.send(()).expect("release session");
+    finish(host, client).await;
+    assert!(stamped);
+    let answer: SessionReadResult = reply
+        .expect("bounded read")
+        .expect("connected")
+        .expect("held summary")
+        .to_typed()
+        .expect("typed");
+    assert!(answer.held);
+    assert_eq!(answer.session.session_id, request.session_id);
+    assert_eq!(answer.endpoint.0, Some(endpoint));
+    assert_eq!(
+        answer.session.application.as_deref(),
+        Some("private-script.py"),
+        "contention stripped the published name"
+    );
+    assert!(!answer.last_command_block.is_present());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
