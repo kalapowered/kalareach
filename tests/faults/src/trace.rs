@@ -1265,7 +1265,8 @@ mod tests {
 
     #[test]
     fn a_new_trace_session_has_resolved_the_fixture_receipts_at_its_first_output() {
-        use kr_protocol::receipt::ReceiptState;
+        use kr_protocol::error::ErrorCode;
+        use kr_protocol::receipt::{ReceiptState, RejectionReason};
 
         let mut trace =
             Trace::load(&directory().join("full-journal-keeps-native-input.json")).unwrap();
@@ -1286,12 +1287,61 @@ mod tests {
                     .unwrap()
                     .expect("missing fixture action");
                 assert_eq!(receipt.state, state);
+                match byte {
+                    1 => assert_eq!(receipt.reason.0, Some(RejectionReason::Expired)),
+                    2 => assert_eq!(
+                        receipt.error.as_ref().map(|error| error.code),
+                        Some(ErrorCode::OutcomeUnknown)
+                    ),
+                    3 => assert_eq!(receipt.revision.get(), 3),
+                    _ => unreachable!(),
+                }
             }
             read = true;
             Ok(())
         })
         .unwrap();
         assert!(read, "the trace did not reach the first output");
+    }
+
+    fn open_fixture(home: &JournalHome) -> Result<Stage, String> {
+        Stage::open(
+            20,
+            3,
+            Vec::new(),
+            Strategy::Product,
+            SimulatedTime::new(1_790_000_000_000).worker_sources(),
+            Some((home.path(), &home.fixture)),
+        )
+    }
+
+    #[test]
+    fn bad_fixture_sql_stops_the_trace_before_launch() {
+        let mut home = JournalHome::new("unfinished-actions").unwrap();
+        home.fixture.sql = vec!["CREATE TABLE".to_owned()];
+        assert!(
+            matches!(open_fixture(&home),Err(detail) if detail.starts_with("statement 0 (CREATE TABLE):")),
+            "fixture preparation error was lost"
+        );
+    }
+
+    #[test]
+    fn a_new_trace_applies_the_fixture_fault_before_migration() {
+        use kr_protocol::receipt::ReceiptState;
+        let home = JournalHome::new("interrupted-accept").unwrap();
+        let mut stage = open_fixture(&home).unwrap();
+        let journal = stage.session().journal().expect("kept journal");
+        let state = |byte| {
+            journal
+                .read(
+                    crate::journal::actor().unwrap(),
+                    kr_worker::journal::action_id_from([byte; 16]),
+                )
+                .unwrap()
+                .map(|receipt| receipt.state)
+        };
+        assert_eq!(state(1), Some(ReceiptState::Applied));
+        assert_eq!(state(9), None, "the cut journal entry survived");
     }
 
     #[test]
