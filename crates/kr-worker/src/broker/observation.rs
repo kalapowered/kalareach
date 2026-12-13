@@ -2020,6 +2020,12 @@ impl ObservationLane {
         self.window_table().replay_start(binding)
     }
 
+    // Validate a step already held by the pump without extracting or
+    // charging the same payload a second time.
+    pub(crate) fn replay_intact(&self, binding: BrokerBindingId) -> bool {
+        self.window_table().replay_window(binding).is_ok()
+    }
+
     /// Returns the next pieces of a replay of a binding's held state, and moves `progress` past
     /// them: see [`Windows::replay_step`]. Fails where the window can no longer vouch for the
     /// replay, and the binding then takes the fresh-instance path.
