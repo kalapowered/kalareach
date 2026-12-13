@@ -2037,15 +2037,14 @@ enum Point {
     Retry,
 }
 
-/// Runs `step`, stops it at `point` while `between` runs, and then lets it go. Returns what the step
-/// came to, or `None` where its task ended without an answer, as one does when the host ends the
-/// connection of a device it has revoked.
+/// Hold the step while `between` runs. A failed task is distinct from a
+/// successful task whose caller lost its connection.
 async fn held<S, B>(
     controller: &std::sync::Arc<kr_controller::service::Controller>,
     point: Point,
     step: S,
     between: B,
-) -> Option<S::Output>
+) -> std::result::Result<S::Output, tokio::task::JoinError>
 where
     S: std::future::Future + Send + 'static,
     S::Output: Send + 'static,
@@ -2078,7 +2077,7 @@ where
     arrived.await.expect("the step reached its hold");
     between.await;
     go();
-    step.await.ok()
+    step.await
 }
 
 /// The join a step takes, as the parameters carry it.
@@ -2233,7 +2232,7 @@ async fn the_authority_a_step_was_admitted_under_is_checked_again_at_the_write()
             point,
             async move {
                 connection
-                    .mutate(Method::MachineJoin, action(), environment, &params)
+                    .try_mutate(Method::MachineJoin, action(), environment, &params)
                     .await
             },
             async move {
@@ -2251,12 +2250,16 @@ async fn the_authority_a_step_was_admitted_under_is_checked_again_at_the_write()
                     .expect("revokes the device");
             },
         )
-        .await;
+        .await
+        .expect("the revoked device's step task finishes");
         if let Some(answer) = answer {
             assert_eq!(
                 answer.expect_err("withdrawn before the write").code,
                 ErrorCode::PermissionDenied
             );
+            println!("revoked step {point:?}: permission denied");
+        } else {
+            println!("revoked step {point:?}: control stream ended");
         }
         unchanged_and_moved_on!();
 
