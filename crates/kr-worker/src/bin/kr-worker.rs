@@ -1224,7 +1224,10 @@ mod tests {
                 assert!(admissions.releases().is_empty());
                 assert!(sources.is_empty());
             } else {
-                result.expect("distinct repositories");
+                assert!(
+                    result.is_ok(),
+                    "distinct repositories must coexist: {result:?}"
+                );
                 assert_eq!(admissions.releases(), [withdrawn.clone(), granted.clone()]);
                 assert!(sources.for_command(fixture::COMMAND).is_some());
             }
