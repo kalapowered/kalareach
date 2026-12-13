@@ -398,6 +398,9 @@ impl Controller {
                 .flat_map(|part| part.refusals.iter().cloned())
                 .collect(),
         };
+        #[cfg(feature = "testing")]
+        self.catalogue
+            .reached(crate::catalogue::TestingPoint::Reply);
         Some(self.catalogue.with_snapshot_epoch(|epoch| {
             self.plugin_bridge.require_epoch(session_id, epoch);
             self.plugin_bridge.accept(session_id, report)
@@ -704,6 +707,22 @@ impl Controller {
         kr_protocol::admission::ComponentReport,
     )> {
         self.plugin_bridge.components()
+    }
+
+    /// Compute a snapshot from the current reports without sending it, for the host's tests.
+    #[cfg(feature = "testing")]
+    pub async fn snapshot_of_reports(&self) -> Option<Snapshot> {
+        self.current_snapshot(tokio::time::Instant::now()).await
+    }
+
+    /// Send a single round and return what the bridge made of it, for the host's tests.
+    #[cfg(feature = "testing")]
+    pub async fn single_admissions_round(
+        &self,
+        session_id: SessionId,
+        snapshot: Option<Snapshot>,
+    ) -> Option<Acceptance> {
+        self.one_round(session_id, snapshot).await
     }
 
     /// Refreshes every recorded member's report as `plugin.list` does, and says whether the counts

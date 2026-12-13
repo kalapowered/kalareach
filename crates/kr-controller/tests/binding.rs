@@ -2902,3 +2902,339 @@ async fn a_policy_that_moves_sends_every_worker_a_round_at_once() {
         Some(&RevocationPolicy::DisableAtNextAdmission)
     );
 }
+
+/// Stop the first computation or exchange at a specific point. Dropping the sender releases it.
+fn pause_at(
+    controller: &Controller,
+    point: kr_controller::catalogue::TestingPoint,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered, entering) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let released = Mutex::new(released);
+    let first = std::sync::atomic::AtomicBool::new(true);
+    controller.catalogue().at_testing_point(move |at| {
+        if at == point && first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = entered.send(());
+            tokio::task::block_in_place(|| {
+                let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+            });
+        }
+    });
+    (entering, release)
+}
+
+async fn paused(entering: std::sync::mpsc::Receiver<()>) {
+    tokio::task::spawn_blocking(move || entering.recv_timeout(PATIENCE))
+        .await
+        .expect("the wait ends")
+        .expect("the operation reached its pause");
+}
+
+async fn settled(hosted: &Hosted) -> SessionId {
+    let member = hosted.session().await.session.session_id;
+    assert!(hosted.counted_once_known().await.is_present());
+    passes(hosted, 2).await;
+    assert!(hosted.pending().await.is_empty());
+    assert!(!hosted.controller().admission_round_out(member));
+    member
+}
+
+// A different live set forces a read even when a whole snapshot is already available.
+async fn read_with_example(hosted: &Hosted) -> kr_controller::catalogue::admissions::Snapshot {
+    hosted
+        .controller()
+        .catalogue()
+        .snapshot_within(
+            std::slice::from_ref(&hosted.example),
+            tokio::time::Instant::now() + PATIENCE,
+        )
+        .await
+        .expect("the snapshot of the example release")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_retry_covers_an_origin_reported_while_the_packages_were_checked() {
+    use kr_controller::catalogue::{TestingPoint, admissions::Recipient, bridge::key_of};
+    use kr_protocol::admission::FrameId;
+    use kr_protocol::ids::ControllerGeneration;
+
+    let hosted = Hosted::start_with_second().await;
+    let member = settled(&hosted).await;
+    let controller = hosted.controller();
+    let docs = documents_of(
+        &index_documents(&hosted.tree.environment()),
+        &hosted.example.origin.enrolment_key,
+    );
+    assert!(!docs.is_empty());
+    assert_eq!(hosted.remove().await, Nullable::some(U64::new(0)));
+    passes(&hosted, 2).await;
+    assert!(!read_with_example(&hosted).await.is_partial());
+    damage(&docs);
+    let installed = hosted.second.clone().expect("the current installation");
+    // Same package and digest, previously delivered through the other origin.
+    let retired = LiveRelease {
+        origin: hosted.example.origin.clone(),
+        ..installed.clone()
+    };
+    let (entering, release) = pause_at(controller, TestingPoint::PackageChecks);
+    let earlier = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.snapshot_of_reports().await })
+    };
+    paused(entering).await;
+    assert!(controller.report_ending_binding(member, retired.clone()));
+    let partial = controller
+        .snapshot_of_reports()
+        .await
+        .expect("the new report");
+    assert!(partial.withheld.contains(&key_of(&retired)));
+    assert!(
+        partial
+            .packages
+            .iter()
+            .any(|package| package.plugin_id == installed.plugin_id)
+    );
+    drop(release);
+    let retried = earlier
+        .await
+        .expect("the computation ended")
+        .expect("the retry");
+    let parts = retried
+        .parts(
+            hosted.environment_id,
+            FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(retried.revision),
+                round: U64::new(1),
+            },
+            Recipient::Legacy,
+        )
+        .expect("the legacy frame");
+    assert!(
+        parts.iter().all(|part| part.packages.is_empty()),
+        "a live retired origin must prevent replacement candidates"
+    );
+    assert!(retried.withheld.contains(&key_of(&retired)));
+    assert_eq!(controller.reported_releases(), vec![(retired, true)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_report_invalidates_a_frame_before_reservation_and_after_the_link_wait() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start().await;
+    let member = settled(&hosted).await;
+    let controller = hosted.controller();
+    let held = controller
+        .snapshot_of_reports()
+        .await
+        .expect("a whole snapshot");
+    let (entering, release) = pause_at(controller, TestingPoint::Reserved);
+    let reserved = {
+        let controller = Arc::clone(controller);
+        let given = held.clone();
+        tokio::spawn(async move {
+            controller
+                .single_admissions_round(member, Some(given))
+                .await
+        })
+    };
+    paused(entering).await;
+    let retired = LiveRelease {
+        package_digest: kr_protocol::scalars::Digest256::from_bytes([7; 32]),
+        ..hosted.example.clone()
+    };
+    assert!(controller.report_ending_binding(member, retired.clone()));
+    drop(release);
+    assert_eq!(
+        reserved.await.expect("round"),
+        None,
+        "the link must not carry a frame that omitted a new report"
+    );
+    let before = controller.frames_sent();
+    assert_eq!(
+        controller.single_admissions_round(member, Some(held)).await,
+        None
+    );
+    assert_eq!(
+        controller.frames_sent(),
+        before,
+        "the uncovered release must prevent reservation"
+    );
+    assert_eq!(controller.reported_releases(), vec![(retired, true)]);
+    assert_eq!(hosted.pending().await.len(), 1);
+    passes(&hosted, 1).await;
+    assert!(controller.reported_releases().is_empty());
+    assert!(hosted.pending().await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_timeout_after_a_whole_reservation_keeps_the_newer_partial_update_due() {
+    let hosted = Hosted::start().await;
+    let member = settled(&hosted).await;
+    let controller = hosted.controller();
+    let link = controller
+        .hold_a_worker_link_for_tests(member)
+        .await
+        .expect("the link");
+    let round = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.single_admissions_round(member, None).await })
+    };
+    until("a whole reservation", || {
+        controller.admission_round_out(member)
+    })
+    .await;
+    damage(&index_documents(&hosted.tree.environment()));
+    assert!(read_with_example(&hosted).await.is_partial());
+    assert!(controller.admission_round_out(member));
+    assert_eq!(round.await.expect("round"), None);
+    drop(link);
+    assert_eq!(
+        hosted.pending().await.len(),
+        1,
+        "the failed whole frame must leave the newer partial update due"
+    );
+    let before = controller.frames_sent();
+    passes(&hosted, 1).await;
+    assert!(controller.frames_sent() > before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_partial_result_during_an_exchange_prevents_reconciliation() {
+    use kr_controller::catalogue::{TestingPoint, bridge::Acceptance};
+    let hosted = Hosted::start().await;
+    let member = settled(&hosted).await;
+    let controller = hosted.controller();
+    let (entering, release) = pause_at(controller, TestingPoint::Reply);
+    let round = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.single_admissions_round(member, None).await })
+    };
+    paused(entering).await;
+    damage(&index_documents(&hosted.tree.environment()));
+    assert!(read_with_example(&hosted).await.is_partial());
+    drop(release);
+    assert_eq!(round.await.expect("round"), Some(Acceptance::Partial));
+    assert_eq!(hosted.pending().await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_repair_prevents_a_delayed_partial_frame_from_ending_a_binding() {
+    use kr_controller::catalogue::{TestingPoint, bridge::Acceptance};
+    let hosted = Hosted::start().await;
+    let member = settled(&hosted).await;
+    let controller = hosted.controller();
+    assert!(!read_with_example(&hosted).await.is_partial());
+    let docs = index_documents(&hosted.tree.environment());
+    damage(&docs);
+    let (entering, release) = pause_at(controller, TestingPoint::Recorded);
+    let round = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.single_admissions_round(member, None).await })
+    };
+    paused(entering).await;
+    repair(&docs);
+    assert_eq!(
+        controller.single_admissions_round(member, None).await,
+        Some(Acceptance::Reconciled)
+    );
+    let before = controller.frames_sent();
+    drop(release);
+    let _ = round.await.expect("round");
+    assert_eq!(
+        controller.frames_sent(),
+        before,
+        "the repair must supersede the delayed partial frame"
+    );
+    assert!(hosted.pending().await.is_empty());
+    passes(&hosted, 1).await;
+    assert_eq!(controller.frames_sent(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn equivalent_partial_checks_share_an_epoch_and_keep_the_readable_package() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start_with_second().await;
+    let controller = hosted.controller();
+    let second = hosted.second.as_ref().expect("second catalogue");
+    let docs = documents_of(
+        &index_documents(&hosted.tree.environment()),
+        &second.origin.enrolment_key,
+    );
+    damage(&docs);
+    let (entered, entering) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::PackageChecks && entered.send(()).is_ok() {
+            let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+        }
+    });
+    let checks: Vec<_> = (0..6)
+        .map(|_| {
+            let controller = Arc::clone(controller);
+            tokio::spawn(async move { controller.snapshot_of_reports().await })
+        })
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        for _ in 0..6 {
+            entering
+                .recv_timeout(PATIENCE)
+                .expect("all six plans reached the package checks");
+        }
+    })
+    .await
+    .expect("the wait ends");
+    drop(release);
+    let mut results = Vec::new();
+    for check in checks {
+        results.push(check.await.expect("the computation ended"));
+    }
+    let first = results.iter().flatten().next().expect("one result");
+    assert!(
+        first.is_partial()
+            && first
+                .packages
+                .iter()
+                .any(|package| package.plugin_id == plugin())
+    );
+    assert!(
+        results.iter().all(|result| result.as_ref() == Some(first)),
+        "equivalent partial checks must retain the same readable package and epoch"
+    );
+    repair(&docs);
+    let recovered = controller.snapshot_of_reports().await.expect("repair");
+    assert!(!recovered.is_partial());
+    assert!(recovered.epoch > first.epoch);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_partial_refresh_marks_a_busy_worker_pending_before_the_link_returns() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start().await;
+    let member = settled(&hosted).await;
+    let controller = hosted.controller();
+    let (entering, release) = pause_at(controller, TestingPoint::Reserved);
+    let round = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.single_admissions_round(member, None).await })
+    };
+    paused(entering).await;
+    assert!(!read_with_example(&hosted).await.is_partial());
+    damage(&index_documents(&hosted.tree.environment()));
+    assert!(
+        controller
+            .snapshot_of_reports()
+            .await
+            .expect("the new snapshot")
+            .is_partial()
+    );
+    let pending = hosted.pending().await;
+    drop(release);
+    assert_eq!(round.await.expect("round"), None);
+    assert_eq!(
+        pending.len(),
+        1,
+        "a busy worker must owe the partial update at publication"
+    );
+}
