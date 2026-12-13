@@ -17,7 +17,8 @@ import { fakeHost } from '../../src/host/fake'
 import { agentEntry } from '../../src/model/agent'
 import type { ConversationItem } from '../../src/model/conversation'
 import type { InputState } from '../../src/model/receipts'
-import type { Where } from '../../src/mobile/model/where'
+import { useSessionStatus } from '../../src/mobile/model/session-status'
+import { whereNow, type Where } from '../../src/mobile/model/where'
 import type { Aim, OwnSend } from '../../src/mobile/model/stream'
 import { Stream } from '../../src/mobile/session/Stream'
 import { useStreamKeeper } from '../../src/mobile/session/stream-keeper'
@@ -50,6 +51,7 @@ type Answers = ReturnType<typeof useApp>['sessionAnswers']
 
 function Screen({ where }: { readonly where?: Where }): ReactNode {
   const lifecycle = useLifecycle(null)
+  const { application } = useSessionStatus(SESSION, true, null)
   return (
     <MobileSession
       sessionId={SESSION}
@@ -57,13 +59,13 @@ function Screen({ where }: { readonly where?: Where }): ReactNode {
       surface="ios"
       lifecycle={lifecycle}
       connected={true}
-      where={where}
+      where={whereNow(where, application)}
       onBack={() => undefined}
     />
   )
 }
 
-/** Hands the window's answers of the host to the case, which posts one as the bar's read of the session does. */
+/** Hands the window's answers of the host to the case, which supplies a draft reply. */
 function Hand({ onAnswers }: { readonly onAnswers: (answers: Answers) => void }): ReactNode {
   const { sessionAnswers } = useApp()
   useEffect(() => {
@@ -330,9 +332,10 @@ describe('the line that says where the session is', () => {
   it('names the application that the host says is in front now, and not the one the list knew', async () => {
     const { port } = fakeHost()
     const read = await port.sessionRead({ session_id: SESSION })
+    const waiting = { ...port, sessionRead: () => Promise.reject(new Error()) }
     let hand: Answers | null = null
     render(
-      <AppProvider port={port}>
+      <AppProvider port={waiting}>
         <Screen where={listed} />
         <Hand
           onAnswers={(answers) => {
@@ -343,7 +346,7 @@ describe('the line that says where the session is', () => {
     )
     expect(await screen.findByText('Old program · project')).toBeInTheDocument()
     act(() => {
-      hand?.post(SESSION, { askedAt: Date.now(), read: { ...read, session: { ...read.session, state: 'live', application: 'New program' } } })
+      hand?.begin(SESSION)?.({ ...read.session, state: 'live', application: 'New program' })
     })
     expect(await screen.findByText('New program · project')).toBeInTheDocument()
     expect(screen.queryByText('Old program · project')).toBeNull()
@@ -352,9 +355,10 @@ describe('the line that says where the session is', () => {
   it('drops the application where the host says there is none in front', async () => {
     const { port } = fakeHost()
     const read = await port.sessionRead({ session_id: SESSION })
+    const waiting = { ...port, sessionRead: () => Promise.reject(new Error()) }
     let hand: Answers | null = null
     render(
-      <AppProvider port={port}>
+      <AppProvider port={waiting}>
         <Screen where={listed} />
         <Hand
           onAnswers={(answers) => {
@@ -365,7 +369,7 @@ describe('the line that says where the session is', () => {
     )
     expect(await screen.findByText('Old program · project')).toBeInTheDocument()
     act(() => {
-      hand?.post(SESSION, { askedAt: Date.now(), read: { ...read, session: { ...read.session, state: 'closed', application: null } } })
+      hand?.begin(SESSION)?.({ ...read.session, state: 'closed', application: null })
     })
     expect(await screen.findByText('project')).toBeInTheDocument()
   })

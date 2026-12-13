@@ -20,7 +20,7 @@ import { useApp } from '../../app/state'
 import { useHeldConnection } from '../../app/rights'
 import { rightsOf } from '../../model/openings'
 import { minimumTarget, type Surface } from '../platform'
-import { useSessionStatus } from '../model/session-status'
+import type { Status } from '../places/model'
 import { StatusPill } from '../places/parts'
 import { CloseSession } from '../session/CloseSession'
 import { SettingsButton, usePublishedHeight } from './chrome'
@@ -63,7 +63,7 @@ export function SessionBar({
   backName,
   waiting,
   surface,
-  connected,
+  status,
   onBack,
   onClosed,
   onSettings
@@ -76,11 +76,7 @@ export function SessionBar({
   /** How many things wait for the person, which the mark on the way back shows above zero. */
   readonly waiting: number | null
   readonly surface: Surface
-  /**
-   * Whether a host is being reached now, or null before anything has said. The bar does not show it:
-   * a read of the session's state that the host refused is asked again when it changes.
-   */
-  readonly connected: boolean | null
+  readonly status: Status | null
   readonly onBack: () => void
   /** Leads away from the session once the host has applied a close of it. */
   readonly onClosed: () => void
@@ -89,7 +85,6 @@ export function SessionBar({
   const target = minimumTarget(surface)
   const bar = useRef<HTMLElement | null>(null)
   usePublishedHeight(bar, '--topbar-room')
-  const status = useSessionStatus(sessionId, connected)
   // What the host decided for the session's opening: the control is there where it holds the close.
   const { openings } = useApp()
   const { rights: connectionRights } = useHeldConnection()

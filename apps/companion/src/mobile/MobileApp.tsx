@@ -33,7 +33,8 @@ import { PhoneBoundary } from './components/PhoneBoundary'
 import { SessionBar } from './components/SessionBar'
 import { backName, backTarget, type Place, type Tab } from './model/back'
 import { lostSinceOf } from './model/terminal-status'
-import { titleOf, type Where } from './model/where'
+import { useSessionStatus } from './model/session-status'
+import { titleOf, whereNow, type Where } from './model/where'
 import { Account } from './views/Account'
 import { Inbox } from './views/Inbox'
 import { MobileHosts, MobileSessions } from './views/Places'
@@ -361,6 +362,12 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   // it is heard, and not from the screens that draw it, which come and go.
   useReachedHost(connection)
 
+  const { status, application } = useSessionStatus(
+    inSession ? place.sessionId : undefined,
+    connection?.connected ?? null,
+    connection?.environmentId ?? null
+  )
+
   const shell = (
     <div className="m-shell" data-surface={resolved}>
       {inSession && place.sessionId !== undefined ? (
@@ -372,7 +379,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
           backName={backName(backTarget(place), waiting)}
           waiting={waiting}
           surface={resolved}
-          connected={connection?.connected ?? null}
+          status={status}
           onBack={leaveSession}
           onClosed={leaveSession}
           onSettings={openSettings}
@@ -422,7 +429,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
               sessionId={place.sessionId}
               grantId={place.grantId ?? null}
               initialPane={place.pane}
-              where={place.where}
+              where={whereNow(place.where, application)}
               surface={resolved}
               lifecycle={lifecycle}
               connected={connection?.connected ?? null}
