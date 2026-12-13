@@ -593,6 +593,10 @@ impl RemoteConnection {
                         None
                     };
                 let answer = self.proxied_read(request, entry, validated, &decided).await;
+                #[cfg(feature = "testing")]
+                if entry.method == Method::HistoryPage {
+                    self.controller.after_the_worker_answered.wait().await;
+                }
                 if let Some(asked) = asked.as_mut() {
                     asked.read_under = read_under;
                 }

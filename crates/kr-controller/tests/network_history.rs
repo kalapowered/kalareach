@@ -552,6 +552,86 @@ async fn under_privacy_mode_a_paired_device_is_served_nothing_the_owner_is_not()
     rig.stop().await;
 }
 
+async fn withhold_paired_page(evict: bool) {
+    use kr_protocol::recovery::HistoryGapCause;
+    use kr_worker::persistence::retention::OutputRetention;
+
+    let rig = Rig::start().await;
+    let device = rig.pair_viewing(Some(0)).await;
+    let from = 7;
+    if evict {
+        let mut session = rig.worker.runtime().session();
+        for _ in 0..24 {
+            session.ingest_output(&[b'x'; 8192]).expect("output");
+        }
+        let held = session.retained_output_bytes();
+        let taken = session.apply_output_retention(
+            OutputRetention {
+                session_cap_bytes: 1024,
+                ..OutputRetention::DEFAULT
+            },
+            held,
+            kr_ipc::now_ms(),
+            false,
+        );
+        assert!(!taken.is_empty());
+    }
+    rig.write(&burst(b'z')).await;
+    let original = device_page(&device, rig.session_id(), from)
+        .await
+        .expect("paired page");
+    assert!(original.bytes.as_slice().ends_with(&burst(b'z')));
+    let cause = if evict {
+        let gap = original.gap.0.expect("evicted prefix");
+        assert_eq!(gap.from_cursor.get(), from);
+        assert_eq!(gap.to_cursor, original.from_cursor);
+        assert!(original.from_cursor.get() > from);
+        assert_eq!(gap.cause, Some(HistoryGapCause::SessionCapacity));
+        gap.cause
+    } else {
+        assert!(original.gap.0.is_none());
+        assert_eq!(original.from_cursor.get(), from);
+        None
+    };
+    let (arrived, release) = rig.host.pause_after_the_worker_answered();
+    let (reply, ()) = tokio::join!(device_page(&device, rig.session_id(), from), async {
+        tokio::time::timeout(PATIENCE, arrived)
+            .await
+            .expect("worker replied")
+            .expect("armed");
+        rig.privacy(true).await;
+        if evict {
+            rig.privacy(false).await;
+        }
+        release.send(()).expect("resume paired reply");
+    });
+    let page = reply.expect("paired reply");
+    device.close();
+    rig.stop().await;
+
+    assert!(page.bytes.is_empty());
+    let gap = page.gap.0.expect("withheld range");
+    assert_eq!(gap.from_cursor.get(), from);
+    assert_eq!(gap.cause, cause);
+    assert_eq!(page.next_cursor, original.next_cursor);
+    assert_eq!(page.oldest_retained_cursor, page.next_cursor);
+    assert_eq!(gap.to_cursor, page.next_cursor);
+    assert_eq!(
+        page.from_cursor, gap.to_cursor,
+        "paired page starts inside its gap"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_page_starts_after_the_gap_when_privacy_starts() {
+    withhold_paired_page(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_page_keeps_the_eviction_cause_after_a_privacy_cycle() {
+    withhold_paired_page(true).await;
+}
+
 /// Every byte of `served` is a byte `owner` is served at the same cursor, and `served` ends no later.
 fn assert_no_more_than_the_owner(owner: &HistoryPageResult, served: &HistoryPageResult) {
     let from = served.from_cursor.get();

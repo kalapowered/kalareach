@@ -98,4 +98,10 @@ async fn a_page_held_while_privacy_mode_is_enabled_carries_no_output() {
     let gap = withheld.gap.0.expect("and the range is said to be gone");
     assert_eq!(gap.from_cursor.get(), 0);
     assert_eq!(gap.to_cursor.get(), OUTPUT.len() as u64);
+    assert_eq!(gap.cause, None);
+    assert_eq!(withheld.oldest_retained_cursor, withheld.next_cursor);
+    assert_eq!(
+        withheld.from_cursor, gap.to_cursor,
+        "closed page starts inside its gap"
+    );
 }
