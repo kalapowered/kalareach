@@ -323,7 +323,7 @@ fn a_plan_records_the_javascript_tools_when_a_selected_step_runs_them() {
 }
 
 /// KR-REQ-29.01, the toolchain: the decision is taken on the selection BEFORE `--part` cuts the
-/// plan. On macOS the plan is cut in three, and a part that holds no `node` or `pnpm` step is one
+/// plan. On macOS the plan is cut in four, and a part that holds no `node` or `pnpm` step is one
 /// of them, yet the full selection holds one, so the run of that part still records both.
 #[test]
 fn a_macos_part_with_no_javascript_step_still_records_node_and_pnpm() {
@@ -340,16 +340,16 @@ fn a_macos_part_with_no_javascript_step_still_records_node_and_pnpm() {
         steps.iter().any(runs_javascript),
         "the full macOS selection holds a node or pnpm step"
     );
-    let without: Vec<usize> = (1..=3)
+    let without: Vec<usize> = (1..=4)
         .filter(|number| {
-            !plan::part_of(steps.clone(), (*number, 3))
+            !plan::part_of(steps.clone(), (*number, 4))
                 .iter()
                 .any(runs_javascript)
         })
         .collect();
     assert!(
         !without.is_empty(),
-        "some part of three holds no node or pnpm step"
+        "some part of four holds no node or pnpm step"
     );
     assert!(
         plan.uses_javascript_tools(Platform::MacOs, &groups),

@@ -74,7 +74,8 @@ fn doc_block(name: &str) -> Vec<String> {
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the
 /// plan runs the two cases that write the key map and the command lines in one step, on Linux only,
 /// in the TypeScript group, with the arguments that select exactly those two ignored cases, and
-/// states no time of its own.
+/// states the time it took on Linux, the one platform it runs on, with the run it was measured at,
+/// as the plan's cut into parts by time needs of every step.
 #[test]
 fn the_plan_runs_the_two_map_digest_cases_in_one_linux_step_of_the_typescript_group() {
     let plan = core_plan();
@@ -99,7 +100,17 @@ fn the_plan_runs_the_two_map_digest_cases_in_one_linux_step_of_the_typescript_gr
     assert_eq!(step.group, "typescript");
     assert_eq!(step.platforms, [Platform::Linux]);
     assert_eq!(step.reading, ReadingKind::Cargo);
-    assert!(step.weight.is_empty() && step.weighed.is_none(), "{step:?}");
+    assert_eq!(
+        step.weight.keys().map(String::as_str).collect::<Vec<_>>(),
+        [Platform::Linux.name()],
+        "{step:?}"
+    );
+    assert!(
+        step.weighed
+            .as_deref()
+            .is_some_and(|run| !run.trim().is_empty()),
+        "{step:?}"
+    );
 }
 
 /// KR-REQ-29.01, the part about results mapped to acceptance IDs with reproducible commands: the

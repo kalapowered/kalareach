@@ -577,14 +577,15 @@ mod tests {
             .collect();
         assert!(unweighed.is_empty(), "no weight: {unweighed:?}");
         let mut every = Vec::new();
-        for number in 1..=3 {
-            let part = part_of(steps.clone(), (number, 3));
+        // The conformance workflow runs the macOS plan in four parts, as its matrix names them.
+        for number in 1..=4 {
+            let part = part_of(steps.clone(), (number, 4));
             let seconds: u64 = part.iter().filter_map(|step| step.weight).sum();
-            // The conformance report's step limit for a part is 287 minutes, which 150 minutes
-            // leave room for at nearly twice over.
+            // The conformance report's step limit for a part is 220 minutes, which 150 minutes
+            // leave room for at nearly half as much again.
             assert!(
                 seconds <= 150 * 60,
-                "macOS part {number} of 3 is estimated at {seconds} seconds"
+                "macOS part {number} of 4 is estimated at {seconds} seconds"
             );
             every.extend(
                 part.into_iter()
@@ -1026,7 +1027,7 @@ mod tests {
     }
 
     #[test]
-    fn the_macos_plan_opens_with_the_worker_build_and_runs_the_workspace_tests_as_three_steps() {
+    fn the_macos_plan_opens_with_the_worker_build_and_runs_the_workspace_tests_as_five_steps() {
         let applications = ApplicationsPlan {
             left_out: Vec::new(),
         };
@@ -1038,16 +1039,28 @@ mod tests {
         );
         assert_eq!(plan[0].reading, Reading::Build);
         assert!(plan[0].command.iter().any(|word| word == "kr-worker"));
-        // The programs that the suites of the three steps start come next, as a set-up step.
+        // The programs that the suites of the five steps start come next, as a set-up step.
         assert!(plan[1].setup, "{}", plan[1].line());
-        // The workspace's tests: kr-controller, companion-tauri with kr-worker, and the rest, each
-        // naming that set-up step.
+        // The workspace's tests: kr-controller, companion-tauri with kr-worker, the packages of the
+        // landing workflow's first leg and those of its second, and the rest, each naming that
+        // set-up step.
         assert!(plan[2].command.iter().any(|word| word == "kr-controller"));
         assert!(plan[3].command.iter().any(|word| word == "companion-tauri"));
-        assert!(runs_the_workspace(&plan[4]), "{}", plan[4].line());
-        for step in &plan[2..=4] {
+        assert!(plan[4].command.iter().any(|word| word == "kr-changeset"));
+        assert!(plan[5].command.iter().any(|word| word == "kr-cli"));
+        for step in &plan[2..=5] {
+            assert!(!runs_the_workspace(step), "{}", step.line());
+        }
+        assert!(runs_the_workspace(&plan[6]), "{}", plan[6].line());
+        for step in &plan[2..=6] {
             assert_eq!(step.after, [plan[1].id.clone()], "{}", step.line());
         }
+        assert_eq!(
+            plan.iter()
+                .filter(|step| step.group == "rust" && !step.setup)
+                .count(),
+            5
+        );
         assert_eq!(
             plan.iter().filter(|step| runs_the_workspace(step)).count(),
             1
@@ -1068,12 +1081,26 @@ mod tests {
     fn a_plan_without_weights_is_cut_by_count_and_empty_groups_leave_empty_parts() {
         for platform in [Platform::Linux, Platform::MacOs, Platform::Windows] {
             let plan = steps(platform, &every_group(), "/tmp/e", None);
+            // The Linux and macOS plans state a weight for every step and are cut by time, so the
+            // weights are taken off to cut them by count as well.
+            let mut unweighted = plan.clone();
+            for step in &mut unweighted {
+                step.weight = None;
+            }
             for parts in 1..=3 {
                 holds_every_step_once(&plan, parts);
+                holds_every_step_once(&unweighted, parts);
             }
         }
-        let only_the_workspace = steps(Platform::Linux, &["rust"], "/tmp/e", None);
+        // The Linux plan runs the workspace's tests in the three groups of the landing workflow's
+        // division, and one of them runs the workspace and stands alone in part 1 of a plan cut by
+        // count.
+        let mut only_the_workspace: Vec<Step> = steps(Platform::Linux, &["rust"], "/tmp/e", None)
+            .into_iter()
+            .filter(runs_the_workspace)
+            .collect();
         assert_eq!(only_the_workspace.len(), 1);
+        only_the_workspace[0].weight = None;
         assert_eq!(
             part_of(only_the_workspace.clone(), (1, 2)),
             only_the_workspace
