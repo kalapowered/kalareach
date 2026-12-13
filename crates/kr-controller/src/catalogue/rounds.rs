@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use kr_protocol::admission::{LiveRelease, PluginAdmissions};
+use kr_protocol::admission::{FrameId, LiveRelease, PluginAdmissions};
 use kr_protocol::catalogue::PluginLeftOutReason;
 use kr_protocol::ids::SessionId;
 
@@ -248,7 +248,8 @@ impl Controller {
         };
         let environment_id = self.paths.environment_id();
         match snapshot.parts(environment_id, frame, Recipient::Launch) {
-            Ok(parts) => parts,
+            Ok(parts) if self.launch_current(session_id, frame) => parts,
+            Ok(_) => self.empty_launch(session_id, snapshot.revision),
             Err(why) => {
                 self.note_admissions(format!("session {session_id}: {why}"));
                 Snapshot::nothing(snapshot.revision)
@@ -256,6 +257,40 @@ impl Controller {
                     .unwrap_or_default()
             }
         }
+    }
+
+    /// Check the reserved launch after work outside the catalogue and bridge locks.
+    pub(super) fn launch_current(&self, session_id: SessionId, frame: FrameId) -> bool {
+        self.catalogue.with_snapshot_epoch(|epoch| {
+            self.plugin_bridge.launch_current(session_id, frame, epoch)
+        })
+    }
+
+    /// Reserve a replacement frame so the first report cannot claim coverage from the old one.
+    pub(super) fn empty_launch(
+        &self,
+        session_id: SessionId,
+        revision: u64,
+    ) -> Vec<PluginAdmissions> {
+        self.note_admissions(format!(
+            "session {session_id}: the admissions changed before launch. The session starts without command integrations"
+        ));
+        let frame = self.catalogue.with_snapshot_epoch(|epoch| {
+            self.plugin_bridge.first_frame(
+                session_id,
+                revision,
+                epoch,
+                Default::default(),
+                Default::default(),
+            )
+        });
+        frame
+            .and_then(|frame| {
+                Snapshot::nothing(revision)
+                    .parts(self.paths.environment_id(), frame, Recipient::Launch)
+                    .ok()
+            })
+            .unwrap_or_default()
     }
 
     /// Sends one recorded member a round at the current revision and uses its answer, and sends it

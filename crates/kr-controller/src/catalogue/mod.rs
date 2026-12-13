@@ -567,6 +567,8 @@ pub enum TestingPoint {
     Recorded,
     /// A round reserved a frame and has not acquired its link yet.
     Reserved,
+    /// Launch has selected admissions and has not sent its specification yet.
+    LaunchReserved,
     /// The start of a change, a read or a seed that holds the catalogue, once it holds a thread
     /// of its own and the executor's other tasks have been handed on.
     Held,

@@ -222,6 +222,16 @@ struct Members {
     uses: u64,
 }
 
+impl Members {
+    fn covers_live(&self, includes: impl Fn(&ReleaseKey) -> bool) -> bool {
+        self.members
+            .values()
+            .filter_map(|member| member.accepted.as_ref())
+            .flat_map(|accepted| &accepted.report.bindings)
+            .all(|binding| includes(&key_of(&binding.release)))
+    }
+}
+
 /// The production broker bridge.
 #[derive(Debug)]
 pub struct WorkerBridge {
@@ -461,6 +471,23 @@ impl WorkerBridge {
         #[cfg(feature = "testing")]
         self.count_frame(whole);
         Some(frame)
+    }
+
+    /// Check the launch reservation against all reports, including those from other sessions.
+    /// A launch omits withheld states, but its computation must still account for them.
+    pub(crate) fn launch_current(&self, session_id: SessionId, frame: FrameId, epoch: u64) -> bool {
+        let members = self.members();
+        let Some(sent) = members
+            .members
+            .get(&session_id)
+            .filter(|member| member.standing == Standing::Claimed)
+            .and_then(|member| member.sent.back())
+        else {
+            return false;
+        };
+        sent.frame == frame
+            && sent.epoch == epoch
+            && members.covers_live(|key| sent.covered.contains(key) || sent.withheld.contains(key))
     }
 
     /// A newer partial snapshot overtook a round before it finished.
