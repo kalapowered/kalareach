@@ -78,16 +78,17 @@ export async function observeSession(
   answers: SessionAnswers
 ): Promise<Standing | undefined> {
   try {
-    const askedAt = Date.now()
+    const receive = answers.begin(sessionId)
     const read = await port.sessionRead({ session_id: sessionId })
-    answers.post(sessionId, { read, askedAt })
+    const active = wanted()
+    if (active) receive?.(read.session)
     // A host keeps the record of a session that closed and answers a read of it with that record.
     // Its worker has stopped, so nothing is left to ask about the agents: the session has gone.
     if (read.session.state === 'closed') return null
+    if (!active) return undefined
   } catch (failure) {
     return failureCode(failure) === UNKNOWN_SESSION ? null : undefined
   }
-  if (!wanted()) return undefined
   try {
     const agents = await port.sessionAgents(sessionId)
     const live = liveInstance(agents.instances.instances)

@@ -1,66 +1,70 @@
-/**
- * What the session screen says of its own session's state, for the bar's pill.
- *
- * The session is read as the sessions list reads its rows: when the screen's opening opens, on the
- * list's cadence while the page is shown, and at once when the page is shown again. Nothing is read
- * while the opening is not open or the page is hidden. Where the observation of the drafts, which
- * reads the same session, got an answer that will still be fresh at the next read, the pill takes
- * that answer and asks nothing. The pill is made by the list's own function from the newest answer
- * alone, and only while that answer is as young as the list lets a row's state be, so a failed or
- * an old read draws none.
- */
-
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import type { SessionReadResult } from '@kalareach/protocol'
 
 import { readOnCadence } from '../../app/cadence'
 import { useApp } from '../../app/state'
 import { failureCode } from '../../host/port'
 import { ATTENTION_READ_CADENCE_MS } from '../../model/attention'
-import type { SessionAnswer } from '../../model/session-answers'
+import { applicationName } from '../../model/describe'
 import { sessionStatus, type Status } from '../places/model'
 import { FRESH_FOR_MS, useFresh } from '../places/reach'
 import { ask } from './call'
 
-/** The newer of two answers, by the time their requests were made. */
-function newer(a: SessionAnswer | undefined, b: SessionAnswer | undefined): SessionAnswer | undefined {
-  if (a === undefined || b === undefined) return a ?? b
-  return a.askedAt >= b.askedAt ? a : b
+interface Answer {
+  readonly scope: { readonly sessionId: string | undefined }
+  readonly askedAt: number
+  readonly status: Status
+  readonly application: string | null
 }
 
-/**
- * The status of `sessionId` as the list would draw it, or null where there is no fresh answer.
- *
- * The bar's read carries no opening, so a share may be refused it: the same answer comes at every read,
- * and the cadence stops at the first. A new opening, another session or a change of contact (`connected`)
- * starts it again.
- */
-export function useSessionStatus(sessionId: string, connected: boolean | null): Status | null {
+/** The bar and caption share one answer. Only the initial wait may show the list's application. */
+export function useSessionStatus(
+  sessionId: string | undefined,
+  connected: boolean | null,
+  environmentId: string | null
+): { status: Status | null; application: string | null | undefined } {
   const { port, openings, sessionAnswers } = useApp()
-  const subscribeOpenings = useCallback((listener: () => void) => openings.subscribe(listener), [openings])
-  const opening = useSyncExternalStore(subscribeOpenings, () => openings.get(sessionId))
-  const subscribeAnswers = useCallback(
-    (listener: () => void) => sessionAnswers.subscribe(listener),
-    [sessionAnswers]
-  )
-  const posted = useSyncExternalStore(subscribeAnswers, () => sessionAnswers.newest(sessionId))
-  const [own, setOwn] = useState<{ readonly sessionId: string; readonly answer: SessionAnswer } | null>(null)
+  const subscribe = useCallback((listener: () => void) => openings.subscribe(listener), [openings])
+  const opening = useSyncExternalStore(subscribe, () => sessionId === undefined ? undefined : openings.get(sessionId))
   const open = opening?.standing?.state === 'open'
   const token = opening?.token
+  const scope = useMemo(
+    () => ({ sessionId, open, token, port, connected, environmentId }),
+    [sessionId, open, token, port, connected, environmentId]
+  )
+  const [answer, setAnswer] = useState<Answer | null>(null)
+
+  if (answer !== null && answer.scope.sessionId !== sessionId) setAnswer(null)
 
   useEffect(() => {
-    if (!open) return undefined
+    const { sessionId, open, token, port, environmentId } = scope
+    if (!open || sessionId === undefined) return undefined
     let live = true
+    let requested = 0
+    let accepted = 0
+    let draftAt: number | null = null
+    // Reads can start in the same millisecond. Order them by request, even when replies cross.
+    function start(draft: boolean) {
+      const order = ++requested
+      const askedAt = Date.now()
+      return (session: SessionReadResult['session']) => {
+        if (!live || order <= accepted || session.session_id !== sessionId) return
+        if (environmentId !== null && session.environment_id !== environmentId) return
+        if (!openings.isCurrent(session.session_id, token)) return
+        accepted = order
+        if (draft) draftAt = askedAt
+        setAnswer({ scope, askedAt, status: sessionStatus(session), application: applicationName(session) })
+      }
+    }
+    const unsubscribe = sessionAnswers.subscribe(sessionId, () => start(true))
     const cadence = readOnCadence(() => {
-      // An answer that is still fresh at the next read needs no read of its own.
-      const held = sessionAnswers.newest(sessionId)
-      if (held !== undefined && Date.now() - held.askedAt + ATTENTION_READ_CADENCE_MS <= FRESH_FOR_MS) {
+      // Skip a read only if a draft reply will still be fresh at the next tick.
+      if (draftAt !== null && Date.now() - draftAt + ATTENTION_READ_CADENCE_MS <= FRESH_FOR_MS) {
         return Promise.resolve()
       }
-      const askedAt = Date.now()
+      const receive = start(false)
       return ask(() => port.sessionRead({ session_id: sessionId })).then(
-        (read) => {
-          if (live) setOwn({ sessionId, answer: { read, askedAt } })
-        },
+        (read) => receive(read.session),
         (failure: unknown) => {
           if (failureCode(failure) === 'PERMISSION_DENIED') cadence.stop()
         }
@@ -69,12 +73,13 @@ export function useSessionStatus(sessionId: string, connected: boolean | null): 
     cadence.now()
     return () => {
       live = false
+      unsubscribe()
       cadence.stop()
     }
-    // A new opening of the session, or a change of contact, starts its reads afresh.
-  }, [open, token, port, sessionId, sessionAnswers, connected])
+  }, [scope, sessionAnswers, openings])
 
-  const answer = newer(own?.sessionId === sessionId ? own.answer : undefined, posted)
-  const fresh = useFresh(answer?.askedAt ?? null)
-  return open && fresh && answer !== undefined ? sessionStatus(answer.read.session) : null
+  const current = answer?.scope === scope ? answer : null
+  const fresh = useFresh(current?.askedAt ?? null)
+  if (current !== null && fresh) return { status: current.status, application: current.application }
+  return { status: null, application: answer?.scope.sessionId === sessionId ? null : undefined }
 }

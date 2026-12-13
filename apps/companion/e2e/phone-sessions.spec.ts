@@ -9,6 +9,7 @@
 
 import { expect, test, type Page } from './page-errors'
 
+import { SETTLE_MS } from '../src/mobile/session/settle'
 import { screenshotPath } from './evidence'
 import { keyboard } from './keyboard'
 import { overrunning } from './layout'
@@ -174,7 +175,12 @@ for (const scheme of ['light', 'dark'] as const) {
     await openPlace(page, 'attention')
     // A session in which the host's own signals say that an agent works, and to which no agent is bound.
     const working = await page.evaluate(() => {
-      const added = window.krTestHost?.addWorkingSession() ?? ''
+      const host = window.krTestHost
+      if (host === undefined) throw new Error('No host')
+      const added = host.addWorkingSession()
+      host.setForeground(added, 'Claude Code')
+      host.offerAgents(2)
+      host.holdTerminalControl()
       // The page is shown again: what the shell reads of the sessions is read now, not on its next turn.
       document.dispatchEvent(new Event('visibilitychange'))
       return added
@@ -184,12 +190,74 @@ for (const scheme of ['light', 'dark'] as const) {
     const row = page.locator(`.pl-row[data-session="${working}"]`)
     await expect(row.getByTestId('status-pill')).toHaveText('Working')
 
+    const requests = await page.evaluateHandle(() => window.krTestHost?.hold('launch'))
     await row.click()
     // Every session opens on its conversation and draws the switch; with no agent bound it holds the palette.
     await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
     await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(1)
     await expect(page.getByTestId('palette')).toBeVisible()
+    const starts = page.getByRole('group', { name: 'Start an agent' }).getByRole('button')
+    const reason = 'The terminal is not at a prompt: something is running in it.'
+    const caption = page.getByTestId('mobile-conversation').locator(':scope > .m-caption').first()
+    const status = page.locator('.m-sessionbar-state').getByTestId('status-pill')
+    await expect(status).toHaveText('Working')
+    await expect(caption).toHaveText('Claude Code · project-1')
+    expect(await page.evaluate(() => window.krTestHost?.drafts.all())).toEqual([])
+    await expect(starts).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+    await expect(page.getByTestId('palette-reason')).toHaveText(reason)
+    await expect(page.getByTestId('palette-terminal')).toBeVisible()
+    await expect(page.getByLabel('Message this session')).toHaveCount(0)
+    for (const start of await starts.all()) {
+      await expect(start).toBeDisabled()
+      await expect(start).toHaveAccessibleDescription(reason)
+    }
     await page.screenshot({ path: shot('session-opened', scheme) })
+
+    const inputs = () =>
+      page.evaluate(() => window.krTestHost?.terminalViews.flatMap((view) => view.inputs.map((input) => input.kind)))
+    await page.waitForTimeout(SETTLE_MS + 100)
+    await starts.first().click({ force: true })
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+    await page.evaluate((id) => {
+      window.krTestHost?.setForeground(id, null)
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, working)
+    await expect(status).toHaveCount(0, { timeout: 10_000 })
+    await expect(starts).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+    await expect(page.getByTestId('palette-reason')).toHaveCount(0)
+    for (const start of await starts.all()) await expect(start).toBeEnabled()
+    await page.screenshot({ path: shot('session-returned', scheme) })
+    await expect(caption).toHaveText('Terminal · project-1')
+    expect(await page.evaluate(() => window.krTestHost?.drafts.all())).toEqual([])
+    await page.waitForTimeout(SETTLE_MS + 100)
+    expect(await inputs()).toEqual([])
+    expect(await requests.evaluate((held) => held?.count)).toBe(0)
+
+    // Codex takes the foreground before the phone receives control for its Claude start.
+    await starts.first().click()
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+    await expect.poll(inputs).toEqual(['take'])
+    await page.evaluate((id) => {
+      const host = window.krTestHost
+      if (host === undefined) throw new Error('No host')
+      host.setForeground(id, 'Codex')
+      host.records.restartAgent(id)
+      host.setConnected(true)
+    }, working)
+    await expect(page.getByLabel('Message this session')).toBeVisible()
+    await page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.grantControl())
+    await expect
+      .poll(() => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state))
+      .toBe('controlling')
+    await expect(page.locator('.toast')).toContainText(reason, { timeout: 13_000 })
+    expect(await inputs()).toEqual(['take'])
+    expect(await requests.evaluate((held) => held?.count)).toBe(0)
+    expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
+    expect(await page.evaluate(() => window.krTestHost?.promptParams)).toEqual([])
+    await requests.evaluate((held) => held?.release())
+    await page.getByRole('tab', { name: 'Chat' }).click()
+    await expect(page.getByLabel('Message this session')).toBeVisible()
+    await expect(starts).toHaveCount(0)
   })
 
   // A terminal that is shown is told the room it has, and the switch between the views stays in view at

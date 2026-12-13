@@ -7,12 +7,13 @@
 
 import { useEffect, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render } from '@testing-library/react'
+import { act, render, renderHook } from '@testing-library/react'
 
 import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort, SessionStanding } from '../../src/host/port'
 import { useSessionStatus } from '../../src/mobile/model/session-status'
+import { FRESH_FOR_MS } from '../../src/mobile/places/reach'
 import { ATTENTION_READ_CADENCE_MS } from '../../src/model/attention'
 
 const FIRST = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -41,7 +42,7 @@ function Bar({ sessionId, connected }: { readonly sessionId: string; readonly co
       openings.end(sessionId, token)
     }
   }, [openings, sessionId])
-  useSessionStatus(sessionId, connected)
+  useSessionStatus(sessionId, connected, null)
   return null
 }
 
@@ -69,6 +70,40 @@ async function pass(ms: number): Promise<void> {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms)
   })
+}
+
+/** Hold the ordinary reads so draft replies can arrive before or after them. */
+async function delayed() {
+  const { port } = fakeHost()
+  const read = await port.sessionRead({ session_id: FIRST })
+  const busy = { ...read.session, application: 'Claude Code', application_state: 'agent_busy' as const }
+  const shell = { ...busy, application: null, application_state: 'shell_ready' as const }
+  const pending: ((session: typeof read.session) => void)[] = []
+  const host: HostPort = {
+    ...port,
+    sessionRead: () => new Promise((resolve) => {
+      pending.push((session) => resolve({ ...read, session }))
+    })
+  }
+  const view = renderHook(
+    (environmentId: string) => ({
+      ...useApp(),
+      ...useSessionStatus(FIRST, true, environmentId)
+    }),
+    {
+      initialProps: busy.environment_id,
+      wrapper: ({ children }) => <AppProvider port={host}>{children}</AppProvider>
+    }
+  )
+  const { openings, sessionAnswers } = view.result.current
+  const open = (token: string) => {
+    act(() => {
+      openings.begin(FIRST, token, SHARE, Date.now())
+      openings.apply(FIRST, token, OPEN, Date.now())
+    })
+  }
+  open('one')
+  return { ...view, pending, open, busy, shell, draft: () => sessionAnswers.begin(FIRST) }
 }
 
 describe('the session bar reads its session on a cadence', () => {
@@ -123,5 +158,70 @@ describe('the session bar reads its session on a cadence', () => {
     expect(reads(), 'the first read is asked').toBe(1)
     await pass(ATTENTION_READ_CADENCE_MS * 3)
     expect(reads(), 'a read that did not get an answer is asked again').toBeGreaterThanOrEqual(3)
+  })
+
+  it('updates both labels from ordinary reads and never revives a list name on expiry', async () => {
+    const { pending, busy, shell, result } = await delayed()
+    expect(result.current.application).toBeUndefined()
+    expect(pending).toHaveLength(1)
+    pending[0](busy)
+    await pass(0)
+    expect(result.current).toMatchObject({ status: { words: 'Working' }, application: 'Claude Code' })
+    await pass(ATTENTION_READ_CADENCE_MS)
+    expect(pending).toHaveLength(2)
+    pending[1](shell)
+    await pass(0)
+    expect(result.current).toMatchObject({ status: { words: null }, application: 'Terminal' })
+    await pass(FRESH_FOR_MS + 1)
+    expect(result.current).toMatchObject({ status: null, application: null })
+    expect(pending).toHaveLength(3)
+  })
+
+  it('orders simultaneous draft and ordinary reads by request and respects an explicit absence', async () => {
+    const { pending, busy, shell, draft, result } = await delayed()
+    const first = draft()
+    const second = draft()
+    act(() => {
+      second?.({ ...shell, application_state: null })
+      first?.(busy)
+    })
+    pending[0](busy)
+    await pass(0)
+    expect(result.current).toMatchObject({ status: { words: null }, application: null })
+    await pass(2 * ATTENTION_READ_CADENCE_MS)
+    expect(pending).toHaveLength(1)
+    const late = draft()
+    await pass(ATTENTION_READ_CADENCE_MS)
+    pending[1](shell)
+    await pass(0)
+    act(() => late?.(busy))
+    expect(result.current.application).toBe('Terminal')
+  })
+
+  it('discards mismatched and superseded replies across openings, host changes and unmount', async () => {
+    const { pending, open, busy, shell, draft, result, rerender, unmount } = await delayed()
+    const old = draft()
+    act(() => draft()?.(busy))
+    expect(result.current.application).toBe('Claude Code')
+    open('two')
+    expect(result.current).toMatchObject({ status: null, application: null })
+    act(() => old?.(busy))
+    pending[0](busy)
+    pending[1]({ ...busy, session_id: SECOND })
+    await pass(0)
+    expect(result.current).toMatchObject({ status: null, application: null })
+    await pass(ATTENTION_READ_CADENCE_MS)
+    rerender(SECOND)
+    pending[2](busy)
+    pending[3](busy)
+    act(() => draft()?.(busy))
+    await pass(0)
+    expect(result.current).toMatchObject({ status: null, application: null })
+    act(() => draft()?.({ ...shell, environment_id: SECOND }))
+    expect(result.current.application).toBe('Terminal')
+    unmount()
+    expect(draft()).toBeUndefined()
+    await pass(4 * ATTENTION_READ_CADENCE_MS)
+    expect(pending).toHaveLength(4)
   })
 })

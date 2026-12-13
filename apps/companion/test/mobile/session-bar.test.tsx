@@ -74,7 +74,7 @@ async function draw(actions: readonly ActionRight[]): Promise<void> {
           backName="Sessions"
           waiting={0}
           surface="ios"
-          connected
+          status={null}
           onBack={() => undefined}
           onClosed={() => undefined}
           onSettings={() => undefined}

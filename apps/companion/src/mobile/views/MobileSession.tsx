@@ -142,7 +142,6 @@ import { useLaunchChips } from '../session/useLaunchChips'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
 import { Stream } from '../session/Stream'
 import { useStreamKeeper } from '../session/stream-keeper'
-import { useApplication } from '../session/use-application'
 import { tapKey } from '../session/key-send'
 import { useSayNewReply, useSayUnsent, useSessionSay } from '../session/announce'
 import { PhoneTerminal } from '../session/PhoneTerminal'
@@ -159,7 +158,7 @@ import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch, type PressOrigin } from '../model/accessory'
 import { ask } from '../model/call'
 import { lastReplyOf, lastRowOf } from '../model/stream'
-import { captionOf, whereNow, type Where } from '../model/where'
+import { captionOf, type Where } from '../model/where'
 import { describeMode } from '../model/gestures'
 import { lostWords, statusLineOf } from '../model/terminal-status'
 import { holdOnEdge, putBack, type Position } from '../model/keyboard'
@@ -309,9 +308,7 @@ export function MobileSession({
   const read = session.loaded || unread !== null ? { refusal: unread } : null
   // What the person has opened in the conversation: kept here, since the stream is unmounted whenever another view shows.
   const keeper = useStreamKeeper()
-  // Where the session is, as the host says it now: the application in front is the live one and not the list's.
-  const application = useApplication(sessionId)
-  const caption = captionOf(whereNow(where, application))
+  const caption = captionOf(where)
   // The last row of the host's log: where a send that is made now stands among the rows.
   const lastRow = lastRowOf(session.conversation.nodes)
   // A new message from the agent is said once, here and not by the stream, so that it is said while the

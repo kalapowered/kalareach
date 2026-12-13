@@ -57,6 +57,8 @@ export interface LinkState {
 export class ScriptedLaunching {
   /** What the host answers now. */
   scenario: LaunchScenario = 'follow'
+  /** Sessions whose foreground program started outside the phone. */
+  readonly foreground = new Set<string>()
   /** The launches the host installed, oldest first. */
   readonly installed: InstalledLaunch[] = []
   /** What the host refuses every launch with, when a test says so: the reader's other answers. */
@@ -138,7 +140,7 @@ export class ScriptedLaunching {
         ? this.scenario
         : stockShell !== null
           ? 'stock_shell'
-          : !this.atPrompt
+          : !this.atPrompt || this.foreground.has(sessionId)
             ? 'not_at_prompt'
             : controls
               ? unproved
@@ -157,6 +159,10 @@ export class ScriptedLaunching {
       } else if (this.computerHolds) {
         surface.input = 'held_elsewhere'
       }
+    }
+    // The recorded program had a controlling view. The conversation reads on a separate link.
+    if (state === 'not_at_prompt' && this.foreground.has(sessionId) && !controls) {
+      surface.input = this.computerHolds || (this.namesViewAsHolder && viewHolds) ? 'held_elsewhere' : 'free'
     }
     const moved: ShellLaunchSurfaceResult = {
       ...surface,
@@ -183,6 +189,7 @@ export class ScriptedLaunching {
     if (!controls) this.refuse('LEASE_LOST', 'This view does not control the program.')
     if (this.refusal !== null) this.refuse(this.refusal.code, this.refusal.message)
     if (
+      this.foreground.has(sessionId) ||
       !this.atPrompt ||
       press.expected_prompt_generation !== String(this.generation) ||
       press.expected_buffer_revision !== String(this.revision)

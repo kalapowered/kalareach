@@ -6,7 +6,7 @@
  * above all a read that failed, which says nothing and so changes nothing.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
@@ -244,24 +244,29 @@ describe('an observation that is no longer wanted (KR-ACC-012)', () => {
   it('posts what its one read of the session answered, and nothing where that read failed', async () => {
     const { port } = fakeHost()
     const answers = new SessionAnswers()
+    const received = vi.fn()
+    answers.subscribe(SESSION_MAIN, () => received)
     await observeSession(port, SESSION_MAIN, WANTED, answers)
-    expect(answers.newest(SESSION_MAIN)?.read.session.session_id).toBe(SESSION_MAIN)
+    expect(received).toHaveBeenCalledWith(expect.objectContaining({ session_id: SESSION_MAIN }))
 
     const failing: HostPort = {
       ...port,
       sessionRead: () => Promise.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
     }
-    const none = new SessionAnswers()
-    expect(await observeSession(failing, SESSION_MAIN, WANTED, none)).toBeUndefined()
-    expect(none.newest(SESSION_MAIN)).toBeUndefined()
+    expect(await observeSession(failing, SESSION_MAIN, WANTED, answers)).toBeUndefined()
+    expect(await observeSession(port, SESSION_MAIN, () => false, answers)).toBeUndefined()
+    expect(received).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the answer to the later request when the earlier one comes back last', async () => {
+  it('never delivers a draft reply to a replacement screen or a screen that left', async () => {
     const { port } = fakeHost()
-    const read = await port.sessionRead({ session_id: SESSION_MAIN })
     const answers = new SessionAnswers()
-    answers.post(SESSION_MAIN, { read, askedAt: 2_000 })
-    answers.post(SESSION_MAIN, { read, askedAt: 1_000 })
-    expect(answers.newest(SESSION_MAIN)?.askedAt).toBe(2_000)
+    const received = vi.fn()
+    const leave = answers.subscribe(SESSION_MAIN, () => received)
+    const pending = observeSession(port, SESSION_MAIN, WANTED, answers)
+    leave()
+    answers.subscribe(SESSION_MAIN, () => received)
+    await pending
+    expect(received).not.toHaveBeenCalled()
   })
 })

@@ -871,6 +871,8 @@ export interface FakeHostControls {
    * Answers the session's identifier.
    */
   addWorkingSession(): string
+  /** A program takes the foreground in a created session, or returns it to the shell at a new prompt. */
+  setForeground(sessionId: string, application: string | null): void
   /**
    * Adds one session to the host's list that holds a shell and no agent: nothing in the listing says that an
    * agent is in front of it or busy. Answers the session's identifier.
@@ -4854,6 +4856,20 @@ export function fakeHost(
       created.push({ ...summary, application: 'Claude Code', application_state: 'agent_busy' })
       records.startShell(summary.session_id)
       return summary.session_id
+    },
+    setForeground(sessionId, application) {
+      const index = created.findIndex((session) => session.session_id === sessionId)
+      if (index < 0) throw new Error('No such created session')
+      const session = created[index]
+      if (application === null) {
+        launching.foreground.delete(sessionId)
+        launching.changePromptGeneration()
+        created[index] = { ...session, application, application_state: 'shell_ready' }
+      } else {
+        launching.foreground.add(sessionId)
+        const state = session.application === application ? session.application_state : null
+        created[index] = { ...session, application, application_state: state }
+      }
     },
     addShellSession() {
       const before = created.length

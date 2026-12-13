@@ -65,7 +65,7 @@ interface AppValue {
   readonly sessions: SessionStates
   /** The newest opening of each session a screen has made, and what the host said of it. */
   readonly openings: Openings
-  /** The newest answer to a read of each session, for the screen that draws the session's state. */
+  /** Shares draft reads with the current session screen. */
   readonly sessionAnswers: SessionAnswers
   /**
    * The drafts of this window, and the writer that keeps them on this device. It lives above both
