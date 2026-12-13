@@ -2995,10 +2995,9 @@ async fn a_retry_covers_an_origin_reported_while_the_packages_were_checked() {
             .any(|package| package.plugin_id == installed.plugin_id)
     );
     drop(release);
-    let retried = earlier
-        .await
-        .expect("the computation ended")
-        .expect("the retry");
+    let result = earlier.await.expect("the computation ended");
+    assert!(result.is_some(), "the retry must read the updated reports");
+    let retried = result.expect("the retry");
     let parts = retried
         .parts(
             hosted.environment_id,
@@ -3311,4 +3310,33 @@ async fn a_session_still_accepts_terminal_input_when_its_launch_snapshot_expires
             .any(|note| note.starts_with(&warning))
     );
     hosted.close(&created).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn publication_rechecks_reports_even_without_another_catalogue_computation() {
+    use kr_controller::catalogue::{TestingPoint, bridge::key_of};
+    let hosted = Hosted::start().await;
+    let member = settled(&hosted).await;
+    let controller = hosted.controller();
+    let control = read_with_example(&hosted).await;
+    let (entering, release) = pause_at(controller, TestingPoint::PackageChecks);
+    let checking = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.snapshot_of_reports().await })
+    };
+    paused(entering).await;
+    let retired = LiveRelease {
+        package_digest: kr_protocol::scalars::Digest256::from_bytes([7; 32]),
+        ..hosted.example.clone()
+    };
+    assert!(controller.report_ending_binding(member, retired.clone()));
+    drop(release);
+    let result = checking.await.expect("the computation ended");
+    assert!(
+        result.is_some(),
+        "a new report must trigger a retry before publication"
+    );
+    let fresh = result.expect("the retry");
+    assert_eq!(fresh.epoch, control.epoch);
+    assert!(fresh.covered().contains(&key_of(&retired)));
 }
