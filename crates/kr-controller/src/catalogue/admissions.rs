@@ -113,18 +113,24 @@ pub struct LeftOut {
     /// Why, for a person, naming the package and its hash.
     pub detail: String,
     /// The local reason behind the wire's shared NotAllowed status.
-    pub(crate) denial: Option<Denial>,
+    pub denial: Option<Denial>,
     /// True when it is left out because the index of its catalogue cannot be read: the doctor
     /// says that once for the catalogue and not again for each package.
     pub index_unread: bool,
 }
 
+/// Why this host reports a package as not allowed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Denial {
+pub enum Denial {
+    /// The organisation excludes the package.
     Policy,
+    /// This host does not trust the tester catalogue.
     Untrusted,
+    /// The owner removed the tester repository.
     Removed,
+    /// The installed release fails the pin and no eligible replacement is available.
     Pin,
+    /// The current index offers an eligible replacement.
     ReplacementAvailable,
 }
 
