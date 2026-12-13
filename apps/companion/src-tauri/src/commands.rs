@@ -2209,10 +2209,14 @@ pub async fn launch_surface(
     opening: Option<String>,
 ) -> Result<Value> {
     let typed: kr_protocol::root::ShellLaunchSurfaceParams = decode(params)?;
+    let foreground = crate::launch::foreground();
     let read = links
         .launch_surface(&state, typed.session_id, opening.as_deref())
         .await?;
-    encode(&crate::launch::LaunchSurfaceAnswer::from(read))
+    encode(&crate::launch::PaletteRead {
+        foreground,
+        answer: read.into(),
+    })
 }
 
 /// Reads the launch surface on an open view's own link, which is the link that holds the session's

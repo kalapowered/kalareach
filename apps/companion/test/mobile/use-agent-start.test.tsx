@@ -156,7 +156,7 @@ describe('a press of a start in the conversation', () => {
     expect(view.calls.start).not.toHaveBeenCalled()
     view.row(true)
     expect(view.calls.start).toHaveBeenCalledTimes(1)
-    expect(view.calls.start).toHaveBeenCalledWith(FIRST)
+    expect(view.calls.start).toHaveBeenCalledWith(FIRST, 0)
     expect(view.hook.result.current.armed).toBeNull()
     view.set({ inputsSubmitted: 0 })
     view.row(true)
@@ -180,7 +180,7 @@ describe('a press of a start in the conversation', () => {
     view.set({ pane: 'terminal', control: CONTROLLING })
     view.row(true)
     expect(view.calls.start).toHaveBeenCalledTimes(1)
-    expect(view.calls.start).toHaveBeenCalledWith(FIRST)
+    expect(view.calls.start).toHaveBeenCalledWith(FIRST, 0)
   })
 
   it('starts_the_offer_that_was_pressed_and_not_another', () => {
@@ -188,7 +188,7 @@ describe('a press of a start in the conversation', () => {
     view.press(SECOND)
     view.set({ pane: 'terminal', control: CONTROLLING })
     view.row(true)
-    expect(view.calls.start).toHaveBeenCalledWith(SECOND)
+    expect(view.calls.start).toHaveBeenCalledWith(SECOND, 0)
   })
 
   it('goes_on_where_control_is_already_held_here', () => {
@@ -202,7 +202,7 @@ describe('a press of a start in the conversation', () => {
 })
 
 describe('the shell prompt that owns an armed press', () => {
-  function verified(generation = '1', revision = '1', free = false): LaunchSurfaceReading {
+  function verified(generation = '1', revision = '1', free = false, cwd = '1'): LaunchSurfaceReading {
     const read = reading('verified_held_here')
     if (read.state !== 'served' || read.surface.editor.state !== 'verified') throw new Error('missing prompt')
     return {
@@ -210,12 +210,12 @@ describe('the shell prompt that owns an armed press', () => {
       surface: {
         ...read.surface,
         input: free ? 'free' : 'held_here',
-        editor: { ...read.surface.editor, prompt_generation: generation, buffer_revision: revision }
+        editor: { ...read.surface.editor, prompt_generation: generation, buffer_revision: revision, cwd_revision: cwd }
       }
     }
   }
 
-  it.each(['generation', 'revision'])('cancels on a different %s after the take', (part) => {
+  it.each(['generation', 'revision', 'directory'])('cancels on a different %s after the take', (part) => {
     const view = screen({ paletteReading: verified('1', '1', true) })
     view.press()
     view.set({ pane: 'terminal', control: WATCHING })
@@ -225,7 +225,7 @@ describe('the shell prompt that owns an armed press', () => {
     expect(view.hook.result.current.armed).toBe(FIRST.plugin_id)
     const generation = part === 'generation' ? '2' : '1'
     const revision = part === 'revision' ? '2' : '1'
-    const chips = chipsOf(view.calls.start, true, verified(generation, revision))
+    const chips = chipsOf(view.calls.start, true, verified(generation, revision, false, part === 'directory' ? '2' : '1'))
     if (chips.drawing.kind !== 'row') throw new Error('missing row')
     view.set({
       control: CONTROLLING,
@@ -233,7 +233,7 @@ describe('the shell prompt that owns an armed press', () => {
     })
     expect(view.calls.say).toHaveBeenCalledTimes(1)
     expect(view.calls.say).toHaveBeenCalledWith(
-      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.changed_since_fence}`
+      'Prompt changed.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.changed_since_fence}`
     )
     expect(view.calls.start).not.toHaveBeenCalled()
     expect(view.hook.result.current.armed).toBeNull()
@@ -285,6 +285,96 @@ describe('the shell prompt that owns an armed press', () => {
   })
 })
 
+describe('a Chat shortcut interrupted before submission', () => {
+  for (const stage of ['taking', 'controlling'] as const) {
+    for (const interruption of ['hidden', 'pagehide', 'pause', 'rights', 'connection'] as const) {
+      it(`disarms on ${interruption} while ${stage} even if restored at once`, () => {
+        const view = screen()
+        view.press()
+        view.set({ pane: 'terminal', control: WATCHING })
+        view.set({ control: stage === 'taking' ? TAKING : CONTROLLING })
+        expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+        expect(view.hook.result.current.armed).toBe(FIRST.plugin_id)
+        if (interruption === 'rights') {
+          view.set({ canControl: false })
+          view.set({ canControl: true })
+        } else if (interruption === 'connection') {
+          view.set({ connected: false })
+          view.set({ connected: true })
+        } else if (interruption === 'hidden') {
+          const visibility = vi.spyOn(document, 'visibilityState', 'get')
+          try {
+            act(() => {
+              visibility.mockReturnValue('hidden')
+              document.dispatchEvent(new Event('visibilitychange'))
+              visibility.mockReturnValue('visible')
+              document.dispatchEvent(new Event('visibilitychange'))
+            })
+          } finally {
+            visibility.mockRestore()
+          }
+        } else {
+          act(() => {
+            window.dispatchEvent(new Event(interruption))
+            window.dispatchEvent(new Event('pageshow'))
+          })
+        }
+        view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, reading('verified_held_here')) })
+        expect(view.calls.start).not.toHaveBeenCalled()
+        expect(view.hook.result.current.armed).toBeNull()
+        act(() => { vi.advanceTimersByTime(ARMED_LIFE_MS) })
+        expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+        expect(view.calls.start).not.toHaveBeenCalled()
+      })
+    }
+  }
+
+  it('a delayed native pause cannot cancel a later press', () => {
+    const read = reading('free_no_fence')
+    if (read.state !== 'served') throw new Error('missing palette')
+    const view = screen({ paletteReading: { ...read, foreground: 7 } })
+    expect(view.press()).toBe(true)
+    act(() => view.hook.result.current.interrupt(8))
+    expect(view.hook.result.current.armed).toBeNull()
+    expect(view.press()).toBe(false)
+    view.set({ paletteReading: { ...read, foreground: 8 } })
+    expect(view.press()).toBe(true)
+    view.set({ pane: 'terminal', control: WATCHING })
+    act(() => {
+      view.hook.result.current.interrupt(8)
+      view.hook.result.current.interrupt(7)
+    })
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, reading('verified_held_here')) })
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+    expect(view.calls.start).toHaveBeenCalledTimes(1)
+    expect(view.calls.start).toHaveBeenCalledWith(FIRST, 8)
+  })
+
+  it('takes no input if the app pauses before the terminal is ready', () => {
+    const view = screen()
+    view.press()
+    act(() => { document.dispatchEvent(new Event('pause')) })
+    view.set({ pane: 'terminal', control: WATCHING })
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, reading('verified_held_here')) })
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    expect(view.calls.start).not.toHaveBeenCalled()
+  })
+
+  it('allows ordinary focus to move while taking control', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    view.set({ control: TAKING })
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+      window.dispatchEvent(new Event('focus'))
+    })
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, reading('verified_held_here')) })
+    expect(view.calls.start).toHaveBeenCalledTimes(1)
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('a start that cannot be made', () => {
   it('makes_no_launch_after_ten_seconds_and_says_the_surfaces_reason_once', () => {
     const view = screen()
@@ -296,7 +386,7 @@ describe('a start that cannot be made', () => {
     })
     expect(view.calls.say).toHaveBeenCalledTimes(1)
     expect(view.calls.say).toHaveBeenCalledWith(
-      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
+      'Terminal busy.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
     )
     expect(view.calls.start).not.toHaveBeenCalled()
     expect(view.hook.result.current.armed).toBeNull()
@@ -359,7 +449,7 @@ describe('a start that cannot be made', () => {
     })
     expect(view.calls.say).toHaveBeenCalledTimes(1)
     expect(view.calls.say).toHaveBeenCalledWith(
-      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
+      'Terminal busy.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
     )
     expect(view.hook.result.current.armed).toBeNull()
   })

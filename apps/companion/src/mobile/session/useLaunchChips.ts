@@ -64,7 +64,7 @@ export interface LaunchChipsState {
   /** Whether a launch of this screen is pending: the one flight that the row and the palette share. */
   readonly flying: boolean
   /** Presses a launch of `offer` at the prompt the row was drawn from, once. Whether a launch began. */
-  readonly start: (offer: LaunchOffer) => boolean
+  readonly start: (offer: LaunchOffer, foreground?: number) => boolean
 }
 
 /**
@@ -112,7 +112,7 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
   const place = drawn.kind === 'row' ? null : chipsPlace({ reading: readSince ? reading : null, holdsRight, inFlight, terminal })
 
   const start = useCallback(
-    (offer: LaunchOffer): boolean => {
+    (offer: LaunchOffer, foreground?: number): boolean => {
       if (pressing.current || launch === null || drawn.kind !== 'row') return false
       pressing.current = true
       setInFlight(true)
@@ -124,6 +124,7 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
       }
       launch
         .press({
+          ...(foreground === undefined ? {} : { expected_foreground: foreground }),
           command: offer.command,
           expected_prompt_generation: drawn.promptGeneration,
           expected_buffer_revision: drawn.bufferRevision

@@ -1453,7 +1453,13 @@ impl View {
     /// attachment holds its input, and refuses a quote of a prompt that has moved before anything
     /// is typed; this view asks and says what the session answered.
     async fn launch(&mut self, press: Press, reply: Reply<ShellLaunchResult>) -> Option<Ending> {
-        let params = press.for_session(self.session_id);
+        let Some(params) = press.for_session(self.session_id, crate::launch::foreground()) else {
+            let _ = reply.send(Err(CommandError::stated(
+                ErrorCode::TerminalUnavailable,
+                "Start cancelled because the app paused.",
+            )));
+            return None;
+        };
         let request_id = self.next_id();
         // Kept before the write: a write that failed may have left in part, and the launch is then
         // not known to have failed.

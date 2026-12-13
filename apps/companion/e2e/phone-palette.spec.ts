@@ -30,7 +30,7 @@ const TEXTS = [
 ] as const
 
 /** What the host says of the launch surface and its agents in a scene. */
-type Scene = 'lit' | 'verified' | 'none' | 'held' | 'prompt' | 'unserved'
+type Scene = 'lit' | 'resumed' | 'verified' | 'none' | 'held' | 'prompt' | 'unserved'
 
 /** What `touchAtCentre` says where nothing but the start, or what holds it, stands at the centre. */
 const NOTHING_ELSE = 'nothing else'
@@ -218,6 +218,7 @@ async function openSession(
     const host = window.krTestHost
     if (host === undefined) return ''
     host.offerAgents(name === 'none' ? 0 : 2)
+    if (name === 'resumed') host.pauseShortcut()
     if (name === 'held') host.computerHoldsInput(true)
     if (name === 'verified') host.launchScenario('verified_held_here')
     if (name === 'prompt') host.launchScenario('not_at_prompt')
@@ -721,7 +722,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
 async function expectCancelled(page: Page, reason: string, name: string): Promise<void> {
   const toast = page.locator('.toast:not([data-leaving]) .toast-text')
   const visible = toast.locator('[aria-hidden="true"]')
-  await expect(visible).toHaveText('Start cancelled.')
+  await expect(visible).toHaveText(name.startsWith('departure') ? 'Terminal busy.' : 'Prompt changed.')
   await expect(visible).toBeVisible()
   const spoken = `Start cancelled. ${reason}`
   await expect(toast.locator('.spoken-form')).toHaveText(spoken)
@@ -734,10 +735,13 @@ async function expectCancelled(page: Page, reason: string, name: string): Promis
   await page.screenshot({ path: screenshotPath(`cancelled-${name}-${test.info().project.name}`) })
 }
 
-for (const change of ['departure', 'generation', 'same'] as const) {
-  test(`an armed Chat start follows only the confirmed prompt: ${change}`, async ({ page }) => {
-    const phone = PHONES[0]
-    const text = TEXTS[0]
+for (const [change, size] of [
+  ['departure', 0], ['generation', 0], ['same', 0], ['departure', 1], ['generation', 1]
+] as const) {
+  const name = size === 0 ? change : `${change}-320x568-text-312`
+  test(`an armed Chat start follows only the confirmed prompt: ${name}`, async ({ page }) => {
+    const phone = PHONES[size]
+    const text = TEXTS[size]
     await page.emulateMedia({ reducedMotion: change === 'departure' ? 'no-preference' : 'reduce' })
     await openSession(page, phone, text, change === 'departure' ? 'lit' : 'verified', 'ios')
     const start = page.getByRole('button', { name: 'Try Claude Code' })
@@ -756,8 +760,9 @@ for (const change of ['departure', 'generation', 'same'] as const) {
       const before = await reads()
       await page.evaluate(() => window.krTestHost?.launchScenario('not_at_prompt'))
       await expect.poll(reads, { timeout: 4000 }).toBeGreaterThan(before)
-      await expectCancelled(page, 'The terminal is not at a prompt: something is running in it.', change)
+      await expectCancelled(page, 'The terminal is not at a prompt: something is running in it.', name)
     }
+    const beforeGrant = await reads()
     await page.evaluate((move) => {
       const host = window.krTestHost
       host?.launchScenario('follow')
@@ -767,11 +772,16 @@ for (const change of ['departure', 'generation', 'same'] as const) {
     if (change === 'same') {
       await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length), { timeout: 6000 }).toBe(1)
     } else {
-      await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })).toBeEnabled({
-        timeout: 6000
-      })
+      if (size === 0) {
+        await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })).toBeEnabled({
+          timeout: 6000
+        })
+      } else {
+        // The smallest terminal can hide its row. Confirm both the initial and verified reads.
+        await expect.poll(reads, { timeout: 6000 }).toBeGreaterThan(beforeGrant + 1)
+      }
       if (change === 'generation') {
-        await expectCancelled(page, 'The prompt changed since it was last checked.', change)
+        await expectCancelled(page, 'The prompt changed since it was last checked.', name)
       }
       await page.waitForTimeout(300)
       expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
@@ -833,3 +843,65 @@ test('an empty setup read leaves the shortcuts usable until the owner asks again
   ])
   expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
 })
+
+for (const cause of ['hidden', 'pagehide', 'pause', 'native', 'rights', 'connection', 'focus', 'stale'] as const) {
+  test(`Chat shortcut interrupted during acquisition: ${cause}`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: cause === 'hidden' ? 'no-preference' : 'reduce' })
+    await openSession(page, PHONES[0], TEXTS[0], cause === 'stale' ? 'resumed' : 'lit',
+      test.info().project.name === 'webkit' ? 'ios' : 'android')
+    const shortcut = page.getByRole('button', { name: 'Try Claude Code' })
+    await expect(shortcut).toBeEnabled()
+    await page.evaluate(() => window.krTestHost?.holdTerminalControl())
+    await page.waitForTimeout(SETTLE_MS + 100)
+    const began = Date.now()
+    await shortcut.press('Enter')
+    const takes = () => page.evaluate(() =>
+      window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length
+    )
+    await expect.poll(takes, { timeout: 4000 }).toBe(1)
+    await page.evaluate((how) => {
+      const host = window.krTestHost
+      if (host === undefined) throw new Error('missing host')
+      if (how === 'hidden') {
+        for (const state of ['hidden', 'visible']) {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+        Reflect.deleteProperty(document, 'visibilityState')
+      } else if (how === 'native' || how === 'stale') {
+        host.pauseShortcut(1)
+      } else if (how === 'rights') {
+        const rights = host.connectionHistory().at(-1)?.rights
+        if (!rights?.includes('terminal.input')) throw new Error('no input right')
+        host.setRights(rights.filter((right) => right !== 'terminal.input'))
+        host.setRights(rights)
+      } else if (how === 'connection') {
+        host.setConnected(false)
+        host.setConnected(true)
+      } else {
+        window.dispatchEvent(new Event(how === 'focus' ? 'blur' : how))
+        window.dispatchEvent(new Event(how === 'focus' ? 'focus' : 'pageshow'))
+      }
+    }, cause)
+    await page.evaluate(() => {
+      window.krTestHost?.changePromptGeneration()
+      window.krTestHost?.terminalViews.at(-1)?.grantControl()
+    })
+    const launches = () => page.evaluate(() => window.krTestHost?.launches.length)
+    if (cause === 'focus' || cause === 'stale') {
+      await expect.poll(launches, { timeout: 6000 }).toBe(1)
+    } else {
+      await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })).toBeEnabled({
+        timeout: 6000
+      })
+      expect(Date.now() - began).toBeLessThan(10_000)
+      await page.waitForTimeout(350)
+      expect(await launches()).toBe(0)
+      expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
+      await page.screenshot({ path: screenshotPath(`interrupted-${cause}-${test.info().project.name}`) })
+    }
+    const submitted = await page.evaluate(() => window.krTestHost?.shortcutPresses)
+    expect(submitted).toEqual(cause === 'stale' ? [1] : cause === 'focus' ? [0] : [])
+    expect(await takes()).toBe(1)
+  })
+}
