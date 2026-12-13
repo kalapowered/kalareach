@@ -554,6 +554,18 @@ impl WorkerBridge {
         }
     }
 
+    /// A round could not confirm the revision or recover its link before sending.
+    pub(crate) fn defer(&self, session_id: SessionId) {
+        if let Some(accepted) = self
+            .members()
+            .members
+            .get_mut(&session_id)
+            .and_then(|member| member.accepted.as_mut())
+        {
+            accepted.reconciled_at = None;
+        }
+    }
+
     /// Records that a member's round ended without an answer.
     pub fn unanswered(&self, session_id: SessionId) {
         if let Some(member) = self.members().members.get_mut(&session_id) {

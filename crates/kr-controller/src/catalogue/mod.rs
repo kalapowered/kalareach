@@ -567,6 +567,10 @@ pub enum TestingPoint {
     Recorded,
     /// A round reserved a frame and has not acquired its link yet.
     Reserved,
+    /// The final read found that the revision had changed.
+    RoundSuperseded,
+    /// The final read could not verify the revision.
+    RoundUnavailable,
     /// A worker answered the round, but the bridge has not yet accepted its report.
     Reply,
     /// Launch has selected admissions and has not sent its specification yet.
@@ -672,6 +676,10 @@ struct SnapshotCache {
     /// Frames from different partial results, or from opposite sides of a repair, must
     /// never supersede one another out of order.
     epoch: u64,
+    /// Plans read the indexes under the catalogue lock. Their package checks finish out
+    /// of order, even when two successive whole snapshots have the same epoch.
+    planned: u64,
+    newest_whole: u64,
     /// Even an unchanged fault invalidates a repair that started before this observation.
     observed: u64,
     /// Compare fresh partial results without keeping any candidate for reuse.
@@ -917,7 +925,7 @@ impl CatalogueModule {
         enum First {
             Cached(admissions::Snapshot),
             /// A plan and the last index observation when its computation began.
-            Planned(Box<admissions::Planned>, u64),
+            Planned(Box<admissions::Planned>, u64, u64),
         }
         let catalogue = tokio::time::timeout_at(deadline, Arc::clone(&self.catalogue).lock_owned())
             .await
@@ -930,8 +938,8 @@ impl CatalogueModule {
             let revision = catalogue
                 .admission_revision()
                 .map_err(ProtocolError::from)?;
-            let began = {
-                let cache = snapshots
+            let (began, order) = {
+                let mut cache = snapshots
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(held) = cache.held.as_ref()
@@ -940,7 +948,8 @@ impl CatalogueModule {
                 {
                     return Ok(First::Cached(held.snapshot.clone()));
                 }
-                cache.observed
+                cache.planned = cache.planned.saturating_add(1);
+                (cache.observed, cache.planned)
             };
             let planned = admissions::plan(
                 &catalogue,
@@ -950,16 +959,16 @@ impl CatalogueModule {
                 &kr_plugin_catalogue::this_host(),
             )
             .map_err(ProtocolError::from)?;
-            Ok(First::Planned(Box::new(planned), began))
+            Ok(First::Planned(Box::new(planned), began, order))
         });
-        let (planned, began) = match tokio::time::timeout_at(deadline, first)
+        let (planned, began, order) = match tokio::time::timeout_at(deadline, first)
             .await
             .map_err(|_| busy())?
             .map_err(|error| {
                 ProtocolError::new(ErrorCode::StorageUnavailable, error.to_string())
             })?? {
             First::Cached(snapshot) => return Ok(Some(snapshot)),
-            First::Planned(planned, began) => (*planned, began),
+            First::Planned(planned, began, order) => (*planned, began, order),
         };
         let revision = planned.revision();
         let snapshots = Arc::clone(&self.snapshots);
@@ -1001,6 +1010,11 @@ impl CatalogueModule {
                 let mut cache = snapshots
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // An older fault must not displace a later verified whole snapshot.
+                // A cache hit is not a new read and cannot establish a repair.
+                if partial.is_some() && order < cache.newest_whole {
+                    return Ok(None);
+                }
                 let same_fault = partial.is_some() && partial == cache.partial;
                 if cache.observed != began && !same_fault {
                     return Ok(None);
@@ -1018,6 +1032,9 @@ impl CatalogueModule {
                     if let Some(workers) = workers {
                         workers.require_all(cache.epoch);
                     }
+                }
+                if partial.is_none() {
+                    cache.newest_whole = cache.newest_whole.max(order);
                 }
                 cache.partial = partial;
                 snapshot.epoch = cache.epoch;

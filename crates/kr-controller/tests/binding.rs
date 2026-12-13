@@ -3455,11 +3455,21 @@ async fn a_round_reserved_before_a_disable_cannot_send_the_old_revision() {
         .await
         .expect("the new revision");
     assert!(revision > original.revision);
+    let (rejected, reason) = std::sync::mpsc::channel();
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::RoundSuperseded {
+            let _ = rejected.send(());
+        }
+    });
     release.send(()).expect("the reservation is still paused");
     let result = round.await.expect("the round ended");
     assert_eq!(
         result, None,
         "the old revision must be withheld before transmission"
+    );
+    assert!(
+        reason.try_recv().is_ok(),
+        "the revision changed before the deadline"
     );
     assert_eq!(hosted.pending().await.len(), 1);
     let current = controller
@@ -3474,5 +3484,139 @@ async fn a_round_reserved_before_a_disable_cannot_send_the_old_revision() {
             .await,
         Some(Acceptance::Reconciled)
     );
+    assert!(hosted.pending().await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_earlier_whole_plan_cannot_hide_damage_read_before_its_publication() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start().await;
+    let controller = hosted.controller();
+    let _ = read_with_example(&hosted).await;
+    let (entering, release_whole) = pause_at(controller, TestingPoint::PackageChecks);
+    let whole = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.snapshot_of_reports().await })
+    };
+    paused(entering).await;
+    damage(&index_documents(&hosted.tree.environment()));
+    let (entering, release_partial) = pause_at(controller, TestingPoint::PackageChecks);
+    let partial = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.snapshot_of_reports().await })
+    };
+    paused(entering).await;
+    release_whole.send(()).expect("the first plan is waiting");
+    let before = whole
+        .await
+        .expect("the task ends")
+        .expect("the first check finished");
+    assert!(!before.is_partial());
+    release_partial
+        .send(())
+        .expect("the second plan is waiting");
+    let after = partial
+        .await
+        .expect("the task ends")
+        .expect("the second check finished");
+    assert!(
+        after.is_partial(),
+        "the newer observation must invalidate the cache"
+    );
+    assert_eq!(after.revision, before.revision);
+    assert!(after.epoch > before.epoch);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_round_does_not_hold_the_worker_link_while_checking_the_revision() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start().await;
+    let member = settled(&hosted).await;
+    let controller = hosted.controller();
+    let snapshot = controller
+        .snapshot_of_reports()
+        .await
+        .expect("a whole snapshot");
+    let (entering, release) = pause_at(controller, TestingPoint::Records);
+    let round = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move {
+            controller
+                .single_admissions_round(member, Some(snapshot))
+                .await
+        })
+    };
+    paused(entering).await;
+    let link = tokio::time::timeout(
+        HOLD_WITHIN_PASS_BOUND,
+        controller.hold_a_worker_link_for_tests(member),
+    )
+    .await
+    .expect("the slot is free during the revision check")
+    .expect("the link");
+    release.send(()).expect("the revision check is waiting");
+    let result = tokio::time::timeout(HOLD_WITHIN_PASS_BOUND, round)
+        .await
+        .expect("the round returns without waiting on the link")
+        .expect("the task ends");
+    assert_eq!(result, None);
+    assert_eq!(
+        hosted.pending().await.len(),
+        1,
+        "a busy link requires a new round"
+    );
+    drop(link);
+    let sent = controller.frames_sent();
+    passes(&hosted, 1).await;
+    assert!(controller.frames_sent() > sent);
+    assert!(hosted.pending().await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_round_that_cannot_read_the_revision_in_time_leaves_a_retry_due() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start().await;
+    let member = settled(&hosted).await;
+    let controller = hosted.controller();
+    let snapshot = controller
+        .snapshot_of_reports()
+        .await
+        .expect("a whole snapshot");
+    let (entering, release) = pause_at(controller, TestingPoint::Records);
+    let round = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move {
+            controller
+                .single_admissions_round(member, Some(snapshot))
+                .await
+        })
+    };
+    paused(entering).await;
+    let (unavailable, reason) = std::sync::mpsc::channel();
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::RoundUnavailable {
+            let _ = unavailable.send(());
+        }
+    });
+    let result = tokio::time::timeout(PATIENCE, round)
+        .await
+        .expect("a bounded round")
+        .expect("the task ends");
+    release
+        .send(())
+        .expect("the revision read is still waiting");
+    assert_eq!(result, None);
+    assert!(
+        reason.try_recv().is_ok(),
+        "the controller could not verify the revision"
+    );
+    assert_eq!(
+        hosted.pending().await.len(),
+        1,
+        "a failed revision check must leave a retry due"
+    );
+    let sent = controller.frames_sent();
+    passes(&hosted, 1).await;
+    assert!(controller.frames_sent() > sent);
     assert!(hosted.pending().await.is_empty());
 }

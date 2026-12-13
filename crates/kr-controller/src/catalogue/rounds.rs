@@ -326,6 +326,14 @@ impl Controller {
         }
     }
 
+    /// Reacquire an existing link without waiting under the catalogue lock.
+    fn available_link(&self, session_id: SessionId) -> Option<super::workers::WorkerLink> {
+        let directory = self.directory.try_lock().ok()?;
+        directory.get(session_id)?;
+        let slot = self.connections.try_lock().ok()?.get(&session_id)?.clone();
+        self.link_in(session_id, slot.try_lock_owned().ok()?)
+    }
+
     /// One round: the snapshot, a frame this round owns, the exchange, and the answer used.
     ///
     /// It runs on a task of its own and is never cut part way by a caller that stopped waiting:
@@ -360,22 +368,49 @@ impl Controller {
         self.catalogue
             .reached(crate::catalogue::TestingPoint::Reserved);
         // A wait for the link that runs out is not a loss of the path: another operation holds it.
+        let deadline = tokio::time::Instant::now() + WORKER_EXCHANGE;
         let Ok(Ok(mut link)) =
-            tokio::time::timeout(WORKER_EXCHANGE, self.worker_client_of(session_id)).await
+            tokio::time::timeout_at(deadline, self.worker_client_of(session_id)).await
         else {
             return self.unanswered(session_id);
         };
         let recipient = Recipient::for_link(link.client());
+        link.give_back();
+        drop(link);
         let parts = match snapshot.parts(self.paths.environment_id(), frame, recipient) {
             Ok(parts) => parts,
             Err(why) => {
-                link.give_back();
                 self.note_admissions(format!("session {session_id}: {why}"));
                 return self.unanswered(session_id);
             }
         };
-        // The link wait and encoding both run outside the locks. A partial snapshot
-        // published meanwhile must prevent this frame from supplying any candidates.
+        // Share the original link deadline. No worker slot is held during the read.
+        let Ok((revision, catalogue)) = self.catalogue.hold_revision_within(deadline).await else {
+            #[cfg(feature = "testing")]
+            self.catalogue
+                .reached(crate::catalogue::TestingPoint::RoundUnavailable);
+            self.plugin_bridge.defer(session_id);
+            return self.unanswered(session_id);
+        };
+        if revision != snapshot.revision {
+            drop(catalogue);
+            #[cfg(feature = "testing")]
+            self.catalogue
+                .reached(crate::catalogue::TestingPoint::RoundSuperseded);
+            return self.unanswered(session_id);
+        }
+        let Some(mut link) = self.available_link(session_id) else {
+            drop(catalogue);
+            self.plugin_bridge.defer(session_id);
+            return self.unanswered(session_id);
+        };
+        // A replacement connection can require a different projection of the same frame.
+        if Recipient::for_link(link.client()) != recipient {
+            drop(catalogue);
+            link.give_back();
+            self.plugin_bridge.defer(session_id);
+            return self.unanswered(session_id);
+        }
         let current = self.catalogue.with_snapshot_epoch(|epoch| {
             if snapshot.epoch != epoch || !self.plugin_bridge.check_coverage(session_id, &for_send)
             {
@@ -386,6 +421,7 @@ impl Controller {
                 .note_recipient(session_id, frame, recipient);
             true
         });
+        drop(catalogue);
         if !current {
             link.give_back();
             return self.unanswered(session_id);
