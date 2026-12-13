@@ -714,3 +714,122 @@ async fn a_new_tester_key_requires_confirmation_without_old_records() {
 async fn a_new_tester_key_requires_an_enable_without_old_records() {
     replace_without_old_records(true).await;
 }
+
+#[tokio::test]
+async fn losing_the_rotation_marker_keeps_an_old_tester_key_excluded() {
+    for format in [3, 4] {
+        let home = tempfile::tempdir().expect("store");
+        if format == 3 {
+            legacy(home.path());
+        }
+        let mut catalogue = offline(home.path());
+        apply(&mut catalogue, &bundle(home.path()).await).await;
+        let old = confirmed(&mut catalogue).await;
+        let next = bundle(&home.path().join("next")).await;
+        apply(&mut catalogue, &next).await;
+        let retained = catalogue
+            .set_enabled(environment(), &plugin(), true)
+            .await
+            .expect("enable old copy");
+        assert_eq!(old.enrolment, retained.enrolment);
+        let db = old_connection(home.path());
+        assert_eq!(
+            db.execute(
+                "DELETE FROM settings WHERE name=?1",
+                [format!("tester_left:{}", old.enrolment)]
+            )
+            .expect("lose rotation marker"),
+            1
+        );
+        db.execute("DELETE FROM settings WHERE name='setup:key'", [])
+            .expect("lose original key");
+        for trust in [ordinary(), next.trust().clone()] {
+            catalogue.trust_as(trust);
+            excluded(&catalogue, &retained);
+        }
+        assert_eq!(
+            db.execute(
+                "UPDATE settings SET value=X'ff' WHERE name=?1",
+                [format!("tester_origin:{}", old.enrolment)]
+            )
+            .expect("damage origin"),
+            1
+        );
+        excluded(&catalogue, &retained);
+        catalogue
+            .uninstall(environment(), &plugin())
+            .expect("remove old copy");
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM settings WHERE name GLOB 'tester_origin:*'",
+                [],
+                |row| row.get::<_, u32>(0)
+            )
+            .expect("records"),
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_departure_on_an_enrolled_key_blocks_admission_and_replacement() {
+    let home = tempfile::tempdir().expect("store");
+    let mut catalogue = offline(home.path());
+    apply(&mut catalogue, &bundle(home.path()).await).await;
+    let old = confirmed(&mut catalogue).await;
+    let db = old_connection(home.path());
+    db.execute(
+        "INSERT INTO settings VALUES (?1, X'ff')",
+        [format!("tester_origin:{}", old.enrolment)],
+    )
+    .expect("contradiction");
+    excluded(&catalogue, &old);
+    assert!(
+        !catalogue
+            .is_updated_by_the_seed(&old.repository)
+            .expect("standing")
+    );
+    let next = bundle(&home.path().join("next")).await;
+    catalogue.trust_as(next.trust().clone());
+    let outcome = catalogue.seed(&next, environment(), budgets()).await;
+    assert!(
+        !outcome.committed && !outcome.enrolled,
+        "negative evidence permitted rotation"
+    );
+    assert_eq!(seeded_record(&catalogue).0, old.enrolment);
+    assert!(installed(&catalogue).expect("unchanged").enabled);
+}
+
+#[tokio::test]
+async fn a_failed_origin_write_rolls_back_the_repository_deletion() {
+    for rotation in [false, true] {
+        let home = tempfile::tempdir().expect("store");
+        legacy(home.path());
+        let mut catalogue = offline(home.path());
+        apply(&mut catalogue, &bundle(home.path()).await).await;
+        let old = confirmed(&mut catalogue).await;
+        let db = old_connection(home.path());
+        db.execute_batch(
+            "CREATE TRIGGER reject_evidence BEFORE INSERT ON settings
+            WHEN NEW.name GLOB 'tester_origin:*' BEGIN SELECT RAISE(ABORT,'blocked origin'); END;",
+        )
+        .expect("block origin");
+        if rotation {
+            let next = bundle(&home.path().join("next")).await;
+            catalogue.trust_as(next.trust().clone());
+            let outcome = catalogue.seed(&next, environment(), budgets()).await;
+            assert!(
+                outcome.failure.is_some(),
+                "rotation committed without origin"
+            );
+        } else {
+            assert!(
+                catalogue.remove_repository(&old.repository).is_err(),
+                "removal committed without origin"
+            );
+        }
+        assert_eq!(catalogue.repositories().expect("records").len(), 1);
+        assert_eq!(seeded_record(&catalogue).0, old.enrolment);
+        assert!(!has_record(&catalogue, "removed:") && !has_record(&catalogue, "tester_left:"));
+    }
+}

@@ -245,6 +245,17 @@ async fn a_replacement_needs_the_original_marker_until_the_last_reference_is_col
     let db = old_connection(home.path());
     let marker = format!("tester_left:{original}");
     check(&cat, true, "held old release");
+    let origin = format!("tester_origin:{original}");
+    assert_eq!(
+        db.execute("UPDATE settings SET value=X'ff' WHERE name=?1", [&origin])
+            .expect("damage"),
+        1,
+        "missing retained origin"
+    );
+    check(&cat, false, "corrupt original origin");
+    db.execute("UPDATE settings SET value='1' WHERE name=?1", [&origin])
+        .expect("restore");
+    check(&cat, true, "restored original origin");
     assert_eq!(
         db.execute("DELETE FROM settings WHERE name=?1", [&marker])
             .expect("lose marker"),
@@ -266,6 +277,11 @@ async fn a_replacement_needs_the_original_marker_until_the_last_reference_is_col
         .await
         .expect("collect");
     assert!(!has_record(&cat, "tester_left:"));
+    assert!(!has_record(&cat, &origin), "retired release no longer held");
+    assert!(
+        has_record(&cat, &format!("tester_origin:{next}")),
+        "current installation lost its origin"
+    );
     check(&cat, true, "collected marker and original history");
     let decision = format!("setup:decision:{}:{}", environment(), plugin());
     let stale = format!("1:{}", first.package_digest);
