@@ -62,8 +62,9 @@ const paneShown = () => document.querySelector('[data-pane]')?.getAttribute('dat
 const inputsTaken = (controls: FakeHostControls) => controls.terminalViews.flatMap((view) => [...view.inputs])
 
 /** Opens the session whose agent is Claude Code, with the host's answer to the read of its terminal commands. */
-function openWith(answer: TerminalCommandsAnswer, grantId: string | null = null) {
+function openWith(answer: TerminalCommandsAnswer, grantId: string | null = null, absent = false) {
   const host = fakeHost()
+  if (absent) host.controls.records.setConversation(SESSION_MAIN, 'absent')
   host.controls.records.setTerminalCommands(SESSION_MAIN, answer)
   host.controls.records.bindPlugin(SESSION_MAIN, 'kalareach/claude-code')
   if (grantId !== null) host.controls.standings.answerOpens(SESSION_MAIN, SHARE_WITHOUT_LIVE_SCREEN)
@@ -184,4 +185,30 @@ describe("a bound agent's terminal commands in the conversation", () => {
     expect(await screen.findByText(UNLISTED_WORDS, {}, { timeout: 8000 })).toBeInTheDocument()
     expect(screen.queryByTestId('palette-terminal')).toBeNull()
   })
+})
+
+describe('commands without conversation service', () => {
+  for (const answer of ['listed', 'build_not_qualified', 'none_declared'] as const) {
+    it(`keeps the current declaration and only shows Terminal for ${answer}`, async () => {
+      const person = userEvent.setup()
+      const { controls } = openWith(answer, null, true)
+      if (answer === 'build_not_qualified') {
+        expect(await screen.findByText(UNLISTED_WORDS)).toBeInTheDocument()
+      }
+      if (answer === 'none_declared') {
+        expect(await screen.findByText('This agent shows in Terminal.')).toBeInTheDocument()
+      }
+      const action = answer === 'listed'
+        ? within(await screen.findByTestId('palette-commands', {}, { timeout: 8000 })).getByRole('button', { name: /\/help/ })
+        : await screen.findByTestId('palette-terminal', {}, { timeout: 8000 })
+      await afterSettle()
+      await person.click(action)
+      await waitFor(() => {
+        expect(paneShown()).toBe('terminal')
+      })
+      expect(inputsTaken(controls)).toEqual([])
+      expect(controls.launches).toEqual([])
+      expect(controls.submissions).toBe(0)
+    }, 15_000)
+  }
 })

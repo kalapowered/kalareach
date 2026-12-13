@@ -100,7 +100,7 @@ const LATE_WRITE_MS = 500
  * Opens the session of an agent whose plugin is known, with the host's answer to the read of its terminal commands,
  * and waits for the conversation. The host is told what to answer the moment it is made, before the page asks.
  */
-async function openSession(page: Page, scene: Scene): Promise<void> {
+async function openSession(page: Page, scene: Scene, absent = false): Promise<void> {
   await withSystemTextScale(page, scene.size.scale)
   await page.addInitScript(
     (host) => {
@@ -110,12 +110,14 @@ async function openSession(page: Page, scene: Scene): Promise<void> {
         get: () => made,
         set: (controls: {
           records: {
+            setConversation: (session: string, answer: 'absent') => void
             setTerminalCommands: (session: string, answer: string) => void
             bindPlugin: (session: string, plugin: string) => void
           }
           standings: { answerOpens: (session: string, answer: object) => void }
         }) => {
           made = controls
+          if (host.absent) controls.records.setConversation(host.session, 'absent')
           controls.records.setTerminalCommands(host.session, host.answer)
           controls.records.bindPlugin(host.session, host.plugin)
           if (host.share !== null) {
@@ -133,14 +135,14 @@ async function openSession(page: Page, scene: Scene): Promise<void> {
         }
       })
     },
-    { session: SESSION, plugin: PLUGIN, answer: scene.answer, share: scene.share ? SHARE : null }
+    { session: SESSION, plugin: PLUGIN, answer: scene.answer, share: scene.share ? SHARE : null, absent }
   )
   await page.setViewportSize({ width: scene.phone.width, height: scene.height })
   await page.goto(`/harness.html?surface=${scene.phone.surface}&session=${SESSION}`)
   // A session whose conversation the host serves opens on Chat; the press makes sure of it.
   await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
-  await expect(page.getByText(HISTORY)).toBeVisible()
+  if (!absent) await expect(page.getByText(HISTORY)).toBeVisible()
 }
 
 /**
@@ -582,3 +584,35 @@ test(`a press on the act of the line for a version that is not listed shows the 
   await press(page, page.getByTestId('palette-terminal'))
   await expectTerminalShownAndNothingWritten(page)
 })
+
+for (const answer of ['listed', 'build_not_qualified', 'none_declared'] as const) {
+  for (const share of [false, true]) {
+    test(`without conversation service: ${answer}, ${share ? 'no live screen' : 'keyboard'}`, async ({ page }) => {
+      const phone = PHONES[0]
+      const scene: Scene = { phone, size: SIZES[0], height: phone.height, answer, share }
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await openSession(page, scene, true)
+      const palette = page.getByTestId('palette')
+      const kind = answer === 'listed' ? 'commands' : answer === 'build_not_qualified' ? 'unlisted' : share ? 'reason' : 'in-terminal'
+      await expect(palette).toHaveAttribute('data-state', kind, { timeout: READ_MS })
+      if (answer === 'listed') await expect(palette).toContainText('/help')
+      if (answer === 'build_not_qualified') await expect(palette).toContainText(UNLISTED)
+      if (answer === 'none_declared') {
+        await expect(palette).toContainText(share ? 'This share does not include the live screen.' : 'This agent shows in Terminal.')
+      }
+      await picture(page, `absent-${answer}`, scene, share ? 'restricted' : 'keyboard')
+      if (share) {
+        await expect(palette.getByRole('button')).toHaveCount(0)
+        expect(await page.evaluate(() => window.krTestHost?.terminalViews.flatMap((view) => view.inputs))).toEqual([])
+        expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
+        expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
+      } else {
+        const action = palette.getByRole('button').first()
+        await action.focus()
+        await page.waitForTimeout(SETTLE_MS + 100)
+        await page.keyboard.press('Enter')
+        await expectTerminalShownAndNothingWritten(page)
+      }
+    })
+  }
+}

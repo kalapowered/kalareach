@@ -110,12 +110,32 @@ describe("the palette of a bound agent's own commands", () => {
     expect(paletteOf({ ...BOUND, terminalCommands: said('listed') })).toEqual({ kind: 'none' })
   })
 
-  it('lists_only_where_the_conversation_is_served_and_the_session_has_not_ended', () => {
+  it('hides_commands_until_the_opening_settles_and_after_it_ends', () => {
     const listed = said('listed', [COMPACT])
-    expect(paletteOf({ ...BOUND, served: 'unknown', terminalCommands: listed })).toEqual({ kind: 'none' })
+    expect(paletteOf({ ...BOUND, served: 'unknown', terminalCommands: listed })).toMatchObject({ kind: 'commands' })
     expect(paletteOf({ ...BOUND, over: true, terminalCommands: listed })).toEqual({ kind: 'none' })
     expect(paletteOf({ ...BOUND, settled: false, terminalCommands: listed })).toEqual({ kind: 'none' })
-    expect(paletteOf({ ...BOUND, served: 'absent', terminalCommands: listed })).toEqual({ kind: 'in-terminal' })
+  })
+
+  it('shows declared commands without conversation service', () => {
+    const terminalCommands = said('listed', [COMPACT])
+    for (const liveScreen of [true, false]) {
+      const input: PaletteInput = { ...BOUND, served: 'absent', holdsRight: false, liveScreen, terminalCommands }
+      expect(paletteOf(input)).toEqual({ kind: 'commands', heading: 'Commands', commands: [COMPACT], act: liveScreen })
+    }
+  })
+
+  it('explains the unqualified build without conversation service', () => {
+    for (const liveScreen of [true, false]) {
+      const input: PaletteInput = { ...BOUND, served: 'absent', liveScreen, terminalCommands: said('build_not_qualified') }
+      expect(paletteOf(input)).toEqual({ kind: 'unlisted', act: liveScreen })
+    }
+  })
+
+  it('retains terminal guidance without a declaration or conversation', () => {
+    const input: PaletteInput = { ...BOUND, served: 'absent', terminalCommands: said('none_declared') }
+    expect(paletteOf(input)).toEqual({ kind: 'in-terminal' })
+    expect(paletteOf({ ...input, liveScreen: false })).toEqual({ kind: 'reason', words: NO_LIVE_SCREEN_WORDS, act: false })
   })
 
   it('leaves_no_messages_to_show_where_it_is_true_beside_the_list_and_the_line', () => {

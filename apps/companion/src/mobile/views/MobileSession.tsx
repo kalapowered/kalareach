@@ -1125,7 +1125,9 @@ export function MobileSession({
     [port, sessionId, terminalClosed, waitForClose, visit.number]
   )
   const paletteReads = useLaunchSurface(port, paletteWanted ? paletteRead : null, 0)
+  const paletteReading = paletteWanted ? paletteReads.reading : null
   const start = useAgentStart({
+    paletteReading,
     session: sessionId,
     opening: token ?? null,
     pane,
@@ -1162,7 +1164,7 @@ export function MobileSession({
     liveScreen,
     bound,
     served: served.served,
-    reading: paletteWanted ? paletteReads.reading : null,
+    reading: paletteReading,
     unread: paletteWanted ? paletteReads.unread : null,
     holdsRight: canControl,
     connected,

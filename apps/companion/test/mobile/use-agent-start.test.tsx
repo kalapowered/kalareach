@@ -78,6 +78,7 @@ function screen(given: Partial<AgentStartInput> = {}) {
     canControl: true,
     connected: true,
     inputsSubmitted: 0,
+    paletteReading: null,
     chips: chipsOf(calls.start, false, null),
     takeControl: calls.takeControl,
     showTerminal: calls.showTerminal,
@@ -200,6 +201,90 @@ describe('a press of a start in the conversation', () => {
   })
 })
 
+describe('the shell prompt that owns an armed press', () => {
+  function verified(generation = '1', revision = '1', free = false): LaunchSurfaceReading {
+    const read = reading('verified_held_here')
+    if (read.state !== 'served' || read.surface.editor.state !== 'verified') throw new Error('missing prompt')
+    return {
+      state: 'served',
+      surface: {
+        ...read.surface,
+        input: free ? 'free' : 'held_here',
+        editor: { ...read.surface.editor, prompt_generation: generation, buffer_revision: revision }
+      }
+    }
+  }
+
+  it.each(['generation', 'revision'])('cancels on a different %s after the take', (part) => {
+    const view = screen({ paletteReading: verified('1', '1', true) })
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+    view.set({ control: TAKING })
+    view.row(false, reading('free_no_fence'))
+    expect(view.hook.result.current.armed).toBe(FIRST.plugin_id)
+    const generation = part === 'generation' ? '2' : '1'
+    const revision = part === 'revision' ? '2' : '1'
+    const chips = chipsOf(view.calls.start, true, verified(generation, revision))
+    if (chips.drawing.kind !== 'row') throw new Error('missing row')
+    view.set({
+      control: CONTROLLING,
+      chips: { ...chips, drawing: { ...chips.drawing, promptGeneration: generation, bufferRevision: revision } }
+    })
+    expect(view.calls.say).toHaveBeenCalledTimes(1)
+    expect(view.calls.say).toHaveBeenCalledWith(
+      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.changed_since_fence}`
+    )
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBeNull()
+    view.row(true)
+    expect(view.calls.start).not.toHaveBeenCalled()
+  })
+
+  it('cancels before a take on a different verified prompt', () => {
+    const view = screen({ paletteReading: verified('1', '1', true) })
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING, chips: chipsOf(view.calls.start, false, verified('2', '1', true)) })
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBeNull()
+  })
+
+  it('keeps the first verified prompt from the terminal while taking control', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING, chips: chipsOf(view.calls.start, false, verified('2', '1', true)) })
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+    view.set({ control: TAKING })
+    view.row(false, reading('free_no_fence'))
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, verified()) })
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBeNull()
+  })
+
+  it('a departure cancels before the next prompt or deadline', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    view.set({ control: TAKING })
+    view.row(false, reading('not_at_prompt'))
+    expect(view.hook.result.current.armed).toBeNull()
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, verified()) })
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an unchanged prompt through the missing fence after the take', () => {
+    const view = screen({ paletteReading: verified('1', '1', true) })
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    view.set({ control: TAKING })
+    view.row(false, reading('free_no_fence'))
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, verified()) })
+    expect(view.calls.start).toHaveBeenCalledTimes(1)
+    expect(view.hook.result.current.armed).toBeNull()
+  })
+})
+
 describe('a start that cannot be made', () => {
   it('makes_no_launch_after_ten_seconds_and_says_the_surfaces_reason_once', () => {
     const view = screen()
@@ -210,7 +295,9 @@ describe('a start that cannot be made', () => {
       vi.advanceTimersByTime(ARMED_LIFE_MS)
     })
     expect(view.calls.say).toHaveBeenCalledTimes(1)
-    expect(view.calls.say).toHaveBeenCalledWith(UNVERIFIED_WORDS.not_at_prompt, 'danger')
+    expect(view.calls.say).toHaveBeenCalledWith(
+      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
+    )
     expect(view.calls.start).not.toHaveBeenCalled()
     expect(view.hook.result.current.armed).toBeNull()
     // The row goes live later: the press is spent and nothing is launched.
@@ -271,7 +358,9 @@ describe('a start that cannot be made', () => {
       chips: chipsOf(view.calls.start, false, reading('not_at_prompt'))
     })
     expect(view.calls.say).toHaveBeenCalledTimes(1)
-    expect(view.calls.say).toHaveBeenCalledWith(UNVERIFIED_WORDS.not_at_prompt, 'danger')
+    expect(view.calls.say).toHaveBeenCalledWith(
+      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
+    )
     expect(view.hook.result.current.armed).toBeNull()
   })
 
