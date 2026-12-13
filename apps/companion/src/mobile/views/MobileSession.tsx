@@ -1147,25 +1147,31 @@ export function MobileSession({
   })
   const { interrupt } = start
   // Retire a pending confirmation synchronously. A lost right can return before React renders.
+  const [setupOffline, setSetupOffline] = useState(false)
   const currentSetup = useRef(0)
   const [setupGeneration, setSetupGeneration] = useState(0)
   const setupOpenings = useMemo(() => ({
     tokenOf: (id: string) => currentSetup.current === setupGeneration ? openings.tokenOf(id) : undefined
   }), [openings, setupGeneration])
   useLayoutEffect(() => {
-    let reviewing = false
+    let setupAllowed = false
+    let inputAllowed = false
     const check = (state = port.connectionLatest(), resynced = false) => {
       const record = openings.get(sessionId)
-      const rights = state?.connected && record && record.token === token ? rightsOf(record, state.rights) : null
-      if (resynced || !rights?.includes('terminal.input')) interrupt()
+      const offline = state?.contact.state === 'out_of_contact'
+      setSetupOffline(offline)
+      const rights = !offline && state?.connected && record && record.token === token ? rightsOf(record, state.rights) : null
+      const input = rights?.includes('terminal.input') === true
+      if (resynced || !input) interrupt()
+      // Setup can be offered without terminal input when there are no launch offers.
       const permitted = Boolean(state?.paired && record?.standing?.state === 'open' &&
-        record.standing.via === 'pairing' && record.standing.includes_live_screen &&
-        rights?.includes('host.manage') && rights.includes('terminal.input'))
-      if (reviewing && (!permitted || resynced)) {
+        record.standing.via === 'pairing' && record.standing.includes_live_screen && rights?.includes('host.manage'))
+      if (setupAllowed && (!permitted || resynced || (inputAllowed && !input))) {
         currentSetup.current += 1
         setSetupGeneration(currentSetup.current)
       }
-      reviewing = permitted
+      setupAllowed = permitted
+      inputAllowed = input
     }
     const stopOpening = openings.subscribe(check)
     const stopConnection = port.watchConnection(check, () => check(null))
@@ -1228,6 +1234,7 @@ export function MobileSession({
   const setup =
     paletteWanted &&
     inContact &&
+    !setupOffline &&
     paired &&
     standingOpen &&
     standing.via === 'pairing' &&

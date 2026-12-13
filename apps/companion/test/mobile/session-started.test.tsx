@@ -1083,7 +1083,7 @@ describe('phone reads and owner confirmation', () => {
     expect(controls.submissions).toBe(0)
   })
 
-  for (const event of ['pause', 'hidden', 'rights', 'input', 'contact', 'session',
+  for (const event of ['pause', 'hidden', 'rights', 'input', 'contact', 'out of contact', 'session',
     'pause without terminal input', 'rights without terminal input', 'contact without terminal input'] as const) {
     it('checks pending owner confirmation after ' + event, async () => {
       const { port, controls } = fakeHost()
@@ -1132,6 +1132,12 @@ describe('phone reads and owner confirmation', () => {
             state.mockRestore()
           }
         }
+        if (event === 'out of contact') {
+          controls.pauseShortcut()
+          controls.setContact({ state: 'out_of_contact', since_ms: 1, escalates_at_ms: 60001 })
+          controls.setContact(null)
+          finish()
+        }
         if (event.startsWith('contact')) {
           controls.setConnected(false)
           controls.setConnected(true)
@@ -1144,9 +1150,9 @@ describe('phone reads and owner confirmation', () => {
         if (event === 'session') controls.standings.say(session, { state: 'superseded' })
       })
       await quiet()
-      await act(async () => { finish(); await Promise.resolve() })
-      const cancelled = controls.setupCalls.slice(controls.setupCalls.indexOf('ask:offer')).includes('cancel:one')
-      expect(cancelled).toBe(!event.startsWith('pause'))
+      if (event !== 'out of contact') await act(async () => { finish(); await Promise.resolve() })
+      const cancellations = controls.setupCalls.slice(controls.setupCalls.indexOf('ask:offer')).filter((word) => word === 'cancel:one')
+      expect(cancellations).toEqual(event.startsWith('pause') ? [] : ['cancel:one'])
       const sent = controls.setupCalls.filter((word) => word === 'finish:offer')
       expect(sent).toEqual(event.startsWith('pause') ? ['finish:offer'] : [])
       expect(controls.launches).toEqual([])
