@@ -70,7 +70,7 @@ export interface AgentStartInput {
   /** Told once when the armed start has begun its launch: the focus goes to the program's keyboard. */
   readonly onLaunched?: () => void
   /** Says a passing message. */
-  readonly say: (words: string, tone: 'danger') => void
+  readonly say: (words: string, tone: 'danger', action?: undefined, spoken?: string) => void
 }
 
 /** What the screen is given back. */
@@ -159,7 +159,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
   // What the screen shows decides the armed offer at each drawing: it waits, it is spent, or it is made.
   useEffect(() => {
     if (armed === null) return
-    const verdict = ((): 'wait' | 'spent' | 'unmade' => {
+    const verdict = ((): 'wait' | 'spent' | 'unmade' | 'not_at_prompt' | 'changed_since_fence' => {
       // Another session or another opening than the one it was pressed under: nothing of it is taken or made.
       if (armed.session !== session || armed.opening !== opening) return 'spent'
       if (pane === 'terminal') seen.current = true
@@ -172,6 +172,10 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       if (reading !== null) {
         const { editor } = reading.surface
         if (editor.state === 'unverified') {
+          if (
+            reading.surface.input !== 'held_elsewhere' &&
+            (editor.reason === 'not_at_prompt' || editor.reason === 'changed_since_fence')
+          ) return editor.reason
           if (editor.reason !== 'no_fence' && editor.reason !== 'reader_pending') return 'unmade'
         } else {
           prompt.current ??= editor
@@ -181,8 +185,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
             kept.buffer_revision !== editor.buffer_revision ||
             kept.cwd_revision !== editor.cwd_revision
           ) {
-            say(UNVERIFIED_WORDS.changed_since_fence, 'danger')
-            return 'spent'
+            return 'changed_since_fence'
           }
         }
       }
@@ -229,6 +232,10 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     })()
     if (verdict === 'wait') return
     if (verdict === 'unmade') sayUnmade()
+    if (verdict === 'not_at_prompt' || verdict === 'changed_since_fence') {
+      const notice = 'Start cancelled.'
+      say(notice, 'danger', undefined, `${notice} ${UNVERIFIED_WORDS[verdict]}`)
+    }
     // The offer is spent by what the screen shows now, which only a drawing can say.
     disarm()
   })

@@ -231,6 +231,10 @@ describe('the shell prompt that owns an armed press', () => {
       control: CONTROLLING,
       chips: { ...chips, drawing: { ...chips.drawing, promptGeneration: generation, bufferRevision: revision } }
     })
+    expect(view.calls.say).toHaveBeenCalledTimes(1)
+    expect(view.calls.say).toHaveBeenCalledWith(
+      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.changed_since_fence}`
+    )
     expect(view.calls.start).not.toHaveBeenCalled()
     expect(view.hook.result.current.armed).toBeNull()
     view.row(true)
@@ -291,7 +295,9 @@ describe('a start that cannot be made', () => {
       vi.advanceTimersByTime(ARMED_LIFE_MS)
     })
     expect(view.calls.say).toHaveBeenCalledTimes(1)
-    expect(view.calls.say).toHaveBeenCalledWith(UNVERIFIED_WORDS.not_at_prompt, 'danger')
+    expect(view.calls.say).toHaveBeenCalledWith(
+      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
+    )
     expect(view.calls.start).not.toHaveBeenCalled()
     expect(view.hook.result.current.armed).toBeNull()
     // The row goes live later: the press is spent and nothing is launched.
@@ -352,7 +358,9 @@ describe('a start that cannot be made', () => {
       chips: chipsOf(view.calls.start, false, reading('not_at_prompt'))
     })
     expect(view.calls.say).toHaveBeenCalledTimes(1)
-    expect(view.calls.say).toHaveBeenCalledWith(UNVERIFIED_WORDS.not_at_prompt, 'danger')
+    expect(view.calls.say).toHaveBeenCalledWith(
+      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
+    )
     expect(view.hook.result.current.armed).toBeNull()
   })
 

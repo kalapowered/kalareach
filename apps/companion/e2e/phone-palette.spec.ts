@@ -718,6 +718,22 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
   }
 }
 
+async function expectCancelled(page: Page, reason: string, name: string): Promise<void> {
+  const toast = page.locator('.toast:not([data-leaving]) .toast-text')
+  const visible = toast.locator('[aria-hidden="true"]')
+  await expect(visible).toHaveText('Start cancelled.')
+  await expect(visible).toBeVisible()
+  const spoken = `Start cancelled. ${reason}`
+  await expect(toast.locator('.spoken-form')).toHaveText(spoken)
+  const announcement = page.locator('[data-announcements][aria-live="polite"] p', { hasText: spoken })
+  await expect(announcement).toHaveCount(1)
+  await expect(announcement).toHaveText(spoken)
+  await expect.poll(() => toast.evaluate((node) =>
+    node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1
+  )).toBe(true)
+  await page.screenshot({ path: screenshotPath(`cancelled-${name}-${test.info().project.name}`) })
+}
+
 for (const change of ['departure', 'generation', 'same'] as const) {
   test(`an armed Chat start follows only the confirmed prompt: ${change}`, async ({ page }) => {
     const phone = PHONES[0]
@@ -740,7 +756,7 @@ for (const change of ['departure', 'generation', 'same'] as const) {
       const before = await reads()
       await page.evaluate(() => window.krTestHost?.launchScenario('not_at_prompt'))
       await expect.poll(reads, { timeout: 4000 }).toBeGreaterThan(before)
-      await expect(page.getByText('The terminal is not at a prompt: something is running in it.')).toBeVisible()
+      await expectCancelled(page, 'The terminal is not at a prompt: something is running in it.', change)
     }
     await page.evaluate((move) => {
       const host = window.krTestHost
@@ -754,6 +770,9 @@ for (const change of ['departure', 'generation', 'same'] as const) {
       await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Start Claude Code' })).toBeEnabled({
         timeout: 6000
       })
+      if (change === 'generation') {
+        await expectCancelled(page, 'The prompt changed since it was last checked.', change)
+      }
       await page.waitForTimeout(300)
       expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
       await picture(page, `prompt-${change}`, phone, text)
