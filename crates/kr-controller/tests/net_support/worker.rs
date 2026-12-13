@@ -623,25 +623,52 @@ impl Worker {
         .expect("connects to the worker")
     }
 
-    /// Ends the worker: it takes no more connections and its session closes, which ends the shell
-    /// it runs and the supervision of the session, and waits until the closure is recorded. For a
-    /// case that makes a worker again and must not leave the earlier ones running beside it.
-    ///
-    /// What the service started stays until the test's runtime ends, as it does for a worker that
-    /// is dropped: the host's maintenance ends at its next pass, the task that expires recoveries
-    /// never ends, and a connection task ends when the daemon closes its link. They only wait.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the closure is not recorded within [`super::LONG_WAIT`], so that a case does not
-    /// go on to remove the tree of a session that is still closing.
-    pub async fn stop(self) {
-        self.serving.abort();
-        let (_, gate) = self._runtime.close(ClosureReason::CloseRequested);
-        gate.release();
-        tokio::time::timeout(super::LONG_WAIT, self._runtime.wait_closed())
+    /// Stops only this worker's server, bridge and session tasks.
+    pub async fn stop(mut self) {
+        async fn cancel(task: &mut tokio::task::JoinHandle<()>) {
+            task.abort();
+            if let Err(error) = task.await {
+                assert!(error.is_cancelled(), "worker task failed: {error}");
+            }
+        }
+
+        let deadline = tokio::time::Instant::now() + super::LONG_WAIT;
+        tokio::time::timeout_at(deadline, async {
+            cancel(&mut self.serving).await;
+            if let Some(task) = &mut self.bridge_task {
+                cancel(task).await;
+            }
+            let runtime = Arc::clone(&self._runtime);
+            tokio::task::spawn_blocking(move || {
+                let end = deadline.into_std();
+                let mut session = runtime
+                    .session_within(end.saturating_duration_since(std::time::Instant::now()))
+                    .expect("the fixture session");
+                let (_, gate) = runtime.close_locked(&mut session, ClosureReason::CloseRequested);
+                drop(session);
+                gate.release();
+                while runtime
+                    .try_session()
+                    .is_none_or(|session| session.closure().is_none())
+                {
+                    assert!(
+                        std::time::Instant::now() < end,
+                        "the session drain timed out"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                // Other workers and the daemon may share this runtime.
+                assert!(
+                    runtime.stop_tasks_for_tests(end),
+                    "the worker's tasks did not stop"
+                );
+            })
             .await
-            .expect("the worker's session closed");
+            .expect("the worker shutdown task finished");
+            self._closing.disarm();
+        })
+        .await
+        .expect("the worker stopped before the deadline");
     }
 
     /// The session's runtime, for a suite that stops the journal's next commit.
@@ -1391,10 +1418,19 @@ impl Adopted {
         adopted
     }
 
-    /// Stops the daemon.
+    /// Stops the daemon and its adopted workers before their tree is removed.
     pub async fn stop(self) {
-        self.host.stop().await;
+        stop_with_workers(self.host, self.workers).await;
     }
+}
+
+/// Keep journals and sockets available until each worker finishes its drain.
+pub async fn stop_with_workers(host: Host, workers: impl IntoIterator<Item = Worker>) {
+    let tree = host.stop_keeping_the_tree().await;
+    for worker in workers {
+        worker.stop().await;
+    }
+    drop(tree);
 }
 
 /// Offers `session_id` to the device `record` names, as the person at this machine does, under

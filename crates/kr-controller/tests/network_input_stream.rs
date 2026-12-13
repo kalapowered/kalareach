@@ -230,7 +230,7 @@ impl Rig {
 
     async fn stop(self) {
         self.device.close();
-        self.adopted.host.stop().await;
+        self.adopted.stop().await;
     }
 }
 
@@ -1330,7 +1330,7 @@ async fn a_stream_of_a_device_whose_grant_has_no_typing_right_is_not_served() {
     );
     assert!(lane.binds().is_empty(), "no lane was bound for it");
     connection.close();
-    adopted.host.stop().await;
+    adopted.stop().await;
 }
 
 /// The window of the lane's epoch: the view holds the lease, with credit for what the cases write.
