@@ -66,22 +66,10 @@ fn build() -> BuildId {
     BuildId::new("kr-test/0").expect("a build identifier")
 }
 
-/// Starts a worker whose journal already holds whatever `prepare` writes into it, running `script`.
-async fn host_prepared(prepare: impl FnOnce(&std::path::Path), script: &str) -> Host {
-    host_started(
-        prepare,
-        |_| {},
-        kr_worker::action::time::TimeSources::system(),
-        script,
-    )
-    .await
-}
-
-/// Starts a worker whose journal and whose output spool already hold whatever `prepare` and
-/// `prepare_spool` write into them, on the clocks and time service `time` names, running `script`.
+/// Prepare live output after launch, before the runtime and maintenance start.
 async fn host_started(
-    prepare: impl FnOnce(&std::path::Path),
-    prepare_spool: impl FnOnce(&std::path::Path),
+    resident_bytes: usize,
+    prepare: impl FnOnce(&mut Session, &std::path::Path),
     time: kr_worker::action::time::TimeSources,
     script: &str,
 ) -> Host {
@@ -114,12 +102,10 @@ async fn host_started(
     if let Some(parent) = journal_path.parent() {
         std::fs::create_dir_all(parent).expect("the journal directory");
     }
-    prepare(&journal_path);
-    prepare_spool(&environment.session_spool(session_id));
-    let mut config = session_config(&environment, session_id, script);
-    config.time = time;
+    let config = session_config(&environment, session_id, script, resident_bytes, time);
     let mut session = Session::open(config).expect("opens the session");
     session.launch().expect("launches the shell");
+    prepare(&mut session, &environment.session_spool(session_id));
     let runtime = Arc::new(
         SessionRuntime::start(session, Arc::new(kr_ipc::clock::SystemSharedClock))
             .expect("starts the runtime"),
@@ -158,19 +144,26 @@ async fn host_started(
 }
 
 async fn host() -> Host {
-    host_prepared(|_| {}, "sleep 30").await
+    host_running("sleep 30").await
 }
 
 /// Starts a worker whose root program is `script`, for a test that watches what reaches it.
-#[cfg(unix)]
 async fn host_running(script: &str) -> Host {
-    host_prepared(|_| {}, script).await
+    host_started(
+        64 * 1024,
+        |_, _| {},
+        kr_worker::action::time::TimeSources::system(),
+        script,
+    )
+    .await
 }
 
 fn session_config(
     environment: &kr_ipc::paths::EnvironmentPaths,
     session_id: SessionId,
     script: &str,
+    resident_bytes: usize,
+    time: kr_worker::action::time::TimeSources,
 ) -> SessionConfig {
     SessionConfig {
         session_id,
@@ -187,8 +180,8 @@ fn session_config(
         journal_path: Some(environment.journal_database(session_id)),
         spool_directory: Some(environment.session_spool(session_id)),
         send_queue_bytes: 1024 * 1024,
-        resident_bytes: 64 * 1024,
-        time: kr_worker::action::time::TimeSources::system(),
+        resident_bytes,
+        time,
     }
 }
 
@@ -5392,51 +5385,21 @@ async fn kr_req_07_60_a_request_to_be_told_that_comes_while_a_refused_record_wai
 #[cfg(unix)]
 #[tokio::test]
 async fn a_host_looking_again_at_the_output_cap_removes_no_output_by_age() {
-    use std::io::Write as _;
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
 
-    use kr_worker::action::adapter::{RecordedTimeAdapter, UnixTimex, classify_unix, unix_model};
-    use kr_worker::action::time::{ManualActiveClock, ManualWallClock, TimeSources};
+    use kr_worker::action::adapter::RecordedTimeAdapter;
 
-    let reading = |status, time_state| {
-        classify_unix(
-            "linux",
-            "ntp_adjtime(2)",
-            UnixTimex {
-                time_state,
-                status,
-                maxerror_us: 62_192,
-                esterror_us: 500,
-            },
-            TimestampMs::new(1_700_000_000_000),
-        )
-    };
-    let adapter = RecordedTimeAdapter::new(reading(unix_model::STA_PLL, unix_model::TIME_OK));
-    let time = TimeSources {
-        continuous: Arc::new(kr_ipc::clock::ManualSharedClock::new()),
-        active: Arc::new(ManualActiveClock::new()),
-        wall: Arc::new(ManualWallClock::new(1_700_000_000_000)),
-        adapter: Arc::new(adapter.clone()),
-        floor: None,
-    };
-    // The session's spool holds one segment that was written a week and a day ago.
-    let old_segment = |spool: &std::path::Path| {
-        std::fs::create_dir_all(spool).expect("the spool directory");
-        let mut segment = std::fs::File::create(spool.join("0.out")).expect("a segment");
-        segment.write_all(&[b'x'; 4096]).expect("its bytes");
-        segment
-            .set_modified(SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60))
-            .expect("an old segment");
-    };
-    let host = host_started(|_| {}, old_segment, time, "sleep 30").await;
+    let adapter = RecordedTimeAdapter::new(unix_reading(true));
+    let host = host_started(
+        0,
+        a_spool_that_puts_the_host_over_its_cap(8),
+        time_sources_over(&adapter),
+        "sleep 30",
+    )
+    .await;
     let environment = host._temp.environment();
     let spools = environment.spool_dir();
     let cap = OutputRetention::DEFAULT.host_cap_bytes;
-    let other = spools.join("other.log");
-    std::fs::create_dir_all(&other).expect("another session's spool directory");
-    std::fs::File::create(other.join("0.out"))
-        .and_then(|segment| segment.set_len(cap))
-        .expect("a segment that holds the cap");
     assert_eq!(
         kr_worker::history::retained_bytes_under(&spools),
         cap + 4096,
@@ -5467,7 +5430,7 @@ async fn a_host_looking_again_at_the_output_cap_removes_no_output_by_age() {
     }
 
     // The time service stops keeping the clock, and the boundary can be written again.
-    adapter.set(reading(unix_model::STA_UNSYNC, unix_model::TIME_ERROR));
+    adapter.set(unix_reading(false));
     std::fs::remove_dir(&boundary).expect("the place is free again");
 
     // Two looks with the lock held.
@@ -5498,31 +5461,44 @@ async fn a_host_looking_again_at_the_output_cap_removes_no_output_by_age() {
         cap,
         "and gave up the output for the cap"
     );
+    let session = host.runtime.session();
+    assert_eq!(session.output_cursor(), 4096);
+    assert_eq!(
+        session.history_gap_cause(0),
+        Some(HistoryGapCause::HostCapacity)
+    );
 }
 
-/// Fills a session's spool with one segment of 4,096 bytes, last written `days_ago` days ago.
 #[cfg(unix)]
-fn a_segment_written(days_ago: u64) -> impl FnOnce(&std::path::Path) {
-    move |spool| {
-        use std::io::Write as _;
-        use std::time::{Duration, SystemTime};
+fn assert_segment(session: &Session, start: u64, byte: u8) {
+    let page = session.history_page(start, 4096).expect("read live output");
+    assert!(page.gap.0.is_none());
+    assert_eq!(page.from_cursor.get(), start);
+    assert_eq!(page.next_cursor.get(), start + 4096);
+    assert_eq!(page.bytes.as_slice(), &[byte; 4096]);
+}
 
-        std::fs::create_dir_all(spool).expect("the spool directory");
-        let mut segment = std::fs::File::create(spool.join("0.out")).expect("a segment");
-        segment.write_all(&[b'x'; 4096]).expect("its bytes");
-        segment
-            .set_modified(SystemTime::now() - Duration::from_secs(days_ago * 24 * 60 * 60))
-            .expect("a segment of that age");
+#[cfg(unix)]
+fn a_segment_written(days_ago: u64) -> impl FnOnce(&mut Session, &std::path::Path) {
+    move |session, _| {
+        assert_eq!(session.output_cursor(), 0);
+        session.ingest_output(&[b'x'; 4096]).expect("first segment");
+        assert_eq!(session.output_cursor(), 4096);
+        assert_segment(session, 0, b'x');
+        if days_ago != 0 {
+            let at = kr_ipc::now_ms().get() - days_ago * 86_400_000;
+            session.set_segment_time(TimestampMs::new(at));
+        }
     }
 }
 
-/// A session's spool for a host that is over its output cap: one segment of 4,096 bytes written
-/// `days_ago` days ago, beside another session's spool that holds the whole cap.
+/// Another session holds the whole cap before maintenance starts.
 #[cfg(unix)]
-fn a_spool_that_puts_the_host_over_its_cap(days_ago: u64) -> impl FnOnce(&std::path::Path) {
-    let segment = a_segment_written(days_ago);
-    move |spool| {
-        segment(spool);
+fn a_spool_that_puts_the_host_over_its_cap(
+    days_ago: u64,
+) -> impl FnOnce(&mut Session, &std::path::Path) {
+    move |session, spool| {
+        a_segment_written(days_ago)(session, spool);
         let other = spool
             .parent()
             .expect("the spools' directory")
@@ -5558,9 +5534,9 @@ fn put_a_directory_where_the_lock_file_is(lock: &std::path::Path, aside: &std::p
 #[cfg(unix)]
 async fn host_that_cannot_take_the_cap_lock() -> Host {
     host_started(
-        |_| {},
-        |spool| {
-            a_spool_that_puts_the_host_over_its_cap(0)(spool);
+        0,
+        |session, spool| {
+            a_spool_that_puts_the_host_over_its_cap(0)(session, spool);
             std::fs::create_dir(
                 spool
                     .parent()
@@ -5727,10 +5703,16 @@ async fn a_worker_says_why_it_left_output_behind_once_and_is_not_stopped_by_a_re
         // A session of two segments, over a host that holds 4,096 bytes over its cap, with a
         // directory where the lock on the cap goes.
         let host = host_started(
-            |_| {},
-            |spool| {
-                a_spool_that_puts_the_host_over_its_cap(0)(spool);
-                std::fs::write(spool.join("4096.out"), [b'x'; 4096]).expect("a second segment");
+            0,
+            |session, spool| {
+                // One day rotates the first segment without expiring it.
+                a_spool_that_puts_the_host_over_its_cap(1)(session, spool);
+                session
+                    .ingest_output(&[b'y'; 4096])
+                    .expect("second segment");
+                assert_eq!(session.output_cursor(), 8192);
+                assert_segment(session, 0, b'x');
+                assert_segment(session, 4096, b'y');
                 let spools = spool.parent().expect("the spools' directory");
                 std::fs::File::options()
                     .write(true)
@@ -5758,6 +5740,16 @@ async fn a_worker_says_why_it_left_output_behind_once_and_is_not_stopped_by_a_re
             cap,
             "the pass gave up output for the cap"
         );
+        {
+            let session = host.runtime.session();
+            assert_eq!(session.output_cursor(), 8192);
+            assert_eq!(session.oldest_retained_cursor(), 4096);
+            assert_eq!(
+                session.history_gap_cause(0),
+                Some(HistoryGapCause::HostCapacity)
+            );
+            assert_segment(&session, 4096, b'y');
+        }
         // The host is over its cap again, with output of this session's to give up, and the lock
         // is unavailable again: the reason is back.
         std::fs::File::options()
@@ -5930,11 +5922,11 @@ async fn a_standard_error_that_stops_draining_does_not_hold_up_the_stop_of_a_ses
         // Another host is giving up output for the cap before this host's first pass.
         let held = Arc::new(std::sync::Mutex::new(None));
         let host = host_started(
-            |_| {},
+            0,
             {
                 let held = Arc::clone(&held);
-                move |spool| {
-                    a_spool_that_puts_the_host_over_its_cap(0)(spool);
+                move |session, spool| {
+                    a_spool_that_puts_the_host_over_its_cap(0)(session, spool);
                     let file = std::fs::OpenOptions::new()
                         .read(true)
                         .write(true)
@@ -6040,14 +6032,14 @@ async fn a_pass_removes_output_by_age_only_while_the_hosts_wall_clock_can_be_pro
     let kept = RecordedTimeAdapter::new(unix_reading(true));
     let lost = RecordedTimeAdapter::new(unix_reading(true));
     let keeping = host_started(
-        |_| {},
+        0,
         a_segment_written(8),
         time_sources_over(&kept),
         "sleep 30",
     )
     .await;
     let losing = host_started(
-        |_| {},
+        0,
         a_segment_written(8),
         time_sources_over(&lost),
         "sleep 30",
@@ -6079,12 +6071,22 @@ async fn a_pass_removes_output_by_age_only_while_the_hosts_wall_clock_can_be_pro
         "and one that finds the time service has stopped keeping the clock removes nothing by age"
     );
 
+    assert_segment(&losing.runtime.session(), 0, b'x');
     keeping.service.maintain_now();
     assert_eq!(
         retained(&keeping),
         0,
         "where the clock can be proved the segment is expired"
     );
+    let session = keeping.runtime.session();
+    assert_eq!(session.output_cursor(), 4096);
+    assert_eq!(session.oldest_retained_cursor(), 4096);
+    let page = session.history_page(0, 4096).expect("expired range");
+    let gap = page.gap.0.expect("expired output leaves a gap");
+    assert_eq!(gap.cause, Some(HistoryGapCause::Retention));
+    assert_eq!(gap.from_cursor.get(), 0);
+    assert_eq!(gap.to_cursor.get(), 4096);
+    assert!(page.bytes.as_slice().is_empty());
 }
 
 /// Section 9 and section 20, KR-REQ-20.20: a look at the host's cap says what it finds, and does
@@ -6106,7 +6108,7 @@ async fn a_look_at_the_host_cap_says_what_it_finds_and_does_not_say_again_what_a
             println!("the worker panicked: {failure}")
         }));
         let host = host_started(
-            |_| {},
+            0,
             a_spool_that_puts_the_host_over_its_cap(8),
             unix_time_service(true),
             "sleep 30",
