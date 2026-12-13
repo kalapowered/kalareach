@@ -1219,10 +1219,30 @@ manipulations of these files.
 A recorded removal blocks setup and automatic reinstallation in that environment, even if the
 seed marker disappears.
 
-When the build permits the package and its tester pin matches, and the host can prove the owner
-removed the seeded tester repository under the same key, the doctor omits the installation
-warning for that removal. However, the package will still be refused and the reason will be
-listed in `plugin.list`. The mere absence of the metadata does not prove a deliberate decision.
+The catalogue check in ordinary `kr doctor` output can say
+“The owner removed the tester repository.” It shows this notice at most once, even if it
+affects multiple packages. No repair
+is needed for this in itself, although the presence of other problems may still cause warnings
+to be emitted.
+
+This is only displayed for an enabled installation from the official tester repository that the
+host seeded. It also requires that the build supports this plugin identifier, and that it is
+allowed by the organisation's policy. To show this, the host must see both the tester mark and
+the removal record, and they must match the installation's enrolment key exactly. It must also
+find that the enrolment is no longer present. Missing metadata alone proves nothing.
+
+If the catalogue is format 3, there must be no setup records present. If it is format 4, the
+retired tester history must be intact and consistent with the environment and the original
+enrolment key. Similarly if the root has been changed, the host must have evidence of what the
+original key was. Missing or contradictory evidence cannot replace a trust warning with a
+removal notice.
+
+Removing a tester repository removes the authenticated catalogue generation. Note that this
+message can still appear if the pin has changed since the repository was removed. The notice
+does not establish that the installed release matches the pin. The host still refuses the
+package, gives it an empty grant cap and marks its bindings to end at the next admission
+boundary once their open work finishes. It still requires the full pin check before admitting a
+tester package.
 
 **What a build leaves out.** A build does not honour the mark where it knows no tester set, where
 its set does not permit the enrolment's root, and, in a build that has a tester set, for an
@@ -1232,11 +1252,10 @@ not a seed has run: the reason is the standing of its enrolment, the cap is empt
 ends at the next boundary. At the daemon's start, before the first pass and before any seed, the
 admission revision rises when what the build honours has changed, so a worker that outlived the
 daemon is sent the admissions again. The worker takes the grant away when it applies the round,
-and the binding ends at its next boundary; the session goes on by the terminal route. Nothing of
-this acts where no mark stands, with one exception: a build that has a tester set changes the
-standing of a store the development seed made, as the sentence above says. On the wire the reason is the protocol's word for a
-package the host does not allow; the doctor's catalogue check gives the true reason once, in the
-repository's own line: "this build does not trust the tester catalogue".
+and the binding ends at its next boundary; the session goes on by the terminal route.
+
+If the host finds a removal record without the corresponding seed mark, it can still refuse the
+package. That record alone cannot establish a deliberate tester removal.
 
 **What is refused.** No repository sync runs for a marked enrolment, or for any enrolment whose
 present root names a key of the tester set that the build knows: not over the network, not from a
@@ -1258,10 +1277,13 @@ the index names a package twice, the build knows no tester set. The check compar
 identifier, version and manifest digest, then the complete build records of its index entry as an
 unordered set of typed values, before any filter by platform. A record that is absent refuses, and
 so does one the pin does not name. The seed, the install and admission each hold the package to it,
-and at admission a package that differs gets an empty cap and an end at the next boundary. After a
-cut that changes a package's version the seed leaves the old installation and the pin refuses it:
-the doctor says to install it again, which takes one confirmation. Nothing is replaced
-automatically.
+and at admission a package that differs gets an empty cap and an end at the next boundary.
+
+When a new bundle changes the version of a package that was installed from a tester repository,
+the seed will not remove the old installation. If the host still trusts the enrolled tester
+repository and its active index offers the pinned release, the user can request installation of
+that release with confirmation, although the version currently installed will not match the pin.
+Nothing is replaced automatically.
 
 **The change of root.** A build that carries a tester root that it permits replaces a marked
 enrolment whose root it does not permit (a cut with a new tester root, after a lost or copied key),
