@@ -64,16 +64,6 @@ async fn launch_while(
     (spec, parts.pop().expect("one part"))
 }
 
-fn check_gemini(spec: &WorkerLaunchSpec, part: &PluginAdmissions) {
-    assert_eq!(part.packages.len(), 1, "the readable connector was lost");
-    assert_eq!(part.packages[0].plugin_id, gemini());
-    assert_eq!(
-        spec.create.launch_profile.command_integrations,
-        [gemini_entry(true)],
-        "the readable connector lost its integration"
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_current_launch_keeps_the_connector_and_its_integration() {
     let daemon = daemon(Some(&["kalareach/gemini-cli"])).await;
@@ -81,7 +71,14 @@ async fn a_current_launch_keeps_the_connector_and_its_integration() {
         assert!(!snapshot(&daemon, &[]).await.is_partial());
     })
     .await;
-    check_gemini(&spec, &part);
+    assert_eq!(part.frame, spec.plugins.frame);
+    assert_eq!(part.packages.len(), 1, "the readable connector was lost");
+    assert_eq!(part.packages[0].plugin_id, gemini());
+    assert_eq!(
+        spec.create.launch_profile.command_integrations,
+        [gemini_entry(true)],
+        "the readable connector lost its integration"
+    );
     assert_eq!(part.frame.round.get(), 1);
     let notes = daemon.controller.catalogue_warnings().await;
     assert!(
@@ -120,6 +117,10 @@ async fn a_superseded_launch_sends_neither_the_connector_nor_its_integration() {
     assert!(
         spec.create.launch_profile.command_integrations.is_empty(),
         "obsolete command integration reached the worker"
+    );
+    assert_eq!(
+        part.frame, spec.plugins.frame,
+        "the launch header names the transmitted frame"
     );
     assert_eq!(part.frame.revision.get(), whole.revision);
     assert_eq!(part.frame.round.get(), 2, "expected a replacement frame");
@@ -213,5 +214,162 @@ async fn equivalent_partial_reads_keep_the_readable_integration() {
         assert_eq!(partial.packages[0].plugin_id, gemini());
     })
     .await;
-    check_gemini(&spec, &part);
+    assert_eq!(part.frame, spec.plugins.frame);
+    assert_eq!(part.packages.len(), 1);
+    assert_eq!(part.packages[0].plugin_id, gemini());
+    assert_eq!(
+        spec.create.launch_profile.command_integrations,
+        [gemini_entry(true)]
+    );
+}
+
+async fn disable(daemon: &Daemon, before: u64) {
+    let mut catalogue = daemon.controller.catalogue().catalogue().lock().await;
+    catalogue
+        .set_enabled(daemon.environment_id, &gemini(), false)
+        .await
+        .expect("disabled");
+    assert_eq!(
+        catalogue.admission_revision().expect("revision"),
+        before + 1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disable_without_a_new_snapshot_invalidates_the_launch() {
+    let daemon = daemon(Some(&["kalareach/gemini-cli"])).await;
+    let before = snapshot(&daemon, &[]).await;
+    assert_eq!(before.packages[0].plugin_id, gemini());
+    let (spec, part) = launch_while(
+        &daemon,
+        TestingPoint::LaunchReserved,
+        disable(&daemon, before.revision),
+    )
+    .await;
+    assert!(
+        part.packages.is_empty() && part.releases.is_empty(),
+        "unpublished disable left a candidate"
+    );
+    assert!(
+        spec.create.launch_profile.command_integrations.is_empty(),
+        "unpublished disable left an integration"
+    );
+    assert_eq!(part.frame, spec.plugins.frame);
+    assert_eq!(
+        part.frame.revision.get(),
+        before.revision + 1,
+        "the replacement omitted the new revision"
+    );
+    assert_eq!(part.frame.round.get(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disable_with_a_new_whole_snapshot_invalidates_the_launch() {
+    let daemon = daemon(Some(&["kalareach/gemini-cli"])).await;
+    let before = snapshot(&daemon, &[]).await;
+    assert_eq!(before.packages[0].plugin_id, gemini());
+    let (spec, part) = launch_while(&daemon, TestingPoint::LaunchReserved, async {
+        disable(&daemon, before.revision).await;
+        let after = snapshot(&daemon, &[]).await;
+        assert!(!after.is_partial() && after.packages.is_empty());
+        assert_eq!(after.revision, before.revision + 1);
+    })
+    .await;
+    assert!(
+        spec.create.launch_profile.command_integrations.is_empty(),
+        "published disable left an integration"
+    );
+    assert!(
+        part.packages.is_empty() && part.releases.is_empty(),
+        "published disable left a candidate"
+    );
+    assert_eq!(part.frame, spec.plugins.frame);
+    assert_eq!(
+        part.frame.revision.get(),
+        before.revision + 1,
+        "the replacement omitted the new revision"
+    );
+    assert_eq!(part.frame.round.get(), 2);
+}
+
+async fn enable_privacy(daemon: &Daemon) -> kr_protocol::privacy::PrivacyReport {
+    LocalClient::connect(&daemon.client_endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("connects")
+        .mutate(
+            Method::PrivacySet,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(daemon.environment_id),
+            &kr_protocol::privacy::PrivacySetParams { enabled: true },
+        )
+        .await
+        .expect("reaches daemon")
+        .expect("privacy enabled")
+        .to_typed()
+        .expect("report")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_privacy_change_during_launch_keeps_current_integrations_and_owes_cleanup() {
+    let daemon = daemon(Some(&["kalareach/gemini-cli"])).await;
+    let mut report = None;
+    let (spec, part) = launch_while(&daemon, TestingPoint::LaunchReserved, async {
+        report = Some(enable_privacy(&daemon).await);
+    })
+    .await;
+    let on = report.expect("the change completed");
+    assert!(spec.privacy.enabled, "launch missed the privacy change");
+    assert_eq!(spec.privacy.generation, on.generation);
+    assert!(
+        on.sessions
+            .iter()
+            .any(|owed| owed.session_id == spec.session_id)
+    );
+    assert_eq!(part.frame, spec.plugins.frame);
+    assert_eq!(part.packages[0].plugin_id, gemini());
+    assert_eq!(
+        spec.create.launch_profile.command_integrations,
+        [gemini_entry(true)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_catalogue_allows_a_private_launch_without_integrations() {
+    let daemon = daemon(Some(&["kalareach/gemini-cli"])).await;
+    let mut held = None;
+    let mut began = None;
+    let (spec, part) = launch_while(&daemon, TestingPoint::LaunchReserved, async {
+        let on = enable_privacy(&daemon).await;
+        assert!(on.enabled && on.generation.get() == 1);
+        held = Some(daemon.controller.catalogue().catalogue().lock().await);
+        began = Some(std::time::Instant::now());
+    })
+    .await;
+    drop(held);
+    assert!(
+        began.expect("lock acquired").elapsed() < Duration::from_secs(3),
+        "the launch waited for another exchange"
+    );
+    assert!(
+        part.packages.is_empty() && part.releases.is_empty(),
+        "busy catalogue supplied unverified admissions"
+    );
+    assert!(
+        spec.create.launch_profile.command_integrations.is_empty(),
+        "busy catalogue supplied an integration"
+    );
+    assert_eq!(part.frame, spec.plugins.frame);
+    assert!(
+        spec.privacy.enabled,
+        "unverified launch missed the privacy change"
+    );
+    assert_eq!(spec.privacy.generation.get(), 1);
+    let notes = daemon.controller.catalogue_warnings().await;
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains(&spec.session_id.to_string())
+                && note.contains("could not confirm")),
+        "missing verification warning: {notes:?}"
+    );
 }

@@ -38,6 +38,9 @@ use tokio::sync::oneshot;
 /// How long the rendezvous waits for the launcher to report the worker's identity.
 pub const LAUNCH_IDENTITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Leave the terminal available even when another operation holds the catalogue.
+const LAUNCH_REVISION_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
 fn launch_header(admissions: &[PluginAdmissions]) -> Result<AdmissionsHeader> {
     let first = admissions.first().ok_or_else(|| {
         ControllerError::supervision("the first admissions for this worker are empty")
@@ -401,21 +404,34 @@ impl Controller {
         // The session's command integrations are fixed here, when it is launched: from the
         // admissions its worker is handed first, read by a worker's own rules, and the
         // configuration in force now.
-        let fill = self.session_integrations(&admissions).await;
+        let deadline = tokio::time::Instant::now() + WORKER_EXCHANGE;
+        let fill = self.session_integrations(&admissions, deadline).await;
         create.launch_profile.command_integrations = fill.entries;
         let mut omitted = fill.omitted;
         let plugins = launch_header(&admissions)?;
-        // The privacy state this worker starts under, read now that its claim is accepted and as
-        // late as it can be before the specification is built. It is read on a thread that may
-        // block: a change of privacy mode holds the state's write side while it waits for the
-        // exchanges already admitted. A worker applies it before it starts its shell, and a change
-        // after this reaches it as the daemon's notice, which the session's obligation, recorded
-        // when the worker was asked for if privacy mode was on then and when it was turned on
-        // otherwise, keeps the daemon repeating until it is answered.
+        #[cfg(feature = "testing")]
+        self.catalogue
+            .reached(crate::catalogue::TestingPoint::LaunchReserved);
+        // A disable can advance the revision without a new snapshot. Hold the revision
+        // through the last epoch and live release checks, within the integration budget.
+        let deadline = deadline.min(tokio::time::Instant::now() + LAUNCH_REVISION_WAIT);
+        let mut held = self.catalogue.hold_revision_within(deadline).await.ok();
+
+        // Sample privacy after the catalogue wait. Never block a change of privacy mode
+        // with the catalogue held. If a writer intervenes, wait for its result and omit
+        // the admissions we can no longer verify. Later changes still reach this worker
+        // through the notices owed from its claim.
         let privacy = self.privacy.state();
-        let launched_under = tokio::task::spawn_blocking(move || privacy.now())
-            .await
-            .map_err(|error| ControllerError::supervision(error.to_string()))?;
+        let published = privacy.try_reading().map(|reading| reading.published());
+        let launched_under = match published {
+            Some(state) => state,
+            None => {
+                held = None;
+                tokio::task::spawn_blocking(move || privacy.now())
+                    .await
+                    .map_err(|error| ControllerError::supervision(error.to_string()))?
+            }
+        };
         self.local_access.launching(reservation.reservation_id);
         let mut specification = WorkerLaunchSpec {
             session_id: reservation.session_id,
@@ -450,14 +466,20 @@ impl Controller {
                 .filter(|entry| entry.enabled)
                 .map(|entry| entry.plugin_id),
         );
-        #[cfg(feature = "testing")]
-        self.catalogue
-            .reached(crate::catalogue::TestingPoint::LaunchReserved);
-        // Integration and privacy reads can outlast the reservation's catalogue evidence.
-        // Check after both waits, immediately before the specification goes to the worker.
         let session_id = reservation.session_id;
-        if !self.launch_current(session_id, plugins.frame) {
-            admissions = self.empty_launch(session_id, plugins.frame.revision.get());
+        let revision = held.as_ref().map(|(revision, _)| *revision);
+        if revision != Some(plugins.frame.revision.get())
+            || !self.launch_current(session_id, plugins.frame)
+        {
+            admissions = match revision {
+                Some(current) => self.empty_launch(session_id, current),
+                None => {
+                    self.note_admissions(format!(
+                        "session {session_id}: the host could not confirm the admissions before launch. The session starts without command integrations"
+                    ));
+                    self.reserve_empty_launch(session_id, plugins.frame.revision.get())
+                }
+            };
             specification.plugins = launch_header(&admissions)?;
             specification
                 .create
@@ -469,6 +491,7 @@ impl Controller {
         {
             self.note_admissions(note);
         }
+        drop(held);
         Ok((specification, admissions))
     }
 
@@ -479,6 +502,7 @@ impl Controller {
     async fn session_integrations(
         &self,
         admissions: &[PluginAdmissions],
+        deadline: tokio::time::Instant,
     ) -> crate::catalogue::integrations::Fill {
         let packages: Vec<kr_protocol::admission::AdmittedPackage> = admissions
             .iter()
@@ -496,7 +520,7 @@ impl Controller {
                 kr_ipc::install::registered_forwarder().as_deref(),
             )
         });
-        match tokio::time::timeout(WORKER_EXCHANGE, read).await {
+        match tokio::time::timeout_at(deadline, read).await {
             Ok(Ok(fill)) => fill,
             Ok(Err(_)) | Err(_) => {
                 self.note_admissions(

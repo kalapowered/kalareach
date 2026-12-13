@@ -355,7 +355,9 @@ async fn launched(daemon: &Daemon) -> WorkerLaunchSpec {
 
 /// Creates a session through the daemon from `request`, as [`launched`] does.
 async fn launched_from(daemon: &Daemon, request: SessionCreateParams) -> WorkerLaunchSpec {
-    handoff(daemon, request).await.0
+    let (spec, parts) = handoff(daemon, request).await;
+    assert!(parts.iter().all(|part| part.frame == spec.plugins.frame));
+    spec
 }
 
 /// Read the launch specification and the admissions it announces on the same connection.
@@ -443,10 +445,6 @@ async fn handoff(
             panic!("expected admissions after the launch specification");
         };
         assert_eq!(part.environment_id, daemon.environment_id);
-        assert_eq!(
-            part.frame, header.frame,
-            "the launch header names the transmitted frame"
-        );
         assert_eq!((part.part, part.parts), (number, header.parts));
         admissions.push(*part);
     }
