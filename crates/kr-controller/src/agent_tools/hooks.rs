@@ -235,7 +235,7 @@ fn runs_agent_hook(command: &str) -> bool {
 }
 
 /// Returns true when an element of a hook array runs `kr agent hook`.
-fn element_runs_agent_hook(element: &Value) -> bool {
+pub(super) fn element_runs_agent_hook(element: &Value) -> bool {
     let direct = element.get("command").and_then(Value::as_str);
     let nested = element
         .get("hooks")

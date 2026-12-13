@@ -636,3 +636,424 @@ fn an_older_promoted_journal_cannot_supersede_a_completed_removal() {
         assert_eq!(guided(), Prepared::InstallUser);
     }
 }
+
+#[cfg(unix)]
+fn resume_without_claim(
+    tree: &Tree,
+    target: &Path,
+) -> (AgentToolsRemoveResult, AgentToolsStatusResult) {
+    use std::cell::Cell;
+    thread_local! {
+        static TARGET: Cell<Option<PathBuf>> = const { Cell::new(None) };
+        static REFUSAL: Cell<Option<kr_flush::testing::RefusedFlushes>> = const { Cell::new(None) };
+    }
+    let mut installer = tree.installer();
+    let user = codex_params();
+    let installation = installer.install(&user).expect("install");
+    assert!(installation.unresolved.is_empty());
+    let before = fs::read(target).expect("installed");
+    assert!(
+        installation
+            .manifest
+            .operations
+            .iter()
+            .any(|op| names_path(op.path(), target))
+    );
+    let hooks = fs::read_to_string(codex_hooks(tree)).expect("hooks");
+    assert_eq!(owned(&hooks).len(), 5);
+    let server = fs::read_to_string(tree.home().join(".codex/config.toml")).expect("server");
+    assert!(server.contains("[mcp_servers.kalareach]"));
+
+    // Refuse the flush after the journal rename, before the corresponding undo.
+    TARGET.set(Some(target.to_owned()));
+    installer.before_journal_write = Some(|journal, state| {
+        if state != InstallationState::Removing {
+            return;
+        }
+        let old = read_record(&fs::read_to_string(journal).expect("journal")).expect("record");
+        if old.state != InstallationState::Removing {
+            return;
+        }
+        let Some(target) = TARGET.take() else { return };
+        if removal_order(&old.manifest.operations)
+            .first()
+            .is_some_and(|op| names_path(op.path(), &target))
+        {
+            REFUSAL.set(Some(kr_flush::testing::refuse_flushes_of(
+                journal.parent().expect("directory"),
+            )));
+        } else {
+            TARGET.set(Some(target));
+        }
+    });
+    let prepared = installer.prepare(&user, Change::Remove).expect("admitted");
+    let (actor, id, digest) = dispatch(&installer, &user, prepared);
+    let stopped = installer.apply(&user, prepared, &actor, id, &digest);
+    drop(REFUSAL.take().expect("the undo journal reached the target"));
+    assert!(matches!(stopped, Err(ControllerError::Uncertain { .. })));
+    let restarted = tree.installer();
+    let remaining = restarted.recorded(&user).expect("read").expect("record");
+    assert_eq!(remaining.state, InstallationState::Removing);
+    assert!(
+        !remaining
+            .manifest
+            .operations
+            .iter()
+            .any(|op| names_path(op.path(), target))
+    );
+    assert_eq!(fs::read(target).expect("not undone"), before);
+    assert!(matches!(
+        restarted
+            .retained(&actor, id, &digest)
+            .into_answer_for_test(),
+        Err(ControllerError::Uncertain { .. })
+    ));
+
+    let fresh = restarted.prepare(&user, Change::Remove).expect("admitted");
+    let (actor, id, digest) = dispatch(&restarted, &user, fresh);
+    let answer = restarted
+        .apply(&user, fresh, &actor, id, &digest)
+        .expect("resume");
+    let report: AgentToolsRemoveResult = answer.to_typed().expect("removal report");
+    assert!(
+        !report
+            .removed
+            .iter()
+            .any(|op| names_path(op.path(), target))
+    );
+    let later = tree.installer();
+    assert_eq!(
+        later
+            .retained(&actor, id, &digest)
+            .into_answer_for_test()
+            .expect("replay")
+            .expect("receipt"),
+        answer
+    );
+    assert!(matches!(
+        later.prepare(&user, Change::User(InstallIntent::Setup)),
+        Ok(Prepared::Skip(_))
+    ));
+    assert!(later.prepare(&user, Change::Install).is_err());
+    let status = later.status(&user).expect("status");
+    assert!(!status.installed && status.removal.is_empty());
+    assert_eq!(fs::read(target).expect("unclaimed"), before);
+    (report, status)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_resumed_removal_reports_the_hook_it_cannot_undo() {
+    let tree = Tree::create();
+    let path = codex_hooks(&tree);
+    let (report, _) = resume_without_claim(&tree, &path);
+    assert!(
+        report
+            .retained
+            .iter()
+            .any(|line| line.contains(&display(&path))),
+        "the resumed removal omitted the live hook"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn status_reports_the_hook_left_by_a_resumed_removal() {
+    let tree = Tree::create();
+    let path = codex_hooks(&tree);
+    let (_, status) = resume_without_claim(&tree, &path);
+    assert!(
+        status
+            .drift
+            .iter()
+            .any(|line| line.contains(&display(&path))),
+        "status omitted the live hook"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_resumed_removal_reports_the_server_it_cannot_undo() {
+    let tree = Tree::create();
+    let path = tree.home().join(".codex/config.toml");
+    let (report, _) = resume_without_claim(&tree, &path);
+    assert!(
+        report
+            .retained
+            .iter()
+            .any(|line| line.contains(&display(&path))),
+        "the resumed removal omitted the live server"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn status_reports_the_server_left_by_a_resumed_removal() {
+    let tree = Tree::create();
+    let path = tree.home().join(".codex/config.toml");
+    let (_, status) = resume_without_claim(&tree, &path);
+    assert!(
+        status
+            .drift
+            .iter()
+            .any(|line| line.contains(&display(&path))),
+        "status omitted the live server"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_resumed_removal_reports_the_skill_it_cannot_undo() {
+    let tree = Tree::create();
+    let path = tree
+        .installer()
+        .layout(&codex_params())
+        .expect("layout")
+        .skills
+        .join("SKILL.md");
+    let (report, _) = resume_without_claim(&tree, &path);
+    assert!(
+        report
+            .retained
+            .iter()
+            .any(|line| line.contains(&display(&path))),
+        "the resumed removal omitted the skill file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn status_reports_the_skill_left_by_a_resumed_removal() {
+    let tree = Tree::create();
+    let path = tree
+        .installer()
+        .layout(&codex_params())
+        .expect("layout")
+        .skills
+        .join("SKILL.md");
+    let (_, status) = resume_without_claim(&tree, &path);
+    assert!(
+        status
+            .drift
+            .iter()
+            .any(|line| line.contains(&display(&path))),
+        "status omitted the skill file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_retry_checks_only_the_claims_a_previous_removal_released() {
+    let tree = Tree::create();
+    let installer = tree.installer();
+    let user = codex_params();
+    put_codex_hooks(&tree, HAND_WRITTEN);
+    installer.install(&user).expect("install");
+    let stopped = kr_flush::testing::refuse_flushes_of(installer.records.clone());
+    assert!(installer.remove(&user).is_err());
+    drop(stopped);
+    let retry = tree.installer().remove(&user).expect("retry");
+    assert!(
+        retry.retained.is_empty(),
+        "reported a claim still awaiting undo"
+    );
+    assert!(!retry.removed.is_empty());
+    let status = tree.installer().status(&user).expect("status");
+    assert!(!status.installed && status.removal.is_empty());
+    assert!(status.drift.is_empty(), "reported unrelated settings");
+    assert_eq!(
+        fs::read_to_string(codex_hooks(&tree)).expect("settings"),
+        HAND_WRITTEN
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_cannot_reclaim_matching_files_or_grant_a_reinstall() {
+    let tree = Tree::create();
+    let user = codex_params();
+    let path = tree.home().join(".codex/config.toml");
+    let (_, status) = resume_without_claim(&tree, &path);
+    assert!(
+        status
+            .drift
+            .iter()
+            .any(|line| line.contains("matching tool server")),
+        "missing match"
+    );
+    let installer = tree.installer();
+    let original = fs::read(&path).expect("server");
+    let retry = installer.remove(&user).expect("new removal");
+    assert!(retry.removed.is_empty());
+    assert_eq!(
+        retry.retained, status.drift,
+        "new request forgot the warning"
+    );
+    assert!(
+        installer
+            .prepare(&user, Change::User(InstallIntent::Explicit))
+            .is_err(),
+        "adopted unclaimed server"
+    );
+    assert_eq!(fs::read(&path).expect("intact"), original);
+    fs::rename(&path, path.with_extension("saved")).expect("owner moves the entry aside");
+    assert!(
+        installer
+            .status(&user)
+            .expect("checked again")
+            .drift
+            .is_empty()
+    );
+    assert!(matches!(
+        user_change(&installer, &user, InstallIntent::Setup),
+        AgentToolsInstallUserResult::LeftOff { .. }
+    ));
+    assert!(
+        matches!(user_change(&installer,&user,InstallIntent::Explicit), AgentToolsInstallUserResult::Install{install} if install.unresolved.is_empty())
+    );
+    let status = tree.installer().status(&user).expect("reinstalled");
+    assert!(status.installed && status.drift.is_empty());
+    assert_eq!(
+        fs::read(path.with_extension("saved")).expect("moved"),
+        original
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unknown_settings_are_reported_without_exposing_their_contents() {
+    let tree = Tree::create();
+    let installer = tree.installer();
+    let user = codex_params();
+    installer.remove(&user).expect("record choice");
+    let hooks = codex_hooks(&tree);
+    let server = tree.home().join(".codex/config.toml");
+    put_codex_hooks(&tree, r#"{"hooks":{},"hooks":{"secret":[]}}"#);
+    fs::write(&server, "[mcp_servers\nsecret").expect("ambiguous settings");
+    let unknown = || {
+        let status = tree.installer().status(&user).expect("status");
+        assert_eq!(status.drift.len(), 2, "missed an unreadable document");
+        for path in [&hooks, &server] {
+            assert!(
+                status
+                    .drift
+                    .iter()
+                    .any(|line| line.contains(&display(path)) && line.contains("Could not verify")),
+                "missing a private warning"
+            );
+        }
+        assert!(
+            !status.drift.join("").contains("secret"),
+            "exposed document contents"
+        );
+        assert_eq!(
+            tree.installer().remove(&user).expect("repeat").retained,
+            status.drift
+        );
+    };
+    unknown();
+    put_codex_hooks(&tree, r#"{"hooks":{"Stop":[{"hooks":"secret"}]}}"#);
+    unknown();
+    for path in [&hooks, &server] {
+        fs::File::create(path)
+            .unwrap()
+            .set_len(4 * 1024 * 1024 + 1)
+            .unwrap();
+    }
+    unknown();
+    use std::os::unix::fs::PermissionsExt as _;
+    for path in [&hooks, &server] {
+        fs::write(path, "{}").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    unknown();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_cannot_redirect_the_report_to_another_directory_or_file() {
+    use std::os::unix::fs::symlink;
+    let tree = Tree::create();
+    let user = codex_params();
+    let installer = tree.installer();
+    installer.remove(&user).expect("record choice");
+    let elsewhere = tree.home().join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("other directory");
+    let target = elsewhere.join("hooks.json");
+    fs::write(&target, "{}").expect("valid settings");
+    let parent = tree.home().join(".codex");
+    let path = codex_hooks(&tree);
+    symlink(&elsewhere, &parent).expect("linked parent");
+    let check = || {
+        let status = tree.installer().status(&user).expect("status");
+        assert!(
+            status
+                .drift
+                .iter()
+                .any(|line| line.contains(&display(&path)) && line.contains("Could not verify")),
+            "followed a link to an empty document"
+        );
+        assert!(!status.drift.join("").contains("elsewhere"));
+        assert!(installer.remove(&user).expect("repeat").removed.is_empty());
+        assert_eq!(fs::read_to_string(&target).expect("private"), "{}");
+    };
+    check();
+    fs::remove_file(&parent).expect("unlink");
+    fs::create_dir(&parent).expect("real parent");
+    symlink(&target, &path).expect("linked document");
+    check();
+}
+
+#[test]
+fn a_replacement_cannot_acquire_an_undo_claim_from_its_location() {
+    let tree = Tree::create();
+    let user = params(AgentTarget::ClaudeCode, InstallScope::User);
+    let installer = tree.installer();
+    installer.remove(&user).expect("record choice");
+    let skill = installer.layout(&user).expect("layout").skills;
+    fs::create_dir_all(&skill).expect("directory");
+    let path = skill.join("SKILL.md");
+    let config = tree.home().join(".claude.json");
+    let other = r#"{"mcpServers":{"kalareach":{"command":"secret"}}}"#;
+    fs::write(&config, other).expect("other server");
+    fs::write(&path, "secret").expect("different file");
+    let report = tree.installer().remove(&user).expect("no claims");
+    let status = tree.installer().status(&user).expect("status");
+    assert_eq!(status.drift, report.retained);
+    assert_eq!(status.drift.len(), 2);
+    assert!(
+        status
+            .drift
+            .iter()
+            .any(|line| line.contains("different tool server")),
+        "claimed a different server"
+    );
+    assert!(
+        status
+            .drift
+            .iter()
+            .any(|line| line.contains("different file")),
+        "claimed a different file"
+    );
+    assert!(!status.drift.join("").contains("secret"));
+    assert_eq!(fs::read_to_string(&config).expect("other server"), other);
+    assert_eq!(fs::read_to_string(&path).expect("different file"), "secret");
+    fs::write(&path, SKILL_MD).expect("matching replacement");
+    let status = installer.status(&user).expect("status");
+    assert!(
+        status
+            .drift
+            .iter()
+            .any(|line| line.contains("matching skill file")),
+        "missing identical replacement"
+    );
+    assert!(status.removal.is_empty() && !status.installed);
+    assert!(
+        installer
+            .remove(&user)
+            .expect("no claim")
+            .removed
+            .is_empty()
+    );
+    assert_eq!(fs::read_to_string(path).expect("replacement"), SKILL_MD);
+}

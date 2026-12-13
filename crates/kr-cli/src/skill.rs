@@ -354,9 +354,15 @@ pub fn manifest_lines(manifest: &ChangeManifest) -> Vec<Line> {
 #[must_use]
 pub fn status_lines(result: &AgentToolsStatusResult) -> Vec<Line> {
     if !result.installed {
+        let state = if result.drift.is_empty() {
+            "is not installed"
+        } else {
+            "has no confirmed installation"
+        };
         let mut lines = vec![stdout_line!(
-            "{} is not installed for {} at {} scope",
+            "{} {} for {} at {} scope",
             kr_protocol::skill::SKILL_NAME,
+            state,
             result.agent.as_str(),
             result.scope.as_str()
         )];
@@ -401,8 +407,14 @@ pub fn status_lines(result: &AgentToolsStatusResult) -> Vec<Line> {
 /// Renders a removal as lines for a person.
 #[must_use]
 pub fn remove_lines(result: &AgentToolsRemoveResult) -> Vec<Line> {
+    let summary = if result.retained.is_empty() {
+        "removed"
+    } else {
+        "removal report for"
+    };
     let mut lines = vec![stdout_line!(
-        "removed {} for {} at {} scope",
+        "{} {} for {} at {} scope",
+        summary,
         kr_protocol::skill::SKILL_NAME,
         result.agent.as_str(),
         result.scope.as_str()
@@ -411,7 +423,7 @@ pub fn remove_lines(result: &AgentToolsRemoveResult) -> Vec<Line> {
         lines.push(stdout_line!("  undone    {}", describe(change)));
     }
     for note in &result.retained {
-        lines.push(stdout_line!("  kept      {}", asked_path(note)));
+        lines.push(stdout_line!("  review    {}", asked_path(note)));
     }
     lines
 }

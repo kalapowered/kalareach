@@ -633,3 +633,43 @@ async fn a_build_outside_a_store_stops_the_hooks_alone_and_leaves_the_persons_ho
         foreign
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_remaining_hook_is_visible_in_both_removal_and_status() {
+    let setup = Setup::start().await;
+    let remove = ["remove", "--agent", "codex", "--scope", "user"];
+    let status = ["status", "--agent", "codex", "--scope", "user"];
+    setup.skill(&remove);
+    let path = setup.home.join(".codex/hooks.json");
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("settings");
+    let bytes = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/secret/kr agent hook codex"}]}]}}"#;
+    std::fs::write(&path, bytes).expect("hook");
+    let report = setup.skill(&remove);
+    let after = setup.skill_document(&status);
+    assert_eq!(after["ok"], false);
+    assert_eq!(after["status"]["installed"], false);
+    assert_eq!(after["status"]["removal"], serde_json::json!([]));
+    assert_eq!(report["remove"]["removed"], serde_json::json!([]));
+    assert_eq!(report["remove"]["retained"], after["status"]["drift"]);
+    let notes = after["status"]["drift"].as_array().expect("warnings");
+    assert_eq!(notes.len(), 1);
+    let note = notes[0].as_str().expect("hook warning");
+    assert!(note.contains("hooks.json") && note.contains("may still run"));
+    assert!(!note.contains("/secret/"));
+    for (verb, heading) in [
+        ("remove", "removal report for"),
+        ("status", "has no confirmed installation"),
+    ] {
+        let output = setup.kr(&["skill", verb, "--agent", "codex", "--scope", "user"]);
+        let text = String::from_utf8(output.stdout).expect("text");
+        assert!(
+            text.lines()
+                .next()
+                .is_some_and(|line| line.contains(heading)),
+            "the command claimed a clean result"
+        );
+        assert!(text.contains("may still run") && text.contains("hooks.json"));
+        assert!(!text.contains("/secret/"));
+    }
+    assert_eq!(std::fs::read_to_string(path).expect("unchanged"), bytes);
+}
