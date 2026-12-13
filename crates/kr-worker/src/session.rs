@@ -6090,7 +6090,9 @@ impl Session {
         // a combining mark follows it. Nothing follows a session that is closing, so what it holds
         // is final: it is settled and delivered here, before the closure is, which is what lets
         // the closure follow every byte of output an attachment is owed.
-        let _ = self.quiesce_output();
+        if self.check_output(0).is_ok() {
+            let _ = self.quiesce_output();
+        }
         // One last look before the record is written, so a process that started late is still
         // accounted for.
         self.observe_owned();
@@ -6641,9 +6643,8 @@ mod tests {
         );
     }
 
-    /// A session over the journal at `journal`, which nothing launches: no process runs.
+    /// A prepared session whose caller decides whether to launch a shell.
     fn session_over(journal: &std::path::Path, spool: &std::path::Path) -> super::Session {
-        std::fs::create_dir_all(spool).expect("the spool directory");
         super::Session::open(super::SessionConfig {
             session_id: kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),
             session_epoch: kr_protocol::ids::SessionEpoch::V1,
@@ -6663,6 +6664,96 @@ mod tests {
             time: crate::action::time::TimeSources::system(),
         })
         .expect("opens the session")
+    }
+
+    #[test]
+    fn an_inconsistent_cursor_refuses_output_before_either_stream_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = session_over(
+            &directory.path().join("journal.sqlite"),
+            &directory.path().join("spool"),
+        );
+        session.ingest_output(b"a").unwrap();
+        // Leave a control sequence open: neither committed nor settled is the raw offset.
+        session.ingest_output(b"\x1b[").unwrap();
+        session.ingest_output(b"31m").unwrap();
+        let cursor = session.output_cursor();
+        assert_eq!(session.engine.read_offset(), cursor);
+        let _ = session
+            .engine
+            .feed(cursor, b"x", super::InputDomain::shut_gate());
+        let held = session.engine.output_cursor();
+        assert!(
+            session.ingest_output(b"ignored").is_err(),
+            "inconsistent cursor admitted output"
+        );
+        assert_eq!(session.output_cursor(), cursor);
+        assert_eq!(session.engine.read_offset(), cursor + 1);
+        assert_eq!(session.engine.output_cursor(), held);
+        assert_eq!(
+            session.history_page(0, 100).unwrap().bytes.as_slice(),
+            b"a\x1b[31m"
+        );
+        assert!(
+            session.launch().is_err(),
+            "an inconsistent cursor allowed a launch"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_live_cursor_failure_fences_input_and_finishes_the_stop() {
+        use kr_protocol::session::{ClosureReason, SessionState};
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = session_over(
+            &directory.path().join("journal.sqlite"),
+            &directory.path().join("spool"),
+        );
+        let release = directory.path().join("release");
+        let marker = crate::testing::shell_quoted(&release);
+        session.config.shell = crate::testing::posix_script(&format!(
+            "n=0; while [ ! -f {marker} ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done; printf rejected; sleep 60"
+        ));
+        session.launch().expect("shell");
+        let runtime = Arc::new(
+            crate::runtime::SessionRuntime::start(
+                session,
+                Arc::new(kr_ipc::clock::SystemSharedClock),
+            )
+            .unwrap(),
+        );
+        {
+            let mut held = runtime.session();
+            assert_eq!(held.state(), SessionState::Live);
+            let _ = held.engine.feed(0, b"x", super::InputDomain::shut_gate());
+        }
+        std::fs::write(release, b"go").unwrap();
+        let record =
+            tokio::time::timeout(std::time::Duration::from_secs(45), runtime.wait_closed())
+                .await
+                .expect("cursor fault did not close the session");
+        assert_eq!(record.reason, ClosureReason::WorkerCrash);
+        assert_eq!(runtime.state(), SessionState::Closed);
+        let (again, gate) = runtime.close(ClosureReason::CloseRequested);
+        assert!(!again.initiated);
+        assert_eq!(again.closure, Some(record));
+        gate.release();
+        let session = runtime.session();
+        assert_eq!(session.output_cursor(), 0);
+        assert_eq!(session.engine.read_offset(), 1);
+        assert_eq!(
+            session.engine.output_cursor(),
+            0,
+            "closing sent uncommitted text"
+        );
+        assert!(
+            session
+                .history_page(0, 100)
+                .unwrap()
+                .bytes
+                .as_slice()
+                .is_empty()
+        );
     }
 
     /// A session that closes in order while an agent's wait stands journals an `ended` row for the

@@ -531,10 +531,10 @@ fn wait_for_room(
 struct ReadProgress {
     /// Bytes the read loop has taken from the terminal. A read and its count are one step under
     /// this lock; see [`ReadCounter::read`].
-    read: Arc<Mutex<u64>>,
+    read: Arc<Mutex<u128>>,
     /// Bytes the session has ingested, counted once each batch has been handed to every attachment.
     /// The ingestion owns the sending side, so this ends when the ingestion does.
-    ingested: tokio::sync::watch::Receiver<u64>,
+    ingested: tokio::sync::watch::Receiver<u128>,
     /// The pauses this host's own tests arm inside a closure's drain.
     #[cfg(feature = "testing")]
     pauses: Arc<RuntimePauses>,
@@ -568,7 +568,7 @@ impl ReadProgress {
 
 /// The read loop's side of [`ReadProgress`].
 struct ReadCounter {
-    read: Arc<Mutex<u64>>,
+    read: Arc<Mutex<u128>>,
     #[cfg(feature = "testing")]
     pauses: Arc<RuntimePauses>,
 }
@@ -592,7 +592,9 @@ impl ReadCounter {
         {
             #[cfg(feature = "testing")]
             self.pauses.after_read();
-            *read += taken as u64;
+            // Pending reads can extend beyond the last representable session
+            // cursor before ingestion refuses the overflowing batch.
+            *read += taken as u128;
         }
         result
     }
@@ -1081,7 +1083,7 @@ impl SessionRuntime {
         // decoupled by their own queues, and a worker that cannot ingest stops reading rather than
         // growing without limit or discarding bytes.
         let (output_sender, mut output_receiver) = mpsc::channel::<ReadEvent>(READ_QUEUE_DEPTH);
-        let (ingested_sender, ingested) = tokio::sync::watch::channel(0_u64);
+        let (ingested_sender, ingested) = tokio::sync::watch::channel(0_u128);
         let progress = ReadProgress {
             read: Arc::new(Mutex::new(0)),
             ingested,
@@ -1509,7 +1511,7 @@ impl SessionRuntime {
                         // Something in this session is running. Whatever it is may be a process
                         // that was not there at the last observation.
                         ingest.sink.activity.note();
-                        let length = bytes.len() as u64;
+                        let length = bytes.len() as u128;
                         // The batch is recorded with the session held, and what is recorded can
                         // include a host event committed to the journal. That wait is made on a
                         // thread the executor can do without, so it takes nothing from the
