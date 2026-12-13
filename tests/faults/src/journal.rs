@@ -169,8 +169,8 @@ impl JournalFixture {
         text
     }
 
-    /// Makes the store at `path`, which must not exist yet: the SQL, then the fault or its
-    /// control.
+    /// Builds the store from its SQL, then applies the fault or its control.
+    /// Use a new path or the empty file the worker reserved for this fixture.
     ///
     /// # Errors
     ///
