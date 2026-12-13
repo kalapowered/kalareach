@@ -1904,6 +1904,17 @@ qualification may not do.
    the root shell and reports itself ready. The daemon records the worker's public key inside the
    same transaction that marks the session live, then publishes the descriptor.
 
+Each new execution is given a new session identifier, and starts with an empty output spool at
+cursor zero. On launch, the worker attempts to create the output spool directory for the
+session. The session will not launch if the directory already exists, even if it is empty,
+damaged, or if all of its segments have been evicted. The session will also not launch if the
+journal file already exists at the expected path, even if the spool directory is missing. This
+also applies if the path is a link or if a SQLite sidecar exists.
+
+A matching privacy record will not authorise a new execution for a session. When the worker
+finds an occupied store, it will not attempt to recover the journal or modify the privacy
+record, and will not launch the shell or write a new closure for that attempt.
+
 The create token is the request's action identifier. A retry with the same payload resolves to the
 same reservation; the same token with a different payload is refused rather than becoming a second
 session. A lost reply never causes a second launch.
@@ -5148,9 +5159,12 @@ when that reading, five to six minutes old, is taken again.
 Eviction is not quiet. A retention pass records the cursor range it took and the bound that took
 it, and a reader asking for a cursor inside that range is told both: `history.page` returns the
 range as a gap with a cause. A spool that has evicted everything writes down where its output got
-to before it deletes what supports that, so a session reopened over an empty directory continues
-its cursor and reports the range that went rather than starting again at nought. The boundary it
-writes is where the session's output reached, including output the spool did not take.
+to before it deletes what supports that. The boundary it writes is where the session's output
+reached, including output the spool did not take.
+
+When the last segment is evicted, the archive can still read the stored output boundary and
+report a gap for the missing range. This preserves the cursor position for reading session
+history.
 
 A hole *inside* the retained range is reported too. A range between two segments that nothing holds,
 whether a segment deleted from under the session or lost with its disk or a newest segment gone past
@@ -6066,11 +6080,15 @@ store joins at that notice. If privacy mode has changed after the specification 
 learns about it the same way it does for any other session, via the tick.
 
 When a current worker creates a fresh journal and output spool, it records the launch generation
-before starting the shell, even if privacy mode is off. If it recovers the session with a
-matching off record, it will keep the existing history for the session. If the launch and the
-record both say privacy mode is off but have different generations, the worker will not start
-the shell. If it cannot read the record and the launch says privacy mode is off, it can start
-the shell with retained content withheld.
+before starting the shell, even if privacy mode is off.
+
+If the worker creates a fresh spool and finds no evidence of a previous journal, a [first
+launch](#creating-a-session) with privacy mode off can proceed even if the worker cannot create
+a usable journal (eg. because there is a directory at the journal path). In this case, output
+can be shown in the live terminal but no output will be stored in the output history while the
+privacy state is unresolved. The session can still be stopped with an authorised stop message.
+When privacy mode is enabled, the shell will only be launched after the privacy generation has
+been durably recorded.
 
 If a running worker already has privacy mode off and receives a newer off generation, it cannot
 confirm what happened in between. It will stop retaining output and withhold output history and
@@ -6154,10 +6172,11 @@ section names the live screen, which is not cleared, and the other things the st
 A cleanup that could not finish is not a cleanup that finished. A redaction the store refused and
 a spool file this host could not unlink are both content privacy mode was asked to remove and has
 not, and they are kept apart: each is retried on the host's own maintenance tick and cleared only
-by its own success, so a redaction that works does not settle a spool that did not empty. A
-session reopened under privacy mode, or one whose privacy state this host could not read, owes
-both, because an enabling that was interrupted leaves content behind and nothing on disk says
-whether it did.
+by its own success, so a redaction that works does not settle a spool that did not empty.
+
+When the worker opens the stores again for maintenance and the record says privacy mode is on,
+it must finish cleaning up retained output and settled receipt content. If the privacy record
+cannot be read, the worker withholds that content until the privacy state can be ascertained.
 
 What stays is named rather than silently retained, in two places. The report's `kept` list names
 what the three services that privacy mode takes through the steps keep, each with its reason: the record of each backup generation
@@ -6427,9 +6446,8 @@ It reconstructs nothing, and the new generation is what keeps the private interv
 refused afterwards: leaving the generation where it was would make every answer admitted during
 privacy mode acceptable the moment privacy mode ended.
 
-A session reopened with privacy mode on does not start retaining again, and one whose privacy
-state this host could not read does not either: not knowing whether privacy mode is on is not a
-reason to keep output.
+A live worker stops retaining new output while privacy mode is on or while it cannot establish
+the privacy state.
 
 ### What privacy mode does not reach
 
@@ -7949,7 +7967,17 @@ a worker alone for the same reason. No worker is killed because the daemon resta
 registry records that did not answer at start, for example because it was busy, is looked for again
 by the next read of its session, the session list, a local caller's prompt or a device's link, and
 one of these adopts it once it is free. Until then paired devices cannot open the session and
-`kr doctor` counts it as quarantined. The session loses nothing.
+`kr doctor` counts it as quarantined.
+
+After a daemon restart or update, the daemon can authenticate and adopt a surviving worker for
+the session. If the shell is still running, the same worker keeps it and maintains the
+pseudo-terminal, the terminal parser and its position in the output stream.
+
+If the worker process crashes, the session will be ended. Once the host has confirmed that the
+worker is no longer running and taken recovery ownership, it can recover the journal and perform
+cleanup. The [archive](#the-archive-service) serves authorised reads of retained history subject
+to privacy and retention limits. Reopening the stores cannot restart the shell or feed the
+previous output stream into a new parser. To run another command, start a new session.
 
 A worker accepts its current generation again only after a fresh challenge, which fences that
 generation's previous connection; it refuses a lower generation and requires a strictly higher one
