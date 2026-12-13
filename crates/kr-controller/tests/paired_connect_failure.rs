@@ -21,15 +21,6 @@ use net_support::{
     proposal,
 };
 
-/// The text a panic carries.
-fn said(panic: Box<dyn std::any::Any + Send>) -> String {
-    panic
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
-        .expect("a panic with a message")
-}
-
 /// The forms a secret of 32 bytes can take in a line.
 fn forms(name: &str, bytes: &[u8; 32]) -> Vec<(String, String)> {
     let hex = bytes
@@ -57,7 +48,7 @@ fn forms(name: &str, bytes: &[u8; 32]) -> Vec<(String, String)> {
 }
 
 /// A device whose endpoint is shut cannot make a connection, so the helper gives up at its first
-/// attempt, and the panic says what it knows and holds nothing a person keeps secret.
+/// attempt, and the report says what it knows and holds nothing a person keeps secret.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_connect_that_fails_for_good_names_its_layer_its_chain_and_its_attempts() {
     let owner = DeviceKeys::generate().expect("owner keys");
@@ -74,11 +65,10 @@ async fn a_connect_that_fails_for_good_names_its_layer_its_chain_and_its_attempt
     tracing::debug!(target: "kr_transport::listener", "a planted line of the host");
     dial.shut_its_endpoint().await;
 
-    let failed = tokio::spawn(async move { dial.dial().await }).await;
-    let message = match failed {
-        Err(error) if error.is_panic() => said(error.into_panic()),
-        _ => panic!("the connect of a device whose endpoint is shut fails for good"),
+    let Err(failed) = net_support::connect_report::dial(&dial).await else {
+        panic!("the connect of a device whose endpoint is shut fails for good");
     };
+    let message = failed.report();
 
     let offered = format!("the dial offered: {:?}", host.network().bound_sockets());
     for (part, wanted) in [
