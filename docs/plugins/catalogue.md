@@ -378,13 +378,19 @@ a package runs against an application:
   organisation's adapter allowlist where an applied policy states one;
 - its declarative rules **recognise** what is running.
 
-The control daemon decides what is admitted, from the catalogue's current records, and hands each
-session's worker the whole set with the state of every release a live binding holds: with the
-worker's launch, after every change that could alter it, and every 30 seconds while the worker has
-not answered at the current admission revision or holds a release no installation describes.
+The control daemon selects a set of packages from the records of the current catalogue, and
+makes this set available to each worker as a snapshot. An update includes the state of each
+release reported live. The snapshot is sent to the worker when it is launched, and is updated
+when changes are made that may affect it. Every half-minute, the control daemon checks to see
+whether there are workers that have not yet answered at the current admission revision, or
+which indicate that a binding is due to end or that they have a release with no corresponding
+installation.
 
-If an index needed for admission cannot be read, the host controller will send a partial snapshot
-and keep retrying until the worker responds to a complete one. A worker that supports unknown revocations can
+In the event that the controller is unable to read the index required to generate a complete
+snapshot, it issues a partial snapshot and arranges to check again for each registered worker
+(including those that are responding to an earlier snapshot) until each acknowledges a
+current, complete snapshot.
+A worker that supports unknown revocations can
 still use packages from readable catalogues. Older workers simply won't get any candidate
 packages for that update. See the [runtime guide](runtime.md#while-an-index-cannot-be-read) for
 details on how this affects matching, caching and recovery.
