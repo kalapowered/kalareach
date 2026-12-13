@@ -6524,7 +6524,7 @@ mod native_bridges {
         let evidence = kr_controller::catalogue::evidence::Evidence {
             repositories,
             warnings: vec!["a catalogue whose index cannot be read".to_owned()],
-            tester: Default::default(),
+            exclusions: Default::default(),
         };
         kr_controller::config::catalogue::check(Some(&evidence), EnrolmentBudgets::default())
             .remedy()
