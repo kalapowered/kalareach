@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use kr_client::services::account::{AccountToken, IssuedGrant, RefreshToken};
 use kr_client::services::storage::STORAGE_PART_SIZE_BYTES;
+use kr_client::services::voice::VOICE_METADATA_PATH;
 use kr_client::services::{
     BackupManifestService, HttpService, ManagedBackupManifestService, ServiceFuture, ServiceHttp,
     ServiceSigner, managed_response_limits,
@@ -10268,21 +10269,41 @@ async fn storage_that_moves_between_the_managed_service_and_one_the_owner_runs_l
         .clone()
         .expect("the managed voice client");
     let before_voice = managed.web().arrived().len();
-    let _ = voice.terms().await;
+    // Record the account presented to the broker and return a real refusal before route dispatch.
+    managed.web().fail(
+        VOICE_METADATA_PATH,
+        1,
+        Moment::Refuse {
+            status: 429,
+            code: "RATE_LIMITED",
+            retry_after_seconds: None,
+        },
+    );
+    let refused = voice
+        .terms()
+        .await
+        .expect_err("the broker refused the terms request");
+    assert_eq!(refused.code(), ErrorCode::RateLimited);
+    assert_eq!(refused.service_code(), Some("RATE_LIMITED"));
+    assert_eq!(managed.web().requests_to(VOICE_METADATA_PATH), 1);
     let presented: Vec<_> = managed
         .web()
         .arrived()
         .into_iter()
         .skip(before_voice)
-        .filter_map(|request| request.token)
         .collect();
     assert!(
-        presented.iter().any(|token| token == TOKEN),
-        "the managed token went to managed voice after the move: {presented:?}"
+        presented
+            .iter()
+            .any(|request| request.path == VOICE_METADATA_PATH
+                && request.token.as_deref() == Some(TOKEN)),
+        "the managed token went to managed voice after the move"
     );
     assert!(
-        presented.iter().all(|token| token != OWNER_TOKEN),
-        "the owner's token went to no managed request: {presented:?}"
+        presented
+            .iter()
+            .all(|request| request.token.as_deref() != Some(OWNER_TOKEN)),
+        "the owner's token went to no managed request"
     );
 
     // The setup was made for the managed service, so the host holds back and says so.

@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use kr_client::services::AccountToken;
 use kr_client::services::account::{AccountService, IssuedGrant, RefreshToken};
+use kr_client::services::voice::VOICE_METADATA_PATH;
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::backup_read::{BackupReadParams, BackupReadResult};
 use kr_protocol::error::ErrorCode;
@@ -25,7 +26,7 @@ use kr_protocol::hostinfo::configuration::ConfigurationDocument;
 use kr_protocol::hostinfo::{DoctorStatus, HostDoctorResult};
 use kr_protocol::method::Method;
 use kr_protocol::scalars::{Nullable, Uuid};
-use kr_service_stand_in::{Served, TOKEN, serve};
+use kr_service_stand_in::{Moment, Served, TOKEN, serve};
 use net_support::{AccountAt, Host};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -366,7 +367,23 @@ async fn each_client_presents_the_account_of_its_role_and_reaches_the_service_of
         .managed_inference
         .clone()
         .expect("the voice client");
-    let _ = voice.terms().await;
+    // Record the account presented to the broker and return a real refusal before route dispatch.
+    managed.web().fail(
+        VOICE_METADATA_PATH,
+        1,
+        Moment::Refuse {
+            status: 429,
+            code: "RATE_LIMITED",
+            retry_after_seconds: None,
+        },
+    );
+    let refused = voice
+        .terms()
+        .await
+        .expect_err("the broker refused the terms request");
+    assert_eq!(refused.code(), ErrorCode::RateLimited);
+    assert_eq!(refused.service_code(), Some("RATE_LIMITED"));
+    assert_eq!(managed.web().requests_to(VOICE_METADATA_PATH), 1);
     // The storage client, through the doctor's read of the storage status, and the bundle client,
     // through a restore's read.
     let _ = doctor(&host).await;
@@ -395,7 +412,7 @@ async fn each_client_presents_the_account_of_its_role_and_reaches_the_service_of
     assert!(
         at_managed
             .iter()
-            .any(|request| request.path == "/api/voice/metadata"
+            .any(|request| request.path == VOICE_METADATA_PATH
                 && request.token.as_deref() == Some(MANAGED)),
         "the voice client presented the managed account"
     );
@@ -497,7 +514,7 @@ async fn the_voice_client_and_the_lease_keeper_never_ask_the_storage_account() {
     );
     assert!(
         storage.web().arrived().iter().all(|request| {
-            (request.path != "/api/voice/metadata" && request.path != SIGN_IN)
+            (request.path != VOICE_METADATA_PATH && request.path != SIGN_IN)
                 || request.token.is_none()
         }),
         "no voice or relay request carried a token: {:?}",
