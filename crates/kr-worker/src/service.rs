@@ -15111,7 +15111,7 @@ async fn write_frame_unless(
 
 enum ReadGuard<'a> {
     Session(std::sync::MutexGuard<'a, Session>),
-    Summary(std::sync::RwLockReadGuard<'a, crate::privacy::PrivacyGeneration>),
+    Summary(std::sync::RwLockReadGuard<'a, Option<crate::privacy::PrivacyGeneration>>),
 }
 
 struct ReadPrivacy<'a> {
@@ -15139,7 +15139,7 @@ impl<'a> ReadPrivacy<'a> {
                 .runtime
                 .published()
                 .privacy()
-                .map(|generation| *generation),
+                .and_then(|generation| *generation),
             summary: false,
             observation: service.broker.observation().privacy_mark(),
             withheld: false,
@@ -15169,14 +15169,25 @@ impl<'a> ReadPrivacy<'a> {
 
     fn current(&self, guard: &ReadGuard<'_>) -> bool {
         let generation = match guard {
-            ReadGuard::Session(session) => session.privacy().generation(),
+            ReadGuard::Session(session) => Some(session.privacy().generation()),
             ReadGuard::Summary(generation) => **generation,
         };
-        self.generation == Some(generation)
+        self.generation.is_some()
+            && self.generation == generation
             && self.service.broker.observation().privacy_mark() == self.observation
     }
 
-    fn busy(frame: &ControlFrame) -> Option<Vec<u8>> {
+    // Local status can always return the lifecycle and endpoint. Other
+    // reads need a retry when we cannot verify their original generation.
+    fn uncertain(
+        &self,
+        frame: &ControlFrame,
+        replacement: &mut Option<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        let redacted = replacement.take()?;
+        if self.method == Method::SessionRead {
+            return Some(redacted);
+        }
         let ControlFrame::Response(response) = frame else {
             return None;
         };
@@ -15284,11 +15295,10 @@ async fn write_frame_held(
         && let Some(read) = privacy.as_mut()
         && read.generation.is_none()
     {
-        let Some(retry) = ReadPrivacy::busy(frame) else {
+        let Some(safe) = read.uncertain(frame, &mut withheld) else {
             return false;
         };
-        bytes = retry;
-        withheld = None;
+        bytes = safe;
         read.withheld = true;
     }
     // Cleared when the frame has been replaced by a refusal, which is then written whatever the
@@ -15409,11 +15419,10 @@ async fn write_frame_held(
                             offered = false;
                         }
                         if guard.is_none() {
-                            let Some(retry) = ReadPrivacy::busy(frame) else {
+                            let Some(safe) = read.uncertain(frame, &mut withheld) else {
                                 return false;
                             };
-                            bytes = retry;
-                            withheld = None;
+                            bytes = safe;
                         } else {
                             bytes = withheld.take().expect("prepared replacement");
                         }
