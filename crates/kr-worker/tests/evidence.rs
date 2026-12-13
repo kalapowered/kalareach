@@ -323,6 +323,52 @@ fn sources_under(directory: &Path, found: &mut Vec<(PathBuf, String)>) {
     }
 }
 
+fn stream_order(stream: &str, duplex: &str) -> bool {
+    let compact = |source: &str, name: &str| {
+        code_of(&function_body(&production_part(source), name))
+            .split_whitespace()
+            .collect::<String>()
+    };
+    let entry = compact(stream, "read_upstream_frame");
+    let relay = compact(duplex, "carry_upstream");
+    let marked = compact(stream, "read_marked_upstream_frame");
+    let dispatch = ".read_marked_upstream_frame(";
+    let stamp = "{letstamp=clock.as_ref().map(crate::production::OrderClock::stamp);";
+    let history = "instance.note_turn(HistoryKind::TurnEnded,&turn,now,privacy);";
+    let notice = "{notices.push(kr_protocol::attention::SessionEventNotice::TurnCompleted{turn_id:turn.clone(),},stamp,);";
+    entry.ends_with("{self.read_marked_upstream_frame(connection,method,frame,now,self.observation.privacy_mark(),);")
+        && entry.matches(dispatch).count() == 1
+        && relay.contains("}self.broker.read_marked_upstream_frame(self.connection,&forwarded.method,frame,now,privacy,);")
+        && relay.matches(dispatch).count() == 1
+        && [stamp, history, notice].iter().all(|part| marked.matches(*part).count() == 1)
+        && marked.contains(&format!("{stamp}{history}"))
+        && marked.split_once(history).is_some_and(|(_, rest)| rest.contains(notice))
+}
+
+#[test]
+fn the_stream_routes_both_reads_to_the_stamp_before_history_and_notice() {
+    let stream = include_str!("../src/broker/stream.rs");
+    let duplex = include_str!("../src/broker/duplex.rs");
+    assert!(stream_order(stream, duplex));
+    let bypass = stream.replace("self.read_marked_upstream_frame(", "self.other(");
+    assert!(!stream_order(&bypass, duplex));
+    let wrong = duplex.replace(
+        "self.broker.read_marked_upstream_frame(",
+        "other.read_marked_upstream_frame(",
+    );
+    assert!(!stream_order(stream, &wrong));
+    let stamp = "let stamp = clock.as_ref().map(crate::production::OrderClock::stamp);";
+    let history = "instance.note_turn(HistoryKind::TurnEnded, &turn, now, privacy);";
+    let late = stream
+        .replace(stamp, "")
+        .replace(history, &format!("{history} {stamp}"));
+    assert!(!stream_order(&late, duplex));
+    let duplicate = stream.replace(stamp, &format!("{stamp} {stamp}"));
+    assert!(!stream_order(&duplicate, duplex));
+    let different = stream.replace("notices.push(", "other.push(");
+    assert!(!stream_order(&different, duplex));
+}
+
 #[test]
 fn a_stamp_is_built_only_in_its_own_module_and_six_sites_take_one() {
     let mut sources = Vec::new();
@@ -489,7 +535,7 @@ fn a_stamp_is_built_only_in_its_own_module_and_six_sites_take_one() {
         ("src/broker/binder.rs", "apply_revocation"),
         ("src/broker/binder.rs", "revoked_settled"),
         ("src/broker/bridge.rs", "observe_bridge"),
-        ("src/broker/stream.rs", "read_upstream_frame"),
+        ("src/broker/stream.rs", "read_marked_upstream_frame"),
         ("src/session.rs", "command_failed"),
     ];
     assert_eq!(
@@ -545,8 +591,8 @@ fn a_stamp_is_built_only_in_its_own_module_and_six_sites_take_one() {
         ("src/broker/bridge.rs", "observe_bridge", "completed_turn("),
         (
             "src/broker/stream.rs",
-            "read_upstream_frame",
-            "instance.note(HistoryKind::TurnEnded",
+            "read_marked_upstream_frame",
+            "instance.note_turn(HistoryKind::TurnEnded",
         ),
         ("src/session.rs", "command_failed", "CommandCompleted"),
     ] {
