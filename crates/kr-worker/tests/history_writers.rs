@@ -679,27 +679,42 @@ fn only_the_four_binding_history_calls_belong_in_the_stream() {
     )));
 }
 
+// Calls and references to a method both count. Only the declaration
+// of the instance method in broker/mod.rs is not a use.
+fn fact_names_allowed(path: &str, source: &str) -> bool {
+    if path == "description_facts.rs" || FACT_FEEDERS.contains(&path) {
+        return true;
+    }
+    if path == "broker/stream.rs" {
+        return stream_history_only(source);
+    }
+    let code: Vec<_> = scan::blank(&production(source)).chars().collect();
+    let mut previous = String::new();
+    for (_, name) in scan::idents(&code) {
+        if matches!(name.as_str(), "note_event" | "note_thread" | "note_intent")
+            && !(path == "broker/mod.rs" && previous == "fn" && name == "note_thread")
+        {
+            return false;
+        }
+        previous = name;
+    }
+    true
+}
+
 #[test]
 fn the_agents_words_reach_no_fact_notice_journal_or_file() {
     let sources = sources();
-    let stream = sources
-        .iter()
-        .find(|(path, _)| path == "broker/stream.rs")
-        .expect("stream");
-    assert!(stream_history_only(&stream.1));
+    for name in ["note_event", "note_thread", "note_intent"] {
+        let indirect =
+            format!("fn write() {{ let f = DescriptionFacts::{name}; f(facts, None); }}");
+        assert!(!fact_names_allowed("other.rs", &indirect));
+        assert!(!fact_names_allowed("broker/mod.rs", &indirect));
+    }
     for (path, source) in &sources {
-        if path == "description_facts.rs" || path == "broker/stream.rs" {
-            continue;
-        }
-        let code: Vec<_> = scan::blank(&production(source)).chars().collect();
-        for (_, name) in scan::calls(&code) {
-            if matches!(name.as_str(), "note_event" | "note_thread" | "note_intent") {
-                assert!(
-                    FACT_FEEDERS.contains(&path.as_str()),
-                    "unexpected {name} in {path}"
-                );
-            }
-        }
+        assert!(
+            fact_names_allowed(path, source),
+            "unexpected fact writer in {path}"
+        );
     }
     // The entry of the agent's words, and the module that holds the decoder and the writer: the
     // words pass through both.

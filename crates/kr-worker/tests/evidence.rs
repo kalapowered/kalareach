@@ -353,9 +353,10 @@ fn stream_order(stream: &str, duplex: &str) -> bool {
     entry == "{self.read_marked_upstream_frame(connection,method,frame,now,self.observation.privacy_mark());"
         && relay.contains("}self.broker.read_marked_upstream_frame(self.connection,&forwarded.method,frame,now,privacy);")
         && relay.matches("read_marked_upstream_frame(").count() == 1
+        && !relay.contains("read_upstream_frame")
         && !relay.contains("privacy_mark(")
         && !marked.contains("privacy_mark(")
-        && ["OrderClock::stamp", "HistoryKind::TurnEnded", "SessionEventNotice::TurnCompleted"]
+        && ["OrderClock::stamp", "TurnEnded", "TurnCompleted"]
             .iter().all(|part| marked.matches(*part).count() == 1)
         && marked.contains(&format!("{{{stamp}{history}"))
         && marked.split_once(history).is_some_and(|(_, rest)| rest.contains(&format!("{{{notice}")))
@@ -392,6 +393,11 @@ fn the_stream_routes_both_reads_to_the_stamp_before_history_and_notice() {
         "self.broker.read_marked_upstream_frame(other); if ready",
     );
     assert!(!stream_order(&sample, &twice));
+    let unmarked = relay.replace(
+        "if ready",
+        "self.broker.read_upstream_frame(other); if ready",
+    );
+    assert!(!stream_order(&sample, &unmarked));
     let reread = relay.replace("if ready", "let privacy = self.privacy_mark(); if ready");
     assert!(!stream_order(&sample, &reread));
     for broken in [
@@ -406,6 +412,15 @@ fn the_stream_routes_both_reads_to_the_stamp_before_history_and_notice() {
         sample.replace(
             stamp,
             &format!("instance.note_turn(\nHistoryKind::TurnEnded, &turn, now, privacy,); {stamp}"),
+        ),
+        sample.replace("if ready", &format!("{history} if ready")),
+        sample.replace(
+            "if ready",
+            "instance.note_turn(TurnEnded, &turn, now, privacy); if ready",
+        ),
+        sample.replace(
+            notice,
+            &format!("{notice} notices.push(TurnCompleted {{ turn_id }}, stamp);"),
         ),
         sample.replace(notice, &format!("{notice} {notice}")),
         sample.replace(notice, &format!("/* {notice} */")),
