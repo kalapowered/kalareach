@@ -120,6 +120,7 @@ fn success(frame: kr_ipc::Result<ControlFrame>, id: u64) -> ParamsValue {
 
 #[derive(Clone, Copy)]
 enum Pause {
+    BeforeRead,
     Prepared,
     #[cfg(unix)]
     Partial,
@@ -130,6 +131,48 @@ enum Change {
     None,
     Enable,
     Cycle,
+    Busy,
+    Stuck,
+}
+
+async fn hold(host: &Host) -> std::sync::mpsc::Sender<()> {
+    let (held, release) = host.service.runtime().hold_the_session();
+    within("session held", held).await.expect("held");
+    release
+}
+
+// The writer must actually meet the hold. A sleep could miss it on a loaded host.
+async fn after_check(host: &Host, previous: u64) {
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while host.service.read_checks() == previous {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("read missed the hold");
+}
+
+fn verify_content(method: Method, reply: kr_ipc::Result<ControlFrame>, original: &ParamsValue) {
+    let Ok(ControlFrame::Response(Response {
+        request_id,
+        outcome: Outcome::Ok(value),
+    })) = reply
+    else {
+        panic!("contention refused or truncated the reply");
+    };
+    assert_eq!(request_id, RequestId::new(8));
+    if method == Method::SessionRead {
+        let before: kr_protocol::session::SessionReadResult =
+            original.to_typed().expect("original");
+        let after: kr_protocol::session::SessionReadResult = value.to_typed().expect("response");
+        assert!(
+            after.session.application == before.session.application
+                && after.last_command_block == before.last_command_block,
+            "contention changed the reply"
+        );
+    } else {
+        assert!(value == *original, "contention changed the reply");
+    }
 }
 
 async fn exercise(method: Method, pause: Pause, change: Change) {
@@ -138,6 +181,17 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
     let params = match method {
         Method::HistoryPage => page(&host),
         Method::ActionRead => action(&host),
+        Method::SessionRead => {
+            name_and_command(&host, &"s".repeat(LENGTH));
+            ParamsValue::from_typed(&kr_protocol::session::SessionReadParams {
+                session_id: host.session_id,
+            })
+            .expect("session request")
+        }
+        Method::AgentSnapshot => {
+            let _entries = converse_big(&host, 1);
+            ParamsValue::from_typed(&super::params(&host, None)).expect("snapshot request")
+        }
         _ => unreachable!(),
     };
     send(&mut client, 7, method, &params).await;
@@ -152,6 +206,17 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
             page.from_cursor.get() + LENGTH as u64
         );
         assert!(page.bytes.as_slice() == vec![b'h'; LENGTH]);
+    } else if method == Method::SessionRead {
+        let read: kr_protocol::session::SessionReadResult = original.to_typed().expect("session");
+        assert_eq!(
+            read.session.application.as_deref(),
+            Some("private-script.py")
+        );
+        assert!(read.last_command_block.as_ref().expect("command").command == "s".repeat(LENGTH));
+    } else if method == Method::AgentSnapshot {
+        let snapshot: AgentSnapshotResult = original.to_typed().expect("snapshot");
+        assert_eq!(snapshot.entries.len(), 1);
+        assert!(snapshot.entries[0].text == big(1));
     } else {
         let read: ActionReadResult = original.to_typed().expect("receipt");
         assert!(
@@ -165,6 +230,15 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
     }
 
     let release = match pause {
+        Pause::BeforeRead => {
+            let held = hold(&host).await;
+            let previous = host.service.read_checks();
+            send(&mut client, 8, method, &params).await;
+            after_check(&host, previous).await;
+            held.send(()).expect("release session");
+            verify_content(method, within("reply", client.recv()).await, &original);
+            return;
+        }
         Pause::Prepared => {
             let (arrived, go) = host.service.stall_read_reply();
             send(&mut client, 8, method, &params).await;
@@ -183,6 +257,29 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
             None
         }
     };
+    if matches!(change, Change::Busy | Change::Stuck) {
+        let held = hold(&host).await;
+        let previous = host.service.read_checks();
+        if let Some(go) = release {
+            go.send(()).expect("resume");
+        }
+        if matches!(change, Change::Stuck) {
+            let reply = within("busy refusal", client.recv()).await;
+            held.send(()).expect("release session");
+            assert!(
+                matches!(reply, Ok(ControlFrame::Response(Response { request_id, outcome: Outcome::Error(error) }))
+                 if request_id == RequestId::new(8) && error.code == kr_protocol::error::ErrorCode::ResourceUnavailable),
+                "a busy session did not give a retryable refusal"
+            );
+            return;
+        }
+        let (reply, ()) = tokio::join!(within("resumed reply", client.recv()), async {
+            after_check(&host, previous).await;
+            held.send(()).expect("release session");
+        });
+        verify_content(method, reply, &original);
+        return;
+    }
     if !matches!(change, Change::None) {
         change_privacy(&host, matches!(change, Change::Cycle));
     }
@@ -210,7 +307,10 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
             after.bytes.is_empty(),
             "stale history bytes reached the local caller"
         );
-        assert_eq!(after.from_cursor, before.from_cursor);
+        assert_eq!(
+            after.from_cursor, before.next_cursor,
+            "the withheld page starts inside its gap"
+        );
         assert_eq!(after.next_cursor, before.next_cursor);
         assert_eq!(after.oldest_retained_cursor, before.next_cursor);
         assert_eq!(
@@ -355,7 +455,79 @@ async fn a_withheld_page_extends_the_existing_gap_and_keeps_its_cause() {
     gap.to_cursor = before.next_cursor;
     assert!(after.bytes.is_empty());
     assert_eq!(after.gap.0, Some(gap), "lost the prior gap or its cause");
-    assert_eq!(after.from_cursor, before.from_cursor);
+    assert_eq!(
+        after.from_cursor, before.next_cursor,
+        "the withheld page starts inside its gap"
+    );
     assert_eq!(after.next_cursor, before.next_cursor);
     assert_eq!(after.oldest_retained_cursor, before.next_cursor);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_before_read_page() {
+    exercise(Method::HistoryPage, Pause::BeforeRead, Change::Busy).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_prepared_page() {
+    exercise(Method::HistoryPage, Pause::Prepared, Change::Busy).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_partial_page() {
+    exercise(Method::HistoryPage, Pause::Partial, Change::Busy).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_before_read_receipt() {
+    exercise(Method::ActionRead, Pause::BeforeRead, Change::Busy).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_prepared_receipt() {
+    exercise(Method::ActionRead, Pause::Prepared, Change::Busy).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_partial_receipt() {
+    exercise(Method::ActionRead, Pause::Partial, Change::Busy).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_before_read_snapshot() {
+    exercise(Method::AgentSnapshot, Pause::BeforeRead, Change::Busy).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_prepared_snapshot() {
+    exercise(Method::AgentSnapshot, Pause::Prepared, Change::Busy).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_partial_snapshot() {
+    exercise(Method::AgentSnapshot, Pause::Partial, Change::Busy).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_before_read_session() {
+    exercise(Method::SessionRead, Pause::BeforeRead, Change::Busy).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_prepared_session() {
+    exercise(Method::SessionRead, Pause::Prepared, Change::Busy).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_partial_session() {
+    exercise(Method::SessionRead, Pause::Partial, Change::Busy).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_page_times_out_with_a_retryable_refusal() {
+    exercise(Method::HistoryPage, Pause::Prepared, Change::Stuck).await;
 }

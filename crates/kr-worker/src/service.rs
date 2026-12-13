@@ -711,6 +711,8 @@ pub struct WorkerService {
     delivery_frame_stall: Arc<crate::testing::Stall>,
     #[cfg(feature = "testing")]
     read_reply_stall: crate::testing::Stall,
+    #[cfg(feature = "testing")]
+    read_checks: std::sync::atomic::AtomicU64,
     /// A stop in a stream's delivery task, right after it has taken a change of the launch surface
     /// and before it reads the input domain, which this host's own tests arm to have further
     /// changes land in between. It is compiled away in every shipped build.
@@ -1717,6 +1719,8 @@ impl WorkerService {
             delivery_frame_stall: Arc::new(crate::testing::Stall::default()),
             #[cfg(feature = "testing")]
             read_reply_stall: crate::testing::Stall::default(),
+            #[cfg(feature = "testing")]
+            read_checks: std::sync::atomic::AtomicU64::new(0),
             #[cfg(feature = "testing")]
             delivery_view_stall: Arc::new(crate::testing::Stall::default()),
             #[cfg(feature = "testing")]
@@ -3036,6 +3040,13 @@ impl WorkerService {
         std::sync::mpsc::Sender<()>,
     ) {
         self.attachments_taken_stall.arm()
+    }
+
+    /// Counts local read stamps and attempts to verify them at the writer.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn read_checks(&self) -> u64 {
+        self.read_checks.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Stops a completed local read before its reply reaches the writer.
@@ -15115,7 +15126,7 @@ impl<'a> ReadPrivacy<'a> {
         ) {
             return None;
         }
-        Some(Self {
+        let stamp = Self {
             service,
             method,
             generation: service
@@ -15124,13 +15135,23 @@ impl<'a> ReadPrivacy<'a> {
                 .map(|session| session.privacy().generation()),
             observation: service.broker.observation().privacy_mark(),
             withheld: false,
-        })
+        };
+        #[cfg(feature = "testing")]
+        service
+            .read_checks
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        Some(stamp)
     }
 
     // Privacy changes take this same session lock. Never wait for it while
     // holding the writer, or keep it while waiting for socket readiness.
     fn current(&self) -> Option<std::sync::MutexGuard<'a, Session>> {
-        let session = self.service.runtime.try_session()?;
+        let session = self.service.runtime.try_session();
+        #[cfg(feature = "testing")]
+        self.service
+            .read_checks
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        let session = session?;
         (self.generation == Some(session.privacy().generation())
             && self.service.broker.observation().privacy_mark() == self.observation)
             .then_some(session)
