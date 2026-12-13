@@ -30,7 +30,6 @@ site crates/kr-worker/src/history.rs append_deferred append 1  # the spool's own
 site crates/kr-worker/src/history.rs resume append 1  # the spool's own append, in the resumption of a stopped spool
 site crates/kr-worker/src/history.rs open_segment append 1  # the open options of a segment file
 site crates/kr-worker/src/output_times.rs flush append 1  # a vector's own append
-site crates/kr-worker/src/broker/mod.rs note append 1  # the semantic log
 site crates/kr-worker/src/broker/mod.rs observe append 1  # the semantic log
 
 # The history's readers.
@@ -77,6 +76,7 @@ exempt record_eviction it records what retention took and returns no retained ou
 exempt trim_marks it is the history's own pass over the resident window's marks
 exempt apply_retention it is the history's own retention pass over what is held
 exempt apply_retention_to_host it is the history's own retention pass over what is held
+exempt without_host_total it applies session limits after a failed host count and returns only evictions
 exempt evict_expired it is the history's own retention pass over what is held
 exempt note_withheld_strings it is the history's own pass over what is held
 exempt stop_retaining it stops retention and returns no retained output
