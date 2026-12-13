@@ -264,7 +264,7 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
           const reply = result.value
           if (
             state !== 'applied' ||
-            result.answer_lost === true ||
+            result.answer_lost !== false ||
             reply?.session_id !== sessionId ||
             (reply.session !== undefined &&
               reply.session !== null &&

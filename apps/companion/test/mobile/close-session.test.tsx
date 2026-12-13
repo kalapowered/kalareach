@@ -390,6 +390,22 @@ describe('closing a session', () => {
     expect(closes).toHaveLength(1)
   })
 
+  for (const lost of ['lost', 'absent'] as const) {
+    it(`does not confirm a result when the delivery flag is ${lost}`, async () => {
+      const { closes, onClosed } = draw({
+        answer: (done) =>
+          lost === 'lost'
+            ? { ...done, answer_lost: true }
+            : { receipt: null, value: done.value, action_id: done.action_id }
+      })
+      await ask()
+      fireEvent.click(screen.getByTestId('close-session-confirm'))
+      await saidOnce(UNKNOWN)
+      expect(onClosed).not.toHaveBeenCalled()
+      expect(closes).toHaveLength(1)
+    })
+  }
+
   it('keeps an applied close without a result uncertain', async () => {
     const { closes, onClosed } = draw({ answer: (done) => ({ ...done, value: null }) })
     await ask()
