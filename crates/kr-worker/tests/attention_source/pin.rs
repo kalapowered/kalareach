@@ -174,3 +174,37 @@ async fn a_first_request_never_opens_a_replacement_journal() {
 async fn a_retry_never_opens_a_replacement_journal() {
     replace_journal(true).await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_link_refuses_a_symlink_even_to_the_original_journal() {
+    let host = host().await;
+    let _close = kr_worker::testing::ClosedOnDrop::of(host.service.runtime());
+    ask(&host, "q", "original text");
+    let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
+    let request = || texts(&[(AttentionSource::Questions, 1)]);
+    let original = text(&mut link, request()).await;
+    assert_eq!(original.texts[0].text.0.as_deref(), Some("original text"));
+    let path = &host.journal_path;
+    let away = path.with_extension("away");
+    std::fs::rename(path, &away).expect("move");
+    std::os::unix::fs::symlink(&away, path).expect("link");
+    for frame in [
+        ControlFrame::AttentionText(request()),
+        ControlFrame::AttentionSources(sources(0, 0, 0)),
+    ] {
+        link.send(&frame).await.expect("request");
+        assert!(
+            matches!(
+                within(&mut link, Duration::from_secs(5)).await,
+                Answer::Refused(_, ErrorCode::StorageUnavailable)
+            ),
+            "the journal name became a link"
+        );
+    }
+    std::fs::remove_file(path).expect("unlink");
+    std::fs::rename(&away, path).expect("restore");
+    let restored = text(&mut link, request()).await;
+    assert_eq!(restored.texts[0].text, original.texts[0].text);
+    assert!(host.service.runtime().session().journal_failure().is_none());
+}

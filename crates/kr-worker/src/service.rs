@@ -479,14 +479,8 @@ pub struct WorkerService {
     admitted: Mutex<std::collections::BTreeMap<ConnectionId, Registration>>,
     /// The session's questions, and the sources bound to them.
     questions: Arc<crate::questions::Questions>,
-    /// The session's journal file, which the attention sources are read from.
-    journal_path: Option<std::path::PathBuf>,
-    /// A reading connection of its own to that file, for the control daemon's attention link.
-    ///
-    /// The link reads beside the session rather than through it, so a page being read or held
-    /// never waits for the session's lock and the session never waits for the link. It is opened
-    /// on first use and again after a read fails.
-    attention_reader: Mutex<Option<AttentionReader>>,
+    /// Prepared before launch. The attention link reads without the session lock.
+    attention_reader: Mutex<Option<Box<AttentionReader>>>,
     /// Woken when the session's journal commits a host event, a privacy transition, or a
     /// transition of a pending approval the broker records.
     journal_changes: Option<Arc<tokio::sync::Notify>>,
@@ -1260,7 +1254,7 @@ impl Drop for WaitingCount<'_> {
 pub(crate) struct PreparedService {
     broker: Arc<crate::broker::Broker>,
     questions: Arc<crate::questions::Questions>,
-    journal_path: Option<std::path::PathBuf>,
+    attention_reader: Option<Box<AttentionReader>>,
 }
 
 impl PreparedService {
@@ -1272,10 +1266,9 @@ impl PreparedService {
             .ok_or_else(|| WorkerError::JournalUnavailable {
                 detail: "the worker has no session journal".to_owned(),
             })?;
-        let journal_path = journal.path();
         let health = session.health();
         let ledger = Ledger::on_connection(journal.service_connection()?, Arc::clone(health))?;
-        let recorder = if journal_path.is_some() {
+        let recorder = if journal.path().is_some() {
             Some(Ledger::on_connection(
                 journal.service_connection()?,
                 Arc::clone(health),
@@ -1297,11 +1290,17 @@ impl PreparedService {
             )?
             .with_agents(Arc::clone(&broker) as Arc<dyn crate::questions::AgentBindings>),
         );
+        let attention_reader = journal.attention_reader(session.privacy())?.map(|journal| {
+            Box::new(AttentionReader {
+                journal,
+                kept: None,
+            })
+        });
         journal.verify_launch_file()?;
         Ok(Self {
             broker,
             questions,
-            journal_path,
+            attention_reader,
         })
     }
 }
@@ -1510,7 +1509,7 @@ impl WorkerService {
         let PreparedService {
             broker,
             questions,
-            journal_path,
+            attention_reader,
         } = {
             let mut session = runtime.session();
             #[cfg(any(test, feature = "testing"))]
@@ -1524,7 +1523,7 @@ impl WorkerService {
             session.take_service()?
         };
         #[cfg(any(test, feature = "testing"))]
-        let journal_path = binding.journal_path.and(journal_path);
+        let attention_reader = binding.journal_path.and(attention_reader);
         // What the broker decides about threads, events and prompts is recorded in the session's
         // description facts as well.
         let description_facts = runtime.session().description_facts();
@@ -1628,8 +1627,7 @@ impl WorkerService {
             clean_up_owed: CleanUpOwed::default(),
             admitted: Mutex::new(std::collections::BTreeMap::new()),
             questions,
-            journal_path,
-            attention_reader: Mutex::new(None),
+            attention_reader: Mutex::new(attention_reader),
             journal_changes,
             application,
             agents,
@@ -6219,9 +6217,6 @@ impl WorkerService {
     }
 
     /// Reads the session's journal through the attention link's own reading connection.
-    ///
-    /// A read that fails drops the connection, so the next request opens it again rather than
-    /// reading through a connection that has gone bad.
     fn read_attention<T>(
         &self,
         read: impl FnOnce(&crate::journal::Journal) -> Result<T>,
@@ -6229,8 +6224,7 @@ impl WorkerService {
         self.with_attention_reader(|reader| read(&reader.journal))
     }
 
-    /// Runs `read` on the attention link's reading connection, opening it first when it is not
-    /// open, and dropping it when the read fails.
+    /// Never reopen by name. A failure invalidates the page, even on a cache hit.
     fn with_attention_reader<T>(
         &self,
         read: impl FnOnce(&mut AttentionReader) -> Result<T>,
@@ -6241,21 +6235,19 @@ impl WorkerService {
                 .map_err(|_| WorkerError::JournalUnavailable {
                     detail: "the attention reader's lock is poisoned".to_owned(),
                 })?;
-        if reader.is_none() {
-            let Some(path) = self.journal_path.as_ref() else {
-                return Err(WorkerError::JournalUnavailable {
-                    detail: "this session keeps no journal, so it has no attention records to read"
-                        .to_owned(),
-                });
-            };
-            *reader = Some(AttentionReader {
-                journal: crate::journal::Journal::open_read_only(path)?,
-                kept: None,
-            });
-        }
-        let answer = read(reader.as_mut().expect("the reader was opened a moment ago"));
+        let reader = reader
+            .as_deref_mut()
+            .ok_or_else(|| WorkerError::JournalUnavailable {
+                detail: "this session has no attention reader".to_owned(),
+            })?;
+        let answer = (|| {
+            reader.journal.verify_attention_file()?;
+            let value = read(reader)?;
+            reader.journal.verify_attention_file()?;
+            Ok(value)
+        })();
         if answer.is_err() {
-            *reader = None;
+            reader.kept = None;
         }
         answer
     }
@@ -6284,8 +6276,9 @@ impl WorkerService {
             // leaves a version that no later look matches. A page kept was read after a recorded
             // acknowledgement, so a request whose acknowledgement failed never takes it and never
             // leaves one: its page has no receipts slice, and the next request tries again.
-            let version = reader.journal.data_version().ok();
-            if let (true, Some(version), Some(kept)) = (acknowledged, version, reader.kept.as_ref())
+            let version = reader.journal.data_version()?;
+            if acknowledged
+                && let Some(kept) = &reader.kept
                 && kept.version == version
                 && kept.asked == asked
             {
@@ -6304,18 +6297,15 @@ impl WorkerService {
                 max_bytes,
                 acknowledged,
             )?;
-            reader.kept = version
-                .filter(|_| {
-                    acknowledged
-                        && page.questions.records.is_empty()
-                        && page.approvals.records.is_empty()
-                        && page.host_events.records.is_empty()
-                })
-                .map(|version| KeptPage {
-                    version,
-                    asked,
-                    page: page.clone(),
-                });
+            reader.kept = (acknowledged
+                && page.questions.records.is_empty()
+                && page.approvals.records.is_empty()
+                && page.host_events.records.is_empty())
+            .then(|| KeptPage {
+                version,
+                asked,
+                page: page.clone(),
+            });
             Ok(page)
         })
     }

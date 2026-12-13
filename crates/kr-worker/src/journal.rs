@@ -470,7 +470,7 @@ fn continuous_floor() -> i64 {
 #[cfg(any(test, feature = "testing"))]
 pub(crate) type InitialJournal<'a> = Box<dyn FnOnce(&std::path::Path) + 'a>;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct LaunchFile {
     path: std::path::PathBuf,
     device: u64,
@@ -494,6 +494,39 @@ impl LaunchFile {
             .map_err(|error| unavailable_detail_owned(error.to_string()))?;
         if (id.device, id.inode) != (self.device, self.inode) {
             return Err(unavailable_detail("the new journal was replaced"));
+        }
+        Ok(())
+    }
+
+    fn check_reader(&self, connection: &Connection) -> Result<()> {
+        #[cfg(unix)]
+        {
+            // A separate open and close would release SQLite's process locks.
+            self.check()?;
+            let mut moved = 1;
+            connection
+                .file_control(
+                    rusqlite::DEFAULT_NAME,
+                    rusqlite::FileControl::HasMoved(&mut moved),
+                )
+                .map_err(unavailable)?;
+            if moved != 0 {
+                return Err(unavailable_detail("the attention journal moved"));
+            }
+        }
+        #[cfg(windows)]
+        {
+            use crate::windows::file::{Object, journal_object, named_journal};
+            let expected = Object {
+                volume: self.device,
+                id: self.inode,
+            };
+            let fault = |error: std::io::Error| unavailable_detail_owned(error.to_string());
+            if journal_object(connection).map_err(fault)? != expected
+                || named_journal(&self.path).map_err(fault)? != expected
+            {
+                return Err(unavailable_detail("the attention journal moved"));
+            }
         }
         Ok(())
     }
@@ -659,6 +692,63 @@ impl Journal {
         Err(unavailable_detail(
             "the session did not create the service journal",
         ))
+    }
+
+    /// Opens the independent attention connection once, before starting the root.
+    pub(crate) fn attention_reader(
+        &self,
+        privacy: crate::privacy::PrivacyMode,
+    ) -> Result<Option<Self>> {
+        let Some(file) = &self.launch_file else {
+            #[cfg(any(test, feature = "testing"))]
+            if self.path().is_none() {
+                return Ok(None);
+            }
+            return Err(unavailable_detail("no launch journal for attention"));
+        };
+        file.check()?;
+        let connection = kr_flush::release::open_connection_with(
+            &file.path,
+            Some(
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ),
+            |connection| {
+                // This callback precedes even the helper's first PRAGMA on each attempt.
+                file.check_reader(connection).map_err(|_| {
+                    rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                        Some("cannot verify the attention journal".to_owned()),
+                    )
+                })
+            },
+        )
+        .map_err(unavailable)?;
+        file.check_reader(&connection)?;
+        let mut reader = Self::read_only_connection(connection)?;
+        reader.launch_file = Some(file.clone());
+        if !reader.read_privacy()?.is_some_and(|record| {
+            record.generation == privacy.generation().get()
+                && record.enabled == privacy.is_enabled()
+        }) {
+            return Err(unavailable_detail(
+                "the attention journal does not confirm launch privacy",
+            ));
+        }
+        reader.verify_attention_file()?;
+        // A live reader must not wait out a busy writer under the privacy fence.
+        reader
+            .connection
+            .busy_timeout(std::time::Duration::ZERO)
+            .map_err(unavailable)?;
+        Ok(Some(reader))
+    }
+
+    pub(crate) fn verify_attention_file(&self) -> Result<()> {
+        self.launch_file
+            .as_ref()
+            .ok_or_else(|| unavailable_detail("the attention reader has no launch journal"))?
+            .check_reader(&self.connection)
     }
 
     pub(crate) fn verify_launch_file(&self) -> Result<()> {
@@ -4590,6 +4680,10 @@ impl Journal {
             ),
         )
         .map_err(unavailable)?;
+        Self::read_only_connection(connection)
+    }
+
+    fn read_only_connection(connection: Connection) -> Result<Self> {
         let recorded: i64 = connection
             .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
             .map_err(unavailable)?;
@@ -6690,6 +6784,86 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("kr-journal-{}", kr_ipc::new_uuid()));
         std::fs::create_dir_all(&directory).expect("directory");
         (directory.join("session.sqlite"), directory)
+    }
+
+    #[test]
+    fn the_attention_reader_requires_committed_launch_privacy() {
+        use crate::privacy::{PrivacyGeneration, PrivacyMode};
+        let (path, directory) = a_journal_file();
+        let mut writer = Journal::for_launch(Some(&path), 0, None).expect("writer");
+        writer
+            .connection
+            .execute("DELETE FROM privacy", [])
+            .expect("remove privacy");
+        assert!(
+            writer.attention_reader(PrivacyMode::new()).is_err(),
+            "the reader accepted absent privacy"
+        );
+        writer
+            .record_privacy(1, false, kr_ipc::now_ms())
+            .expect("privacy");
+        for mode in [
+            PrivacyMode::restored(PrivacyGeneration::new(7), false),
+            PrivacyMode::restored(PrivacyGeneration::new(1), true),
+        ] {
+            assert!(
+                writer.attention_reader(mode).is_err(),
+                "the reader accepted another privacy state"
+            );
+        }
+        let reader = writer
+            .attention_reader(PrivacyMode::restored(PrivacyGeneration::new(1), false))
+            .expect("reader")
+            .expect("durable");
+        assert!(
+            reader
+                .connection
+                .is_readonly(rusqlite::MAIN_DB)
+                .expect("access")
+        );
+        assert!(!std::sync::Arc::ptr_eq(&writer.health, &reader.health));
+        assert!(reader.connection.is_autocommit());
+        writer
+            .record_privacy(2, true, kr_ipc::now_ms())
+            .expect("transition");
+        assert_eq!(
+            reader
+                .read_privacy()
+                .expect("privacy")
+                .expect("record")
+                .generation,
+            2
+        );
+        assert!(reader.connection.is_autocommit());
+        drop((reader, writer));
+        std::fs::remove_dir_all(directory).expect("remove");
+    }
+
+    #[test]
+    fn a_matching_name_cannot_validate_another_sqlite_handle() {
+        let (path, directory) = a_journal_file();
+        #[cfg(unix)]
+        let connection = {
+            let original = Connection::open(&path).expect("original");
+            std::fs::rename(&path, directory.join("old")).expect("move original");
+            original
+        };
+        #[cfg(windows)]
+        let connection = Connection::open(directory.join("other")).expect("other");
+        let file = std::fs::File::create_new(&path).expect("named");
+        let id = crate::broker::image::FileIdentity::of_file(&file).expect("identity");
+        let launch = LaunchFile {
+            path,
+            device: id.device,
+            inode: id.inode,
+        };
+        launch.check().expect("the name still matches");
+        assert!(
+            launch.check_reader(&connection).is_err(),
+            "the name hid a different SQLite handle"
+        );
+        drop((connection, file));
+        std::fs::remove_dir_all(directory).expect("remove");
     }
 
     /// The columns of a table as a connection sees them, each as its name and declared type, in

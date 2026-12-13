@@ -164,7 +164,11 @@ async fn a_service_takes_the_open_ledgers_without_opening_their_paths_again() {
             journal_path: Some(path.clone()),
         },
     );
-    assert!(service.is_ok(), "the service reopened its ledgers");
+    let service = service.expect("the service reopened its ledgers");
+    assert!(
+        service.attention_reader_for_tests().is_some(),
+        "the reader was lost in transfer"
+    );
     assert!(!path.exists(), "the service created a different database");
     std::fs::rename(path.with_extension("original"), &path).expect("restore the journal");
     end(&runtime).await;

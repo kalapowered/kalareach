@@ -12,7 +12,9 @@
 )]
 
 use std::os::windows::fs::OpenOptionsExt as _;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::os::windows::io::{
+    AsHandle as _, AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle,
+};
 
 use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -69,12 +71,57 @@ pub struct Times {
 ///
 /// Returns why the volume gives no id for it, which refuses the file by name.
 pub fn object_of(file: &std::fs::File) -> std::io::Result<Object> {
+    object_of_handle(file.as_handle())
+}
+
+// SQLite owns the main handle. Keep the borrow inside the identity query.
+pub(crate) fn journal_object(connection: &rusqlite::Connection) -> std::io::Result<Object> {
+    use rusqlite::ffi;
+    let mut handle: HANDLE = std::ptr::null_mut();
+    // SAFETY: the live, exclusively used connection cannot close during this
+    // borrow. The bundled Windows VFS writes one HANDLE into our local slot.
+    let result = unsafe {
+        ffi::sqlite3_file_control(
+            connection.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_WIN32_GET_HANDLE,
+            std::ptr::from_mut(&mut handle).cast(),
+        )
+    };
+    if result != ffi::SQLITE_OK
+        || handle.is_null()
+        || handle == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
+    {
+        return Err(std::io::Error::other(
+            "SQLite did not identify its journal file",
+        ));
+    }
+    // SAFETY: the non-null, valid handle belongs to this open connection
+    // throughout the query. No handle escapes or changes ownership.
+    object_of_handle(unsafe { BorrowedHandle::borrow_raw(handle) })
+}
+
+// Query the named object without the sharing-violation retry used for release files.
+pub(crate) fn named_journal(path: &std::path::Path) -> std::io::Result<Object> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let file = std::fs::File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if !file.metadata()?.is_file() || reparse_tag_of(&file)?.is_some() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    object_of(&file)
+}
+
+fn object_of_handle(handle: BorrowedHandle<'_>) -> std::io::Result<Object> {
     // SAFETY: all zeroes is a structure of integers.
     let mut information: FILE_ID_INFO = unsafe { std::mem::zeroed() };
     // SAFETY: the handle is open for the call, and the structure is a local of the size told.
     let read = unsafe {
         GetFileInformationByHandleEx(
-            file.as_raw_handle().cast(),
+            handle.as_raw_handle().cast(),
             FileIdInfo,
             std::ptr::from_mut(&mut information).cast(),
             u32::try_from(std::mem::size_of::<FILE_ID_INFO>()).unwrap_or(0),
