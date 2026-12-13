@@ -799,6 +799,17 @@ pub struct PrivacyMark {
     epoch: u64,
 }
 
+impl PrivacyMark {
+    /// Both sources must belong to the same public interval. A mismatch
+    /// remains private even if delivery waits for another privacy change.
+    pub(super) fn with_source(self, source: Self) -> Self {
+        Self {
+            private: self.private || self != source,
+            epoch: self.epoch,
+        }
+    }
+}
+
 /// Only a confirmed enabling permits a writer to discard earlier history.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
