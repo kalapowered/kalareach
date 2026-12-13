@@ -233,6 +233,8 @@ pub struct ReplayStep {
     pub pieces: Vec<Piece>,
     /// Whether nothing is left above what the pieces and the progress cover.
     pub complete: bool,
+    // Drop the payload references before releasing their shared charge.
+    _batch: Arc<Batch>,
 }
 
 /// The replay cannot go on: the window lost, or evicted, an entry above what the held state covers,
@@ -805,6 +807,17 @@ impl Windows {
         }
     }
 
+    pub(super) fn replay_window(&self, binding: BrokerBindingId) -> Result<&Window, Broken> {
+        let window = self.per.get(&binding).ok_or(Broken)?;
+        if !self.held.contains_key(&binding)
+            || window.lost_above(Stream::Native)
+            || window.lost_above(Stream::Terminal)
+        {
+            return Err(Broken);
+        }
+        Ok(window)
+    }
+
     /// Returns the next pieces of a replay of a binding's held state, in the order they were
     /// produced, at least one and not more than `limit` payload bytes where more than one, and moves
     /// `progress` past them. A span the state's through is inside of continues from the piece after
@@ -814,18 +827,12 @@ impl Windows {
     /// whenever that was, even an entry the replay had sent: the account of what the component was
     /// offered is then not a prefix the window can vouch for.
     pub fn replay_step(
-        &self,
+        &mut self,
         binding: BrokerBindingId,
         progress: &mut Progress,
         limit: u64,
     ) -> Result<ReplayStep, Broken> {
-        let window = self.per.get(&binding).ok_or(Broken)?;
-        if !self.held.contains_key(&binding)
-            || window.lost_above(Stream::Native)
-            || window.lost_above(Stream::Terminal)
-        {
-            return Err(Broken);
-        }
+        let window = self.replay_window(binding)?;
         let mut due: Vec<Piece> = Vec::new();
         for kept in &window.kept {
             let stream = kept.stream_kept();
@@ -866,9 +873,14 @@ impl Windows {
                 },
             );
         }
+        // The window lock covers extraction and registration. Cleanup
+        // cannot observe an empty window while the pump holds uncounted bytes.
+        let batch = Arc::new(Batch::new(self.batch_counter(), taken));
+        self.fit_total();
         Ok(ReplayStep {
             pieces: due,
             complete,
+            _batch: batch,
         })
     }
 
@@ -901,9 +913,21 @@ impl Windows {
     /// vouch for the replay.
     #[must_use]
     pub fn more_above(&self, binding: BrokerBindingId, progress: &Progress) -> bool {
-        let mut seen = *progress;
-        self.replay_step(binding, &mut seen, 0)
-            .map_or(true, |step| !step.pieces.is_empty())
+        let Ok(window) = self.replay_window(binding) else {
+            return true;
+        };
+        window.kept.iter().any(|kept| {
+            let Some(piece) = kept.handles.len().checked_sub(1) else {
+                return false;
+            };
+            let last = Place {
+                seq: kept.entry.seq(),
+                piece,
+            };
+            progress
+                .of(kept.stream_kept())
+                .is_none_or(|sent| last > sent)
+        })
     }
 
     /// Starts a binding's component afresh at `floor`: the state held for it, its anchors, and
