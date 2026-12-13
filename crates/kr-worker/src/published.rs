@@ -56,6 +56,9 @@ pub struct PublishedSummary {
     /// Held for no longer than a clone or a replacement takes, never across a call that waits.
     latest: Mutex<Option<SessionSummary>>,
     names: Mutex<Names>,
+    // A metadata read must work even while unrelated storage holds the session.
+    // Privacy transitions hold this across the commit and summary invalidation.
+    privacy: std::sync::RwLock<crate::privacy::PrivacyGeneration>,
 }
 
 #[derive(Debug, Default)]
@@ -65,6 +68,18 @@ struct Names {
 }
 
 impl PublishedSummary {
+    pub(crate) fn privacy(
+        &self,
+    ) -> Option<std::sync::RwLockReadGuard<'_, crate::privacy::PrivacyGeneration>> {
+        self.privacy.try_read().ok()
+    }
+
+    pub(crate) fn change_privacy(
+        &self,
+    ) -> std::sync::RwLockWriteGuard<'_, crate::privacy::PrivacyGeneration> {
+        self.privacy.write().expect("privacy publication")
+    }
+
     pub(crate) fn follow_names(&self, producer: &Arc<crate::application::Producer>) {
         let mut names = self
             .names

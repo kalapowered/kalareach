@@ -963,6 +963,7 @@ impl Session {
             trace: crate::trace::LockTrace::shared(),
             config,
         };
+        *session.published.change_privacy() = privacy.generation();
         session.published.forget_names(privacy.generation());
         session.publish_summary();
         Ok(session)
@@ -5399,12 +5400,15 @@ impl Session {
                             .to_owned(),
                     });
                 };
+                let summary = Arc::clone(&self.published);
+                let mut published = summary.change_privacy();
                 if recorded {
                     journal.remove_session_application(id)?;
                 } else {
                     journal.record_privacy(generation.get(), true, now)?;
                 }
                 self.privacy = privacy;
+                *published = privacy.generation();
                 self.privacy_cleanup.expected_off = None;
                 self.forget_application();
                 // What the shell's questions named for the line that ran before is the line's own
@@ -5603,6 +5607,8 @@ impl Session {
         if standing == crate::privacy::Standing::Current {
             return Ok(None);
         }
+        let summary = self.published();
+        let mut published = summary.change_privacy();
         if !self.privacy.is_enabled() {
             // The controller cannot release a live worker that still owes an enabling. Do not
             // invent that enabling or purge the stores on the strength of a gap.
@@ -5644,6 +5650,7 @@ impl Session {
             journal.record_privacy(generation.get(), false, now)?;
         }
         self.privacy = privacy;
+        *published = privacy.generation();
         self.settle_receipt_fence();
         self.forget_application();
         self.resume_retaining();
@@ -5729,8 +5736,11 @@ impl Session {
                     {
                         return;
                     }
+                    let summary = self.published();
+                    let mut published = summary.change_privacy();
                     self.privacy =
                         crate::privacy::PrivacyMode::restored(generation, recorded.enabled);
+                    *published = generation;
                     self.privacy_cleanup.unresolved = None;
                     self.privacy_cleanup.expected_off = None;
                     self.forget_application();

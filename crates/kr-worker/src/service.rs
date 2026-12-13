@@ -15109,11 +15109,17 @@ async fn write_frame_unless(
     .await
 }
 
+enum ReadGuard<'a> {
+    Session(std::sync::MutexGuard<'a, Session>),
+    Summary(std::sync::RwLockReadGuard<'a, crate::privacy::PrivacyGeneration>),
+}
+
 struct ReadPrivacy<'a> {
     service: &'a WorkerService,
     method: Method,
     generation: Option<crate::privacy::PrivacyGeneration>,
     observation: crate::broker::observation::PrivacyMark,
+    summary: bool,
     withheld: bool,
 }
 
@@ -15131,8 +15137,10 @@ impl<'a> ReadPrivacy<'a> {
             method,
             generation: service
                 .runtime
-                .try_session()
-                .map(|session| session.privacy().generation()),
+                .published()
+                .privacy()
+                .map(|generation| *generation),
+            summary: false,
             observation: service.broker.observation().privacy_mark(),
             withheld: false,
         };
@@ -15143,23 +15151,48 @@ impl<'a> ReadPrivacy<'a> {
         Some(stamp)
     }
 
-    // Privacy changes take this same session lock. Never wait for it while
-    // holding the writer, or keep it while waiting for socket readiness.
-    fn current(&self) -> Option<std::sync::MutexGuard<'a, Session>> {
-        let session = self.service.runtime.try_session();
+    // A held session.read contains only the published summary. Its own guard
+    // excludes privacy changes without waiting for the storage call.
+    fn try_guard(&self) -> Option<ReadGuard<'a>> {
+        let runtime = self.service.runtime();
+        let guard = if self.summary {
+            runtime.published().privacy().map(ReadGuard::Summary)
+        } else {
+            runtime.try_session().map(ReadGuard::Session)
+        };
         #[cfg(feature = "testing")]
         self.service
             .read_checks
             .fetch_add(1, std::sync::atomic::Ordering::Release);
-        let session = session?;
-        (self.generation == Some(session.privacy().generation())
-            && self.service.broker.observation().privacy_mark() == self.observation)
-            .then_some(session)
+        guard
+    }
+
+    fn current(&self, guard: &ReadGuard<'_>) -> bool {
+        let generation = match guard {
+            ReadGuard::Session(session) => session.privacy().generation(),
+            ReadGuard::Summary(generation) => **generation,
+        };
+        self.generation == Some(generation)
+            && self.service.broker.observation().privacy_mark() == self.observation
+    }
+
+    fn busy(frame: &ControlFrame) -> Option<Vec<u8>> {
+        let ControlFrame::Response(response) = frame else {
+            return None;
+        };
+        let refusal = failure(
+            response.request_id,
+            &ProtocolError::new(
+                ErrorCode::ResourceUnavailable,
+                "The session is busy. Retry the read.",
+            ),
+        );
+        kr_ipc::framed::FrameWriter::encode(StreamKind::Control, &refusal).ok()
     }
 
     // Prepare the replacement outside both locks. Preserve refusals and
     // session metadata. No part of an old snapshot can be continued.
-    fn replacement(&self, frame: &ControlFrame) -> kr_ipc::Result<Option<Vec<u8>>> {
+    fn replacement(&mut self, frame: &ControlFrame) -> kr_ipc::Result<Option<Vec<u8>>> {
         let ControlFrame::Response(Response {
             request_id,
             outcome: Outcome::Ok(value),
@@ -15171,6 +15204,7 @@ impl<'a> ReadPrivacy<'a> {
             Method::SessionRead => {
                 let mut read: SessionReadResult =
                     value.to_typed().map_err(kr_protocol::frame::FrameError::Cbor)?;
+                self.summary = read.held;
                 if read.session.application.take().is_none()
                     && !read.last_command_block.is_present()
                 {
@@ -15201,6 +15235,7 @@ impl<'a> ReadPrivacy<'a> {
                     to_cursor: page.next_cursor,
                     cause: page.gap.0.and_then(|gap| gap.cause),
                 });
+                page.from_cursor = page.next_cursor;
                 respond(*request_id, encode(&page))
             }
             Method::ActionRead => {
@@ -15233,7 +15268,7 @@ async fn write_frame_held(
     mut privacy: Option<&mut ReadPrivacy<'_>>,
 ) -> bool {
     let mut withheld = match privacy
-        .as_ref()
+        .as_mut()
         .map(|read| read.replacement(frame))
         .transpose()
     {
@@ -15243,6 +15278,19 @@ async fn write_frame_held(
     let Ok(mut bytes) = kr_ipc::framed::FrameWriter::encode(StreamKind::Control, frame) else {
         return false;
     };
+    // An in-progress privacy commit can still fail. Without an initial
+    // generation we cannot distinguish that case from a real change.
+    if withheld.is_some()
+        && let Some(read) = privacy.as_mut()
+        && read.generation.is_none()
+    {
+        let Some(retry) = ReadPrivacy::busy(frame) else {
+            return false;
+        };
+        bytes = retry;
+        withheld = None;
+        read.withheld = true;
+    }
     // Cleared when the frame has been replaced by a refusal, which is then written whatever the
     // lease says by then.
     let mut hold = writable.local.as_ref().filter(|local| local.is_local());
@@ -15277,8 +15325,9 @@ async fn write_frame_held(
     // back, and a frame that has been abandoned is taken back then rather than sent later.
     let mut offered = false;
     let mut begun = false;
+    let mut busy_since = None;
     loop {
-        let attempt = {
+        let attempt = 'attempt: {
             let mut sender = writer
                 .lock()
                 .expect("the connection writer is not poisoned");
@@ -15337,24 +15386,40 @@ async fn write_frame_held(
             if !offered && sender.is_mid_frame() {
                 return false;
             }
-            let _session = if let Some(read) = privacy.as_mut()
+            let _guard = if let Some(read) = privacy.as_mut()
                 && withheld.is_some()
             {
-                if let Some(current) = read.current() {
-                    Some(current)
-                } else {
-                    // A partial frame has no safe suffix. No later writer can
-                    // continue it or interleave a different frame with it.
-                    if begun {
-                        return false;
+                match read.try_guard() {
+                    Some(guard) if read.current(&guard) => Some(guard),
+                    guard => {
+                        if guard.is_none()
+                            && (begun
+                                || busy_since
+                                    .get_or_insert_with(std::time::Instant::now)
+                                    .elapsed()
+                                    < crate::published::TAKE_BOUND)
+                        {
+                            break 'attempt None;
+                        }
+                        if begun {
+                            return false;
+                        }
+                        if offered {
+                            sender.withdraw_unstarted();
+                            offered = false;
+                        }
+                        if guard.is_none() {
+                            let Some(retry) = ReadPrivacy::busy(frame) else {
+                                return false;
+                            };
+                            bytes = retry;
+                            withheld = None;
+                        } else {
+                            bytes = withheld.take().expect("prepared replacement");
+                        }
+                        read.withheld = true;
+                        None
                     }
-                    if offered {
-                        sender.withdraw_unstarted();
-                        offered = false;
-                    }
-                    bytes = withheld.take().expect("prepared replacement");
-                    read.withheld = true;
-                    None
                 }
             } else {
                 None
@@ -15385,8 +15450,15 @@ async fn write_frame_held(
             };
             offered = true;
             begun = sender.has_sent_any();
-            attempt
+            Some(attempt)
         };
+        // Retain the frame turn, but neither lock, while the session is busy.
+        // A partial frame still has the original outer write deadline.
+        let Some(attempt) = attempt else {
+            tokio::time::sleep(crate::published::TAKE_STEP).await;
+            continue;
+        };
+        busy_since = None;
         match attempt {
             Ok(kr_ipc::framed::CheckedWrite::Complete) => return true,
             Ok(kr_ipc::framed::CheckedWrite::Blocked) => {}
