@@ -6025,7 +6025,7 @@ mod concurrent_seeds {
         });
         let result = second.seed(&bundle, other_environment(), budgets()).await;
         assert!(
-            !result.enrolled && result.failure.is_none(),
+            !result.enrolled && !result.committed && result.failure.is_none(),
             "the winner already enrolled the repository: {}",
             result.report()
         );
@@ -6203,6 +6203,7 @@ mod concurrent_seeds {
             .admissions(other_environment(), &[live_release(&prior)], &this_host())
             .unwrap();
         assert!(before.packages.is_empty());
+        assert_eq!(before.releases.len(), 1);
         assert!(
             before
                 .releases
@@ -6217,7 +6218,10 @@ mod concurrent_seeds {
                 &plugin(),
                 &version(),
                 new.packages()[0].manifest.digest,
-                InstallationGrant::with([PluginCapability::TerminalInput]),
+                InstallationGrant::with([
+                    PluginCapability::TranscriptTail,
+                    PluginCapability::TerminalInput,
+                ]),
                 None,
                 &mut Change::new(&Owner::confirming()),
             )
