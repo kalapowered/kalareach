@@ -289,7 +289,11 @@ impl Controller {
         self.reserve_empty_launch(session_id, revision)
     }
 
-    fn reserve_empty_launch(&self, session_id: SessionId, revision: u64) -> Vec<PluginAdmissions> {
+    pub(super) fn reserve_empty_launch(
+        &self,
+        session_id: SessionId,
+        revision: u64,
+    ) -> Vec<PluginAdmissions> {
         let frame = self.catalogue.with_snapshot_epoch(|epoch| {
             self.plugin_bridge.first_frame(
                 session_id,
