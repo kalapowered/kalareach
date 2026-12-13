@@ -3221,20 +3221,25 @@ async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_its_session_t
     // A cycle that read the list has ended its visits and its prune, so the next cycle that cannot
     // read it finds the session the watcher holds.
     until_list_read(&watcher, true).await;
+    let still_open = owner.control.still_open(Method::OwnerConfirmationPending);
     std::fs::copy(&list, &aside).expect("the list is kept aside");
     std::fs::write(&list, b"this is not a list").expect("the list is spoiled");
-    // A cycle that read no list has decided what to do with the session.
+    // The watcher reports a failed read before it decides whether to prune its sessions.
     until_list_read(&watcher, false).await;
     std::fs::rename(&aside, &list).expect("the list is back");
     // A request that the host is sent after the list is back is a visit that came after it.
     let visits = owner.control.sent(Method::OwnerConfirmationPending);
     tokio::time::timeout(WATCHDOG, async {
-        while owner.control.sent(Method::OwnerConfirmationPending) == visits {
+        while owner.control.sent(Method::OwnerConfirmationPending) == visits && still_open() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("a visit follows the list's return within its bound");
+    assert!(
+        still_open(),
+        "the watcher closed the original session after a failed list read"
+    );
 
     let again = support::listed(&watcher, |request| request.reference == waiting.reference).await;
     assert_eq!(
