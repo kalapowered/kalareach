@@ -605,3 +605,112 @@ async fn a_replacement_needs_its_own_enable_when_the_old_marker_is_missing() {
 async fn a_replacement_needs_its_own_enable_when_the_old_marker_survives() {
     check_replacement_enable(false).await;
 }
+
+async fn replace_without_old_records(confirm: bool) {
+    let home = tempfile::tempdir().expect("store");
+    legacy(home.path());
+    allocate(home.path(), environment());
+    let broker = Arc::new(support::HoldingBroker::default());
+    let mut catalogue = Catalogue::open_environment(
+        &home.path().join("catalogue"),
+        Arc::clone(&broker) as Arc<dyn BrokerBridge>,
+        local(),
+        environment(),
+        home.path(),
+    )
+    .expect("catalogue");
+    catalogue.set_fetches_network(false);
+    apply(&mut catalogue, &bundle(home.path()).await).await;
+    let old = confirmed(&mut catalogue).await;
+    broker.hold(vec![live_release(&old)]);
+    apply(&mut catalogue, &bundle(&home.path().join("next")).await).await;
+    assert_eq!(recorded_format(home.path()), 3);
+    let next = seeded_record(&catalogue).0;
+    assert_ne!(next, old.enrolment);
+    let retained = catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enable retained release");
+    assert!(retained.enabled && retained.enrolment == old.enrolment);
+
+    // When the old key loses all evidence, the new tester key still differs.
+    let db = old_connection(home.path());
+    assert_eq!(
+        db.execute(
+            "DELETE FROM settings WHERE name=?1",
+            [format!("tester_left:{}", old.enrolment)]
+        )
+        .expect("remove old marker"),
+        1
+    );
+    db.execute(
+        "DELETE FROM settings WHERE name=?1",
+        [format!("tester_origin:{}", old.enrolment)],
+    )
+    .expect("remove independent evidence");
+    assert!(
+        !catalogue
+            .is_tester_enrolment(&old.enrolment)
+            .expect("old key")
+    );
+    assert!(catalogue.is_tester_enrolment(&next).expect("new key"));
+    let owner = if confirm {
+        Owner::confirming()
+    } else {
+        Owner::acting()
+    };
+    let result = catalogue
+        .install_with(
+            &old.repository,
+            environment(),
+            &plugin(),
+            &version(),
+            old.package_digest,
+            requested_grant(),
+            None,
+            &mut Change::new(&owner),
+        )
+        .await;
+    if !confirm {
+        assert!(
+            matches!(
+                result,
+                Err(CatalogueError::OwnerConfirmationRequired { .. })
+            ),
+            "a different tester key used an old grant"
+        );
+        assert_eq!(
+            installed(&catalogue).expect("unchanged").enrolment,
+            old.enrolment
+        );
+        return;
+    }
+    let replacement = result.expect("confirmed replacement").installation;
+    assert_eq!(replacement.enrolment, next);
+    assert!(
+        !replacement.enabled,
+        "a different tester key inherited enablement"
+    );
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enable the replacement");
+    let states = release_states(&catalogue, &[live_release(&old)]);
+    assert!(
+        state_of(&states, &ReleaseOrigin::of(&old))
+            .grant_cap
+            .is_empty(),
+        "a departed key kept its cap"
+    );
+    assert!(!state_of(&states, &ReleaseOrigin::of(&replacement)).ends_at_next_boundary);
+}
+
+#[tokio::test]
+async fn a_new_tester_key_requires_confirmation_without_old_records() {
+    replace_without_old_records(false).await;
+}
+
+#[tokio::test]
+async fn a_new_tester_key_requires_an_enable_without_old_records() {
+    replace_without_old_records(true).await;
+}
