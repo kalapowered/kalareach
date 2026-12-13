@@ -6164,19 +6164,18 @@ function fakeTerminalView(
           case 'release': {
             if (input.number <= asked) return Promise.resolve()
             const expected = input.kind === 'take' ? input.expected_foreground : undefined
-            if (expected !== undefined && expected !== launch.foreground()) {
-              if (!wanted) {
-                asked = input.number
-                endedWhy = PAUSED_START
-                controlChanged()
-              }
-              return Promise.resolve()
-            }
             asked = input.number
             wanted = input.kind === 'take'
             shortcutForeground = expected
             endedWhy = null
             if (!wanted) leased = false
+            // A held lease follows the new number. A pending grant checks the pause at its answer.
+            if (!leased && !acquiring && expected !== undefined && expected !== launch.foreground()) {
+              wanted = false
+              endedWhy = PAUSED_START
+              controlChanged()
+              return Promise.resolve()
+            }
             inputs.push(input)
             controlChanged()
             if (wanted && !leased && !acquiring) beginTake()

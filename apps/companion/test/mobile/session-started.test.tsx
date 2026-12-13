@@ -1119,7 +1119,7 @@ describe('phone reads and owner confirmation', () => {
       fireEvent.click(confirm)
       await waitFor(() => { expect(review).toHaveBeenCalledExactlyOnceWith('review') }, WAIT)
       const reads = controls.hold('launchSurface')
-      act(() => {
+      await act(async () => {
         if (event.startsWith('pause')) controls.pauseShortcut()
         if (event === 'hidden') {
           const state = vi.spyOn(document, 'visibilityState', 'get')
@@ -1136,7 +1136,6 @@ describe('phone reads and owner confirmation', () => {
           controls.pauseShortcut()
           controls.setContact({ state: 'out_of_contact', since_ms: 1, escalates_at_ms: 60001 })
           controls.setContact(null)
-          finish()
         }
         if (event.startsWith('contact')) {
           controls.setConnected(false)
@@ -1148,9 +1147,10 @@ describe('phone reads and owner confirmation', () => {
           controls.setRights(rights)
         }
         if (event === 'session') controls.standings.say(session, { state: 'superseded' })
+        finish()
+        await Promise.resolve()
       })
       await quiet()
-      if (event !== 'out of contact') await act(async () => { finish(); await Promise.resolve() })
       const cancellations = controls.setupCalls.slice(controls.setupCalls.indexOf('ask:offer')).filter((word) => word === 'cancel:one')
       expect(cancellations).toEqual(event.startsWith('pause') ? [] : ['cancel:one'])
       const sent = controls.setupCalls.filter((word) => word === 'finish:offer')
