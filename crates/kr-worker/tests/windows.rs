@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use kr_protocol::session::Dimensions;
 use kr_worker::ownership::{OwnedProcesses, OwnershipBoundary, boundary_for};
-use kr_worker::pty::{Pty, Room, RootShell};
+use kr_worker::pty::{OutputReader, Pty, Room, RootShell};
 use kr_worker::testing::{powershell, powershell_command};
 
 mod common;
@@ -43,7 +43,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 ///
 /// The terminal answers a read with nothing to read rather than waiting inside it, so this waits
 /// on the read the reader started, exactly as the worker's own loop does.
-fn read_until(pty: &Pty, reader: &mut Box<dyn Read + Send>, marker: &str) -> String {
+fn read_until(pty: &Pty, reader: &mut impl Read, marker: &str) -> String {
     let waiter = pty.output_waiter();
     let deadline = Instant::now() + PATIENCE;
     let mut seen = Vec::new();
@@ -83,7 +83,7 @@ fn read_until(pty: &Pty, reader: &mut Box<dyn Read + Send>, marker: &str) -> Str
 /// The bytes are kept as bytes. A read ends where the console's pipe ends it, which is not where a
 /// scalar ends, so decoding each read on its own would turn a scalar that straddled a boundary
 /// into replacement characters and blame the terminal for the reader's own seam.
-fn drain_bytes(pty: &Pty, reader: &mut Box<dyn Read + Send>, patience: Duration) -> Vec<u8> {
+fn drain_bytes(pty: &Pty, reader: &mut impl Read, patience: Duration) -> Vec<u8> {
     let waiter = pty.output_waiter();
     let deadline = Instant::now() + patience;
     let mut seen = Vec::new();
@@ -114,7 +114,7 @@ fn drain_bytes(pty: &Pty, reader: &mut Box<dyn Read + Send>, patience: Duration)
 /// wait reads.
 fn drain_until_it_ends(
     pty: &Pty,
-    reader: &mut Box<dyn Read + Send>,
+    reader: &mut impl Read,
     shell: &mut RootShell,
 ) -> (kr_worker::pty::ShellExit, String) {
     let waiter = pty.output_waiter();
@@ -161,7 +161,7 @@ fn named_child(seen: &str) -> u32 {
 }
 
 /// Opens a terminal and starts PowerShell 7 running `command` in it.
-fn powershell_in_a_console(command: &str) -> (Pty, Box<dyn Read + Send>, RootShell) {
+fn powershell_in_a_console(command: &str) -> (Pty, impl OutputReader + use<>, RootShell) {
     let mut pty = Pty::open(Dimensions::new(80, 24)).expect("the console opens");
     let reader = pty.reader().expect("a reader");
     let shell = pty
