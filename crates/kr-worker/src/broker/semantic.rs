@@ -142,7 +142,7 @@ pub struct Replay {
     pub entries: Vec<AgentSnapshotEntry>,
     /// Where a reader continues, when a limit stopped this part.
     pub continuation: Option<SemanticContinuation>,
-    /// True when the range the reader asked for had been evicted.
+    /// True when an entry in the requested range was evicted or never retained.
     pub history_gap: bool,
     /// How many entries the history filter withheld that the actor is told of.
     pub withheld: u64,
@@ -644,8 +644,9 @@ impl SemanticLog {
         carried: SnapshotCarried,
     ) -> Result<Replay, Uncarried> {
         let requested = from.map_or(1, |cursor| cursor.get().saturating_add(1));
-        let history_gap = requested < self.first_retained.get();
+        let mut history_gap = requested < self.first_retained.get();
         let start = requested.max(self.first_retained.get());
+        let mut expected = start;
 
         let allowance = max_bytes.min(MAX_SEMANTIC_SNAPSHOT_BYTES);
         let mut budget = SemanticBudget::with_max_bytes(allowance);
@@ -659,6 +660,10 @@ impl SemanticLog {
             if cursor.get() < start {
                 continue;
             }
+            // An omitted cursor is a gap. An entry withheld by a grant
+            // still occupies its cursor and is counted only by the filter.
+            history_gap |= cursor.get() > expected;
+            expected = cursor.get().saturating_add(1);
             if !filter.admits(*cursor, entry) {
                 if filter.is_counted_when_withheld(*cursor, entry) {
                     withheld += 1;
@@ -702,6 +707,7 @@ impl SemanticLog {
             entries.push(admitted);
             consumed = *cursor;
         }
+        history_gap |= continuation.is_none() && expected < self.next;
         let carried = (continuation.is_some() && !ended).then(|| carried.with(&budget));
         Ok(Replay {
             entries,
