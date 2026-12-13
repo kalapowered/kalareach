@@ -299,7 +299,8 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
     assert_eq!(catalogue.remedy(), None);
     drop(second);
 
-    // A new enrolment under the old name lacks a generation. Only that issue warrants a warning.
+    // The old installations keep their origin. Only the new enrolment lacks a generation.
+    let prior = plugins;
     open().enrol(removed, true).expect("enrol again");
     let third = Daemon::start(&program, &host, true);
     let (doctor, plugins) = answers(&host).await;
@@ -309,26 +310,44 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
         .find(|check| check.id() == "catalogue")
         .expect("catalogue");
     assert_eq!(check.status, DoctorStatus::Warning);
-    assert!(!check.title().contains(notice));
+    assert_eq!(
+        check.title(),
+        catalogue.title(),
+        "the old removal still stands"
+    );
+    assert!(
+        check
+            .detail()
+            .contains("[name withheld, 8 bytes] generation 0:")
+    );
+    assert_eq!(
+        writer
+            .query_row(
+                "SELECT count(*) FROM installations i JOIN enrolments e
+                 ON e.repository_id=i.repository_id WHERE e.repository_id='official'
+                 AND e.active_generation IS NULL AND i.enrolment_key <> e.enrolment_key",
+                [],
+                |row| row.get::<_, usize>(0),
+            )
+            .expect("installations from the original enrolment"),
+        installed
+    );
     assert_eq!(
         check.detail().matches("[message withheld,").count(),
         1,
         "{check:?}"
     );
     assert_eq!(identities(&plugins), original);
+    for (kept, before) in plugins.plugins.iter().zip(&prior.plugins) {
+        assert!(kept.enabled);
+        assert_eq!(
+            kept.admission, before.admission,
+            "the new enrolment cannot change the original admission"
+        );
+    }
+    let advice = check.remedy().expect("the new enrolment needs attention");
     if tester {
-        for kept in &plugins.plugins {
-            assert!(
-                matches!(
-                    &kept.admission.0,
-                    Some(PluginAdmission::LeftOut {
-                        reason: PluginLeftOutReason::NotAllowed,
-                        ..
-                    })
-                ),
-                "a new enrolment must not restore trust: {kept:?}"
-            );
-        }
+        assert!(advice.contains("kr plugin list") && !advice.contains("install"));
         drop(third);
         open()
             .remove_repository(&id)
@@ -342,8 +361,20 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
                 .expect("damage removal record"),
             1
         );
+        let check_untrusted = |plugins: &PluginListResult| {
+            assert_eq!(identities(plugins), original);
+            for plugin in &plugins.plugins {
+                assert!(matches!(
+                    &plugin.admission.0,
+                    Some(PluginAdmission::LeftOut {
+                        reason: PluginLeftOutReason::NotAllowed, detail
+                    }) if detail.contains(kr_plugin_catalogue::tester::NOT_TRUSTED)
+                ));
+            }
+        };
         let invalid = Daemon::start(&program, &host, true);
-        let (doctor, _) = answers(&host).await;
+        let (doctor, untrusted) = answers(&host).await;
+        check_untrusted(&untrusted);
         let check = doctor
             .checks
             .iter()
@@ -366,7 +397,7 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
         );
         let damaged = Daemon::start(&program, &host, true);
         let (doctor, plugins) = answers(&host).await;
-        assert_eq!(identities(&plugins), original);
+        check_untrusted(&plugins);
         let check = doctor
             .checks
             .iter()
@@ -383,13 +414,6 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
             check.detail().matches("[message withheld,").count(),
             installed
         );
-        for plugin in &plugins.plugins {
-            assert!(
-                matches!(&plugin.admission.0, Some(PluginAdmission::LeftOut { reason: PluginLeftOutReason::NotAllowed, detail })
-                if detail.contains(kr_plugin_catalogue::tester::NOT_TRUSTED))
-            );
-        }
-
         drop(damaged);
         let id = &plugins.plugins[0].plugin_id;
         assert_eq!(
@@ -420,6 +444,7 @@ async fn a_removed_seeded_repository_is_not_enrolled_again_and_is_no_warning() {
             .iter()
             .find(|check| check.id() == "catalogue")
             .expect("check");
+        assert!(!check.title().contains(notice));
         assert_eq!(
             check.detail().matches("[message withheld,").count(),
             installed - 1,
