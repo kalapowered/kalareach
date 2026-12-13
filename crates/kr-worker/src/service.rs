@@ -715,6 +715,8 @@ pub struct WorkerService {
     /// or a lease that has ended since. It is compiled away in every shipped build.
     #[cfg(feature = "testing")]
     delivery_frame_stall: Arc<crate::testing::Stall>,
+    #[cfg(feature = "testing")]
+    read_reply_stall: crate::testing::Stall,
     /// A stop in a stream's delivery task, right after it has taken a change of the launch surface
     /// and before it reads the input domain, which this host's own tests arm to have further
     /// changes land in between. It is compiled away in every shipped build.
@@ -1659,6 +1661,8 @@ impl WorkerService {
             attachments_taken_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             delivery_frame_stall: Arc::new(crate::testing::Stall::default()),
+            #[cfg(feature = "testing")]
+            read_reply_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
             delivery_view_stall: Arc::new(crate::testing::Stall::default()),
             #[cfg(feature = "testing")]
@@ -2978,6 +2982,38 @@ impl WorkerService {
         std::sync::mpsc::Sender<()>,
     ) {
         self.attachments_taken_stall.arm()
+    }
+
+    /// Stops a completed local read before its reply reaches the writer.
+    #[cfg(feature = "testing")]
+    pub fn stall_read_reply(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.read_reply_stall.arm()
+    }
+
+    /// Whether a local connection has sent part of a frame.
+    #[cfg(all(unix, feature = "testing"))]
+    #[must_use]
+    pub fn partial_local_frame(&self) -> bool {
+        self.admitted
+            .lock()
+            .expect("registry")
+            .values()
+            .any(|entry| {
+                entry
+                    .writable
+                    .local
+                    .as_ref()
+                    .is_some_and(|gate| gate.is_local())
+                    && entry
+                        .writer
+                        .try_lock()
+                        .is_ok_and(|writer| writer.is_mid_frame() && writer.has_sent_any())
+            })
     }
 
     /// Stops the next frame a stream's delivery task has in hand before it writes it, for this
@@ -4743,6 +4779,10 @@ impl WorkerService {
                 // closing for as long as it stays away; the wait for a *proxy* to pass the
                 // acceptance on starts after the write succeeded, so it cannot run out while the
                 // acceptance is still on its way.
+                #[cfg(feature = "testing")]
+                if !state.facts.controller && matches!(reply, ControlFrame::Response(_)) {
+                    self.read_reply_stall.stand();
+                }
                 let closing = state.close_gate.take();
                 // A write this bound abandons part way through leaves the connection carrying
                 // nothing more, which `false` is read as below. The close still happens: it was

@@ -65,6 +65,10 @@ struct Host {
 }
 
 async fn host() -> Host {
+    serving(None).await
+}
+
+async fn serving(buffer: Option<usize>) -> Host {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let environment_id = temp.environment_id();
@@ -120,7 +124,12 @@ async fn host() -> Host {
     let endpoint = environment
         .worker_endpoint(DisplayNumber::new(1))
         .expect("an endpoint");
-    let listener = Listener::bind(&endpoint).expect("binds the endpoint");
+    let listener = match buffer {
+        #[cfg(unix)]
+        Some(bytes) => Listener::bind_with_send_buffer(&endpoint, bytes),
+        _ => Listener::bind(&endpoint),
+    }
+    .expect("binds the endpoint");
     let service = Arc::new(
         WorkerService::new(
             Arc::clone(&runtime),
@@ -754,4 +763,186 @@ async fn an_unexplained_release_withholds_retained_agent_text() {
         error.code,
         kr_protocol::error::ErrorCode::StorageUnavailable
     );
+}
+
+fn name_and_command(host: &Host, command: &str) {
+    let mut session = host.service.runtime().session();
+    session.set_application(Some("private-script.py".to_owned()));
+    session.feed_command_block(kr_protocol::root::RootCommandBlockParams {
+        session_id: host.session_id,
+        prompt_generation: kr_protocol::root::PromptGeneration::new(1),
+        command: command.to_owned(),
+        started_at_ms: kr_ipc::now_ms(),
+        duration_ms: Nullable::null(),
+        exit_status: Nullable::null(),
+        cwd: "/work".to_owned(),
+        cwd_revision: kr_protocol::root::CwdRevision::new(1),
+    });
+}
+
+fn change_privacy(host: &Host, resume: bool) {
+    use kr_worker::privacy::PrivacyGeneration;
+    let mut semantic =
+        kr_worker::broker::semantic::SemanticPrivacy::over(Arc::clone(host.service.broker()));
+    let mut session = host.service.runtime().session();
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [&mut semantic])
+        .expect("enable");
+    if resume {
+        session
+            .disable_privacy(PrivacyGeneration::new(2))
+            .expect("disable");
+    }
+    assert_eq!(session.privacy().is_enabled(), !resume);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delayed_session_read_withholds_the_old_name_and_command() {
+    use kr_protocol::session::{SessionReadParams, SessionReadResult};
+    for resume in [false, true] {
+        let host = host().await;
+        let mut client = owner(&host, ReceiveLimits::default()).await;
+        name_and_command(&host, "private command");
+        let params = SessionReadParams {
+            session_id: host.session_id,
+        };
+        let original: SessionReadResult =
+            within("control", client.request(Method::SessionRead, &params))
+                .await
+                .expect("connected")
+                .expect("read")
+                .to_typed()
+                .expect("typed");
+        assert_eq!(
+            original.session.application.as_deref(),
+            Some("private-script.py")
+        );
+        assert_eq!(
+            original
+                .last_command_block
+                .as_ref()
+                .expect("command")
+                .command,
+            "private command"
+        );
+        let (arrived, go) = host.service.stall_read_reply();
+        let (answer, ()) = tokio::join!(
+            within("read", client.request(Method::SessionRead, &params)),
+            async {
+                within("ready", arrived).await.expect("armed");
+                change_privacy(&host, resume);
+                go.send(()).expect("resume");
+            }
+        );
+        let held: SessionReadResult = answer
+            .expect("connected")
+            .expect("metadata")
+            .to_typed()
+            .expect("typed");
+        assert_eq!(held.session.session_id, host.session_id);
+        assert_eq!(held.endpoint, original.endpoint);
+        assert!(
+            held.session.application.is_none(),
+            "stale application reached the local caller"
+        );
+        assert!(
+            held.last_command_block.0.is_none(),
+            "stale command reached the local caller"
+        );
+        host.service
+            .runtime()
+            .session()
+            .set_application(Some("editor".to_owned()));
+        let fresh: SessionReadResult =
+            within("fresh read", client.request(Method::SessionRead, &params))
+                .await
+                .expect("connected")
+                .expect("metadata")
+                .to_typed()
+                .expect("typed");
+        assert_eq!(fresh.session.application.as_deref(), Some("editor"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delayed_snapshot_withholds_the_entries_and_continuation() {
+    for resume in [false, true] {
+        let host = host().await;
+        let _entries = converse_big(&host, 3);
+        let mut client = owner(&host, smallest()).await;
+        let first = part(&mut client, &host, None).await;
+        assert!(!first.entries.is_empty() && first.continuation.is_present());
+        let request = params(&host, None);
+        let (arrived, go) = host.service.stall_read_reply();
+        let (answer, ()) = tokio::join!(
+            within("snapshot", client.request(Method::AgentSnapshot, &request)),
+            async {
+                within("ready", arrived).await.expect("armed");
+                change_privacy(&host, resume);
+                go.send(()).expect("resume");
+            }
+        );
+        let answer = answer.expect("connection survives");
+        assert!(
+            matches!(answer,Err(ref error) if error.code==kr_protocol::error::ErrorCode::StorageUnavailable),
+            "stale semantic snapshot reached the local caller"
+        );
+    }
+}
+
+#[cfg(unix)]
+async fn interrupted_reply(method: Method, resume: bool) -> kr_ipc::Result<ControlFrame> {
+    let host = serving(Some(2048)).await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let data = if method == Method::SessionRead {
+        name_and_command(&host, &"command ".repeat(8192));
+        ParamsValue::from_typed(&kr_protocol::session::SessionReadParams {
+            session_id: host.session_id,
+        })
+        .expect("session params")
+    } else {
+        let _entries = converse_big(&host, 3);
+        ParamsValue::from_typed(&params(&host, None)).expect("snapshot params")
+    };
+    let request = ControlFrame::Request(Request {
+        request_id: RequestId::new(7),
+        method: method.into(),
+        method_version: MethodVersion::V1,
+        params: data,
+    });
+    within("request", client.send(&request))
+        .await
+        .expect("send");
+    within("partial frame", async {
+        while !host.service.partial_local_frame() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    change_privacy(&host, resume);
+    within("remainder", client.recv()).await
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_partial_session_read_stops_when_privacy_changes() {
+    for resume in [false, true] {
+        let reply = interrupted_reply(Method::SessionRead, resume).await;
+        assert!(
+            matches!(reply, Err(kr_ipc::IpcError::TruncatedFrame { .. })),
+            "the stale session frame continued"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_partial_agent_snapshot_stops_when_privacy_changes() {
+    for resume in [false, true] {
+        let reply = interrupted_reply(Method::AgentSnapshot, resume).await;
+        assert!(
+            matches!(reply, Err(kr_ipc::IpcError::TruncatedFrame { .. })),
+            "the stale snapshot frame continued"
+        );
+    }
 }
