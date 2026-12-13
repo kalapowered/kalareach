@@ -1183,6 +1183,8 @@ creates a new catalogue with proof of environment allocation, it records the pen
 4, even before the enrolment takes place. An older release that cannot understand the new catalogue
 format will refuse the new format, leaving the catalogue, sessions and pairings unchanged.
 A shared catalogue needs at least format 3 to record a removal for one environment.
+The same minimum applies when the seed records that it installed a package or left an
+existing installation unchanged for that environment.
 The tester mark stays when its enrolment is removed, so what came
 through that enrolment stays left out; only a change of root deletes it.
 If the catalogue records tester lineage for an enrolment but its mark is missing or damaged,
