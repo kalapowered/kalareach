@@ -1678,9 +1678,11 @@ async fn paired_setup_spends_one_answer_and_keeps_one_applied_receipt() {
             }
             assert_eq!(pending(true).await.pending.len(), 1);
             assert!(look.is_ok(), "{look:?}");
-            assert!(
-                matches!(busy,Ok(Err(ref error)) if error.code==ErrorCode::ResourceUnavailable),
-                "{busy:?}"
+            let reply = busy.expect("setup answered before the deadline");
+            assert_eq!(
+                refused(reply),
+                Some(ErrorCode::ResourceUnavailable),
+                "busy setup"
             );
             assert!(pending(true).await.pending[0].answered);
             host.controller()
@@ -1768,6 +1770,7 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
     for race in [
         "program",
         "report",
+        "late-report",
         "replace",
         "late-earlier",
         "late-ancestor",
@@ -2107,7 +2110,7 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                     }
                     let when = match race {
                         "program" | "report" => TestingPoint::Held,
-                        "verified" | "marker-clock" => TestingPoint::Verified,
+                        "verified" | "marker-clock" | "late-report" => TestingPoint::Verified,
                         "late-program" | "late-package" | "late-earlier" | "late-ancestor"
                         | "offline" | "window" => TestingPoint::DeviceRead,
                         _ => TestingPoint::Commit,
@@ -2140,7 +2143,9 @@ async fn setup_refuses_a_changed_program_expiry_and_revocation_at_commit() {
                             "program" => {
                                 std::fs::rename(&bin, bin.with_extension("moved")).expect("move")
                             }
-                            "report" => {
+                            // The first directory is empty. The report changes
+                            // while the executable and the package stay the same.
+                            "report" | "late-report" => {
                                 path.report_at(&directories[1..], std::time::Instant::now())
                                     .expect("replace");
                             }

@@ -1123,7 +1123,7 @@ mod tests {
         let top = Top::new();
         let directory = top.folder("bin");
         let marker = top.0.join("ran");
-        program(&directory, "offer", 0o755, &marker);
+        let executable = program(&directory, "offer", 0o755, &marker);
         let path = SearchPath::of(vec![directory]);
         let walk = top.walk();
         let generation = [eligible("k/one", "offer", true)];
@@ -1148,6 +1148,19 @@ mod tests {
                 .setup
                 .is_empty()
         );
+        // Check the offer before the caller uses its identifier as a map key.
+        let packages =
+            BTreeMap::from([(release.plugin_id.to_string(), result.packages[0].clone())]);
+        let launches = BTreeMap::from([(
+            release.plugin_id.clone(),
+            Executable::of(executable).expect("program"),
+        )]);
+        let offers = |item| select(&inputs, &packages, &launches, vec![item]);
+        assert_eq!(offers(candidate(release, true)), result.setup);
+        let mut different = candidate(release, true);
+        different.offer.plugin_id = PluginId::new("k/other").expect("identifier");
+        assert!(offers(different).is_empty(), "different setup target");
+
         for field in ["digest", "version", "grant", "id"] {
             let mut changed = candidate(release, true);
             match field {
