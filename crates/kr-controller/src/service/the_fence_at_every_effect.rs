@@ -4108,7 +4108,7 @@ async fn a_file_of_the_agents_this_host_cannot_read_is_the_requests_own_refusal(
         )
         .await;
     assert!(
-        !refused.is_copied() && refused.origin() != crate::given::Origin::Withheld,
+        refused.origin() == crate::given::Origin::Fresh,
         "nothing about the request's own files names a record"
     );
     let error = refused
@@ -4127,6 +4127,12 @@ async fn a_file_of_the_agents_this_host_cannot_read_is_the_requests_own_refusal(
         bytes
     );
     assert!(!project.path().join(".agents").try_exists().expect("skills"));
+    assert_eq!(
+        std::fs::read_dir(config.parent().expect("a parent"))
+            .expect("configuration")
+            .count(),
+        1
+    );
     assert_no_installation(&controller, &actor_id, request.action_id);
 }
 
@@ -4136,7 +4142,15 @@ fn assert_no_installation(controller: &Controller, actor: &ActorId, action: Acti
         !crate::agent_tools::holds_installation_action(state, actor, action)
             .expect("the action record can be checked")
     );
-    assert!(installation_record(state).is_none());
+    // A partial record need not decode. This fresh daemon must have written
+    // nothing under the installation root, even a malformed entry.
+    let root = state.join("agent-tools");
+    assert_eq!(
+        root.symlink_metadata()
+            .expect_err("no installation root")
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4163,7 +4177,7 @@ async fn a_directory_at_the_skill_file_is_refused_before_any_installation_write(
             carried_on(&controller, connection_id),
         )
         .await;
-    assert!(!refused.is_copied() && refused.origin() != crate::given::Origin::Withheld);
+    assert!(refused.origin() == crate::given::Origin::Fresh);
     let error = refused
         .into_answer_for_test()
         .expect_err("a directory is not a skill file");
