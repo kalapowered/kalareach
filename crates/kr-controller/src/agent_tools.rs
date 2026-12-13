@@ -3204,6 +3204,31 @@ fn configuration_changed(path: &Path) -> ControllerError {
     }
 }
 
+// A path check cannot establish how many names the file has once it opens.
+fn single_name_identity(file: &std::fs::File) -> std::io::Result<FileIdentity> {
+    #[cfg(windows)]
+    use cap_fs_ext::MetadataExt as _;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt as _;
+
+    #[cfg(unix)]
+    let metadata = file.metadata()?;
+    // Only metadata from the open handle supplies the Windows link count.
+    #[cfg(windows)]
+    let metadata = cap_std::fs::Metadata::from_file(file)?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(unix)]
+    {
+        Ok(FileIdentity::of(&metadata))
+    }
+    #[cfg(windows)]
+    {
+        FileIdentity::of_file(file)
+    }
+}
+
 fn configuration_link(path: &Path) -> ControllerError {
     ControllerError::PermissionDenied {
         detail: format!(
@@ -3310,15 +3335,7 @@ impl Installer {
 
         let parents = self.server_parents(path)?;
         match std::fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.is_file() => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt as _;
-                    if metadata.nlink() != 1 {
-                        return Err(configuration_link(path));
-                    }
-                }
-            }
+            Ok(metadata) if metadata.is_file() => {}
             Ok(_) => return Err(configuration_link(path)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(ServerDocument {
@@ -3334,7 +3351,13 @@ impl Installer {
         if let Some(visit) = self.after_server_open {
             visit(path);
         }
-        let identity = FileIdentity::of_file(&file).map_err(storage)?;
+        let checked = |file| {
+            single_name_identity(file).map_err(|error| match error.kind() {
+                std::io::ErrorKind::InvalidData => configuration_link(path),
+                _ => storage(error),
+            })
+        };
+        let identity = checked(&file)?;
         let mut text = String::new();
         (&file)
             .take(identity.size.saturating_add(1))
@@ -3342,7 +3365,8 @@ impl Installer {
             .map_err(storage)?;
         let named = kr_ipc::install::open_regular_file(path).map_err(storage)?;
         if text.len() as u64 != identity.size
-            || FileIdentity::of_file(&named).map_err(storage)? != identity
+            || checked(&file)? != identity
+            || checked(&named)? != identity
             || self.server_parents(path)? != parents
         {
             return Err(configuration_changed(path));

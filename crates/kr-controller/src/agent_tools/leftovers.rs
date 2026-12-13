@@ -6,8 +6,8 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use super::{
-    AgentToolsParams, FileIdentity, InstallationRecord, Installer, Layout, display, files, hooks,
-    json, names_path,
+    AgentToolsParams, InstallationRecord, Installer, Layout, display, files, hooks, json,
+    names_path, single_name_identity,
 };
 
 impl Installer {
@@ -113,16 +113,16 @@ fn read(home: &Path, path: &Path) -> io::Result<Vec<u8>> {
         .strip_prefix(home)
         .map_err(|_| io::ErrorKind::InvalidInput)?;
     let file = open(home, relative)?;
-    let before = FileIdentity::of_file(&file)?;
+    let before = single_name_identity(&file)?;
     if before.size > LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = Vec::new();
     (&file).take(LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != before.size
-        || FileIdentity::of_file(&file)? != before
+        || single_name_identity(&file)? != before
         || open(home, relative)
-            .and_then(|named| FileIdentity::of_file(&named))
+            .and_then(|named| single_name_identity(&named))
             .ok()
             != Some(before)
     {
@@ -135,7 +135,6 @@ fn read(home: &Path, path: &Path) -> io::Result<Vec<u8>> {
 #[cfg(unix)]
 fn open(home: &Path, relative: &Path) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags, openat};
-    use std::os::unix::fs::MetadataExt as _;
 
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let mut parent = rustix::fs::open(home, flags | OFlags::DIRECTORY, Mode::empty())?;
@@ -143,12 +142,9 @@ fn open(home: &Path, relative: &Path) -> io::Result<File> {
         parent = openat(&parent, part, flags | OFlags::DIRECTORY, Mode::empty())?;
     }
     let name = relative.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let file = File::from(openat(parent, name, flags, Mode::empty())?);
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.nlink() != 1 {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(file)
+    openat(parent, name, flags, Mode::empty())
+        .map(File::from)
+        .map_err(Into::into)
 }
 
 // Keep each directory open without delete sharing until the leaf is open.
