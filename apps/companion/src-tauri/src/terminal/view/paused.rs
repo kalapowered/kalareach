@@ -137,6 +137,8 @@ impl ControlTransport for Writer {
                 return Ok(SendOutcome::NoneWent);
             }
             if self.refuse.load(Ordering::SeqCst) {
+                self.waiting.notify_one();
+                self.resume.notified().await;
                 return Ok(SendOutcome::NoneWent);
             }
             Ok(self.write(frame, wanted).await)
@@ -395,6 +397,7 @@ async fn an_unsent_launch_is_definite_even_when_the_connection_has_ended() {
         assert!(!error.message.contains("paused"));
         assert!(writer.bytes.lock().unwrap().is_empty());
         prepare_acquire(&mut view);
+        writer.resume.notify_one();
         assert!(
             view.dispatch().await.is_some(),
             "stopped stream kept the acquire"
@@ -408,14 +411,24 @@ async fn between_check_and_write(prefix: bool, launch: bool) {
     let _serial = FOREGROUND.lock().await;
     let (mut view, writer) = paired(prefix);
     writer.race.store(true, Ordering::SeqCst);
-    writer.resume.notify_one();
-    if launch {
-        let (reply, _rx) = oneshot::channel();
-        assert!(view.launch(press(true), reply).await.is_none());
-    } else {
-        prepare_acquire(&mut view);
-        assert!(view.dispatch().await.is_none());
-    }
+    let write = async {
+        if launch {
+            let (reply, _rx) = oneshot::channel();
+            assert!(view.launch(press(true), reply).await.is_none());
+        } else {
+            prepare_acquire(&mut view);
+            assert!(view.dispatch().await.is_none());
+        }
+    };
+    let resume = async {
+        writer.waiting.notified().await;
+        writer.resume.notify_one();
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(biased;write,resume)
+    })
+    .await
+    .expect("stalled writer");
     assert!(
         !writer.advanced.load(Ordering::SeqCst),
         "pause advanced after the final check"
@@ -484,4 +497,22 @@ async fn deadline_without_delivery_keeps_the_connection_usable() {
     assert!(view.lease.request(2, true));
     assert!(view.dispatch().await.is_none());
     assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_pause_after_the_last_writer_check_cannot_mask_a_stopped_stream() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    writer.refuse.store(true, Ordering::SeqCst);
+    let (tx, rx) = oneshot::channel();
+    let (ending, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.launch(press(true), tx), writer.pause())
+    })
+    .await
+    .expect("writer stopped");
+    assert!(ending.is_some());
+    let failure = rx.await.unwrap().unwrap_err();
+    assert_eq!(failure.code, ErrorCode::TerminalUnavailable);
+    assert!(!failure.message.contains("paused"));
+    assert!(writer.bytes.lock().unwrap().is_empty());
 }
