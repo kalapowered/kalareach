@@ -2052,6 +2052,16 @@
   padding-inline-start: 6px;
 }
 
+/* A short cause can use both lines of the title beside Dismiss. */
+.m-shell > .toast[data-compact='title']:not([data-with-action]) .toast-text:has(> .spoken-form) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  padding-inline-start: 0;
+  text-align: center;
+  white-space: normal;
+}
+
 .toast[data-compact] .toast-controls {
   gap: 0;
 }

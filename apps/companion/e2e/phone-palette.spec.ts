@@ -732,6 +732,17 @@ async function expectCancelled(page: Page, reason: string, name: string): Promis
   await expect.poll(() => toast.evaluate((node) =>
     node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1
   )).toBe(true)
+  if (name.endsWith('text-312')) {
+    await expectNoticeRoom(page)
+    const dismiss = page.locator('.toast:not([data-leaving])').getByRole('button', { name: 'Dismiss' })
+    const hit = await touchAtCentre(dismiss)
+    expect(hit.cutBy).toBe('')
+    expect(hit.within).toBe(true)
+    expect(hit.met).toBe(NOTHING_ELSE)
+    const bounds = await dismiss.boundingBox()
+    expect(bounds?.width).toBeGreaterThanOrEqual(TARGET.ios)
+    expect(bounds?.height).toBeGreaterThanOrEqual(TARGET.ios)
+  }
   await page.screenshot({ path: screenshotPath(`cancelled-${name}-${test.info().project.name}`) })
 }
 
@@ -869,7 +880,7 @@ for (const cause of ['hidden', 'pagehide', 'pause', 'native', 'rights', 'connect
         }
         Reflect.deleteProperty(document, 'visibilityState')
       } else if (how === 'native' || how === 'stale') {
-        host.pauseShortcut(1)
+        if (host.pauseShortcut(1) !== 1) throw new Error('expected one active pause listener')
       } else if (how === 'rights') {
         const rights = host.connectionHistory().at(-1)?.rights
         if (!rights?.includes('terminal.input')) throw new Error('no input right')
