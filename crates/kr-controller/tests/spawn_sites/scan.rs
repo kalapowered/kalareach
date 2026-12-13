@@ -13,7 +13,9 @@
 //!   future type (`impl FnOnce`, `impl Future`, a generic parameter bounded to one, a boxed one)
 //!   and a start that is not awaited where it stands runs it: the start's argument names that
 //!   parameter, or runs a local that was made from it (the local is the whole argument, is called
-//!   or is awaited). A helper's call is keyed by the argument at that parameter's place;
+//!   or is awaited). Forwarding that parameter to a helper also counts, even if the caller
+//!   awaits the helper, because the task can outlive the wait. A helper's call is keyed by the
+//!   argument at that parameter's place;
 //! * the same, inside the tokens of every macro (`matches!`, `select!`, a `macro_rules!` body),
 //!   which `syn` does not parse.
 //!
@@ -389,6 +391,7 @@ pub fn scan(
         bindings: Vec::new(),
         call: None,
         next_start: 0,
+        forwarded: Vec::new(),
         scan: Scan::default(),
         error: None,
     };
@@ -400,6 +403,30 @@ pub fn scan(
         return Err(error);
     }
     let mut scan = walker.scan;
+    // A wrapper can precede the helper it awaits. Follow only the argument that runs on
+    // the task, until no call adds a helper. Each candidate can be added at most once.
+    loop {
+        let before = scan.helper_shapes.len();
+        for forwarded in &walker.forwarded {
+            let start = &scan.starts[forwarded.start];
+            let Some((name, scope)) = &start.helper else {
+                continue;
+            };
+            let method = start.form.starts_with('.');
+            if scan.helper_shapes.iter().any(|shape| {
+                shape.name == *name
+                    && shape.file.starts_with(scope)
+                    && (shape.receiver || !method)
+                    && shape.position + usize::from(shape.receiver && !method) == forwarded.argument
+            }) && !scan.helper_shapes.contains(&forwarded.caller)
+            {
+                scan.helper_shapes.push(forwarded.caller.clone());
+            }
+        }
+        if scan.helper_shapes.len() == before {
+            break;
+        }
+    }
     // A helper's caller hands its work over at the place of the helper's parameter. A call by a
     // method's form (`.name(..)`) is a call of a helper that takes `self`; where every function of
     // that name under the scope takes none, it is a call of another function, a method of the same
@@ -469,6 +496,7 @@ struct Walker<'a> {
     call: Option<usize>,
     /// The number the next start takes.
     next_start: usize,
+    forwarded: Vec<Forwarded>,
     scan: Scan,
     error: Option<String>,
 }
@@ -662,6 +690,27 @@ impl Walker<'_> {
         arguments: &[TokenStream],
         at_once: bool,
     ) {
+        if at_once
+            && matches!(kind, Kind::Helper(..))
+            && let Some(name) = self.scope.last()
+            && !name.starts_with("spawn")
+            && let Some(frame) = self.frames.last()
+        {
+            for (argument, tokens) in arguments.iter().enumerate() {
+                if let Some(position) = self.parameter_used(tokens) {
+                    self.forwarded.push(Forwarded {
+                        start: self.scan.starts.len(),
+                        argument,
+                        caller: HelperShape {
+                            file: slashed(&self.file),
+                            name: name.clone(),
+                            position,
+                            receiver: frame.receiver,
+                        },
+                    });
+                }
+            }
+        }
         let (callee, helper, work) = match kind {
             Kind::Spawn => (
                 callees.first().cloned().unwrap_or_else(|| "-".to_string()),
@@ -932,7 +981,10 @@ impl Walker<'_> {
     /// The parameters of a signature that have a closure or a future type, by name, with their
     /// places not counting a receiver.
     fn frame_of(&self, signature: &syn::Signature) -> Frame {
-        let mut frame = Frame::default();
+        let mut frame = Frame {
+            receiver: signature.receiver().is_some(),
+            ..Frame::default()
+        };
         let typed = signature.inputs.iter().filter_map(|input| match input {
             syn::FnArg::Typed(typed) => Some(typed),
             syn::FnArg::Receiver(_) => None,
@@ -1023,6 +1075,13 @@ enum Kind {
     Not,
 }
 
+/// A wrapper passes one of its own parameters to an awaited helper.
+struct Forwarded {
+    start: usize,
+    argument: usize,
+    caller: HelperShape,
+}
+
 /// A start that is about to be recorded.
 struct NewStart {
     form: String,
@@ -1038,6 +1097,7 @@ struct NewStart {
 /// with the first such parameter's place.
 #[derive(Default)]
 struct Frame {
+    receiver: bool,
     parameters: BTreeMap<String, usize>,
     locals: BTreeMap<String, usize>,
 }
