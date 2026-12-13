@@ -287,10 +287,20 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
     if !matches!(change, Change::None) {
         change_privacy(&host, matches!(change, Change::Cycle));
     }
+    // Keep the session busy at write time even after the privacy cycle has finished.
+    let busy = if method == Method::SessionRead && matches!(change, Change::Cycle | Change::Enable)
+    {
+        Some(hold(&host).await)
+    } else {
+        None
+    };
     if let Some(go) = release {
         go.send(()).expect("resume");
     }
     let reply = within("remainder", client.recv()).await;
+    if let Some(held) = busy {
+        held.send(()).expect("release session");
+    }
     finish(host, client).await;
     if matches!(change, Change::None) {
         assert_eq!(success(reply, 8), original);
@@ -326,6 +336,17 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
                 cause: None,
             })
         );
+    } else if method == Method::SessionRead {
+        use kr_protocol::session::SessionReadResult;
+        let before: SessionReadResult = original.to_typed().expect("original status");
+        let after: SessionReadResult = value.to_typed().expect("redacted status");
+        assert!(!before.held && !after.held);
+        assert!(before.endpoint.is_present());
+        assert_eq!(after.endpoint, before.endpoint);
+        assert_eq!(after.session.session_id, before.session.session_id);
+        assert_eq!(after.session.state, before.session.state);
+        assert!(after.session.application.is_none());
+        assert!(!after.last_command_block.is_present());
     } else {
         let before: ActionReadResult = original.to_typed().expect("original receipt");
         let after: ActionReadResult = value.to_typed().expect("withheld receipt");
@@ -657,8 +678,8 @@ async fn finish(host: Host, client: LocalClient) {
 }
 
 // The second connection owns a real SQLite writer lock. Wait until the
-// session's privacy write reaches that lock before the local read starts.
-async fn status_during_commit(named: bool, fail: bool) {
+// session's privacy write reaches that lock before the read or its prepared reply proceeds.
+async fn status_during_commit(named: bool, fail: bool, prepared: bool) {
     use kr_protocol::session::{SessionReadParams, SessionReadResult, SessionState};
     use kr_worker::privacy::PrivacyGeneration;
 
@@ -689,6 +710,18 @@ async fn status_during_commit(named: bool, fail: bool) {
         before.last_command_block.as_ref().expect("command").command,
         "private command"
     );
+
+    let mut status = Box::pin(client.request(Method::SessionRead, &request));
+    let resume = if prepared {
+        let (arrived, go) = host.service.stall_read_reply();
+        tokio::select! {
+            ready = within("prepared status", arrived) => ready.expect("armed"),
+            _ = &mut status => panic!("status bypassed the reply gate"),
+        }
+        Some(go)
+    } else {
+        None
+    };
 
     let runtime = Arc::clone(host.service.runtime());
     let (armed, wait) = tokio::sync::oneshot::channel();
@@ -725,9 +758,12 @@ async fn status_during_commit(named: bool, fail: bool) {
     within("waiting for the writer lock", waiting)
         .await
         .expect("waiting");
+    if let Some(go) = resume {
+        go.send(()).expect("resume prepared status");
+    }
     let reply = tokio::time::timeout(
         kr_worker::published::TAKE_BOUND + std::time::Duration::from_secs(2),
-        client.request(Method::SessionRead, &request),
+        status,
     )
     .await;
     assert!(!writer.is_finished());
@@ -765,7 +801,7 @@ async fn status_during_commit(named: bool, fail: bool) {
         .expect("privacy write refused local status")
         .to_typed()
         .expect("typed");
-    assert!(held.held);
+    assert_eq!(held.held, !prepared);
     assert_eq!(held.session.session_id, before.session.session_id);
     assert_eq!(held.session.state, SessionState::Live);
     assert_eq!(held.endpoint, before.endpoint);
@@ -776,19 +812,51 @@ async fn status_during_commit(named: bool, fail: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn status_during_a_slow_privacy_commit() {
-    status_during_commit(true, false).await;
+    status_during_commit(true, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn status_during_a_failed_privacy_commit() {
-    status_during_commit(true, true).await;
+    status_during_commit(true, true, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn status_without_a_name_during_privacy_writes() {
     for fail in [false, true] {
-        status_during_commit(false, fail).await;
+        status_during_commit(false, fail, false).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prepared_status_times_out_with_a_retryable_refusal() {
+    exercise(Method::SessionRead, Pause::Prepared, Change::Stuck).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prepared_status_during_a_slow_privacy_commit() {
+    status_during_commit(true, false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prepared_status_during_a_failed_privacy_commit() {
+    status_during_commit(true, true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prepared_status_without_a_name_during_privacy_writes() {
+    for fail in [false, true] {
+        status_during_commit(false, fail, true).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_prepared_status_after_a_privacy_cycle() {
+    exercise(Method::SessionRead, Pause::Prepared, Change::Cycle).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_prepared_status_after_privacy_activation() {
+    exercise(Method::SessionRead, Pause::Prepared, Change::Enable).await;
 }
 
 // Retry the same node after a refusal on a later part of one local snapshot.
