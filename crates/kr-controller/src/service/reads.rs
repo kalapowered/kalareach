@@ -1026,7 +1026,7 @@ pub(crate) fn withheld_page(
         },
     };
     kr_protocol::recovery::HistoryPageResult {
-        from_cursor: page.from_cursor,
+        from_cursor: page.next_cursor,
         next_cursor: page.next_cursor,
         bytes: kr_protocol::scalars::Bytes::new(Vec::new()),
         oldest_retained_cursor: page.next_cursor,
