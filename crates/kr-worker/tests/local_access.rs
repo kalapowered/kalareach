@@ -146,6 +146,7 @@ struct World {
     controller: Arc<ControllerIdentity>,
     boot: kr_protocol::identity::BootIdentity,
     machine: Machine,
+    _serving: kr_ipc::testing::Serving,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -220,8 +221,9 @@ async fn world(script: &str, with_floor: bool) -> World {
     );
     // What the launch specification of a worker its daemon tells does before the endpoint serves.
     service.hold_local_access_until_told();
-    tokio::spawn(Arc::clone(&service).serve(listener));
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     World {
+        _serving: serving,
         _temp: temp,
         service,
         runtime,
@@ -400,10 +402,27 @@ impl World {
     }
 
     fn close(&self) {
-        self.runtime
-            .close(kr_protocol::session::ClosureReason::CloseRequested)
-            .1
-            .release();
+        // The close gate starts a timed drain. Keep Tokio alive until the drain
+        // records the closure, even on the fixture with one executor thread.
+        tokio::task::block_in_place(|| {
+            let bound = Duration::from_secs(20);
+            let mut session = self.runtime.session_within(bound).expect("fixture session");
+            let (_, gate) = self.runtime.close_locked(
+                &mut session,
+                kr_protocol::session::ClosureReason::CloseRequested,
+            );
+            drop(session);
+            gate.release();
+            let began = std::time::Instant::now();
+            while self
+                .runtime
+                .try_session()
+                .is_none_or(|session| session.closure().is_none())
+            {
+                assert!(began.elapsed() < bound, "fixture closure timed out");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
     }
 }
 
