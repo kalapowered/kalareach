@@ -222,8 +222,7 @@ impl Records<'_> {
         package: &BundledPackage,
     ) -> CatalogueResult<bool> {
         let plugin = &package.plugin_id;
-        if self.setting(&format!("seed_installed:{plugin}"))?.is_some()
-            || self.has_scoped_decision(environment, plugin)?
+        if self.has_seed_decision(environment, plugin)?
             || self.installation(environment, plugin)?.is_some()
         {
             return Ok(false);
@@ -396,8 +395,13 @@ impl Records<'_> {
         let mut query = self
             .transaction
             .prepare(
-                "SELECT environment_id, plugin_id, enrolment_key, package_digest, seeded
-             FROM main.setup_history",
+                "SELECT h.environment_id, h.plugin_id, h.enrolment_key, h.package_digest, h.seeded,
+                        CASE WHEN h.seeded=0 THEN i.plugin_id IS NULL
+                             WHEN i.enrolment_key=h.enrolment_key AND i.package_digest=h.package_digest
+                              AND i.repository_id='official' AND i.enabled=1 AND i.pinned=0
+                              AND i.granted='[]' THEN 1 ELSE 0 END
+                 FROM main.setup_history AS h
+                 LEFT JOIN main.installations AS i USING (environment_id, plugin_id)",
             )
             .map_err(failed)?;
         let mut rows = query.query([]).map_err(failed)?;
@@ -418,7 +422,12 @@ impl Records<'_> {
             let Some(value) = decisions.remove(&plugin) else {
                 return Ok(RemovalHistory::Contradictory);
             };
-            if value != "changed" && value != format!("{seeded}:{digest}") {
+            // The installation triggers record every change. An unchanged
+            // decision must still describe the installation under the original key.
+            if value != "changed"
+                && (value != format!("{seeded}:{digest}")
+                    || !row.get::<_, bool>(5).map_err(failed)?)
+            {
                 return Ok(RemovalHistory::Contradictory);
             }
             history = RemovalHistory::Recorded;
