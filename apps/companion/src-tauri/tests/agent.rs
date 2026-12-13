@@ -23,6 +23,7 @@ use kr_protocol::agent::{
 };
 use kr_protocol::attachment::GeometryState;
 use kr_protocol::broker::{ActionName, ActionProvenance, IntegrationMode};
+use kr_protocol::envelope::{ControlFrame, Outcome, Response};
 use kr_protocol::error::ErrorCode;
 use kr_protocol::gateway::{
     DownstreamRequestId, NativeClassification, NativeMethodClass, PendingKind, PendingResource,
@@ -30,10 +31,11 @@ use kr_protocol::gateway::{
 };
 use kr_protocol::ids::{
     ActionId, AgentBindingRevision, AgentTurnId, ApplicationInstanceId, GatewayConnectionId,
-    GeometryEpoch, InputLeaseEpoch, InputSequence, PendingResourceId, PluginId, SessionId,
-    SourceGeneration, UpstreamMethod, UpstreamRequestId,
+    GeometryEpoch, InputLeaseEpoch, InputSequence, PendingResourceId, PluginId, RequestId,
+    SessionId, SourceGeneration, UpstreamMethod, UpstreamRequestId,
 };
 use kr_protocol::input::InputLeaseState;
+use kr_protocol::local::ControllerConnectionRole as Role;
 use kr_protocol::method::Method;
 use kr_protocol::projection::{AgentInstanceList, AgentResourceSnapshot};
 use kr_protocol::recovery::{
@@ -43,7 +45,7 @@ use kr_protocol::scalars::{Bytes, Nullable, TimestampMs, U64, Uuid};
 use kr_protocol::session::{
     Dimensions, DisplayNumber, Durability, SessionState, SessionSummary, ShellMode,
 };
-use scripted_worker::{CallKind, Challenge, Reached, ScriptedWorker};
+use scripted_worker::{CallKind, Challenge, ControllerState, Reached, ScriptedWorker};
 use serde_json::{Value, json};
 use tauri::Manager as _;
 use tauri::test::MockRuntime;
@@ -1141,6 +1143,10 @@ impl Draft {
         };
         link.answer(&live, &mutated()).await;
         let settled = answered(asked).await;
+        self.worker
+            .finish_controller(ControllerState::Running)
+            .await
+            .expect("scripted worker");
         Driven::Sent {
             probe: Box::new(probe),
             live: Box::new(live),
@@ -1463,17 +1469,13 @@ async fn the_release_of_an_action_lets_the_link_go_of_that_action_alone() {
     );
 }
 
-#[test]
-fn only_the_matching_background_role_receives_the_correlated_refusal() {
+fn sources(first_id: u64) -> [ControlFrame; 2] {
     use kr_protocol::attention::AttentionSourcesRequest;
     use kr_protocol::describe::DescriptionFactsRequest;
-    use kr_protocol::envelope::{ControlFrame, Outcome, Response};
-    use kr_protocol::ids::RequestId;
-    use kr_protocol::local::ControllerConnectionRole as Role;
     use kr_protocol::scalars::SecretBytes32;
 
     let source = ControlFrame::AttentionSources(AttentionSourcesRequest {
-        request_id: RequestId::new(7),
+        request_id: RequestId::new(first_id),
         questions_after: U64::ZERO,
         approvals_after: U64::ZERO,
         host_events_after: U64::ZERO,
@@ -1484,24 +1486,225 @@ fn only_the_matching_background_role_receives_the_correlated_refusal() {
         recorded_generation: Nullable::null(),
     });
     let facts = ControlFrame::DescriptionFacts(DescriptionFactsRequest {
-        request_id: RequestId::new(8),
+        request_id: RequestId::new(first_id + 1),
         after: U64::ZERO,
         wait_ms: U64::ZERO,
         generation: Nullable::null(),
     });
+    [source, facts]
+}
+
+fn expect_refusal(answer: ControlFrame, id: u64) {
+    assert!(matches!(answer, ControlFrame::Response(Response {
+        request_id, outcome: Outcome::Error(error),
+    }) if request_id == RequestId::new(id) && error.code == ErrorCode::UnsupportedCapability));
+}
+
+#[test]
+fn only_the_matching_background_role_receives_the_correlated_refusal() {
+    let [source, facts] = sources(7);
     for (frame, role, id, other) in [
         (source, Role::Attention, 7, Role::Descriptions),
         (facts, Role::Descriptions, 8, Role::Attention),
     ] {
-        let answer = scripted_worker::background_refusal(Some(role), &frame);
-        assert!(
-            matches!(answer,Some(ControlFrame::Response(Response{request_id,outcome:Outcome::Error(error)}))
-            if request_id==RequestId::new(id) && error.code==ErrorCode::UnsupportedCapability)
+        expect_refusal(
+            scripted_worker::background_refusal(Some(role), &frame).unwrap(),
+            id,
         );
-        for unrelated in [None, Some(Role::Authority), Some(Role::Proxy), Some(other)] {
+        for unrelated in [
+            None,
+            Some(Role::Authority),
+            Some(Role::Proxy),
+            Some(Role::ProxyInput),
+            Some(Role::Checks),
+            Some(other),
+        ] {
             assert!(scripted_worker::background_refusal(unrelated, &frame).is_none());
         }
-        let unexpected = ControlFrame::ControllerRole(role);
-        assert!(scripted_worker::background_refusal(Some(role), &unexpected).is_none());
+        let text = ControlFrame::AttentionText(kr_protocol::attention::AttentionTextRequest {
+            request_id: RequestId::new(9),
+            records: vec![],
+            recorded_generation: Nullable::null(),
+        });
+        for unexpected in [ControlFrame::ControllerRole(role), text] {
+            assert!(scripted_worker::background_refusal(Some(role), &unexpected).is_none());
+        }
+    }
+}
+
+async fn source_link(
+    role: Role,
+) -> (
+    kr_ipc::testing::TempHost,
+    ScriptedWorker,
+    kr_ipc::client::BoundLink,
+) {
+    let tree = kr_ipc::testing::TempHost::create();
+    let env = tree.environment();
+    let worker = ScriptedWorker::start_for_daemon(env.clone(), tree.environment_id());
+    let endpoint = env
+        .worker_endpoint(worker.descriptor.display_number)
+        .unwrap();
+    let store = kr_crypto::store::open_store_in(&env.secrets_dir()).unwrap();
+    let identity = kr_ipc::verify::ControllerIdentity::open(
+        store.store.as_ref(),
+        tree.environment_id(),
+        false,
+    )
+    .unwrap();
+    let mut client = kr_ipc::client::BoundLink::connect(
+        &endpoint,
+        companion_tauri::connection::build_id().unwrap(),
+    )
+    .await
+    .unwrap();
+    client.verify_worker(&worker.descriptor).await.unwrap();
+    client
+        .send(&ControlFrame::ControllerRole(role))
+        .await
+        .unwrap();
+    assert!(
+        matches!(client.recv().await, Ok(ControlFrame::ControllerRole(accepted)) if accepted == role)
+    );
+    client
+        .present_generation(|nonce| {
+            identity
+                .generation_token(
+                    kr_protocol::ids::ControllerGeneration::new(1),
+                    &worker.descriptor.boot_identity,
+                    nonce,
+                )
+                .map_err(kr_ipc::IpcError::from)
+        })
+        .await
+        .unwrap();
+    (tree, worker, client)
+}
+
+async fn bounded<T>(operation: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(scripted_worker::WATCHDOG, operation)
+        .await
+        .expect("controller fixture timed out")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_dedicated_link_refuses_two_requests_with_the_original_identifier() {
+    let [source, facts] = sources(7);
+    let [more_source, more_facts] = sources(17);
+    for (role, requests) in [
+        (Role::Attention, [(source, 7), (more_source, 17)]),
+        (Role::Descriptions, [(facts, 8), (more_facts, 18)]),
+    ] {
+        let (_tree, mut worker, mut client) = bounded(source_link(role)).await;
+        for (frame, id) in requests {
+            bounded(client.send(&frame)).await.unwrap();
+            expect_refusal(bounded(client.recv()).await.expect("source refusal"), id);
+        }
+        drop(client);
+        bounded(worker.finish_controller(ControllerState::Closed))
+            .await
+            .expect("ordinary peer closure");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_source_write_reaches_the_fixture_owner() {
+    let [source, facts] = sources(7);
+    for (role, frame) in [(Role::Attention, source), (Role::Descriptions, facts)] {
+        let (_tree, mut worker, mut client) = bounded(source_link(role)).await;
+        worker.fail_next_source_write();
+        bounded(client.send(&frame)).await.unwrap();
+        assert!(matches!(
+            bounded(client.recv()).await,
+            Err(kr_ipc::IpcError::PeerClosed)
+        ));
+        assert_eq!(
+            bounded(worker.finish_controller(ControllerState::Closed)).await,
+            Err("source refusal write failed")
+        );
+    }
+}
+
+fn unrelated_call(
+    worker: &ScriptedWorker,
+    client: &kr_ipc::client::BoundLink,
+    mutation: bool,
+) -> ControlFrame {
+    use kr_protocol::actor::{ActorEnvelope, ActorIngress};
+    use kr_protocol::envelope::{ActionTarget, MutationRequest, ParamsValue, Request};
+    use kr_protocol::ids::{ActorId, ControllerGeneration};
+    use kr_protocol::method::MethodVersion;
+    use kr_protocol::scalars::{CanonicalSet, DurationMs};
+    let request_id = RequestId::new(17);
+    if !mutation {
+        return ControlFrame::Request(Request {
+            request_id,
+            method: Method::SessionRead.into(),
+            method_version: MethodVersion::V1,
+            params: ParamsValue::from_typed(&kr_protocol::session::SessionReadParams {
+                session_id: worker.session_id,
+            })
+            .unwrap(),
+        });
+    }
+    ControlFrame::Forwarded(Box::new(kr_protocol::local::ForwardedMutation {
+        mutation: MutationRequest {
+            request_id,
+            method: Method::SessionDetach.into(),
+            method_version: MethodVersion::V1,
+            action_id: ActionId::new(kr_ipc::new_uuid()),
+            grant_id: Nullable::null(),
+            target: ActionTarget {
+                environment_id: worker.descriptor.environment_id,
+                session_id: Nullable::some(worker.session_id),
+                session_epoch: Nullable::some(worker.descriptor.session_epoch),
+                application_instance_id: Nullable::null(),
+                agent_binding_revision: Nullable::null(),
+            },
+            action_window_id: client.action_window().action_window_id.clone(),
+            requested_ttl_ms: DurationMs::new(1000),
+            expected: ParamsValue::empty(),
+            params: ParamsValue::from_typed(&kr_protocol::attachment::SessionDetachParams {
+                attachment_id: Nullable::null(),
+                line_token: Nullable::null(),
+                after_input: None,
+                fenced_report: false,
+            })
+            .unwrap(),
+        },
+        actor: ActorEnvelope {
+            actor_id: ActorId::new("local:501").unwrap(),
+            ingress: ActorIngress::LocalIpc,
+            device_id: Nullable::null(),
+            grant_id: Nullable::null(),
+            grant_revision: Nullable::null(),
+            controller_generation: ControllerGeneration::new(1),
+            connection_id: client.acknowledgement().connection_id,
+        },
+        grant_rights: CanonicalSet::new(),
+        accepted_deadline_boot_ms: U64::new(1000),
+        history: None,
+        screen_basis: None,
+        workflow_run_id: None,
+        lease: None,
+    }))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dedicated_links_never_answer_or_forward_unrelated_calls() {
+    for role in [Role::Attention, Role::Descriptions] {
+        for mutation in [false, true] {
+            let (_tree, mut worker, mut client) = bounded(source_link(role)).await;
+            let frame = unrelated_call(&worker, &client, mutation);
+            bounded(client.send(&frame)).await.unwrap();
+            assert!(matches!(
+                bounded(client.recv()).await,
+                Err(kr_ipc::IpcError::PeerClosed)
+            ));
+            assert_eq!(
+                bounded(worker.finish_controller(ControllerState::Closed)).await,
+                Err("unexpected dedicated frame")
+            );
+        }
     }
 }

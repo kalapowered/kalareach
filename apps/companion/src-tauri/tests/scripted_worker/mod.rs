@@ -120,6 +120,13 @@ impl Stated {
 /// The display number of the next worker this process starts, so two never share an endpoint.
 static NEXT_DISPLAY: AtomicU64 = AtomicU64::new(1);
 
+type ControllerTask = tokio::task::JoinHandle<Result<(), &'static str>>;
+
+pub(super) enum ControllerState {
+    Running,
+    Closed,
+}
+
 /// One scripted worker, the host tree it is published in and the connections views open to it.
 pub struct ScriptedWorker {
     environment: EnvironmentPaths,
@@ -132,6 +139,8 @@ pub struct ScriptedWorker {
     /// Connections the view closed while the worker held them before the view could attach.
     abandoned: tokio::sync::mpsc::UnboundedReceiver<()>,
     serving: tokio::task::JoinHandle<()>,
+    controller_tasks: tokio::sync::mpsc::UnboundedReceiver<ControllerTask>,
+    fail_source_write: std::sync::Arc<std::sync::atomic::AtomicBool>,
     // Declared last: the directory is removed after every field above has let go of its files.
     /// The host tree, when this worker was started in one of its own.
     host: Option<TempHost>,
@@ -140,6 +149,10 @@ pub struct ScriptedWorker {
 impl Drop for ScriptedWorker {
     fn drop(&mut self) {
         self.serving.abort();
+        self.controller_tasks.close();
+        while let Ok(task) = self.controller_tasks.try_recv() {
+            task.abort();
+        }
     }
 }
 
@@ -343,6 +356,9 @@ impl ScriptedWorker {
         let served = descriptor.clone();
         let identity = std::sync::Arc::new(identity);
         let impostor = std::sync::Arc::new(impostor);
+        let (tasks, controller_tasks) = tokio::sync::mpsc::unbounded_channel();
+        let fail_source_write = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fail_next = std::sync::Arc::clone(&fail_source_write);
         let serving = tokio::spawn(async move {
             loop {
                 let Ok((connection, peer)) = listener.accept().await else {
@@ -363,13 +379,14 @@ impl ScriptedWorker {
                 let descriptor = served.clone();
                 let stated = stated.clone();
                 let endpoint_text = endpoint_text.clone();
+                let fail_next = std::sync::Arc::clone(&fail_next);
                 let handshake = async move {
                     if challenge == Challenge::HeldAtHello {
                         // Held until the view gives up: the next read ends when it closes.
                         let _ = held.send(());
                         let _ = reader.read_message::<ControlFrame>().await;
                         let _ = leaving.send(());
-                        return;
+                        return Ok(());
                     }
                     let connection_id = ConnectionId::new(kr_ipc::new_uuid());
                     let acknowledgement = LocalHelloAck {
@@ -400,13 +417,13 @@ impl ScriptedWorker {
                         .await
                         .is_err()
                     {
-                        return;
+                        return Ok(());
                     }
                     if controller {
                         // A controller has to prove which generation it speaks for before it acts:
                         // the worker issues the challenge as soon as it has acknowledged the hello.
                         let Ok(issued) = kr_ipc::verify::fresh_challenge() else {
-                            return;
+                            return Ok(());
                         };
                         if writer
                             .write_message(&ControlFrame::GenerationChallenge(
@@ -417,13 +434,13 @@ impl ScriptedWorker {
                             .await
                             .is_err()
                         {
-                            return;
+                            return Ok(());
                         }
                     }
                     let Ok(ControlFrame::VerifyChallenge(asked)) =
                         reader.read_message::<ControlFrame>().await
                     else {
-                        return;
+                        return Ok(());
                     };
                     let signer = match challenge {
                         Challenge::Answered => &identity,
@@ -432,7 +449,7 @@ impl ScriptedWorker {
                             let _ = held.send(());
                             let _ = reader.read_message::<ControlFrame>().await;
                             let _ = leaving.send(());
-                            return;
+                            return Ok(());
                         }
                     };
                     let proof = signer
@@ -443,7 +460,7 @@ impl ScriptedWorker {
                         .await
                         .is_err()
                     {
-                        return;
+                        return Ok(());
                     }
                     let mut link = Link {
                         reader,
@@ -452,7 +469,6 @@ impl ScriptedWorker {
                         session_id,
                         connection_id,
                         pending: None,
-                        role: controller.then_some(ControllerConnectionRole::Authority),
                         reads: controller.then(|| session_read_of(&descriptor)),
                     };
                     if controller {
@@ -462,21 +478,22 @@ impl ScriptedWorker {
                         // the daemon opens for something other than the authority, as the one it
                         // reads the session over, declares its role first, and the worker says it
                         // takes the role by sending it back.
+                        let mut declared = ControllerConnectionRole::Authority;
                         let mut next = link.reader.read_message::<ControlFrame>().await;
                         if let Ok(ControlFrame::ControllerRole(role)) = next {
-                            link.role = Some(role);
+                            declared = role;
                             if link
                                 .writer
                                 .write_message(&ControlFrame::ControllerRole(role))
                                 .await
                                 .is_err()
                             {
-                                return;
+                                return Ok(());
                             }
                             next = link.reader.read_message::<ControlFrame>().await;
                         }
                         let Ok(ControlFrame::GenerationToken(token)) = next else {
-                            return;
+                            return Ok(());
                         };
                         if link
                             .writer
@@ -489,22 +506,32 @@ impl ScriptedWorker {
                             .await
                             .is_err()
                         {
-                            return;
+                            return Ok(());
+                        }
+                        if matches!(
+                            declared,
+                            ControllerConnectionRole::Attention
+                                | ControllerConnectionRole::Descriptions
+                        ) {
+                            return link.serve_source(declared, &fail_next).await;
                         }
                         if let Some(call) = link.try_next_call().await {
                             link.pending = Some(call);
                             let _ = handing.send(link);
                         }
-                        return;
+                        return Ok(());
                     }
                     let _ = handing.send(link);
+                    Ok(())
                 };
                 if controller {
                     // A control daemon's connections each wait on the daemon, so none of them holds
                     // the worker's listener.
-                    tokio::spawn(handshake);
+                    if let Err(unclaimed) = tasks.send(tokio::spawn(handshake)) {
+                        unclaimed.0.abort();
+                    }
                 } else {
-                    handshake.await;
+                    handshake.await.expect("view handshake");
                 }
             }
         });
@@ -518,7 +545,48 @@ impl ScriptedWorker {
             holding,
             abandoned,
             serving,
+            controller_tasks,
+            fail_source_write,
         }
+    }
+
+    pub(super) fn fail_next_source_write(&self) {
+        self.fail_source_write.store(true, Ordering::Release);
+    }
+
+    /// Stop accepting links and deliver controller failures to the test that owns this worker.
+    pub(super) async fn finish_controller(
+        &mut self,
+        state: ControllerState,
+    ) -> Result<(), &'static str> {
+        self.serving.abort();
+        if let Err(error) = (&mut self.serving).await
+            && error.is_panic()
+        {
+            std::panic::resume_unwind(error.into_panic());
+        }
+        // A daemon keeps its links open. A test that closed its peer must observe a clean exit.
+        let running = matches!(state, ControllerState::Running);
+        let mut outcome = Ok(());
+        if self.controller_tasks.is_empty() {
+            return Err("missing controller task");
+        }
+        while let Ok(task) = self.controller_tasks.try_recv() {
+            if running {
+                task.abort();
+            }
+            match task.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => outcome = Err(error),
+                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                Err(_) if running => {}
+                Err(_) => outcome = Err("cancelled controller task"),
+            }
+        }
+        if self.accepted.try_recv().is_ok() {
+            return Err("unclaimed controller call");
+        }
+        outcome
     }
 
     /// The next connection a view opened, once it has proved nothing and been answered.
@@ -577,8 +645,6 @@ pub struct Link {
     connection_id: ConnectionId,
     /// The call that arrived on a control daemon's link before the link was handed over.
     pending: Option<Call>,
-    /// The controller declares its role before presenting its generation.
-    role: Option<ControllerConnectionRole>,
     /// What a control daemon's link is answered when it reads the session, which it does on every
     /// link it opens, whether for the host's own read or to adopt the worker.
     reads: Option<kr_protocol::session::SessionReadResult>,
@@ -741,6 +807,35 @@ pub(super) fn background_refusal(
 }
 
 impl Link {
+    // A source connection can never become a command connection.
+    async fn serve_source(
+        &mut self,
+        role: ControllerConnectionRole,
+        fail: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), &'static str> {
+        loop {
+            let frame = match self.reader.read_message::<ControlFrame>().await {
+                Ok(frame) => frame,
+                Err(kr_ipc::IpcError::PeerClosed) => return Ok(()),
+                Err(_) => return Err("source request read failed"),
+            };
+            let refusal =
+                background_refusal(Some(role), &frame).ok_or("unexpected dedicated frame")?;
+            let written = if fail.swap(false, Ordering::AcqRel) {
+                Err(kr_ipc::IpcError::UnexpectedMessage(
+                    "injected source failure",
+                ))
+            } else {
+                self.writer.write_message(&refusal).await
+            };
+            match written {
+                Ok(()) => {}
+                Err(kr_ipc::IpcError::PeerClosed) => return Ok(()),
+                Err(_) => return Err("source refusal write failed"),
+            }
+        }
+    }
+
     /// The identity the worker gave this connection.
     pub fn connection_id(&self) -> ConnectionId {
         self.connection_id
@@ -769,10 +864,6 @@ impl Link {
         }
         loop {
             let frame = self.reader.read_message::<ControlFrame>().await.ok()?;
-            if let Some(refusal) = background_refusal(self.role, &frame) {
-                self.writer.write_message(&refusal).await.ok()?;
-                continue;
-            }
             if let (ControlFrame::Request(request), Some(read)) = (&frame, &self.reads)
                 && request.method == Method::SessionRead.into()
             {
