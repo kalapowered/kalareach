@@ -233,7 +233,7 @@ describe('the shell prompt that owns an armed press', () => {
     })
     expect(view.calls.say).toHaveBeenCalledTimes(1)
     expect(view.calls.say).toHaveBeenCalledWith(
-      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.changed_since_fence}`
+      'Prompt changed.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.changed_since_fence}`
     )
     expect(view.calls.start).not.toHaveBeenCalled()
     expect(view.hook.result.current.armed).toBeNull()
@@ -386,7 +386,7 @@ describe('a start that cannot be made', () => {
     })
     expect(view.calls.say).toHaveBeenCalledTimes(1)
     expect(view.calls.say).toHaveBeenCalledWith(
-      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
+      'Terminal busy.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
     )
     expect(view.calls.start).not.toHaveBeenCalled()
     expect(view.hook.result.current.armed).toBeNull()
@@ -449,7 +449,7 @@ describe('a start that cannot be made', () => {
     })
     expect(view.calls.say).toHaveBeenCalledTimes(1)
     expect(view.calls.say).toHaveBeenCalledWith(
-      'Start cancelled.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
+      'Terminal busy.', 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS.not_at_prompt}`
     )
     expect(view.hook.result.current.armed).toBeNull()
   })

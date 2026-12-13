@@ -722,7 +722,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
 async function expectCancelled(page: Page, reason: string, name: string): Promise<void> {
   const toast = page.locator('.toast:not([data-leaving]) .toast-text')
   const visible = toast.locator('[aria-hidden="true"]')
-  await expect(visible).toHaveText('Start cancelled.')
+  await expect(visible).toHaveText(name.startsWith('departure') ? 'Terminal busy.' : 'Prompt changed.')
   await expect(visible).toBeVisible()
   const spoken = `Start cancelled. ${reason}`
   await expect(toast.locator('.spoken-form')).toHaveText(spoken)
@@ -735,10 +735,13 @@ async function expectCancelled(page: Page, reason: string, name: string): Promis
   await page.screenshot({ path: screenshotPath(`cancelled-${name}-${test.info().project.name}`) })
 }
 
-for (const change of ['departure', 'generation', 'same'] as const) {
-  test(`an armed Chat start follows only the confirmed prompt: ${change}`, async ({ page }) => {
-    const phone = PHONES[0]
-    const text = TEXTS[0]
+for (const [change, size] of [
+  ['departure', 0], ['generation', 0], ['same', 0], ['departure', 1], ['generation', 1]
+] as const) {
+  const name = size === 0 ? change : `${change}-320x568-text-312`
+  test(`an armed Chat start follows only the confirmed prompt: ${name}`, async ({ page }) => {
+    const phone = PHONES[size]
+    const text = TEXTS[size]
     await page.emulateMedia({ reducedMotion: change === 'departure' ? 'no-preference' : 'reduce' })
     await openSession(page, phone, text, change === 'departure' ? 'lit' : 'verified', 'ios')
     const start = page.getByRole('button', { name: 'Try Claude Code' })
@@ -757,8 +760,9 @@ for (const change of ['departure', 'generation', 'same'] as const) {
       const before = await reads()
       await page.evaluate(() => window.krTestHost?.launchScenario('not_at_prompt'))
       await expect.poll(reads, { timeout: 4000 }).toBeGreaterThan(before)
-      await expectCancelled(page, 'The terminal is not at a prompt: something is running in it.', change)
+      await expectCancelled(page, 'The terminal is not at a prompt: something is running in it.', name)
     }
+    const beforeGrant = await reads()
     await page.evaluate((move) => {
       const host = window.krTestHost
       host?.launchScenario('follow')
@@ -768,11 +772,16 @@ for (const change of ['departure', 'generation', 'same'] as const) {
     if (change === 'same') {
       await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length), { timeout: 6000 }).toBe(1)
     } else {
-      await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })).toBeEnabled({
-        timeout: 6000
-      })
+      if (size === 0) {
+        await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })).toBeEnabled({
+          timeout: 6000
+        })
+      } else {
+        // The smallest terminal can hide its row. Confirm both the initial and verified reads.
+        await expect.poll(reads, { timeout: 6000 }).toBeGreaterThan(beforeGrant + 1)
+      }
       if (change === 'generation') {
-        await expectCancelled(page, 'The prompt changed since it was last checked.', change)
+        await expectCancelled(page, 'The prompt changed since it was last checked.', name)
       }
       await page.waitForTimeout(300)
       expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])

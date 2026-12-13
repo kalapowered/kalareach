@@ -265,8 +265,8 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     if (verdict === 'wait') return
     if (verdict === 'unmade') sayUnmade()
     if (verdict === 'not_at_prompt' || verdict === 'changed_since_fence') {
-      const notice = 'Start cancelled.'
-      say(notice, 'danger', undefined, `${notice} ${UNVERIFIED_WORDS[verdict]}`)
+      const notice = verdict === 'not_at_prompt' ? 'Terminal busy.' : 'Prompt changed.'
+      say(notice, 'danger', undefined, `Start cancelled. ${UNVERIFIED_WORDS[verdict]}`)
     }
     // The offer is spent by what the screen shows now, which only a drawing can say.
     disarm()
