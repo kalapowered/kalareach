@@ -3268,3 +3268,47 @@ async fn another_observation_of_the_same_fault_invalidates_an_unfinished_repair(
         "the later damage cancels the apparent repair"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_session_still_accepts_terminal_input_when_its_launch_snapshot_expires() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start().await;
+    let controller = Arc::clone(hosted.controller());
+    let (entering, release) = pause_at(&controller, TestingPoint::LaunchReserved);
+    let documents = index_documents(&hosted.tree.environment());
+    let example = hosted.example.clone();
+    let change = tokio::spawn(async move {
+        paused(entering).await;
+        damage(&documents);
+        let snapshot = controller
+            .catalogue()
+            .snapshot_within(&[example], tokio::time::Instant::now() + PATIENCE)
+            .await
+            .expect("the partial snapshot");
+        assert!(snapshot.is_partial());
+        drop(release);
+    });
+    let created = hosted.session().await;
+    change.await.expect("the index changed before launch");
+    let marker = hosted.tree.root().join("shell-reply");
+    let _typing = hosted
+        .type_into(&created, "printf ready > shell-reply\n")
+        .await;
+    until("the terminal ran the command", || {
+        std::fs::read_to_string(&marker).is_ok_and(|text| text == "ready")
+    })
+    .await;
+    let warning = format!(
+        "session {}: the admissions changed before launch",
+        created.session.session_id
+    );
+    assert!(
+        hosted
+            .controller()
+            .catalogue_warnings()
+            .await
+            .iter()
+            .any(|note| note.starts_with(&warning))
+    );
+    hosted.close(&created).await;
+}
