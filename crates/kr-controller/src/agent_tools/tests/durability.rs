@@ -1185,3 +1185,98 @@ fn a_pending_write_does_not_hide_a_released_claim_or_promise_an_undo() {
             .any(|line| line.contains("matching skill file"))
     );
 }
+
+#[cfg(unix)]
+fn first_removal_with_a_foreign_hook(install: bool) {
+    let tree = Tree::create();
+    let installer = tree.installer();
+    let user = codex_params();
+    let path = codex_hooks(&tree);
+    put_codex_hooks(&tree, HAND_WRITTEN);
+    let command = "/private-fixture/kr agent hook codex";
+    if install {
+        let installed = installer.install(&user).expect("install");
+        assert!(installed.unresolved.is_empty());
+        let text = fs::read_to_string(&path).expect("combined hook document");
+        assert_eq!(owned(&text).len(), 5);
+        assert!(text.contains("echo mine"));
+        fs::write(&path, text.replace("echo mine", command)).expect("edit the other hook");
+    } else {
+        assert!(installer.recorded(&user).expect("read").is_none());
+        put_codex_hooks(&tree, &HAND_WRITTEN.replace("echo mine", command));
+    }
+
+    let prepared = installer.prepare(&user, Change::Remove).expect("admitted");
+    let (actor, id, digest) = dispatch(&installer, &user, prepared);
+    let answer = installer
+        .apply(&user, prepared, &actor, id, &digest)
+        .expect("first removal");
+    let report: AgentToolsRemoveResult = answer.to_typed().expect("removal");
+    assert_eq!(report.removed.is_empty(), !install);
+    assert_eq!(
+        fs::read_to_string(&path).expect("unclaimed hook"),
+        HAND_WRITTEN.replace("echo mine", command)
+    );
+
+    let later = tree.installer();
+    let status = later.status(&user).expect("status");
+    assert!(!status.installed && status.removal.is_empty());
+    let warning = status
+        .drift
+        .iter()
+        .find(|note| note.contains("may still run"))
+        .expect("the hook is visible to status");
+    assert!(warning.contains("hooks.json") && !warning.contains("private-fixture"));
+    assert!(
+        report.retained.contains(warning),
+        "first removal omitted the hook visible to status"
+    );
+    assert_eq!(
+        report
+            .retained
+            .iter()
+            .filter(|note| *note == warning)
+            .count(),
+        1
+    );
+    assert!(
+        !report
+            .retained
+            .iter()
+            .any(|line| line.contains("private-fixture"))
+    );
+    assert!(
+        later
+            .recorded(&user)
+            .expect("journal")
+            .expect("removed")
+            .manifest
+            .operations
+            .is_empty()
+    );
+
+    // Replaying the action must return the saved answer even if the hook has since changed.
+    put_codex_hooks(&tree, HAND_WRITTEN);
+    assert!(later.status(&user).expect("status").drift.is_empty());
+    assert_eq!(
+        tree.installer()
+            .retained(&actor, id, &digest)
+            .into_answer_for_test()
+            .expect("replay")
+            .expect("receipt"),
+        answer
+    );
+    assert_eq!(fs::read_to_string(&path).expect("untouched"), HAND_WRITTEN);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_first_removal_reports_a_hook_without_any_installation_journal() {
+    first_removal_with_a_foreign_hook(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_first_removal_reports_an_edited_extra_hook_after_undoing_its_own() {
+    first_removal_with_a_foreign_hook(true);
+}

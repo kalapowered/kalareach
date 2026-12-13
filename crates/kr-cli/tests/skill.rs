@@ -253,11 +253,35 @@ struct Setup {
     host: kr_ipc::testing::TempHost,
 }
 
+enum Placement {
+    Loose,
+    Store,
+}
+
 impl Setup {
-    async fn start() -> Self {
+    async fn start(placement: Placement) -> Self {
+        use std::os::unix::fs::DirBuilderExt as _;
+
         let host = kr_ipc::testing::TempHost::create();
-        let commands = host.root().join("bin");
-        std::fs::create_dir_all(&commands).expect("a directory for the commands");
+        let home = host.root().join("home");
+        std::fs::create_dir_all(&home).expect("a home directory");
+        let commands = match placement {
+            Placement::Loose => host.root().join("bin"),
+            Placement::Store => {
+                let store = home.join(".kr-test-store");
+                std::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&store)
+                    .expect("a store");
+                std::fs::write(store.join("install.json"), "{}\n").expect("a store record");
+                store.join("current/bin")
+            }
+        };
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&commands)
+            .expect("a directory for the commands");
         let kr = commands.join("kr");
         kr_ipc::testing::place_program(Path::new(env!("CARGO_BIN_EXE_kr")), &kr);
         let hosting = commands.join("daemon-host");
@@ -265,9 +289,7 @@ impl Setup {
             &std::env::current_exe().expect("this test binary"),
             &hosting,
         );
-        let home = host.root().join("home");
         let project = host.root().join("project");
-        std::fs::create_dir_all(&home).expect("a home directory");
         std::fs::create_dir_all(project.join(".codex")).expect("a project directory");
         let log = std::fs::File::create(host.root().join("daemon.log")).expect("a log");
         let daemon = Daemon(
@@ -381,7 +403,7 @@ fn operations(listed: &Value) -> Vec<String> {
 /// that record and nothing else, so every other setting is as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
-    let setup = Setup::start().await;
+    let setup = Setup::start(Placement::Loose).await;
     // Somebody's own settings, which neither the installation nor the removal may disturb.
     std::fs::write(
         setup.home.join(".claude.json"),
@@ -584,7 +606,7 @@ async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
 /// person's element where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_build_outside_a_store_stops_the_hooks_alone_and_leaves_the_persons_hook() {
-    let setup = Setup::start().await;
+    let setup = Setup::start(Placement::Loose).await;
     let foreign = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/kr agent hook claude-code\"}]}]}}";
     std::fs::create_dir_all(setup.home.join(".claude")).expect("a directory");
     std::fs::write(setup.home.join(".claude/settings.json"), foreign).expect("writes");
@@ -620,13 +642,15 @@ async fn a_build_outside_a_store_stops_the_hooks_alone_and_leaves_the_persons_ho
 
     // The removal takes the rest away and leaves the person's element where it is.
     let removed = setup.skill(&["remove", "--agent", "claude-code", "--scope", "user"]);
+    let notes = removed["remove"]["retained"].as_array().expect("retained");
     assert!(
-        removed["remove"]["retained"]
-            .as_array()
-            .expect("retained")
-            .is_empty(),
-        "{removed}"
+        notes.iter().any(|note| note
+            .as_str()
+            .is_some_and(|text| text.contains("may still run") && text.contains("settings.json"))),
+        "first Claude Code command omitted the foreign hook"
     );
+    let after = setup.skill_document(&["status", "--agent", "claude-code", "--scope", "user"]);
+    assert_eq!(removed["remove"]["retained"], after["status"]["drift"]);
     assert!(!setup.home.join(".claude/skills/kalareach-contact").exists());
     assert_eq!(
         std::fs::read_to_string(setup.home.join(".claude/settings.json")).expect("reads"),
@@ -636,7 +660,7 @@ async fn a_build_outside_a_store_stops_the_hooks_alone_and_leaves_the_persons_ho
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_remaining_hook_is_visible_in_both_removal_and_status() {
-    let setup = Setup::start().await;
+    let setup = Setup::start(Placement::Loose).await;
     let remove = ["remove", "--agent", "codex", "--scope", "user"];
     let status = ["status", "--agent", "codex", "--scope", "user"];
     setup.skill(&remove);
@@ -676,7 +700,7 @@ async fn a_remaining_hook_is_visible_in_both_removal_and_status() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removal_does_not_report_an_undo_for_a_pending_write() {
-    let setup = Setup::start().await;
+    let setup = Setup::start(Placement::Loose).await;
     let verb = |name: &str| setup.skill(&[name, "--agent", "codex", "--scope", "user"]);
     verb("install");
     let path = setup
@@ -734,4 +758,104 @@ async fn a_removal_does_not_report_an_undo_for_a_pending_write() {
                 .any(|op| op["path"] == skill.to_string_lossy().as_ref())
     );
     assert_eq!(std::fs::read(skill).expect("untouched"), before);
+}
+
+async fn first_hook_report(install: bool, json: bool) {
+    let setup = Setup::start(if install {
+        Placement::Store
+    } else {
+        Placement::Loose
+    })
+    .await;
+    let path = setup.home.join(".codex/hooks.json");
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("settings");
+    let original = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}"#;
+    let command = "/private-fixture/kr agent hook codex";
+    let expected = original.replace("echo mine", command);
+    std::fs::write(&path, original).expect("foreign hook");
+    if install {
+        let installed = setup.skill(&["install", "--agent", "codex", "--scope", "user"]);
+        assert_eq!(installed["install"]["unresolved"], serde_json::json!([]));
+    }
+    let before = std::fs::read_to_string(&path).expect("read settings");
+    assert!(before.contains("echo mine"));
+    if install {
+        assert_eq!(before.matches(" agent hook codex").count(), 5);
+    }
+    std::fs::write(&path, before.replace("echo mine", command)).expect("edit the other hook");
+    let mut args = vec!["skill", "remove", "--agent", "codex", "--scope", "user"];
+    if json {
+        args.insert(0, "--json");
+    }
+    let first = setup.kr(&args);
+    assert!(first.status.success());
+    let text = String::from_utf8(first.stdout).expect("report");
+    assert_eq!(std::fs::read_to_string(&path).expect("untouched"), expected);
+    let status = setup.skill_document(&["status", "--agent", "codex", "--scope", "user"]);
+    assert_eq!(status["ok"], false);
+    assert_eq!(status["status"]["installed"], false);
+    assert_eq!(status["status"]["removal"], serde_json::json!([]));
+    let warnings = status["status"]["drift"].as_array().expect("warnings");
+    let warning = warnings
+        .iter()
+        .find_map(|note| {
+            note.as_str()
+                .filter(|message| message.contains("may still run"))
+        })
+        .expect("status sees the hook");
+    assert!(warning.contains("hooks.json") && !warning.contains("private-fixture"));
+    assert!(!text.contains("private-fixture"));
+    assert!(
+        text.contains("may still run") && text.contains("hooks.json"),
+        "first CLI removal omitted the remaining hook"
+    );
+    if json {
+        let report: Value = serde_json::from_str(&text).expect("JSON");
+        assert_eq!(report["ok"], true);
+        let notes = report["remove"]["retained"]
+            .as_array()
+            .expect("report warnings");
+        assert_eq!(
+            notes
+                .iter()
+                .filter(|note| note.as_str() == Some(warning))
+                .count(),
+            1
+        );
+        assert_eq!(
+            report["remove"]["removed"]
+                .as_array()
+                .expect("removed")
+                .is_empty(),
+            !install
+        );
+    } else {
+        assert!(text.starts_with("removal report for"));
+        assert_eq!(text.matches("may still run").count(), 1);
+        let later = setup.kr(&["skill", "status", "--agent", "codex", "--scope", "user"]);
+        let status = String::from_utf8(later.stdout).expect("status");
+        assert!(status.contains("may still run") && status.contains("hooks.json"));
+        assert!(!status.contains("private-fixture"));
+    }
+    assert_eq!(std::fs::read_to_string(path).expect("unchanged"), expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_text_removal_reports_a_hook_without_a_journal() {
+    first_hook_report(false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_json_removal_reports_a_hook_without_a_journal() {
+    first_hook_report(false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_text_removal_reports_an_edited_extra_hook() {
+    first_hook_report(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_json_removal_reports_an_edited_extra_hook() {
+    first_hook_report(true, true).await;
 }

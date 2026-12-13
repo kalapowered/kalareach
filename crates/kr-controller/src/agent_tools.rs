@@ -679,22 +679,11 @@ impl Installer {
             .map(|(path, bytes)| self.parse_at(params, path, bytes))
             .transpose()?;
         let read = self.removable_from(params, read)?;
-        // Only an earlier removal can have released an undo claim.
-        let mut retained = match &read {
-            Some(record)
-                if matches!(
-                    record.state,
-                    InstallationState::Removing | InstallationState::Removed
-                ) =>
-            {
-                self.unclaimed_changes(params, &layout, record)
-            }
-            _ => Vec::new(),
-        };
+        let mut retained = Vec::new();
         let Some(mut record) = read.filter(|record| record.state != InstallationState::Removed)
         else {
             if params.scope == InstallScope::User {
-                self.replace_journal(params, &mut journal, &self.removed_record(params)?)?;
+                retained.extend(self.finish_user_removal(params, &layout, &mut journal)?);
                 self.migrate_records(params)?;
             }
             if retained.is_empty() {
@@ -846,7 +835,7 @@ impl Installer {
             }
         }
         if params.scope == InstallScope::User {
-            self.replace_journal(params, &mut journal, &self.removed_record(params)?)?;
+            retained.extend(self.finish_user_removal(params, &layout, &mut journal)?);
         } else if let Some((path, _)) = &journal {
             if self.removal_journal(params)? != journal {
                 return Err(changed_record(path));
@@ -860,6 +849,19 @@ impl Installer {
             removed,
             retained,
         })
+    }
+
+    fn finish_user_removal(
+        &self,
+        params: &AgentToolsParams,
+        layout: &Layout,
+        journal: &mut Option<(PathBuf, Vec<u8>)>,
+    ) -> Result<Vec<String>> {
+        let removed = self.removed_record(params)?;
+        self.replace_journal(params, journal, &removed)?;
+        // A foreign hook can share the file we just edited. Inspect the final
+        // layout with no claims left, before the caller saves the receipt.
+        Ok(self.unclaimed_changes(params, layout, &removed))
     }
 
     fn removal_journal(&self, params: &AgentToolsParams) -> Result<Option<(PathBuf, Vec<u8>)>> {
@@ -4783,7 +4785,13 @@ mod tests {
                     .join(".claude/skills/kalareach-contact")
                     .exists()
             );
-            assert!(removed.retained.is_empty(), "{:?}", removed.retained);
+            assert!(
+                removed
+                    .retained
+                    .iter()
+                    .any(|note| note.contains("may still run")),
+                "first Claude Code removal omitted the foreign hook"
+            );
         }
     }
 
@@ -5360,7 +5368,13 @@ mod tests {
             status.drift
         );
         let removed = installer.remove(&codex_params()).expect("removes");
-        assert!(removed.retained.is_empty(), "{:?}", removed.retained);
+        assert!(
+            removed
+                .retained
+                .iter()
+                .any(|note| note.contains("may still run")),
+            "first Codex removal omitted the foreign hook"
+        );
         assert_eq!(
             std::fs::read_to_string(codex_hooks(&tree)).expect("reads"),
             foreign

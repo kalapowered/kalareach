@@ -469,7 +469,7 @@ crates/kr-worker/src/plugin_runtime.rs | link | tokio::spawn | privacy_sync | 1 
 crates/kr-worker/src/runtime.rs | CloseGate::release | tokio::spawn | async{.end_servers} | 2 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/runtime.rs | CloseGate::release_on_delivery | tokio::spawn | async{tokio::time::timeout} | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/runtime.rs | SessionRuntime::hold_the_session | std::thread::spawn | closure{.send} | 1 | test | - | compiled in only with the testing feature or a test module
-crates/kr-worker/src/runtime.rs | SessionRuntime::start_and_say_if_the_shell_ended | std::thread::spawn | closure{.mark} | 1 | other_crate | - | worker program: linked; the worker runs it
+crates/kr-worker/src/runtime.rs | SessionRuntime::start_and_say_if_the_shell_ended | std::thread::spawn | closure{read_terminal} | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/runtime.rs | SessionRuntime::start_and_say_if_the_shell_ended | std::thread::spawn | closure{TerminalEnded} | 1 | other_crate | - | worker program: linked; the worker runs it
 crates/kr-worker/src/runtime.rs | SessionRuntime::start_and_say_if_the_shell_ended | tokio::spawn | async{.asked} | 1 | other_crate | - | worker program: linked; the worker runs it; the input window's top-up task, which takes the input domain alone, and whose abort handle is in the runtime's task list, so the runtime's end aborts it
 crates/kr-worker/src/runtime.rs | SessionRuntime::start_and_say_if_the_shell_ended | tokio::spawn | async{.at_timer_deadline} | 1 | other_crate | - | worker program: linked; the worker runs it
