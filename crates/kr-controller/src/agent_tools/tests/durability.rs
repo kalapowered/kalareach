@@ -171,6 +171,15 @@ fn recovery_keeps_a_recreated_hook_document() {
     assert!(installer.remove(&user).is_err());
     drop(block);
     assert!(!codex_hooks(&tree).exists());
+    let saved = installer.recorded(&user).expect("read").expect("record");
+    assert!(
+        !saved
+            .manifest
+            .operations
+            .iter()
+            .any(hooks::is_hook_operation),
+        "kept hook claims after undo"
+    );
     let new = r#"{"hooks":{}}"#;
     put_codex_hooks(&tree, new);
     tree.installer().remove(&user).expect("resume");
@@ -236,7 +245,7 @@ fn an_unreadable_receipt_names_its_path() {
     let user = codex_params();
     let (actor, id, _) = dispatch(&installer, &user, Prepared::Remove);
     let receipt = installer.action_path(&actor, id);
-    fs::set_permissions(&receipt, fs::Permissions::from_mode(0)).expect("block");
+    fs::set_permissions(&receipt, fs::Permissions::from_mode(0o000)).expect("block");
     let outcome = installer.prepare(&user, Change::User(InstallIntent::Setup));
     fs::set_permissions(&receipt, fs::Permissions::from_mode(0o600)).expect("restore");
     let Err(Declined::ByARecord(error)) = outcome else {
@@ -249,4 +258,381 @@ fn an_unreadable_receipt_names_its_path() {
             .contains(&display(&receipt)),
         "missing path for receipt read error"
     );
+}
+
+#[test]
+fn removal_never_replaces_a_competing_journal() {
+    for migrating in [true, false] {
+        let tree = Tree::create();
+        let mut installer = tree.installer();
+        let user = params(AgentTarget::Codex, InstallScope::User);
+        let current = installer.record_path(&user);
+        let legacy = installer.records.join("codex-user-aabb.json");
+        let skill = installer
+            .layout(&user)
+            .expect("layout")
+            .skills
+            .join("SKILL.md");
+        installer.install(&user).expect("install");
+        const OTHER: &[u8] = b"another writer's record";
+        if migrating {
+            fs::rename(&current, &legacy).expect("old name");
+            installer.before_migration =
+                Some(|path| fs::write(path, OTHER).expect("competing record"));
+        } else {
+            installer.before_journal_write = Some(|path, state| {
+                if state == InstallationState::Removed {
+                    fs::write(path, OTHER).expect("competing record");
+                }
+            });
+        }
+        assert!(
+            installer.remove(&user).is_err(),
+            "removal overwrote a competing record"
+        );
+        assert_eq!(fs::read(&current).expect("other writer"), OTHER);
+        if migrating {
+            assert!(legacy.is_file());
+            assert!(skill.is_file());
+            if cfg!(unix) {
+                assert!(codex_hooks(&tree).is_file());
+            }
+        } else {
+            assert!(!skill.exists());
+        }
+    }
+}
+
+#[test]
+fn a_failed_diagnostic_cannot_interrupt_a_committed_reply() {
+    struct Full(bool);
+    impl std::io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            self.0 = true;
+            Err(std::io::Error::other("full log"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let tree = Tree::create();
+    let mut installer = tree.installer();
+    let user = params(AgentTarget::Codex, InstallScope::User);
+    installer.remove(&user).expect("remove");
+    let prepared = installer
+        .prepare(&user, Change::User(InstallIntent::Explicit))
+        .expect("explicit");
+    let (actor, id, digest) = dispatch(&installer, &user, prepared);
+    installer.fault = Some(WriteFault::Before(WriteStage::Promotion));
+    let mut log = Full(false);
+    let result = installer
+        .apply_with_log(&user, prepared, &actor, id, &digest, &mut log)
+        .expect("committed");
+    assert!(log.0, "no diagnostic");
+    let replay = tree
+        .installer()
+        .retained(&actor, id, &digest)
+        .into_answer_for_test();
+    assert_eq!(replay.expect("replay"), Some(result));
+    assert_eq!(
+        installer
+            .recorded(&user)
+            .expect("read")
+            .expect("record")
+            .state,
+        InstallationState::Reinstalling
+    );
+}
+
+#[test]
+fn status_names_the_complete_remedy_and_warns_when_claims_are_lost() {
+    let tree = Tree::create();
+    let installer = tree.installer();
+    let user = params(AgentTarget::Codex, InstallScope::User);
+    installer.install(&user).expect("install");
+    dispatch(&installer, &user, Prepared::Remove);
+    let block = kr_flush::testing::refuse_flushes_of(installer.records.clone());
+    assert!(installer.remove(&user).is_err());
+    drop(block);
+    let drift = installer.status(&user).expect("removing").drift.join(" ");
+    assert!(
+        drift.contains("kr skill remove --agent codex --scope user"),
+        "{drift}"
+    );
+    fs::remove_file(installer.record_path(&user)).expect("lost journal");
+    let lost = installer.status(&user).expect("missing").drift.join(" ");
+    assert!(
+        lost.contains("files and hooks"),
+        "lost claims went unreported"
+    );
+    assert!(
+        installer
+            .layout(&user)
+            .expect("layout")
+            .skills
+            .join("SKILL.md")
+            .exists()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_empty_hook_container_cannot_establish_ownership() {
+    let tree = Tree::create();
+    let installer = tree.installer();
+    let user = codex_params();
+    installer.install(&user).expect("install");
+    let new = r#"{"hooks":{}}"#;
+    put_codex_hooks(&tree, new);
+    installer.remove(&user).expect("remove");
+    assert!(
+        codex_hooks(&tree).is_file(),
+        "removed a document with no owned elements"
+    );
+    assert_eq!(
+        fs::read_to_string(codex_hooks(&tree)).expect("document"),
+        new
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_competing_record_during_a_held_removal_stops_before_undo() {
+    let tree = Tree::create();
+    let installer = tree.installer();
+    let user = params(AgentTarget::Codex, InstallScope::User);
+    let (current, legacy) = record_under_its_earlier_name(&installer, &user);
+    let original = fs::read(&legacy).expect("original");
+    let other = current.clone();
+    let skill = installer
+        .layout(&user)
+        .expect("layout")
+        .skills
+        .join("SKILL.md");
+    let (count, guard) = crate::catalogue::files::tests::at_the_first_refusal(
+        crate::catalogue::files::tests::hold(&legacy),
+        move |holding| {
+            fs::write(other, b"new record").expect("competitor");
+            drop(holding);
+        },
+    );
+    let result = installer.remove(&user);
+    drop(guard);
+    assert_eq!(count.get(), 1);
+    assert!(result.is_err());
+    assert_eq!(fs::read(current).expect("other writer"), b"new record");
+    assert_eq!(fs::read(legacy).expect("preserved"), original);
+    assert!(skill.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_project_directory_preserves_the_files_it_names() {
+    let tree = Tree::create();
+    let installer = tree.installer();
+    let mut project = params(AgentTarget::Codex, InstallScope::Project);
+    let directory = tree.root.join("project");
+    fs::create_dir(&directory).expect("project");
+    project.project_dir = Nullable::some(display(&directory));
+    installer.install(&project).expect("install");
+    let parent = directory.join(".agents");
+    let other = tree.root.join("elsewhere");
+    fs::rename(&parent, &other).expect("move");
+    std::os::unix::fs::symlink(&other, &parent).expect("link");
+    assert!(
+        installer.prepare(&project, Change::Remove).is_err(),
+        "project link allowed removal"
+    );
+    assert!(
+        installer.prepare(&project, Change::Install).is_err(),
+        "project link allowed installation"
+    );
+    assert!(
+        other
+            .join("skills")
+            .join(SKILL_NAME)
+            .join("SKILL.md")
+            .is_file()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replacement_with_identical_contents_survives_the_write_of_the_undo_record() {
+    use std::cell::Cell;
+    thread_local! {
+        static REPLACE: Cell<bool> = const { Cell::new(false) };
+    }
+    let tree = Tree::create();
+    let mut installer = tree.installer();
+    let user = codex_params();
+    installer.install(&user).expect("install");
+    let skill = installer
+        .layout(&user)
+        .expect("layout")
+        .skills
+        .join("SKILL.md");
+    installer.before_journal_write = Some(|journal, state| {
+        if state != InstallationState::Removing {
+            return;
+        }
+        let old = read_record(&fs::read_to_string(journal).expect("old")).expect("record");
+        if old.state == InstallationState::Removing
+            && !old.manifest.operations.iter().any(hooks::is_hook_operation)
+            && !REPLACE.replace(true)
+        {
+            let path = Path::new(&old.manifest.root).join("SKILL.md");
+            fs::rename(&path, path.with_file_name("original")).expect("save original");
+            fs::write(path, SKILL_MD).expect("identical replacement");
+        }
+    });
+    installer.remove(&user).expect("remove");
+    assert!(REPLACE.replace(false));
+    assert!(
+        skill.is_file(),
+        "deleted a replacement with identical contents"
+    );
+}
+
+#[test]
+fn promotion_covers_only_the_removals_present_at_admission() {
+    let tree = Tree::create();
+    let installer = tree.installer();
+    let user = params(AgentTarget::Codex, InstallScope::User);
+    installer.remove(&user).expect("remove");
+    let (actor, id, _) = dispatch(&installer, &user, Prepared::Remove);
+    let first = installer.action_path(&actor, id);
+    let saved = fs::read(&first).expect("original");
+    let prepared = installer
+        .prepare(&user, Change::User(InstallIntent::Explicit))
+        .expect("explicit");
+    let (owner, action, digest) = dispatch(&installer, &user, prepared);
+    let (another, second, _) = dispatch(&installer, &user, Prepared::Remove);
+    let answer = installer
+        .apply(&user, prepared, &owner, action, &digest)
+        .expect("committed");
+    let journal = || installer.recorded(&user).expect("read").expect("record");
+    assert_eq!(
+        journal().state,
+        InstallationState::Reinstalling,
+        "promotion superseded a new removal"
+    );
+    assert!(journal().superseded_removals.is_none());
+    assert_eq!(
+        installer
+            .retained(&owner, action, &digest)
+            .into_answer_for_test()
+            .expect("retained"),
+        Some(answer)
+    );
+    assert_eq!(journal().state, InstallationState::Reinstalling);
+    user_change(&installer, &user, InstallIntent::Explicit);
+    let confirmed = journal().superseded_removals.expect("digest");
+    let second = installer.action_path(&another, second);
+    let next = fs::read(&second).expect("second");
+    let guided = || {
+        tree.installer()
+            .prepare(&user, Change::User(InstallIntent::Setup))
+            .expect("setup")
+    };
+    let other = params(AgentTarget::ClaudeCode, InstallScope::User);
+    dispatch(&installer, &other, Prepared::Remove);
+    assert_eq!(
+        guided(),
+        Prepared::InstallUser,
+        "other agent affected consent"
+    );
+    fs::remove_file(&first).expect("remove old marker");
+    assert!(
+        matches!(guided(), Prepared::Skip(_)),
+        "lost marker allowed repair"
+    );
+    fs::write(&first, &saved).expect("restore");
+    fs::remove_file(&second).expect("reorder");
+    fs::write(&second, next).expect("restore second");
+    assert_eq!(guided(), Prepared::InstallUser, "receipt order mattered");
+    assert_eq!(journal().superseded_removals, Some(confirmed));
+    let mut changed: ActionRecord = serde_json::from_slice(&saved).expect("receipt");
+    changed.digest = hex(digest_of(b"other").as_bytes());
+    fs::write(&first, serde_json::to_vec(&changed).expect("encode")).expect("change digest");
+    assert!(
+        matches!(guided(), Prepared::Skip(_)),
+        "changed digest allowed repair"
+    );
+    fs::write(&first, &saved).expect("restore");
+    let new_actor = ActorId::new("local:another").expect("principal");
+    let renamed = installer.action_path(&new_actor, id);
+    fs::rename(&first, &renamed).expect("change actor");
+    assert!(
+        matches!(guided(), Prepared::Skip(_)),
+        "changed actor allowed repair"
+    );
+    let new_action = installer.action_path(&actor, ActionId::new(kr_ipc::new_uuid()));
+    fs::rename(&renamed, &new_action).expect("change action");
+    assert!(
+        matches!(guided(), Prepared::Skip(_)),
+        "changed action allowed repair"
+    );
+    fs::rename(&new_action, &first).expect("restore");
+    assert_eq!(guided(), Prepared::InstallUser);
+    fs::write(&first, b"{}").expect("corrupt");
+    assert!(
+        installer
+            .prepare(&user, Change::User(InstallIntent::Setup))
+            .is_err(),
+        "malformed receipt allowed repair"
+    );
+}
+
+#[test]
+fn an_older_promoted_journal_cannot_supersede_a_completed_removal() {
+    for released in [true, false] {
+        let tree = Tree::create();
+        let installer = tree.installer();
+        let user = params(AgentTarget::Codex, InstallScope::User);
+        installer.remove(&user).expect("removed");
+        user_change(&installer, &user, InstallIntent::Explicit);
+        let mut previous = installer.recorded(&user).expect("read").expect("record");
+        assert!(
+            previous.superseded_removals.is_some(),
+            "empty set has no digest"
+        );
+        let guided = || {
+            tree.installer()
+                .prepare(&user, Change::User(InstallIntent::Setup))
+                .expect("setup")
+        };
+        assert_eq!(guided(), Prepared::InstallUser);
+        previous.superseded_removals = None;
+        installer.write(&user, &previous).expect("missing proof");
+        assert!(
+            matches!(guided(), Prepared::Skip(_)),
+            "missing proof allowed repair"
+        );
+        user_change(&installer, &user, InstallIntent::Explicit);
+        let journal = installer.record_path(&user);
+        let saved = fs::read(&journal).expect("promoted");
+        if released {
+            keep_receipt(
+                &installer,
+                &installer.remove(&user).expect("earlier removal"),
+            );
+        } else {
+            let (actor, id, digest) = dispatch(&installer, &user, Prepared::Remove);
+            installer
+                .apply(&user, Prepared::Remove, &actor, id, &digest)
+                .expect("remove");
+        }
+        fs::write(&journal, saved).expect("restore stale journal");
+        assert!(
+            matches!(guided(), Prepared::Skip(_)),
+            "applied removal lost after journal restoration"
+        );
+        assert!(installer.prepare(&user, Change::Install).is_err());
+        let skill = Path::new(&previous.manifest.root).join("SKILL.md");
+        assert!(!skill.exists());
+        user_change(&installer, &user, InstallIntent::Explicit);
+        assert!(skill.is_file());
+        assert_eq!(guided(), Prepared::InstallUser);
+    }
 }

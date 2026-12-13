@@ -803,4 +803,47 @@ async fn a_user_install_replays_the_original_decision_and_binds_the_intent() {
             .expect("skip"),
         skipped
     );
+
+    // Setup can run before the explicit request, or observe its settled result.
+    // It cannot finish an unresolved reinstallation on behalf of the owner.
+    let (explicit_reply, guided_reply) =
+        tokio::time::timeout(std::time::Duration::from_secs(120), async {
+            tokio::join!(
+                client.mutate(method, id(), target(), &explicit),
+                other.mutate(method, id(), target(), &setup)
+            )
+        })
+        .await
+        .expect("both installations finish");
+    let AgentToolsInstallUserResult::Install { install } = explicit_reply
+        .expect("reply")
+        .expect("reinstall")
+        .to_typed()
+        .expect("typed")
+    else {
+        panic!("explicit reinstall was skipped");
+    };
+    let complete = install.unresolved.is_empty();
+    match guided_reply
+        .expect("reply")
+        .expect("setup")
+        .to_typed()
+        .expect("typed")
+    {
+        AgentToolsInstallUserResult::LeftOff { agent } => assert_eq!(agent, user.agent),
+        AgentToolsInstallUserResult::Unfinished { agent, change } => {
+            assert_eq!(agent, user.agent);
+            assert_eq!(
+                change,
+                kr_protocol::skill::UnfinishedInstallation::Reinstallation
+            );
+            assert!(!complete);
+        }
+        AgentToolsInstallUserResult::Install { install } => {
+            assert!(complete && install.already_installed);
+        }
+    }
+    let final_status = recorded(&mut client, &user).await;
+    assert_eq!(final_status.installed, complete);
+    assert!(!final_status.files.is_empty());
 }

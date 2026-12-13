@@ -168,6 +168,10 @@ pub struct Installer {
     #[cfg(test)]
     before_skill_write: Option<fn(&Path)>,
     #[cfg(test)]
+    before_journal_write: Option<fn(&Path, InstallationState)>,
+    #[cfg(test)]
+    before_migration: Option<fn(&Path)>,
+    #[cfg(test)]
     fault: Option<WriteFault>,
 }
 
@@ -181,6 +185,10 @@ impl Installer {
             executable,
             #[cfg(test)]
             before_skill_write: None,
+            #[cfg(test)]
+            before_journal_write: None,
+            #[cfg(test)]
+            before_migration: None,
             #[cfg(test)]
             fault: None,
         }
@@ -215,7 +223,8 @@ impl Installer {
     /// name exists and was not written by this host.
     pub fn install(&self, params: &AgentToolsParams) -> Result<AgentToolsInstallResult> {
         let layout = self.layout(params)?;
-        let documents = self.check_before_writing(&layout, self.recorded(params)?.as_ref())?;
+        let documents =
+            self.check_before_writing(params, &layout, self.recorded(params)?.as_ref())?;
         // A record an earlier build named differently is carried onto the name this one gives it,
         // here rather than in a read, so it happens once and under this mutation's own lock.
         self.migrate_records(params)?;
@@ -232,6 +241,9 @@ impl Installer {
             });
         }
         let protected = existing.as_ref().is_some_and(InstallationRecord::protected);
+        let superseded_removals = existing
+            .as_ref()
+            .and_then(|record| record.superseded_removals);
         let version = existing
             .as_ref()
             .map_or(InstallationRecord::WITH_HOOKS, |prior| prior.version);
@@ -260,6 +272,7 @@ impl Installer {
         );
         let mut record = InstallationRecord {
             version,
+            superseded_removals,
             state: if protected {
                 InstallationState::Reinstalling
             } else {
@@ -396,6 +409,7 @@ impl Installer {
         }
         // The shared writer repeats this check before each rename, including a retry on Windows.
         let changed = || {
+            self.check_parents(params, &path)?;
             if before != SkillFile::Missing
                 && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
             {
@@ -438,6 +452,7 @@ impl Installer {
         directory: &Path,
         operation: ChangeOperation,
     ) -> Result<()> {
+        self.check_parents(params, directory)?;
         if create_directory_durably(directory)? {
             self.finish(params, record, operation)
         } else {
@@ -602,10 +617,18 @@ impl Installer {
     /// Returns an error when the record cannot be read.
     pub fn status(&self, params: &AgentToolsParams) -> Result<AgentToolsStatusResult> {
         let layout = self.layout(params)?;
-        let Some(record) = self
-            .recorded(params)?
+        let recorded = self.recorded(params)?;
+        let Some(record) = recorded
+            .as_ref()
             .filter(|record| record.state != InstallationState::Removed)
         else {
+            let mut drift = Vec::new();
+            if recorded.is_none()
+                && params.scope == InstallScope::User
+                && self.removal_evidence(params.agent)?.choice.is_some()
+            {
+                drift.push("The installation journal is missing. Check files and hooks by hand. Status cannot confirm what remains.".to_owned());
+            }
             return Ok(AgentToolsStatusResult {
                 agent: params.agent,
                 scope: params.scope,
@@ -613,7 +636,7 @@ impl Installer {
                 installed: false,
                 skill_version: Nullable::null(),
                 files: Vec::new(),
-                drift: Vec::new(),
+                drift,
                 removal: Vec::new(),
             });
         };
@@ -628,10 +651,24 @@ impl Installer {
                 });
             }
         }
-        let mut drift = self.drift(&record)?;
+        let mut drift = self.drift(record)?;
+        if params.scope == InstallScope::User
+            && !record.protected()
+            && self
+                .removal_evidence(params.agent)?
+                .protection(Some(record))
+                .is_some()
+        {
+            drift.push(format!(
+                "A removal conflicts with this installation. Check files and hooks. Run `kr skill remove --agent {agent} --scope user` to keep it off or `kr skill install --agent {agent} --scope user` to reinstall.",
+                agent = params.agent
+            ));
+        }
         if record.state == InstallationState::Removing {
-            drift
-                .push("removal stopped before it finished. Run `kr skill remove` again".to_owned());
+            drift.push(format!(
+                "removal stopped before it finished. Check remaining files and hooks by hand. Run `kr skill remove --agent {} --scope user` again",
+                params.agent
+            ));
         } else if record.state == InstallationState::Reinstalling {
             drift.push(format!(
                 "reinstallation is unconfirmed. Run `kr skill install --agent {} --scope user` again",
@@ -640,8 +677,8 @@ impl Installer {
         } else if !record.is_complete() {
             drift.push(format!(
                 "an installation of {} at {} scope was begun and did not finish; `kr skill \
-                 remove` undoes what it recorded",
-                params.agent, params.scope
+                 remove --agent {} --scope {}` undoes what it recorded",
+                params.agent, params.scope, params.agent, params.scope
             ));
         }
         for operation in &record.pending {
@@ -675,12 +712,18 @@ impl Installer {
     pub fn remove(&self, params: &AgentToolsParams) -> Result<AgentToolsRemoveResult> {
         // The record is read, and read as valid, before anything is moved: a record this build
         // does not understand must not change its name on the way to being refused.
-        let read = self.removable(params)?;
+        self.layout(params)?;
+        let mut journal = self.removal_journal(params)?;
+        let read = journal
+            .as_ref()
+            .map(|(path, bytes)| self.parse_at(params, path, bytes))
+            .transpose()?;
+        let read = self.removable_from(params, read)?;
         let Some(mut record) = read.filter(|record| record.state != InstallationState::Removed)
         else {
             if params.scope == InstallScope::User {
+                self.replace_journal(params, &mut journal, &self.removed_record(params)?)?;
                 self.migrate_records(params)?;
-                self.leave_off(params)?;
             }
             return Ok(AgentToolsRemoveResult {
                 agent: params.agent,
@@ -693,11 +736,14 @@ impl Installer {
             });
         };
         if params.scope == InstallScope::User {
-            // Keep all claims for a retry, but block setup before the first undo.
             record.state = InstallationState::Removing;
+            record.superseded_removals = None;
             record.version = InstallationRecord::VERSION;
-            self.write_before_migration(params, &record)?;
+            self.replace_journal(params, &mut journal, &record)?;
             self.migrate_records(params)?;
+            if let Some((path, _)) = &mut journal {
+                *path = self.record_path(params);
+            }
         }
         let mut removed = Vec::new();
         let mut retained: Vec<String> = record
@@ -718,20 +764,62 @@ impl Installer {
         // inside it, which reversed would try to remove a directory that is not empty yet.
         // The hook elements first, the last one written first, all in one edit of their file that
         // is checked, before it is written, against every recorded element.
-        let (gone, stays) = self.remove_hooks(&record)?;
-        removed.extend(gone);
-        retained.extend(stays);
+        // Relinquish a claim before its undo. A crash after unlink, even before
+        // the directory flush, must never give us a claim on a replacement.
+        let mut remaining = record.clone();
+        if remaining
+            .manifest
+            .operations
+            .iter()
+            .any(hooks::is_hook_operation)
+        {
+            remaining
+                .manifest
+                .operations
+                .retain(|op| !hooks::is_hook_operation(op));
+            self.replace_journal(params, &mut journal, &remaining)?;
+            for operation in record
+                .manifest
+                .operations
+                .iter()
+                .filter(|op| hooks::is_hook_operation(op))
+            {
+                self.check_parents(params, Path::new(operation.path()))?;
+            }
+            let (gone, stays) = self.remove_hooks(&record)?;
+            removed.extend(gone);
+            retained.extend(stays);
+        }
         for operation in removal_order(&record.manifest.operations) {
             if hooks::is_hook_operation(operation) {
                 continue;
             }
+            let path = Path::new(operation.path());
+            self.check_parents(params, path)?;
+            let directory = if matches!(operation, ChangeOperation::CreateDirectory { .. }) {
+                directory_identity(path)?
+            } else {
+                None
+            };
+            let file = if matches!(operation, ChangeOperation::WriteFile { .. }) {
+                Some(SkillFile::read(path)?)
+            } else {
+                None
+            };
+            if params.scope == InstallScope::User {
+                remaining.manifest.operations.retain(|op| op != operation);
+                self.replace_journal(params, &mut journal, &remaining)?;
+            }
+            self.check_parents(params, path)?;
             match operation {
                 ChangeOperation::WriteFile { path, digest, .. } => {
                     match SkillFile::read(Path::new(path))? {
                         SkillFile::Missing => retained.push(format!("{path} is already gone")),
                         // Somebody edited it after this host wrote it. That edit is theirs, and a
                         // removal that deleted it would be deleting their work.
-                        found if found.digest() != Some(*digest) => {
+                        found
+                            if found.digest() != Some(*digest) || file.as_ref() != Some(&found) =>
+                        {
                             retained.push(format!("{path} has changed since it was installed"));
                         }
                         _ => {
@@ -763,8 +851,10 @@ impl Installer {
                     }
                 }
                 ChangeOperation::CreateDirectory { path } => {
-                    // Only when it is empty. A directory that holds anything else holds somebody
-                    // else's file.
+                    if directory.is_none() || directory_identity(Path::new(path))? != directory {
+                        retained.push(format!("{path} is gone or has changed"));
+                        continue;
+                    }
                     match std::fs::remove_dir(path) {
                         Ok(()) => {
                             if let Some(parent) = Path::new(path).parent() {
@@ -777,11 +867,13 @@ impl Installer {
                 }
             }
         }
-        let record = self.record_path(params);
         if params.scope == InstallScope::User {
-            self.leave_off(params)?;
-        } else if record.exists() {
-            std::fs::remove_file(&record).map_err(storage)?;
+            self.replace_journal(params, &mut journal, &self.removed_record(params)?)?;
+        } else if let Some((path, _)) = &journal {
+            if self.removal_journal(params)? != journal {
+                return Err(changed_record(path));
+            }
+            std::fs::remove_file(path).map_err(storage)?;
             sync_directory(&self.records, NameKind::File)?;
         }
         Ok(AgentToolsRemoveResult {
@@ -792,14 +884,48 @@ impl Installer {
         })
     }
 
-    /// A removal never keeps a claim on an agent's files.
-    fn leave_off(&self, params: &AgentToolsParams) -> Result<()> {
-        self.write(params, &self.removed_record(params)?)
+    fn removal_journal(&self, params: &AgentToolsParams) -> Result<Option<(PathBuf, Vec<u8>)>> {
+        self.record_source(params)?
+            .map(|path| {
+                let bytes = std::fs::read(&path).map_err(storage)?;
+                Ok((path, bytes))
+            })
+            .transpose()
+    }
+
+    // Compare both the selected name and its exact contents, including on a
+    // Windows retry. A competing record invalidates the remaining undos.
+    fn replace_journal(
+        &self,
+        params: &AgentToolsParams,
+        previous: &mut Option<(PathBuf, Vec<u8>)>,
+        record: &InstallationRecord,
+    ) -> Result<()> {
+        use crate::catalogue::files::write_atomically_unless;
+
+        create_private_directory_durably(&self.records)?;
+        let path = previous
+            .as_ref()
+            .map_or_else(|| self.record_path(params), |(path, _)| path.clone());
+        let bytes = record.bytes()?;
+        let changed = || {
+            #[cfg(test)]
+            if let Some(before) = self.before_journal_write {
+                before(&path, record.state);
+            }
+            Ok(self.removal_journal(params)? != *previous)
+        };
+        if !write_atomically_unless(&path, &bytes, PRIVATE, &changed)? {
+            return Err(changed_record(&path));
+        }
+        *previous = Some((path, bytes));
+        Ok(())
     }
 
     fn removed_record(&self, params: &AgentToolsParams) -> Result<InstallationRecord> {
         Ok(InstallationRecord {
             version: InstallationRecord::VERSION,
+            superseded_removals: None,
             state: InstallationState::Removed,
             manifest: ChangeManifest {
                 agent: params.agent,
@@ -993,19 +1119,45 @@ impl Installer {
         })
     }
 
-    /// Reads what a removal would work from, refusing everything it cannot do.
-    fn removable(&self, params: &AgentToolsParams) -> Result<Option<InstallationRecord>> {
-        // A removal of something never installed still has to know where it would have been, or it
-        // is not the removal of anything in particular.
-        self.layout(params)?;
-        let recorded = self.recorded(params)?;
-        self.removable_from(recorded)
+    // A home or project root can itself be mounted through a link. Check
+    // each directory below that root without following a replacement link.
+    fn check_parents(&self, params: &AgentToolsParams, path: &Path) -> Result<()> {
+        let base = match (params.scope, params.project_dir.as_ref()) {
+            (InstallScope::Project, Some(project)) => Path::new(project),
+            _ => &self.home,
+        };
+        let outside = || ControllerError::PermissionDenied {
+            detail: format!("{} is outside {}", display(path), display(base)),
+        };
+        let relative = path.strip_prefix(base).map_err(|_| outside())?;
+        if relative
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(outside());
+        }
+        let mut parent = base.to_owned();
+        for part in relative.parent().ok_or_else(outside)?.components() {
+            parent.push(part);
+            match std::fs::symlink_metadata(&parent) {
+                Ok(info) if info.is_dir() && !directory_link(&info) => {}
+                Ok(_) => {
+                    return Err(ControllerError::PermissionDenied {
+                        detail: format!("{} is not a regular directory", display(&parent)),
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => return Err(storage(error)),
+            }
+        }
+        Ok(())
     }
 
     /// Refuses what a removal that works from `recorded` cannot do, and gives back what it would
     /// work from. Everything here reads, and the record is read before it, by the caller.
     fn removable_from(
         &self,
+        params: &AgentToolsParams,
         recorded: Option<InstallationRecord>,
     ) -> Result<Option<InstallationRecord>> {
         let Some(record) = recorded else {
@@ -1015,6 +1167,7 @@ impl Installer {
         // refused the document would leave the agent with an entry pointing at a skill that is no
         // longer there.
         for operation in &record.manifest.operations {
+            self.check_parents(params, Path::new(operation.path()))?;
             if let ChangeOperation::AddConfigurationEntry { path, entry, .. } = operation {
                 // Read as the removal will read it, so a document it could not edit, one that
                 // names a member twice among them, is refused here rather than half way through.
@@ -1044,7 +1197,7 @@ impl Installer {
     pub fn check(&self, params: &AgentToolsParams) -> Result<()> {
         let layout = self.layout(params)?;
         let recorded = self.recorded(params)?;
-        self.check_before_writing(&layout, recorded.as_ref())
+        self.check_before_writing(params, &layout, recorded.as_ref())
             .map(|_| ())
     }
 
@@ -1052,9 +1205,17 @@ impl Installer {
     /// from the tree.
     fn check_before_writing(
         &self,
+        params: &AgentToolsParams,
         layout: &Layout,
         recorded: Option<&InstallationRecord>,
     ) -> Result<Vec<SkillWrite>> {
+        self.check_parents(params, &layout.skills.join("SKILL.md"))?;
+        if let Some(configuration) = &layout.configuration {
+            self.check_parents(params, &configuration.path)?;
+        }
+        if let Some(hooks) = hooks::document_for(&self.home, params.agent, params.scope) {
+            self.check_parents(params, &hooks.path)?;
+        }
         let mut documents = Vec::new();
         for (name, contents) in files() {
             let path = layout.skills.join(name);
@@ -1604,25 +1765,28 @@ impl Installer {
     /// Remove it under the condition `legacy_records` states.
     fn migrate_records(&self, params: &AgentToolsParams) -> Result<()> {
         let path = self.record_path(params);
-        if path.exists() {
-            return Ok(());
-        }
-        let legacy = self.legacy_records(params)?;
-        let [only] = legacy.as_slice() else {
+        let Some(only) = self.record_source(params)? else {
             return Ok(());
         };
-        let mut taken = false;
-        kr_flush::retry_while_held(|| {
-            if path.exists() {
-                taken = true;
-                return Ok(());
-            }
-            std::fs::rename(only, &path)
-        })
-        .map_err(storage)?;
-        if taken {
+        if only == path {
             return Ok(());
         }
+        #[cfg(test)]
+        if let Some(before) = self.before_migration {
+            before(&path);
+        }
+        kr_flush::retry_while_held(|| {
+            #[cfg(windows)]
+            {
+                kr_flush::publish_without_replacing(&only, &path)
+            }
+            #[cfg(unix)]
+            {
+                use rustix::fs::{CWD, RenameFlags, renameat_with};
+                renameat_with(CWD, &only, CWD, &path, RenameFlags::NOREPLACE).map_err(Into::into)
+            }
+        })
+        .map_err(storage)?;
         sync_directory(&self.records, NameKind::File)
     }
 
@@ -1633,8 +1797,20 @@ impl Installer {
     }
 
     fn read_at(&self, params: &AgentToolsParams, path: &Path) -> Result<InstallationRecord> {
-        let text = std::fs::read_to_string(path).map_err(storage)?;
-        let record = read_record(&text).map_err(|error| {
+        let bytes = std::fs::read(path).map_err(storage)?;
+        self.parse_at(params, path, &bytes)
+    }
+
+    fn parse_at(
+        &self,
+        params: &AgentToolsParams,
+        path: &Path,
+        bytes: &[u8],
+    ) -> Result<InstallationRecord> {
+        let text = std::str::from_utf8(bytes).map_err(|error| {
+            ControllerError::InvalidArgument(format!("{}: {error}", display(path)))
+        })?;
+        let record = read_record(text).map_err(|error| {
             ControllerError::InvalidArgument(format!("{}: {error}", display(path)))
         })?;
         if record.manifest.agent != params.agent || record.manifest.scope != params.scope {
@@ -1669,6 +1845,42 @@ impl Installer {
     }
 }
 
+fn directory_identity(path: &Path) -> Result<Option<(u64, u64, u32)>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(info) if info.is_dir() && !directory_link(&info) => Ok(Some(SkillFile::identity(&info))),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(storage(error)),
+    }
+}
+
+fn directory_link(info: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(unix)]
+    {
+        info.is_symlink()
+    }
+}
+
+fn receipt_error(path: &Path, error: std::io::Error) -> ControllerError {
+    ControllerError::Storage {
+        operation: "read an installation receipt",
+        detail: format!("{}: {error}", display(path)),
+    }
+}
+
+fn changed_record(path: &Path) -> ControllerError {
+    ControllerError::InvalidArgument(format!(
+        "{}: installation record changed during removal",
+        display(path)
+    ))
+}
+
 /// What this host recorded about one installation.
 ///
 /// It is a journal, not a plan. Each change is noted as pending before its effect and moved to the
@@ -1687,6 +1899,10 @@ struct InstallationRecord {
     version: u32,
     /// Which changes the owner has authorised.
     state: InstallationState,
+    /// The exact set of removal actions covered by a committed explicit
+    /// reinstall. Even an empty set has a digest. Absence proves no consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    superseded_removals: Option<Digest256>,
     /// What this installation has actually done, in the order it did it.
     ///
     /// Only these are undone. An operation reaches this list after its effect, so nothing here is
@@ -1897,6 +2113,37 @@ impl ActionRecord {
     }
 }
 
+/// Receipts can preserve a choice, but only the journal can supersede it.
+struct RemovalEvidence {
+    choice: Option<Protection>,
+    removals: Digest256,
+    dispatching: bool,
+}
+
+impl RemovalEvidence {
+    fn protection(&self, record: Option<&InstallationRecord>) -> Option<Protection> {
+        let Some(record) = record else {
+            return self.choice;
+        };
+        if let Some(choice) = record.protection() {
+            return Some(choice);
+        }
+        // An earlier build could move a surviving journal onto the current
+        // name before stopping part way through a second removal.
+        if record.version < InstallationRecord::VERSION {
+            return self.choice;
+        }
+        if record.superseded_removals == Some(self.removals) {
+            return None;
+        }
+        Some(Protection::Unfinished(if self.dispatching {
+            UnfinishedInstallation::Removal
+        } else {
+            UnfinishedInstallation::Unconfirmed
+        }))
+    }
+}
+
 /// An unmarked request can come from an older setup. It cannot reverse a removal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
@@ -1911,7 +2158,7 @@ pub(crate) enum Prepared {
     Install,
     Remove,
     InstallUser,
-    Reinstall,
+    Reinstall(Digest256),
     Skip(Protection),
 }
 
@@ -1940,7 +2187,7 @@ impl Prepared {
     pub(crate) fn evidence(self, params: &AgentToolsParams) -> Option<UserProtection> {
         let operation = match self {
             Self::Remove if params.scope == InstallScope::User => ProtectedOperation::Removal,
-            Self::Reinstall => ProtectedOperation::Reinstallation,
+            Self::Reinstall(_) => ProtectedOperation::Reinstallation,
             Self::Skip(_) => ProtectedOperation::Setup,
             _ => return None,
         };
@@ -1983,11 +2230,15 @@ impl Installer {
         action_id: kr_protocol::ids::ActionId,
         digest: &Digest256,
     ) -> Result<Option<kr_protocol::envelope::ParamsValue>> {
-        let Some(text) = read_to_string(&self.action_path(actor_id, action_id))? else {
-            return Ok(None);
+        let path = self.action_path(actor_id, action_id);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(receipt_error(&path, error)),
         };
-        let record: ActionRecord = serde_json::from_str(&text)
-            .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
+        let record: ActionRecord = serde_json::from_str(&text).map_err(|error| {
+            ControllerError::InvalidArgument(format!("{}: {error}", display(&path)))
+        })?;
         if record.version > ACTION_RECORD_VERSION {
             return Err(ControllerError::InvalidArgument(format!(
                 "the retained installation action {action_id} is of format {}, and this build \
@@ -2018,7 +2269,15 @@ impl Installer {
             let _ = self.write_action(actor_id, action_id, &current);
         }
         match (record.state.as_str(), record.result) {
-            ("applied", Some(result)) => Ok(Some(decode_result(&result)?)),
+            ("applied", Some(result)) => {
+                // A failed flush can leave a visible receipt. Confirm the name
+                // before reporting success. This never promotes the installation.
+                sync_directory(&self.records.join("actions"), NameKind::File)
+                    .map_err(|error| ControllerError::Uncertain {
+                        detail: format!("{}: could not confirm the receipt. Check the status before trying again. {error}", display(&path)),
+                    })?;
+                Ok(Some(decode_result(&result)?))
+            }
             _ => Err(ControllerError::Uncertain {
                 detail: format!(
                     "installation action {action_id} was begun and its outcome was never \
@@ -2059,41 +2318,44 @@ impl Installer {
             .transpose()
             .map_err(by_record)?;
         if change == Change::Remove {
-            self.removable_from(recorded)
+            self.removable_from(params, recorded)
                 .map_err(Declined::ByTheRequest)?;
             return Ok(Prepared::Remove);
         }
-        // Earlier removals deleted the current record, but could leave a legacy copy.
-        // A current installation can be an explicit reinstall. Receipts cannot date it.
-        let mut protection = recorded.as_ref().and_then(InstallationRecord::protection);
-        if params.scope == InstallScope::User
-            && protection.is_none()
-            && source.as_ref() != Some(&self.record_path(params))
-        {
-            protection = self.removal_receipt(params.agent).map_err(by_record)?;
+        let decision = if params.scope == InstallScope::User {
+            let evidence = self.removal_evidence(params.agent).map_err(by_record)?;
+            let protection = evidence.protection(recorded.as_ref());
             if protection.is_some()
+                && protection != Some(Protection::Unfinished(UnfinishedInstallation::Removal))
+                && recorded
+                    .as_ref()
+                    .is_some_and(|record| record.version < InstallationRecord::VERSION)
                 && let Some(path) = source
                 && change != Change::User(InstallIntent::Explicit)
             {
                 return Err(by_record(ControllerError::InvalidArgument(format!(
-                    "{} conflicts with a recorded removal. To reinstall, run `kr skill install --agent {} --scope user`",
+                    "{} conflicts with a recorded removal. Run `kr skill remove --agent {agent} --scope user` to keep it off or `kr skill install --agent {agent} --scope user` to reinstall.",
                     display(&path),
-                    params.agent
+                    agent = params.agent
                 ))));
             }
-        }
-        let decision = match (change, protection) {
-            (Change::Install, Some(_)) => {
-                return Err(by_record(ControllerError::InvalidArgument(
-                    "use the current kr to reinstall this agent explicitly".to_owned(),
-                )));
+            match (change, protection) {
+                (Change::Install, Some(_)) => {
+                    return Err(by_record(ControllerError::InvalidArgument(
+                        "use the current kr to reinstall this agent explicitly".to_owned(),
+                    )));
+                }
+                (Change::User(InstallIntent::Setup), Some(reason)) => {
+                    return Ok(Prepared::Skip(reason));
+                }
+                (Change::User(InstallIntent::Explicit), Some(_)) => {
+                    Prepared::Reinstall(evidence.removals)
+                }
+                (Change::User(_), None) => Prepared::InstallUser,
+                _ => Prepared::Install,
             }
-            (Change::User(InstallIntent::Setup), Some(reason)) => {
-                return Ok(Prepared::Skip(reason));
-            }
-            (Change::User(InstallIntent::Explicit), Some(_)) => Prepared::Reinstall,
-            (Change::User(_), None) => Prepared::InstallUser,
-            _ => Prepared::Install,
+        } else {
+            Prepared::Install
         };
         if recorded
             .as_ref()
@@ -2102,7 +2364,7 @@ impl Installer {
             // A promotion can be visible even if the last directory flush failed.
             sync_directory(&self.records, NameKind::File).map_err(by_record)?;
         }
-        self.check_before_writing(&layout, recorded.as_ref())
+        self.check_before_writing(params, &layout, recorded.as_ref())
             .map_err(Declined::ByTheRequest)?;
         Ok(decision)
     }
@@ -2117,6 +2379,25 @@ impl Installer {
         action: ActionId,
         digest: &Digest256,
     ) -> Result<ParamsValue> {
+        self.apply_with_log(
+            params,
+            prepared,
+            actor,
+            action,
+            digest,
+            &mut std::io::stderr(),
+        )
+    }
+
+    fn apply_with_log(
+        &self,
+        params: &AgentToolsParams,
+        prepared: Prepared,
+        actor: &ActorId,
+        action: ActionId,
+        digest: &Digest256,
+        log: &mut dyn std::io::Write,
+    ) -> Result<ParamsValue> {
         let mut promotion = None;
         let mut effect = || -> Result<ParamsValue> {
             let result = match prepared {
@@ -2124,11 +2405,11 @@ impl Installer {
                 Prepared::Remove => ParamsValue::from_typed(&self.remove(params)?),
                 _ => {
                     let outcome = self.install_user(params, prepared)?;
-                    if prepared == Prepared::Reinstall
+                    if let Prepared::Reinstall(removals) = prepared
                         && let AgentToolsInstallUserResult::Install { install } = &outcome
                         && install.unresolved.is_empty()
                     {
-                        promotion = Some(install.manifest.clone());
+                        promotion = Some((install.manifest.clone(), removals));
                     }
                     ParamsValue::from_typed(&outcome)
                 }
@@ -2140,10 +2421,11 @@ impl Installer {
         let result = effect().map_err(|error| ControllerError::Uncertain {
             detail: format!("installation action {action} did not confirm its outcome. Check the status before trying again. {error}"),
         })?;
-        if let Some(manifest) = promotion
-            && let Err(error) = self.promote(params, manifest)
+        if let Some((manifest, removals)) = promotion
+            && let Err(error) = self.promote(params, manifest, removals)
         {
-            eprintln!(
+            let _ = writeln!(
+                log,
                 "kr-controller: installation action {action} committed, but could not confirm {}: {error}",
                 display(&self.record_path(params))
             );
@@ -2151,9 +2433,15 @@ impl Installer {
         Ok(result)
     }
 
-    fn promote(&self, params: &AgentToolsParams, manifest: ChangeManifest) -> Result<()> {
+    fn promote(
+        &self,
+        params: &AgentToolsParams,
+        manifest: ChangeManifest,
+        removals: Digest256,
+    ) -> Result<()> {
         let mut record = InstallationRecord {
             version: InstallationRecord::VERSION,
+            superseded_removals: None,
             state: InstallationState::Reinstalling,
             manifest,
             pending: Vec::new(),
@@ -2161,9 +2449,14 @@ impl Installer {
         let path = self.record_path(params);
         let previous = record.bytes()?;
         record.state = InstallationState::Installed;
+        record.superseded_removals = Some(removals);
         #[cfg(test)]
         let _fault = self.before_write(WriteStage::Promotion)?;
-        let changed = || Ok(std::fs::read(&path).map_err(storage)? != previous);
+        let changed = || {
+            Ok(self.removal_evidence(params.agent)?.removals != removals
+                || self.record_source(params)?.as_ref() != Some(&path)
+                || std::fs::read(&path).map_err(storage)? != previous)
+        };
         match write_atomically_reporting(&path, &record.bytes()?, PRIVATE, &changed) {
             Ok(true) => Ok(()),
             Ok(false) => Err(ControllerError::InvalidArgument(
@@ -2188,20 +2481,21 @@ impl Installer {
         match prepared {
             Prepared::Skip(Protection::Removed) => {
                 if self.record_source(params)?.is_none() {
-                    self.leave_off(params)?;
+                    self.replace_journal(params, &mut None, &self.removed_record(params)?)?;
                 }
                 return Ok(AgentToolsInstallUserResult::LeftOff { agent });
             }
             Prepared::Skip(Protection::Unfinished(change)) => {
                 return Ok(AgentToolsInstallUserResult::Unfinished { agent, change });
             }
-            Prepared::Reinstall => {
+            Prepared::Reinstall(_) => {
                 let mut record = match self.recorded(params)? {
                     Some(record) => record,
                     None => self.removed_record(params)?,
                 };
                 record.version = InstallationRecord::VERSION;
                 record.state = InstallationState::Reinstalling;
+                record.superseded_removals = None;
                 self.write_before_migration(params, &record)?;
             }
             Prepared::InstallUser => {}
@@ -2212,10 +2506,27 @@ impl Installer {
         })
     }
 
-    /// A removal or a guided skip preserves the owner's choice if the current journal is
-    /// missing. Installation receipts cannot supersede it because receipts have no order.
-    fn removal_receipt(&self, agent: AgentTarget) -> Result<Option<Protection>> {
+    /// Compare sets, never chronology. The action path identifies the actor
+    /// and action. The receipt supplies the digest of the admitted mutation.
+    fn removal_evidence(&self, agent: AgentTarget) -> Result<RemovalEvidence> {
         use std::io::Read as _;
+        let mut removals = std::collections::BTreeSet::new();
+        let mut found = None;
+        let mut dispatching = false;
+        let finish = |removals, choice, dispatching| {
+            let bytes = serde_json::to_vec(&(
+                "kr.agent-tools.removals",
+                agent,
+                InstallScope::User,
+                removals,
+            ))
+            .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
+            Ok(RemovalEvidence {
+                choice,
+                removals: digest_of(&bytes),
+                dispatching,
+            })
+        };
         let actions = self.records.join("actions");
         match std::fs::symlink_metadata(&actions) {
             Ok(meta) if meta.is_dir() => {}
@@ -2225,12 +2536,13 @@ impl Installer {
                     display(&actions)
                 )));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(storage(error)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return finish(removals, found, dispatching);
+            }
+            Err(error) => return Err(receipt_error(&actions, error)),
         }
-        let mut found = None;
-        for entry in std::fs::read_dir(actions).map_err(storage)? {
-            let entry = entry.map_err(storage)?;
+        for entry in std::fs::read_dir(&actions).map_err(|error| receipt_error(&actions, error))? {
+            let entry = entry.map_err(|error| receipt_error(&actions, error))?;
             let path = entry.path();
             let invalid = || {
                 ControllerError::InvalidArgument(format!(
@@ -2247,8 +2559,16 @@ impl Installer {
             let (actor, action) = stem.split_once('-').ok_or_else(invalid)?;
             if actor.len() != 16
                 || !is_digest_name(actor)
-                || action.parse::<kr_protocol::ids::ActionId>().is_err()
-                || !entry.file_type().map_err(storage)?.is_file()
+                || action
+                    .parse::<ActionId>()
+                    .map_err(|_| invalid())?
+                    .to_string()
+                    != action
+                || actor.bytes().any(|byte| byte.is_ascii_uppercase())
+                || !entry
+                    .file_type()
+                    .map_err(|error| receipt_error(&path, error))?
+                    .is_file()
             {
                 return Err(invalid());
             }
@@ -2256,10 +2576,10 @@ impl Installer {
             let limit = 2 * kr_cbor::Limits::DEFAULT.max_message_len + 1024;
             let mut bytes = Vec::new();
             std::fs::File::open(&path)
-                .map_err(storage)?
+                .map_err(|error| receipt_error(&path, error))?
                 .take((limit + 1) as u64)
                 .read_to_end(&mut bytes)
-                .map_err(storage)?;
+                .map_err(|error| receipt_error(&path, error))?;
             if bytes.len() > limit {
                 return Err(invalid());
             }
@@ -2273,6 +2593,16 @@ impl Installer {
             if let Some((target, choice)) = record.protection().map_err(|()| invalid())?
                 && target == agent
             {
+                // A pre-v3 result can identify a user removal. Its dispatch
+                // marker alone carries neither the method nor the agent.
+                if record
+                    .user_protection
+                    .is_some_and(|proof| proof.operation == ProtectedOperation::Removal)
+                    || (record.version < ACTION_RECORD_VERSION && choice == Protection::Removed)
+                {
+                    dispatching |= record.state == "dispatching";
+                    removals.insert((actor.to_owned(), action.to_owned(), record.digest));
+                }
                 found = Some(match found {
                     Some(earlier) if earlier != choice => {
                         Protection::Unfinished(UnfinishedInstallation::Unconfirmed)
@@ -2281,7 +2611,7 @@ impl Installer {
                 });
             }
         }
-        Ok(found)
+        finish(removals, found, dispatching)
     }
 
     /// Commits the dispatch marker, before anything on disk changes.
@@ -2471,6 +2801,7 @@ fn read_record(text: &str) -> std::result::Result<InstallationRecord, String> {
             serde_json::from_value(value).map_err(|error| error.to_string())?;
         return Ok(InstallationRecord {
             version: InstallationRecord::WITH_HOOKS,
+            superseded_removals: None,
             state: InstallationState::Installing,
             manifest,
             pending: Vec::new(),
@@ -2500,6 +2831,13 @@ fn read_record(text: &str) -> std::result::Result<InstallationRecord, String> {
         )
     {
         return Err("this installation state needs record version 3".to_owned());
+    }
+    if record.superseded_removals.is_some()
+        && (record.version != InstallationRecord::VERSION
+            || record.manifest.scope != InstallScope::User
+            || record.protected())
+    {
+        return Err("only a confirmed user reinstall can supersede removals".to_owned());
     }
     if record.protected() && record.manifest.scope != InstallScope::User {
         return Err("a removal decision must name a user installation".to_owned());
@@ -3088,7 +3426,7 @@ mod tests {
         );
         let moved = installer.migrate_records(&params);
         drop(guard);
-        moved.expect("both are left alone");
+        assert!(moved.is_err(), "reported a move over a competing record");
         assert_eq!(refusals.get(), 1);
         assert_eq!(std::fs::read(&legacy).expect("the earlier record"), kept);
         assert_eq!(
@@ -6550,6 +6888,10 @@ mod tests {
                 drop(guard);
                 // A crash can leave the last durable journal after an unflushed promotion.
                 saved["state"] = json!("reinstalling");
+                saved
+                    .as_object_mut()
+                    .expect("record")
+                    .remove("superseded_removals");
                 std::fs::write(&journal, saved.to_string()).expect("restore protected journal");
             }
             std::fs::remove_file(&file).expect("drift");

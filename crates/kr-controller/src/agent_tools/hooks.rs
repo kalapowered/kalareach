@@ -406,12 +406,31 @@ fn identity_of(metadata: &std::fs::Metadata) -> [u64; 5] {
     }
 }
 
+// Each hook file lives directly under the agent's directory.
+fn check_hook_parent(path: &Path) -> Result<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    match std::fs::symlink_metadata(parent) {
+        Ok(info) if info.is_dir() && !super::directory_link(&info) => {}
+        Ok(_) => {
+            return Err(ControllerError::PermissionDenied {
+                detail: format!("{} is not a regular directory", display(parent)),
+            });
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(hook_io(path, error)),
+    }
+    Ok(())
+}
+
 /// Reads a settings file for a change: `None` when there is none, and a refusal, with words and
 /// nothing touched, for a link, a file that is not a regular file, one over the limit, one that
 /// cannot be read, one with a byte order mark and a document that is not JSON this host can edit
 /// exactly. The file is opened without following a link or waiting for a writer, and at most the
 /// limit is read.
 fn read_settings(path: &Path) -> Step<Option<Snapshot>> {
+    check_hook_parent(path).map_err(refusal_of)?;
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(refusal(
@@ -540,6 +559,7 @@ fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
     let changed_to = |why: &str| ControllerError::PermissionDenied {
         detail: format!("{} {why}", display(path)),
     };
+    check_hook_parent(path)?;
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(changed_to(
@@ -585,6 +605,7 @@ fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
             between(path);
         }
     });
+    check_hook_parent(path)?;
     // The file that was compared is the one the path names now: a program may have put a new file
     // at the path since the path was opened, and the replacement would destroy it. Another
     // attempt reads the path again.
@@ -1702,9 +1723,7 @@ fn plan_removal(path: &Path, text: &str, group: &[&ChangeOperation]) -> Step<Rem
                         "it is already gone"
                     },
                 ));
-                if !changed {
-                    made.push((event.to_owned(), created));
-                }
+                // A missing element no longer proves ownership of its containers.
             }
             [index] => {
                 edited = json::remove_element(&edited, &["hooks", event], *index)
