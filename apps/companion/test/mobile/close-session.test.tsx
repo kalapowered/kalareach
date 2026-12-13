@@ -94,6 +94,13 @@ function Moves({ session }: { readonly session: string }): ReactNode {
     <>
       <button
         type="button"
+        data-testid="reconnecting"
+        onClick={() => {
+          openings.apply(session, OPENING, { state: 'reconnecting', reason: 'Offline', capacity: false }, Date.now())
+        }}
+      />
+      <button
+        type="button"
         data-testid="leave"
         onClick={() => {
           openings.end(session, OPENING)
@@ -337,6 +344,7 @@ describe('closing a session', () => {
   })
 
   for (const reply of [
+    { state: 'closed', session_id: SESSION },
     { state: 'live', session_id: SESSION },
     { state: 'creating', session_id: SESSION },
     { state: 'closing', session_id: SESSION_WITHOUT_AGENT }
@@ -355,6 +363,32 @@ describe('closing a session', () => {
       expect(onClosed).not.toHaveBeenCalled()
     })
   }
+
+  it('does not submit the close if contact was lost during the read', async () => {
+    const { closes, onClosed, hold } = draw()
+    await ask()
+    const release = hold('read')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    fireEvent.click(screen.getByTestId('reconnecting'))
+    release()
+    expect(await screen.findByTestId('close-session-refusal')).toHaveTextContent('Not closed.')
+    expect(closes).toHaveLength(0)
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  it('does not confirm a closure from another epoch', async () => {
+    const { closes, onClosed } = draw({
+      answer: (done) => {
+        if (!done.value?.closure) throw new Error('Expected the final record')
+        return { ...done, value: { ...done.value, closure: { ...done.value.closure, session_epoch: '2' } } }
+      }
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await saidOnce(UNKNOWN)
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(closes).toHaveLength(1)
+  })
 
   it('keeps an applied close without a result uncertain', async () => {
     const { closes, onClosed } = draw({ answer: (done) => ({ ...done, value: null }) })
@@ -428,7 +462,8 @@ describe('closing a session', () => {
     const read = await owner.port.sessionRead({ session_id: SESSION })
     const subject = { sessionId: SESSION, sessionEpoch: read.session.session_epoch }
     const served = await owner.port.sessionClose({ session_id: SESSION }, subject)
-    expect(served.receipt?.state).toBe('applied')
+    expect(served.receipt).toBeNull()
+    expect(served.answer_lost).toBe(false)
     expect(served.value).toMatchObject({
       session_id: SESSION,
       state: 'closed',

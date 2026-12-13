@@ -233,6 +233,10 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
           if (end()) say(NOT_CLOSED_LEFT_SHEET, 'neutral')
           return undefined
         }
+        if (openings.get(sessionId)?.standing?.state === 'reconnecting' || read.session.session_id !== sessionId) {
+          if (end()) notClosed(NOT_CLOSED_WORDS)
+          return undefined
+        }
         const subject = { sessionId, sessionEpoch: read.session.session_epoch }
         const number = read.session.display_number
         // The request leaves with the call, and not before: the mark is set where the call is made, once it
@@ -242,12 +246,12 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
           const answering = port.sessionClose({ session_id: sessionId }, subject, opening)
           attempt.sent = true
           return answering
-        }).then((result) => ({ result, number }))
+        }).then((result) => ({ result, number, epoch: subject.sessionEpoch }))
       })
       .then(
         (answered) => {
           if (answered === undefined || !end()) return
-          const { result, number } = answered
+          const { result, number, epoch } = answered
           const state = answeredState(result)
           // The host's own word is a refusal only where it says refused or rejected. Every state that is
           // not that and not applied (a receipt still on its way, one that settles nothing) is of
@@ -262,8 +266,16 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
             state !== 'applied' ||
             result.answer_lost === true ||
             reply?.session_id !== sessionId ||
-            (reply.state !== 'closing' && reply.state !== 'closed') ||
-            (reply.closure !== null && (reply.state !== 'closed' || reply.closure.session_id !== sessionId))
+            (reply.session !== undefined &&
+              reply.session !== null &&
+              (reply.session.session_id !== sessionId ||
+                reply.session.session_epoch !== epoch ||
+                reply.session.state !== reply.state)) ||
+            (reply.state === 'closing'
+              ? reply.closure !== null
+              : reply.state !== 'closed' ||
+                reply.closure?.session_id !== sessionId ||
+                reply.closure.session_epoch !== epoch)
           ) {
             leftUnknown()
             return

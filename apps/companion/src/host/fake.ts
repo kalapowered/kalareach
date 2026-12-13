@@ -2738,7 +2738,7 @@ export function fakeHost(
         )
       }
       const state = closeAnswer === 'closing' ? 'closing' : 'closed'
-      const answered = (): { receipt: Receipt; action_id: null; value: SessionCloseResult } => {
+      const answered = (): { receipt: null; action_id: null; answer_lost: false; value: SessionCloseResult } => {
         if (state === 'closed') {
           emit({
             stream_id: `session_state:${sessionId}`,
@@ -2747,7 +2747,8 @@ export function fakeHost(
           })
         }
         return {
-          receipt: receipt(nextActionId(), 'applied', 'session.close'),
+          receipt: null,
+          answer_lost: false,
           action_id: null,
           value: {
             session_id: sessionId,
