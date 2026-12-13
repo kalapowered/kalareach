@@ -155,6 +155,14 @@
   overflow-wrap: break-word;
 }
 
+/* Let an unbroken title use just the space it needs from an empty Back position. */
+.m-topbar > .m-topbar-side:first-child:empty + h1 {
+  justify-self: end;
+  inline-size: min-content;
+  min-inline-size: 100%;
+  max-inline-size: calc(100% + var(--target));
+}
+
 .m-topbar-side {
   display: flex;
   align-items: center;

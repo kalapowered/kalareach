@@ -7440,3 +7440,65 @@ test.describe('the harness control strip', () => {
     await expect(page.getByLabel('Message this session')).toHaveValue('a draft written after')
   })
 })
+
+// A vacant Back position can give a long word room without moving a shorter title.
+for (const surface of ['ios', 'android'] as const) {
+  for (const scale of ['100%', '150%', '200%', '312%']) {
+    test(`keeps the phone title whole and its controls clear on ${surface} at ${scale}`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: scale === '312%' ? 'reduce' : 'no-preference' })
+      await onPhone(page, surface, { width: 320, height: 720, scale }, '&tab=hosts')
+      const bar = page.locator('header.m-topbar')
+      const back = bar.getByRole('button', { name: 'Back' })
+      const unit = Math.min(16 * parseFloat(scale) / 100, 24)
+      const target = surface === 'ios' ? 44 : 48
+
+      for (const [tab, title] of [['hosts', 'Computers'], ['sessions', 'Sessions'], ['account', 'Account']] as const) {
+        if (tab !== 'hosts') await page.goto(`/harness.html?surface=${surface}&tab=${tab}`)
+        const hasBack = tab === 'account' && surface === 'ios'
+        await expect(bar.getByRole('heading', { name: title, exact: true })).toBeVisible()
+        await expect(back).toHaveCount(hasBack ? 1 : 0)
+        await expect(bar.getByRole('button', { name: 'Settings' })).toBeVisible()
+        await page.evaluate(async () => { await document.fonts.ready })
+        for (const width of [320, 328, 336, 360, 390]) {
+          await page.setViewportSize({ width, height: 720 })
+          const seen = await bar.evaluate((header) => {
+            const heading = header.querySelector('h1')!
+            const range = document.createRange()
+            range.selectNodeContents(heading)
+            const word = range.getBoundingClientRect()
+            const buttons = Array.from(header.querySelectorAll('button'), (button) => {
+              const box = button.getBoundingClientRect()
+              return { left: box.left, right: box.right, width: box.width, height: box.height }
+            })
+            return {
+              size: parseFloat(getComputedStyle(heading).fontSize),
+              text: parseFloat(getComputedStyle(document.documentElement).fontSize),
+              lines: range.getClientRects().length,
+              left: word.left, right: word.right, buttons,
+              overflow: heading.scrollWidth - heading.clientWidth
+            }
+          })
+          if (width === 320) await still(page, `phone-title-${surface}-${String(parseFloat(scale))}-${tab}`)
+          expect(seen.text).toBeCloseTo(16 * parseFloat(scale) / 100, 1)
+          expect(seen.size).toBeCloseTo(unit * 1.3125, 1)
+          expect(seen.lines, `${title} at ${String(width)}px`).toBe(1)
+          expect(seen.overflow).toBeLessThanOrEqual(1)
+          for (const button of seen.buttons) {
+            expect(button.width).toBeGreaterThanOrEqual(target)
+            expect(button.height).toBeGreaterThanOrEqual(target)
+          }
+          const edge = seen.buttons.at(-1)!.left - unit / 2
+          expect(seen.right).toBeLessThanOrEqual(edge + 0.5)
+          expect(seen.left).toBeGreaterThanOrEqual((hasBack ? seen.buttons[0].right + unit / 2 : unit) - 0.5)
+          const centred = (width + seen.right - seen.left) / 2
+          expect(Math.abs(seen.right - Math.min(centred, edge))).toBeLessThanOrEqual(1)
+        }
+      }
+      if (surface === 'ios') {
+        await page.setViewportSize({ width: 320, height: 720 })
+        await back.click()
+        await expect(bar.locator('h1')).toHaveText('Needs you')
+      }
+    })
+  }
+}
