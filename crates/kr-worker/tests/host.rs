@@ -36,6 +36,10 @@ use kr_protocol::session::{
     SessionListParams, SessionListResult, SessionState, ShellMode,
 };
 
+#[cfg(unix)]
+#[path = "host/prepare_start.rs"]
+mod prepare_start;
+
 #[path = "../../kr-controller/tests/teardown/mod.rs"]
 #[allow(
     clippy::disallowed_methods,
