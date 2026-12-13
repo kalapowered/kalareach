@@ -76,7 +76,7 @@ impl ReadPackage {
 pub enum Applied {
     /// Its frame was above the one held, and it is held now.
     Newer,
-    /// Its frame was not above the one held, and nothing changed.
+    /// The frame was stale or contradictory. Nothing changed.
     Older,
 }
 
@@ -232,7 +232,7 @@ impl Admissions {
             .flat_map(|part| part.releases.iter().cloned())
             .collect();
         // Resolve conflicts across all parts before any package can supply new authority.
-        if releases.iter().any(|state| state.revocation_unknown) {
+        {
             let mut keys = BTreeSet::new();
             let mut unknown = BTreeSet::new();
             for state in &releases {

@@ -665,6 +665,106 @@ async fn a_partial_snapshot_cannot_repeat_a_release_key_across_parts() {
     assert_eq!(admissions.releases(), [known, other]);
 }
 
+#[test]
+fn a_repeated_known_key_stops_the_first_snapshot_before_package_reads() {
+    use kr_worker::broker::catalogue::{Admissions, Applied, testing};
+    use kr_worker::broker::connectors::ConnectorSources;
+
+    let root = tempfile::tempdir().expect("store");
+    let source =
+        fixture::claude_code_package(root.path(), &root.path().join("kr-hook")).expect("package");
+    let candidate = testing::admitted(&source);
+    let known = testing::release_of(&candidate);
+    let mut part = PluginAdmissions {
+        environment_id: EnvironmentId::new(kr_ipc::new_uuid()),
+        frame: frame(1, 1, 1),
+        part: 1,
+        parts: 1,
+        policy: RevocationPolicy::DisableAtOnce,
+        packages: vec![candidate],
+        releases: vec![known.clone(), known],
+    };
+    let admissions = Admissions::new();
+    let sources = ConnectorSources::new();
+    let (reads, release) = admissions.pause_reads();
+    drop(release);
+    assert_eq!(
+        admissions.apply(std::slice::from_ref(&part), &sources),
+        Applied::Older,
+        "a repeated known key must reject the first snapshot"
+    );
+    assert!(reads.try_recv().is_err());
+    assert_eq!(admissions.frame(), None);
+    assert!(admissions.releases().is_empty());
+    assert!(sources.is_empty());
+
+    part.releases.pop();
+    assert_eq!(admissions.apply(&[part], &sources), Applied::Newer);
+    reads
+        .try_recv()
+        .expect("only the valid snapshot reads the package");
+    assert!(sources.for_command(fixture::COMMAND).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conflicting_known_releases_cannot_replace_the_held_snapshot() {
+    use kr_worker::broker::catalogue::testing;
+
+    let host = host().await;
+    let (mut link, held, previous) = known_release(&host).await;
+    let root = tempfile::tempdir().expect("store");
+    let source =
+        fixture::claude_code_package(root.path(), &root.path().join("kr-hook")).expect("package");
+    let candidate = testing::admitted(&source);
+    let granted = testing::release_of(&candidate);
+    assert!(!granted.grant_cap.is_empty());
+    let mut revoked = granted.clone();
+    revoked.grant_cap.clear();
+    revoked.revocation = Nullable::some(AdmissionRevocation {
+        reason: "compromised".into(),
+        revoked_at: kr_protocol::scalars::TimestampMs::new(5),
+        statement: "Do not run this release.".into(),
+    });
+    let offered = frame(1, 6, 2);
+    let mut parts = snapshot(&host, offered, 3, vec![candidate.clone()]);
+    for part in &mut parts {
+        part.policy = RevocationPolicy::DisableAtOnce;
+    }
+    let admissions = host.service.plugin_admissions();
+    let sources = host.service.connector_sources();
+    for (first, last) in [(&revoked, &granted), (&granted, &revoked)] {
+        parts[0].releases = vec![first.clone()];
+        parts[2].releases = vec![last.clone()];
+        let reply = link
+            .exchange_admissions(parts.clone(), PER_PART)
+            .await
+            .expect("report");
+        assert_eq!(
+            reply[0].frame, held,
+            "conflicting known states must leave the held frame intact"
+        );
+        assert_eq!(admissions.frame(), Some(held));
+        assert_eq!(admissions.policy(), Some(RevocationPolicy::WarnOnly));
+        assert_eq!(admissions.releases(), std::slice::from_ref(&previous));
+        assert!(admissions.admitted(candidate.package_digest).is_none());
+        assert!(sources.is_empty());
+        assert!(!host.service.broker().admits_any());
+    }
+
+    // The same hash from a different enrolment can have its own revocation.
+    revoked.origin.enrolment_key = "fedcba9876543210fedcba9876543210".into();
+    parts[2].releases = vec![revoked.clone()];
+    let reply = link
+        .exchange_admissions(parts, PER_PART)
+        .await
+        .expect("distinct origins");
+    assert_eq!(reply[0].frame, offered);
+    assert_eq!(admissions.releases(), [granted, revoked]);
+    assert!(admissions.admitted(candidate.package_digest).is_some());
+    assert!(sources.for_command(fixture::COMMAND).is_some());
+    assert!(host.service.broker().admits_any());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_conflicting_or_stale_snapshot_cannot_replace_an_unknown_revocation() {
     use kr_worker::broker::catalogue::testing;

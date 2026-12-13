@@ -56,6 +56,8 @@ use kr_shell_integration::host::HostError;
 use kr_shell_integration::host::endpoint::HostEndpoint;
 use kr_shell_integration::host::package::{PackageFault, ShellPackage, StartupMode};
 use kr_worker::action::time::TimeSources;
+use kr_worker::broker::catalogue::{Admissions, Applied};
+use kr_worker::broker::connectors::ConnectorSources;
 use kr_worker::diagnostics::tell;
 use kr_worker::environment::{ExecutionContext, build as build_environment};
 use kr_worker::history::DEFAULT_RESIDENT_BYTES;
@@ -280,16 +282,17 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     // announced, before anything else does. It is applied before the shell starts: each admitted
     // package is read and checked here, and the connectors among them are what the shell's first
     // command resolves against.
-    let first = read_first_admissions(
+    let admissions = Arc::new(Admissions::new());
+    let sources = Arc::new(ConnectorSources::new());
+    read_first_admissions(
         &mut reader,
         specification.plugins,
         specification.controller_generation,
         specification.environment_id,
+        &admissions,
+        &sources,
     )
     .await?;
-    let admissions = Arc::new(kr_worker::broker::catalogue::Admissions::new());
-    let sources = Arc::new(kr_worker::broker::connectors::ConnectorSources::new());
-    admissions.apply(&first, &sources);
     // A session whose root is a command starts nothing the daemon did not accept: it is refused
     // here, before anything is bound or spawned, when the command may not run on this platform or
     // under this mode. The moment the daemon accepted it for is held again when the process is
@@ -692,18 +695,19 @@ async fn finish(
     let _ = serving.await;
 }
 
-/// Reads the parts of the first snapshot of plugin admissions a specification announced, each of
-/// its frame and in its order, with one policy for the whole snapshot.
+/// Reads and applies the first snapshot of plugin admissions before the shell starts.
 ///
 /// # Errors
 ///
-/// Returns an error if a part differs from the header or the first part's policy.
+/// Returns an error if the parts disagree with the header or each other.
 async fn read_first_admissions(
     reader: &mut kr_ipc::framed::FrameReader,
     header: AdmissionsHeader,
     generation: ControllerGeneration,
     environment_id: EnvironmentId,
-) -> Result<Vec<PluginAdmissions>, Box<dyn std::error::Error>> {
+    admissions: &Admissions,
+    sources: &ConnectorSources,
+) -> Result<(), Box<dyn std::error::Error>> {
     kr_worker::broker::catalogue::check_header(&header, generation)?;
     let mut parts = Vec::<PluginAdmissions>::new();
     for expected in 1..=header.parts {
@@ -728,7 +732,10 @@ async fn read_first_admissions(
         }
         parts.push(*part);
     }
-    Ok(parts)
+    if admissions.apply(&parts, sources) != Applied::Newer {
+        return Err("the controller sent conflicting plugin admissions at launch".into());
+    }
+    Ok(())
 }
 
 /// Resolves the qualified package a managed session launches.
@@ -1097,18 +1104,20 @@ const fn detach_from_the_launcher() {}
 
 #[cfg(test)]
 mod tests {
+    use kr_protocol::admission::{AdmissionsHeader, FrameId, PluginAdmissions, RevocationPolicy};
     use kr_protocol::session::{LaunchProfile, ShellStartup};
+    use kr_worker::broker::catalogue::Admissions;
+    use kr_worker::broker::connectors::ConnectorSources;
 
     use super::{StartupMode, startup_mode};
 
-    /// The worker reads the same parts in both exchanges. Only the last policy changes.
-    #[tokio::test]
-    async fn a_launch_snapshot_must_have_one_revocation_policy() {
+    async fn launch_snapshot(
+        admissions: &Admissions,
+        sources: &ConnectorSources,
+        mut edit: impl FnMut(&mut PluginAdmissions),
+    ) -> Result<(), Box<dyn std::error::Error>> {
         use kr_ipc::endpoint::{Connection, Listener};
         use kr_ipc::framed::split;
-        use kr_protocol::admission::{
-            AdmissionsHeader, FrameId, PluginAdmissions, RevocationPolicy,
-        };
         use kr_protocol::envelope::ControlFrame;
         use kr_protocol::frame::StreamKind;
         use kr_protocol::ids::ControllerGeneration;
@@ -1123,49 +1132,104 @@ mod tests {
             round: U64::new(1),
         };
         let header = AdmissionsHeader { frame, parts: 3 };
-        let policy = RevocationPolicy::DisableAtOnce;
-        for last in [policy, RevocationPolicy::WarnOnly] {
-            let exchange = async {
-                let ((controller, _), worker) =
-                    tokio::try_join!(listener.accept(), Connection::connect(&endpoint))
-                        .expect("connect");
-                let (_, mut writer) = split(controller, StreamKind::Control);
-                let (mut reader, _) = split(worker, StreamKind::Control);
-                let send = async {
-                    for part in 1..=header.parts {
-                        let part = PluginAdmissions {
-                            environment_id: host.environment_id(),
-                            frame,
-                            part,
-                            parts: header.parts,
-                            policy: if part == header.parts { last } else { policy },
-                            packages: Vec::new(),
-                            releases: Vec::new(),
-                        };
-                        writer
-                            .write_message(&ControlFrame::PluginAdmissions(Box::new(part)))
-                            .await
-                            .expect("send admissions");
-                    }
-                };
-                let receive = super::read_first_admissions(
-                    &mut reader,
-                    header,
-                    frame.generation,
-                    host.environment_id(),
-                );
-                tokio::join!(send, receive).1
+        let exchange = async {
+            let ((controller, _), worker) =
+                tokio::try_join!(listener.accept(), Connection::connect(&endpoint))
+                    .expect("connect");
+            let (_, mut writer) = split(controller, StreamKind::Control);
+            let (mut reader, _) = split(worker, StreamKind::Control);
+            let send = async {
+                for part in 1..=header.parts {
+                    let mut part = PluginAdmissions {
+                        environment_id: host.environment_id(),
+                        frame,
+                        part,
+                        parts: header.parts,
+                        policy: RevocationPolicy::DisableAtOnce,
+                        packages: Vec::new(),
+                        releases: Vec::new(),
+                    };
+                    edit(&mut part);
+                    writer
+                        .write_message(&ControlFrame::PluginAdmissions(Box::new(part)))
+                        .await
+                        .expect("send admissions");
+                }
             };
-            let result = tokio::time::timeout(std::time::Duration::from_secs(10), exchange)
-                .await
-                .expect("the launch exchange finishes");
-            if last == policy {
-                let parts = result.expect("one policy throughout");
-                assert_eq!(parts.len(), 3);
-                assert!(parts.iter().all(|part| part.policy == policy));
+            let receive = super::read_first_admissions(
+                &mut reader,
+                header,
+                frame.generation,
+                host.environment_id(),
+                admissions,
+                sources,
+            );
+            tokio::join!(send, receive).1
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), exchange)
+            .await
+            .expect("the launch exchange finishes")
+    }
+
+    #[tokio::test]
+    async fn a_launch_snapshot_must_have_one_revocation_policy() {
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        let error = launch_snapshot(&admissions, &sources, |part| {
+            if part.part == part.parts {
+                part.policy = RevocationPolicy::WarnOnly;
+            }
+        })
+        .await
+        .expect_err("a later part changed the launch policy");
+        assert!(error.to_string().contains("policy"), "{error}");
+        assert_eq!(admissions.frame(), None);
+        launch_snapshot(&admissions, &sources, |_| {})
+            .await
+            .expect("one policy throughout");
+        assert_eq!(admissions.policy(), Some(RevocationPolicy::DisableAtOnce));
+    }
+
+    #[tokio::test]
+    async fn a_launch_snapshot_cannot_repeat_a_known_release_across_parts() {
+        use kr_worker::broker::{catalogue::testing, connectors::fixture};
+
+        let root = tempfile::tempdir().expect("store");
+        let source = fixture::claude_code_package(root.path(), &root.path().join("kr-hook"))
+            .expect("package");
+        let package = testing::admitted(&source);
+        let granted = testing::release_of(&package);
+        assert!(!granted.grant_cap.is_empty());
+        let mut withdrawn = granted.clone();
+        withdrawn.grant_cap.clear();
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        for same_origin in [true, false] {
+            if !same_origin {
+                withdrawn.origin.repository_id = "mirror".into();
+            }
+            let result = launch_snapshot(&admissions, &sources, |part| {
+                if part.part == 1 {
+                    part.packages.push(package.clone());
+                    part.releases.push(withdrawn.clone());
+                } else if part.part == part.parts {
+                    part.releases.push(granted.clone());
+                }
+            })
+            .await;
+            if same_origin {
+                let error = result.expect_err("conflicting caps must stop launch");
+                assert!(error.to_string().contains("conflicting"), "{error}");
+                assert_eq!(admissions.frame(), None);
+                assert!(admissions.releases().is_empty());
+                assert!(sources.is_empty());
             } else {
-                let error = result.expect_err("a later part changed the launch policy");
-                assert!(error.to_string().contains("policy"), "{error}");
+                assert!(
+                    result.is_ok(),
+                    "distinct repositories must coexist: {result:?}"
+                );
+                assert_eq!(admissions.releases(), [withdrawn.clone(), granted.clone()]);
+                assert!(sources.for_command(fixture::COMMAND).is_some());
             }
         }
     }
