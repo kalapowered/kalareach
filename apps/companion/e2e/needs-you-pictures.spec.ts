@@ -331,6 +331,37 @@ async function measureLine(page: Page): Promise<{ note: number; after: number; b
   return { note: now.note, after: now.room, before: old.room, fitAfter: now.fit, fitBefore: old.fit }
 }
 
+async function watchResize(page: Page, answer: Locator) {
+  // Freeze only after the sheet has opened and scrolled. Browser round trips must not spend the 500 ms.
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 5_000))
+  const watch = await answer.evaluateHandle((button) => {
+    const records = window.krTestHost?.records
+    if (records === undefined) throw new Error('the page holds no scripted host')
+    // The answers are in the dialog footer. Their clock is in the body of the same dialog.
+    const dialog = button.closest('[data-testid="sheet"]')
+    const sheet = dialog?.querySelector('[data-testid="needs-you-sheet"]')
+    if (!sheet || sheet.getAttribute('data-settled') !== 'true') throw new Error('the approval sheet is not at rest')
+    const start = performance.now()
+    const observed = { sends: 0, presses: [] as { at: number; trusted: boolean; settled: string | null }[] }
+    const respond = records.respond.bind(records)
+    records.respond = (params, unconfirmed) => {
+      observed.sends++
+      return respond(params, unconfirmed)
+    }
+    button.addEventListener('pointerdown', (event) => {
+      const at = event.timeStamp - start
+      const settled = sheet.getAttribute('data-settled')
+      console.log('Approval pointerdown', { start, stamp: event.timeStamp, now: performance.now(), at, settled })
+      observed.presses.push({ at, trusted: event.isTrusted, settled })
+    }, true)
+    window.dispatchEvent(new Event('resize'))
+    return observed
+  })
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'false')
+  await page.clock.runFor(100)
+  return watch
+}
+
 // The line's room is reserved whole before any line stands: with the slot empty and with a line in it, the
 // answers stand at the same place (a quarter of a pixel), and so does the slot's own height. At 390 by 844 the
 // line is the tallest one (no room, with the way to the terminal), made by a room cut at the side; at 320 by
@@ -343,6 +374,7 @@ for (const size of [
   test(`the room of the refusal's line stands whole before the line: the answers stay put, empty and with the line, at ${size.slug}`, async ({
     page
   }, info) => {
+    if (!size.cut) await page.clock.install()
     await withSystemTextScale(page, size.scale)
     await page.setViewportSize({ width: size.width, height: size.height })
     await openSheet(page, 'attention.pending_approval', true)
@@ -351,6 +383,8 @@ for (const size of [
     await page.waitForTimeout(AFTER)
     const empty = await answerAndSlot(page)
     await page.screenshot({ path: screenshotPath(`needs-you-slot-${size.slug}-empty-${info.project.name}`) })
+    const answer = page.locator('.approval-pair [data-option]').last()
+    const watch = size.cut ? null : await watchResize(page, answer)
     if (size.cut) {
       await page.evaluate(() => {
         const pair = document.querySelector('.approval-pair')
@@ -368,15 +402,16 @@ for (const size of [
           }
         })
       })
-    } else {
-      await page.evaluate(() => {
-        window.dispatchEvent(new Event('resize'))
-      })
     }
     // The press is refused for the room that changed under it; a finger at the answer's centre makes it, in
     // the form that the sheet has at this size.
-    await pressIn(page, page.locator('.approval-pair [data-option]').last(), size.form)
+    await pressIn(page, answer, size.form)
     await expect(page.getByTestId('needs-you-refused'), 'the refused press leaves its line').toBeVisible()
+    const inside = { at: 100, trusted: true, settled: 'false' }
+    if (watch !== null) {
+      await expect(page.getByTestId('needs-you-refused')).toHaveText('Nothing was sent: the sheet had just moved. Press again.')
+      expect(await watch.jsonValue()).toEqual({ sends: 0, presses: [inside] })
+    }
     const withLine = await answerAndSlot(page)
     await page.screenshot({ path: screenshotPath(`needs-you-slot-${size.slug}-line-${info.project.name}`) })
     const moved = Math.max(
@@ -388,6 +423,16 @@ for (const size of [
     const where = JSON.stringify({ empty, withLine })
     expect(Math.abs(empty.slot - withLine.slot), `the slot is as high with its line as without: ${where}`).toBeLessThanOrEqual(SAME_PLACE)
     expect(moved, `the answers stand at the same place with the line and without it: ${where}`).toBeLessThanOrEqual(SAME_PLACE)
+    if (watch !== null) {
+      await page.clock.runFor(AFTER)
+      await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+      expect(await watch.jsonValue()).toEqual({ sends: 0, presses: [inside] })
+      await pressIn(page, answer, size.form)
+      await expect.poll(() => watch.jsonValue()).toEqual({
+        sends: 1, presses: [inside, { at: 100 + AFTER, trusted: true, settled: 'true' }]
+      })
+      await page.clock.resume()
+    }
   })
 }
 
