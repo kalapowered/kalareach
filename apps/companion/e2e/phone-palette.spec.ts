@@ -833,3 +833,60 @@ test('an empty setup read leaves the shortcuts usable until the owner asks again
   ])
   expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
 })
+
+for (const cause of ['hidden', 'pagehide', 'pause', 'rights', 'connection', 'focus'] as const) {
+  test(`Chat shortcut interrupted during acquisition: ${cause}`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: cause === 'hidden' ? 'no-preference' : 'reduce' })
+    await openSession(page, PHONES[0], TEXTS[0], 'lit', 'ios')
+    const shortcut = page.getByRole('button', { name: 'Try Claude Code' })
+    await expect(shortcut).toBeEnabled()
+    await page.evaluate(() => window.krTestHost?.holdTerminalControl())
+    await page.waitForTimeout(SETTLE_MS + 100)
+    const began = Date.now()
+    await shortcut.press('Enter')
+    const takes = () => page.evaluate(() =>
+      window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length
+    )
+    await expect.poll(takes, { timeout: 4000 }).toBe(1)
+    await page.evaluate((how) => {
+      const host = window.krTestHost
+      if (host === undefined) throw new Error('missing host')
+      if (how === 'hidden') {
+        for (const state of ['hidden', 'visible']) {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+        Reflect.deleteProperty(document, 'visibilityState')
+      } else if (how === 'rights') {
+        const rights = host.connectionHistory().at(-1)?.rights
+        if (!rights?.includes('terminal.input')) throw new Error('no input right')
+        host.setRights(rights.filter((right) => right !== 'terminal.input'))
+        host.setRights(rights)
+      } else if (how === 'connection') {
+        host.setConnected(false)
+        host.setConnected(true)
+      } else {
+        window.dispatchEvent(new Event(how === 'focus' ? 'blur' : how))
+        window.dispatchEvent(new Event(how === 'focus' ? 'focus' : 'pageshow'))
+      }
+    }, cause)
+    await page.evaluate(() => {
+      window.krTestHost?.changePromptGeneration()
+      window.krTestHost?.terminalViews.at(-1)?.grantControl()
+    })
+    const launches = () => page.evaluate(() => window.krTestHost?.launches.length)
+    if (cause === 'focus') {
+      await expect.poll(launches, { timeout: 6000 }).toBe(1)
+    } else {
+      await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })).toBeEnabled({
+        timeout: 6000
+      })
+      expect(Date.now() - began).toBeLessThan(10_000)
+      await page.waitForTimeout(350)
+      expect(await launches()).toBe(0)
+      expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
+      await page.screenshot({ path: screenshotPath(`interrupted-${cause}-${test.info().project.name}`) })
+    }
+    expect(await takes()).toBe(1)
+  })
+}
