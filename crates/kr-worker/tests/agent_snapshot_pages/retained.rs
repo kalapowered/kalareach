@@ -519,7 +519,43 @@ async fn busy_partial_snapshot() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn busy_before_read_session() {
-    exercise(Method::SessionRead, Pause::BeforeRead, Change::Busy).await;
+    use kr_protocol::session::{SessionReadParams, SessionReadResult};
+
+    // Hold the session through the reply. Releasing it after the stamp
+    // races the bounded take and can yield either form of the answer.
+    let host = ready_host().await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    name_and_command(&host, "private command");
+    let request = SessionReadParams {
+        session_id: host.session_id,
+    };
+    let endpoint = host.endpoint.as_text();
+    let held = hold(&host).await;
+    let previous = host.service.read_checks();
+    let reply = tokio::time::timeout(
+        kr_worker::published::TAKE_BOUND + std::time::Duration::from_secs(2),
+        client.request(Method::SessionRead, &request),
+    )
+    .await;
+    let stamped = host.service.read_checks() > previous;
+    held.send(()).expect("release session");
+    finish(host, client).await;
+    assert!(stamped);
+    let answer: SessionReadResult = reply
+        .expect("bounded read")
+        .expect("connected")
+        .expect("held summary")
+        .to_typed()
+        .expect("typed");
+    assert!(answer.held);
+    assert_eq!(answer.session.session_id, request.session_id);
+    assert_eq!(answer.endpoint.0, Some(endpoint));
+    assert_eq!(
+        answer.session.application.as_deref(),
+        Some("private-script.py"),
+        "contention stripped the published name"
+    );
+    assert!(!answer.last_command_block.is_present());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -618,4 +654,205 @@ async fn finish(host: Host, client: LocalClient) {
     if cfg!(unix) {
         within("session closed", runtime.wait_closed()).await;
     }
+}
+
+// The second connection owns a real SQLite writer lock. Wait until the
+// session's privacy write reaches that lock before the local read starts.
+async fn status_during_commit(named: bool, fail: bool) {
+    use kr_protocol::session::{SessionReadParams, SessionReadResult, SessionState};
+    use kr_worker::privacy::PrivacyGeneration;
+
+    let host = ready_host().await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let request = SessionReadParams {
+        session_id: host.session_id,
+    };
+    name_and_command(&host, "private command");
+    if !named {
+        host.service.runtime().session().set_application(None);
+    }
+    let before: SessionReadResult = within(
+        "initial status",
+        client.request(Method::SessionRead, &request),
+    )
+    .await
+    .expect("connected")
+    .expect("initial status")
+    .to_typed()
+    .expect("typed");
+    assert!(!before.held && before.endpoint.is_present());
+    assert_eq!(
+        before.session.application.as_deref(),
+        named.then_some("private-script.py")
+    );
+    assert_eq!(
+        before.last_command_block.as_ref().expect("command").command,
+        "private command"
+    );
+
+    let runtime = Arc::clone(host.service.runtime());
+    let (armed, wait) = tokio::sync::oneshot::channel();
+    let writer = tokio::task::spawn_blocking(move || {
+        let mut session = runtime.session();
+        let db = session.config().journal_path.as_ref().expect("file");
+        let block = rusqlite::Connection::open(db).expect("second writer");
+        if fail {
+            block
+                .execute_batch(
+                    "CREATE TRIGGER refuse_privacy BEFORE UPDATE ON privacy
+                BEGIN SELECT RAISE(ABORT, 'refuse privacy'); END;",
+                )
+                .expect("refusal");
+        }
+        block.execute_batch("BEGIN IMMEDIATE").expect("writer lock");
+        let waiting = session
+            .journal_mut()
+            .expect("journal")
+            .signal_next_writer_lock_wait();
+        assert!(armed.send((block, waiting)).is_ok());
+        let result = session.enable_privacy(PrivacyGeneration::new(1), &mut []);
+        if fail {
+            assert!(matches!(
+                result,
+                Err(kr_worker::WorkerError::JournalUnavailable { .. })
+            ));
+        } else {
+            result.expect("committed");
+        }
+        assert_eq!(session.privacy().is_enabled(), !fail);
+    });
+    let (block, waiting) = within("ready", wait).await.expect("armed");
+    within("waiting for the writer lock", waiting)
+        .await
+        .expect("waiting");
+    let reply = tokio::time::timeout(
+        kr_worker::published::TAKE_BOUND + std::time::Duration::from_secs(2),
+        client.request(Method::SessionRead, &request),
+    )
+    .await;
+    assert!(!writer.is_finished());
+    block.execute_batch("COMMIT").expect("release writer");
+    within("privacy result", writer).await.expect("writer");
+    let row: (i64, bool) = block
+        .query_row(
+            "SELECT generation, enabled FROM privacy WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("stored privacy");
+    drop(block);
+    let after = within(
+        "settled status",
+        client.request(Method::SessionRead, &request),
+    )
+    .await;
+    finish(host, client).await;
+    assert_eq!(row, (i64::from(!fail), !fail));
+    let settled: SessionReadResult = after
+        .expect("connected")
+        .expect("settled status")
+        .to_typed()
+        .expect("typed");
+    assert_eq!(
+        settled.session.application.as_deref(),
+        (named && fail).then_some("private-script.py")
+    );
+    assert_eq!(settled.last_command_block.is_present(), fail);
+
+    let held: SessionReadResult = reply
+        .expect("status waited for storage")
+        .expect("connected")
+        .expect("privacy write refused local status")
+        .to_typed()
+        .expect("typed");
+    assert!(held.held);
+    assert_eq!(held.session.session_id, before.session.session_id);
+    assert_eq!(held.session.state, SessionState::Live);
+    assert_eq!(held.endpoint, before.endpoint);
+    assert_eq!(held.outstanding_launches, before.outstanding_launches);
+    assert!(held.session.application.is_none(), "uncertain application");
+    assert!(!held.last_command_block.is_present(), "uncertain command");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_during_a_slow_privacy_commit() {
+    status_during_commit(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_during_a_failed_privacy_commit() {
+    status_during_commit(true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_without_a_name_during_privacy_writes() {
+    for fail in [false, true] {
+        status_during_commit(false, fail).await;
+    }
+}
+
+// Retry the same node after a refusal on a later part of one local snapshot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_snapshot_retry_keeps_the_delivered_total() {
+    let host = host().await;
+    let said = converse_big(&host, 300);
+    let total = kr_protocol::semantic::MAX_SEMANTIC_SNAPSHOT_BYTES;
+    let mut reader = owner(&host, ReceiveLimits::default()).await;
+    let mut returned = Vec::new();
+    let mut from = None;
+    for _ in 0..3 {
+        let part = usual_part(&mut reader, &host, from).await;
+        returned.extend(part.entries.into_iter().map(|entry| entry.text));
+        let next = part.continuation.0.expect("more parts");
+        assert!(next.limit_value.get() < total);
+        from = Some(next.from_node.get());
+    }
+    assert!(!returned.is_empty());
+    let (arrived, go) = host.service.stall_read_reply();
+    let request = params(&host, from);
+    let (reply, held) = tokio::join!(
+        within("refusal", reader.request(Method::AgentSnapshot, &request)),
+        async {
+            within("prepared", arrived).await.expect("prepared");
+            let held = hold(&host).await;
+            go.send(()).expect("continue");
+            held
+        }
+    );
+    held.send(()).expect("release session");
+    assert!(
+        matches!(reply, Ok(Err(error)) if error.code == kr_protocol::error::ErrorCode::ResourceUnavailable)
+    );
+    within("release", async {
+        while host.service.runtime().try_session().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    let mut limit_at = None;
+    for _ in 0..300 {
+        let part = usual_part(&mut reader, &host, from).await;
+        returned.extend(part.entries.into_iter().map(|entry| entry.text));
+        let Some(next) = part.continuation.0 else {
+            break;
+        };
+        if next.limit_value.get() == total {
+            limit_at = Some(returned.len());
+            break;
+        }
+        let node = next.from_node.get();
+        assert!(from.is_none_or(|last| node > last));
+        from = Some(node);
+    }
+    finish(host, reader).await;
+    assert!(
+        returned == said[..returned.len()],
+        "repeated or lost entries"
+    );
+    let bytes: usize = returned.iter().map(String::len).sum();
+    assert!(
+        u64::try_from(bytes).expect("length") <= total,
+        "busy retry reset the delivered snapshot total: {bytes} bytes exceed {total}"
+    );
+    assert!(FIRST_SNAPSHOT_HOLDS.contains(&limit_at.expect("total continuation")));
 }

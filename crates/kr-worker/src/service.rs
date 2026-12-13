@@ -4875,9 +4875,17 @@ impl WorkerService {
                     )
                     .await
                     .unwrap_or_default();
-                if privacy.is_some_and(|read| read.withheld && read.method == Method::AgentSnapshot)
-                {
-                    state.semantic_snapshots = SemanticSnapshots::default();
+                if state.semantic_snapshots.pending.is_some() {
+                    let delivered = written
+                        && !privacy.is_some_and(|read| read.withheld)
+                        && matches!(
+                            &reply,
+                            ControlFrame::Response(Response {
+                                outcome: Outcome::Ok(_),
+                                ..
+                            })
+                        );
+                    state.semantic_snapshots.finish_part(delivered);
                 }
                 // Whatever came of it, a final answer to a recorded request has been dealt with:
                 // written, replaced by its refusal, or dropped with the connection. An interim
@@ -12723,8 +12731,9 @@ impl WorkerService {
                     .to_owned(),
             });
         }
-        state.semantic_snapshots.after(reading, &part);
-        encode(&part.result)
+        let answer = encode(&part.result)?;
+        state.semantic_snapshots.prepare_part(reading, &part);
+        Ok(answer)
     }
 
     /// Returns the history filter a caller reads `method` through, or the refusal it gets instead.
@@ -14691,8 +14700,17 @@ const MAX_SNAPSHOTS_READ: usize = 32;
 struct SemanticSnapshots {
     privacy: Option<crate::broker::observation::PrivacyMark>,
     reading: std::collections::BTreeMap<SnapshotReading, Reading>,
+    // One connection prepares one reply at a time. Keep only the proposed
+    // cursor and totals until the transport accepts the complete frame.
+    pending: Option<SnapshotAdvance>,
     /// The order readings were last continued in.
     continued: u64,
+}
+
+#[derive(Debug)]
+struct SnapshotAdvance {
+    reading: SnapshotReading,
+    next: Option<(u64, crate::broker::SnapshotCarried)>,
 }
 
 impl SemanticSnapshots {
@@ -14700,6 +14718,7 @@ impl SemanticSnapshots {
     fn at_mark(&mut self, mark: crate::broker::observation::PrivacyMark) {
         if self.privacy != Some(mark) {
             self.reading.clear();
+            self.pending = None;
             self.privacy = Some(mark);
         }
     }
@@ -14717,10 +14736,27 @@ impl SemanticSnapshots {
         }
     }
 
-    /// Keeps where the snapshot `part` belongs to continues, or lets it go when `part` ended it.
-    fn after(&mut self, reading: SnapshotReading, part: &crate::broker::SnapshotPart) {
-        match (part.carried, part.result.continuation.as_ref()) {
-            (Some(carried), Some(continuation)) => {
+    fn prepare_part(&mut self, reading: SnapshotReading, part: &crate::broker::SnapshotPart) {
+        let next = part
+            .result
+            .continuation
+            .as_ref()
+            .map(|cursor| cursor.from_node.get())
+            .zip(part.carried);
+        self.pending = Some(SnapshotAdvance { reading, next });
+    }
+
+    // A refusal delivers no entries. The same node still continues the
+    // previous part, and no other reader should lose its place.
+    fn finish_part(&mut self, delivered: bool) {
+        let Some(SnapshotAdvance { reading, next }) = self.pending.take() else {
+            return;
+        };
+        if !delivered {
+            return;
+        }
+        match next {
+            Some((next_node, carried)) => {
                 if !self.reading.contains_key(&reading)
                     && self.reading.len() >= MAX_SNAPSHOTS_READ
                     && let Some(longest_ago) = self
@@ -14735,13 +14771,13 @@ impl SemanticSnapshots {
                 self.reading.insert(
                     reading,
                     Reading {
-                        next_node: continuation.from_node.get(),
+                        next_node,
                         carried,
                         continued: self.continued,
                     },
                 );
             }
-            _ => {
+            None => {
                 self.reading.remove(&reading);
             }
         }
@@ -15111,7 +15147,7 @@ async fn write_frame_unless(
 
 enum ReadGuard<'a> {
     Session(std::sync::MutexGuard<'a, Session>),
-    Summary(std::sync::RwLockReadGuard<'a, crate::privacy::PrivacyGeneration>),
+    Summary(std::sync::RwLockReadGuard<'a, Option<crate::privacy::PrivacyGeneration>>),
 }
 
 struct ReadPrivacy<'a> {
@@ -15139,7 +15175,7 @@ impl<'a> ReadPrivacy<'a> {
                 .runtime
                 .published()
                 .privacy()
-                .map(|generation| *generation),
+                .and_then(|generation| *generation),
             summary: false,
             observation: service.broker.observation().privacy_mark(),
             withheld: false,
@@ -15169,14 +15205,25 @@ impl<'a> ReadPrivacy<'a> {
 
     fn current(&self, guard: &ReadGuard<'_>) -> bool {
         let generation = match guard {
-            ReadGuard::Session(session) => session.privacy().generation(),
+            ReadGuard::Session(session) => Some(session.privacy().generation()),
             ReadGuard::Summary(generation) => **generation,
         };
-        self.generation == Some(generation)
+        self.generation.is_some()
+            && self.generation == generation
             && self.service.broker.observation().privacy_mark() == self.observation
     }
 
-    fn busy(frame: &ControlFrame) -> Option<Vec<u8>> {
+    // Local status can always return the lifecycle and endpoint. Other
+    // reads need a retry when we cannot verify their original generation.
+    fn uncertain(
+        &self,
+        frame: &ControlFrame,
+        replacement: &mut Option<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        let redacted = replacement.take()?;
+        if self.method == Method::SessionRead {
+            return Some(redacted);
+        }
         let ControlFrame::Response(response) = frame else {
             return None;
         };
@@ -15284,11 +15331,10 @@ async fn write_frame_held(
         && let Some(read) = privacy.as_mut()
         && read.generation.is_none()
     {
-        let Some(retry) = ReadPrivacy::busy(frame) else {
+        let Some(safe) = read.uncertain(frame, &mut withheld) else {
             return false;
         };
-        bytes = retry;
-        withheld = None;
+        bytes = safe;
         read.withheld = true;
     }
     // Cleared when the frame has been replaced by a refusal, which is then written whatever the
@@ -15363,6 +15409,9 @@ async fn write_frame_held(
                         };
                         bytes = replacement;
                         withheld = None;
+                        if let Some(read) = privacy.as_mut() {
+                            read.withheld = true;
+                        }
                         hold = None;
                     }
                     crate::local_gate::Verdict::Replace(_) | crate::local_gate::Verdict::Stop => {
@@ -15409,11 +15458,10 @@ async fn write_frame_held(
                             offered = false;
                         }
                         if guard.is_none() {
-                            let Some(retry) = ReadPrivacy::busy(frame) else {
+                            let Some(safe) = read.uncertain(frame, &mut withheld) else {
                                 return false;
                             };
-                            bytes = retry;
-                            withheld = None;
+                            bytes = safe;
                         } else {
                             bytes = withheld.take().expect("prepared replacement");
                         }
@@ -16907,7 +16955,8 @@ mod tests {
     #[test]
     fn only_the_node_a_reader_was_given_continues_its_snapshot() {
         let mut snapshots = SemanticSnapshots::default();
-        snapshots.after(reading("device:a", 1), &part(5, Some(900)));
+        snapshots.prepare_part(reading("device:a", 1), &part(5, Some(900)));
+        snapshots.finish_part(true);
         let carried = |snapshots: &SemanticSnapshots, reader: &str, number: u8, from: u64| {
             snapshots
                 .carried_before(&reading(reader, number), Some(from))
@@ -16924,7 +16973,8 @@ mod tests {
             0,
             "a request from the start"
         );
-        snapshots.after(reading("device:a", 1), &part(9, None));
+        snapshots.prepare_part(reading("device:a", 1), &part(9, None));
+        snapshots.finish_part(true);
         assert_eq!(
             carried(&snapshots, "device:a", 1, 9),
             0,
@@ -16938,7 +16988,8 @@ mod tests {
         let lane = crate::broker::observation::ObservationLane::new();
         let mut snapshots = SemanticSnapshots::default();
         snapshots.at_mark(lane.privacy_mark());
-        snapshots.after(reading("device:a", 1), &part(5, Some(900)));
+        snapshots.prepare_part(reading("device:a", 1), &part(5, Some(900)));
+        snapshots.finish_part(true);
         let continuation = |snapshots: &SemanticSnapshots| {
             snapshots
                 .carried_before(&reading("device:a", 1), Some(5))
@@ -16946,10 +16997,37 @@ mod tests {
         };
         snapshots.at_mark(lane.privacy_mark());
         assert_eq!(continuation(&snapshots), 900);
+        snapshots.prepare_part(reading("device:a", 1), &part(5, Some(1_800)));
         lane.set_private(true);
         lane.set_private(false);
         snapshots.at_mark(lane.privacy_mark());
+        snapshots.finish_part(true);
         assert_eq!(continuation(&snapshots), 0, "stale continuation");
+    }
+
+    #[test]
+    fn a_refused_part_neither_advances_nor_evicts_a_reader() {
+        let mut snapshots = SemanticSnapshots::default();
+        for index in 0..MAX_SNAPSHOTS_READ {
+            snapshots.prepare_part(reading(&format!("device:{index}"), 1), &part(5, Some(900)));
+            snapshots.finish_part(true);
+        }
+        let previous = snapshots.continued;
+        for (reader, part) in [
+            ("device:0", part(6, Some(1_800))),
+            ("device:1", part(7, None)),
+            ("device:new", part(8, Some(400))),
+        ] {
+            snapshots.prepare_part(reading(reader, 1), &part);
+            snapshots.finish_part(false);
+            assert!(snapshots.pending.is_none());
+            assert_eq!(snapshots.continued, previous);
+            assert_eq!(snapshots.reading.len(), MAX_SNAPSHOTS_READ);
+            for index in 0..MAX_SNAPSHOTS_READ {
+                let key = reading(&format!("device:{index}"), 1);
+                assert_eq!(snapshots.carried_before(&key, Some(5)).bytes, 900);
+            }
+        }
     }
 
     /// Past its ceiling a connection lets go of the reading continued longest ago, and keeps the
@@ -16961,14 +17039,17 @@ mod tests {
             .map(|index| format!("device:{index}"))
             .collect();
         for reader in &readers[..MAX_SNAPSHOTS_READ] {
-            snapshots.after(reading(reader, 1), &part(5, Some(900)));
+            snapshots.prepare_part(reading(reader, 1), &part(5, Some(900)));
+            snapshots.finish_part(true);
         }
         // The first reader comes back, so the second is the one nobody came back for.
-        snapshots.after(reading(&readers[0], 1), &part(6, Some(1_800)));
-        snapshots.after(
+        snapshots.prepare_part(reading(&readers[0], 1), &part(6, Some(1_800)));
+        snapshots.finish_part(true);
+        snapshots.prepare_part(
             reading(&readers[MAX_SNAPSHOTS_READ], 1),
             &part(5, Some(900)),
         );
+        snapshots.finish_part(true);
         assert_eq!(snapshots.reading.len(), MAX_SNAPSHOTS_READ);
         assert_eq!(
             snapshots

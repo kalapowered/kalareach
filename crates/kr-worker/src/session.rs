@@ -963,7 +963,10 @@ impl Session {
             trace: crate::trace::LockTrace::shared(),
             config,
         };
-        *session.published.change_privacy() = privacy.generation();
+        session
+            .published
+            .change_privacy()
+            .commit(privacy.generation());
         session.published.forget_names(privacy.generation());
         session.publish_summary();
         Ok(session)
@@ -5401,16 +5404,16 @@ impl Session {
                     });
                 };
                 let summary = Arc::clone(&self.published);
-                let mut published = summary.change_privacy();
+                let published = summary.change_privacy();
                 if recorded {
                     journal.remove_session_application(id)?;
                 } else {
                     journal.record_privacy(generation.get(), true, now)?;
                 }
                 self.privacy = privacy;
-                *published = privacy.generation();
                 self.privacy_cleanup.expected_off = None;
                 self.forget_application();
+                published.commit(privacy.generation());
                 // What the shell's questions named for the line that ran before is the line's own
                 // content, and goes with the records.
                 self.answered = Answered::default();
@@ -5608,7 +5611,7 @@ impl Session {
             return Ok(None);
         }
         let summary = self.published();
-        let mut published = summary.change_privacy();
+        let published = summary.change_privacy();
         if !self.privacy.is_enabled() {
             // The controller cannot release a live worker that still owes an enabling. Do not
             // invent that enabling or purge the stores on the strength of a gap.
@@ -5650,9 +5653,9 @@ impl Session {
             journal.record_privacy(generation.get(), false, now)?;
         }
         self.privacy = privacy;
-        *published = privacy.generation();
         self.settle_receipt_fence();
         self.forget_application();
+        published.commit(privacy.generation());
         self.resume_retaining();
         // Read here, after the cleanup and the journal's write and not with the reading above:
         // a command the shell accepted while this was being applied is not one of the time after.
@@ -5737,13 +5740,13 @@ impl Session {
                         return;
                     }
                     let summary = self.published();
-                    let mut published = summary.change_privacy();
+                    let published = summary.change_privacy();
                     self.privacy =
                         crate::privacy::PrivacyMode::restored(generation, recorded.enabled);
-                    *published = generation;
                     self.privacy_cleanup.unresolved = None;
                     self.privacy_cleanup.expected_off = None;
                     self.forget_application();
+                    published.commit(generation);
                     if let Some(lane) = self.observation.as_ref() {
                         lane.set_private(self.privacy.is_enabled());
                     }

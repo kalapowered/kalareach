@@ -39,6 +39,7 @@ use kr_protocol::scalars::Nullable;
 use kr_protocol::session::{SessionState, SessionSummary};
 
 use crate::input_domain::InputShared;
+use crate::privacy::PrivacyGeneration;
 
 /// How long a read waits to take the session before it answers from the published summary.
 pub const TAKE_BOUND: Duration = Duration::from_millis(250);
@@ -56,9 +57,9 @@ pub struct PublishedSummary {
     /// Held for no longer than a clone or a replacement takes, never across a call that waits.
     latest: Mutex<Option<SessionSummary>>,
     names: Mutex<Names>,
-    // A metadata read must work even while unrelated storage holds the session.
-    // Privacy transitions hold this across the commit and summary invalidation.
-    privacy: std::sync::RwLock<crate::privacy::PrivacyGeneration>,
+    // None from the start of a transition until the new summary is ready or
+    // the write fails. Only a transport write may hold a reader across a call.
+    privacy: std::sync::RwLock<Option<PrivacyGeneration>>,
 }
 
 #[derive(Debug, Default)]
@@ -67,17 +68,39 @@ struct Names {
     producers: Vec<Weak<crate::application::Producer>>,
 }
 
+// The session lock serialises changes. Let readers see the transition while
+// storage waits. An error restores the previous generation on return.
+pub(crate) struct PrivacyChange<'a> {
+    published: &'a PublishedSummary,
+    generation: Option<PrivacyGeneration>,
+}
+
+impl PrivacyChange<'_> {
+    pub(crate) fn commit(mut self, generation: PrivacyGeneration) {
+        self.generation = Some(generation);
+    }
+}
+
+impl Drop for PrivacyChange<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            *self.published.privacy.write().expect("privacy publication") = self.generation;
+        }
+    }
+}
+
 impl PublishedSummary {
     pub(crate) fn privacy(
         &self,
-    ) -> Option<std::sync::RwLockReadGuard<'_, crate::privacy::PrivacyGeneration>> {
+    ) -> Option<std::sync::RwLockReadGuard<'_, Option<PrivacyGeneration>>> {
         self.privacy.try_read().ok()
     }
 
-    pub(crate) fn change_privacy(
-        &self,
-    ) -> std::sync::RwLockWriteGuard<'_, crate::privacy::PrivacyGeneration> {
-        self.privacy.write().expect("privacy publication")
+    pub(crate) fn change_privacy(&self) -> PrivacyChange<'_> {
+        PrivacyChange {
+            published: self,
+            generation: self.privacy.write().expect("privacy publication").take(),
+        }
     }
 
     pub(crate) fn follow_names(&self, producer: &Arc<crate::application::Producer>) {
