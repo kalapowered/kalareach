@@ -343,6 +343,17 @@ async fn a_busy_catalogue_allows_a_private_launch_without_integrations() {
         assert!(on.enabled && on.generation.get() == 1);
         held = Some(daemon.controller.catalogue().catalogue().lock().await);
         began = Some(std::time::Instant::now());
+        // When integration reads use up the budget, a held catalogue cannot supply a revision.
+        let refusal = daemon
+            .controller
+            .catalogue()
+            .admission_revision_within(tokio::time::Instant::now())
+            .await
+            .expect_err("the catalogue is still held");
+        assert_eq!(
+            refusal.code,
+            kr_protocol::error::ErrorCode::ResourceUnavailable
+        );
     })
     .await;
     drop(held);

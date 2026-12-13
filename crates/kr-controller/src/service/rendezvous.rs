@@ -41,6 +41,13 @@ pub const LAUNCH_IDENTITY_TIMEOUT: std::time::Duration = std::time::Duration::fr
 /// Leave the terminal available even when another operation holds the catalogue.
 const LAUNCH_REVISION_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
+fn revision_cutoff(
+    deadline: tokio::time::Instant,
+    now: tokio::time::Instant,
+) -> tokio::time::Instant {
+    deadline.min(now + LAUNCH_REVISION_WAIT)
+}
+
 fn launch_header(admissions: &[PluginAdmissions]) -> Result<AdmissionsHeader> {
     let first = admissions.first().ok_or_else(|| {
         ControllerError::supervision("the first admissions for this worker are empty")
@@ -414,7 +421,7 @@ impl Controller {
             .reached(crate::catalogue::TestingPoint::LaunchReserved);
         // A disable can advance the revision without a new snapshot. Hold the revision
         // through the last epoch and live release checks, within the integration budget.
-        let deadline = deadline.min(tokio::time::Instant::now() + LAUNCH_REVISION_WAIT);
+        let deadline = revision_cutoff(deadline, tokio::time::Instant::now());
         let mut held = self.catalogue.hold_revision_within(deadline).await.ok();
 
         // Sample privacy after the catalogue wait. Never block a change of privacy mode
@@ -741,6 +748,23 @@ mod tests {
     use super::*;
     use crate::directory::KnownWorker;
     use crate::service::a_close_a_worker_never_answers as world;
+
+    #[test]
+    fn the_launch_revision_read_uses_only_the_remaining_integration_budget() {
+        use std::time::Duration;
+
+        let start = tokio::time::Instant::now();
+        let end = start + WORKER_EXCHANGE;
+        assert_eq!(
+            revision_cutoff(end, start),
+            start + Duration::from_millis(500),
+            "the revision read received another exchange"
+        );
+        let almost_due = end - Duration::from_millis(70);
+        assert_eq!(revision_cutoff(end, almost_due), end);
+        assert_eq!(revision_cutoff(end, end), end);
+        assert_eq!(revision_cutoff(end, end + Duration::from_millis(1)), end);
+    }
 
     /// The payload of a running worker's first frame: the variant that asks, naming `session_id`,
     /// and a member that only a worker of another level writes.
