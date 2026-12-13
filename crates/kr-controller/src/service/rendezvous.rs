@@ -9,6 +9,7 @@ use kr_ipc::framed::split;
 use kr_ipc::paths::Endpoint;
 use kr_ipc::peer::PeerIdentity;
 use kr_ipc::verify::check_rendezvous;
+use kr_protocol::admission::{AdmissionsHeader, PluginAdmissions};
 use kr_protocol::envelope::ControlFrame;
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::frame::{FrameCodec, StreamKind};
@@ -36,6 +37,16 @@ use tokio::sync::oneshot;
 
 /// How long the rendezvous waits for the launcher to report the worker's identity.
 pub const LAUNCH_IDENTITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn launch_header(admissions: &[PluginAdmissions]) -> Result<AdmissionsHeader> {
+    let first = admissions.first().ok_or_else(|| {
+        ControllerError::supervision("the first admissions for this worker are empty")
+    })?;
+    Ok(AdmissionsHeader {
+        frame: first.frame,
+        parts: first.parts,
+    })
+}
 
 impl Controller {
     /// Arms the pause a worker's rendezvous stops at once its claim is committed, before its
@@ -230,10 +241,7 @@ impl Controller {
         &self,
         claim: &WorkerRendezvous,
         peer: &PeerIdentity,
-    ) -> Result<(
-        WorkerLaunchSpec,
-        Vec<kr_protocol::admission::PluginAdmissions>,
-    )> {
+    ) -> Result<(WorkerLaunchSpec, Vec<PluginAdmissions>)> {
         check_rendezvous(claim).map_err(ControllerError::rendezvous)?;
         {
             let registry = self.registry.lock().await;
@@ -389,22 +397,14 @@ impl Controller {
         } else {
             Nullable::null()
         };
-        let admissions = self.first_admissions(reservation.session_id).await;
+        let mut admissions = self.first_admissions(reservation.session_id).await;
         // The session's command integrations are fixed here, when it is launched: from the
         // admissions its worker is handed first, read by a worker's own rules, and the
         // configuration in force now.
         let fill = self.session_integrations(&admissions).await;
         create.launch_profile.command_integrations = fill.entries;
         let mut omitted = fill.omitted;
-        let plugins = admissions
-            .first()
-            .map(|first| kr_protocol::admission::AdmissionsHeader {
-                frame: first.frame,
-                parts: first.parts,
-            })
-            .ok_or_else(|| {
-                ControllerError::supervision("the first admissions for this worker are empty")
-            })?;
+        let plugins = launch_header(&admissions)?;
         // The privacy state this worker starts under, read now that its claim is accepted and as
         // late as it can be before the specification is built. It is read on a thread that may
         // block: a change of privacy mode holds the state's write side while it waits for the
@@ -450,8 +450,22 @@ impl Controller {
                 .filter(|entry| entry.enabled)
                 .map(|entry| entry.plugin_id),
         );
-        if let Some(note) =
-            crate::catalogue::integrations::omission_note(reservation.session_id, &omitted)
+        #[cfg(feature = "testing")]
+        self.catalogue
+            .reached(crate::catalogue::TestingPoint::LaunchReserved);
+        // Integration and privacy reads can outlast the reservation's catalogue evidence.
+        // Check after both waits, immediately before the specification goes to the worker.
+        let session_id = reservation.session_id;
+        if !self.launch_current(session_id, plugins.frame) {
+            admissions = self.empty_launch(session_id, plugins.frame.revision.get());
+            specification.plugins = launch_header(&admissions)?;
+            specification
+                .create
+                .launch_profile
+                .command_integrations
+                .clear();
+        } else if let Some(note) =
+            crate::catalogue::integrations::omission_note(session_id, &omitted)
         {
             self.note_admissions(note);
         }
@@ -464,7 +478,7 @@ impl Controller {
     /// is noted for the doctor: the worker then runs every command as typed.
     async fn session_integrations(
         &self,
-        admissions: &[kr_protocol::admission::PluginAdmissions],
+        admissions: &[PluginAdmissions],
     ) -> crate::catalogue::integrations::Fill {
         let packages: Vec<kr_protocol::admission::AdmittedPackage> = admissions
             .iter()
