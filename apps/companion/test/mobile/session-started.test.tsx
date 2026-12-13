@@ -86,9 +86,9 @@ function withHeldClose(port: HostPort, fails = false) {
   const palette = { reads: 0 }
   const held: HostPort = {
     ...port,
-    launchSurface: (params) => {
+    launchSurface: (params, opening) => {
       palette.reads += 1
-      return port.launchSurface(params)
+      return port.launchSurface(params, opening)
     },
     openTerminalView: async (...args) => {
       const view = await port.openTerminalView(...args)
@@ -539,8 +539,8 @@ describe('the conversation of a session with no agent', () => {
     controls.launchScenario('not_at_prompt')
     const both: HostPort = {
       ...port,
-      launchSurface: async (params) => {
-        const read = await port.launchSurface(params)
+      launchSurface: async (params, opening) => {
+        const read = await port.launchSurface(params, opening)
         return read.state === 'served' ? { ...read, surface: { ...read.surface, input: 'held_elsewhere' } } : read
       }
     }
@@ -1058,6 +1058,8 @@ describe('phone reads and owner confirmation', () => {
     const reads = controls.standings.carried.filter((item) => item.command === 'launchSurface')
     expect(reads.length).toBeGreaterThan(0)
     expect(reads.every((item) => item.sessionId === session && item.opening === token)).toBe(true)
+    await expect(async () => port.launchSurface({ session_id: session })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+    await expect(async () => port.launchSurface({ session_id: session }, 'different')).rejects.toMatchObject({ code: 'STALE_SESSION' })
     fireEvent.click(first)
     await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
     expect(takes(controls)).toBe(1)
@@ -1137,6 +1139,8 @@ describe('phone reads and owner confirmation', () => {
       })
       await quiet()
       await act(async () => { finish(); await Promise.resolve() })
+      const cancelled = controls.setupCalls.slice(controls.setupCalls.indexOf('ask:offer')).includes('cancel:one')
+      expect(cancelled).toBe(event !== 'pause')
       const sent = controls.setupCalls.filter((word) => word === 'finish:offer')
       expect(sent).toEqual(event === 'pause' ? ['finish:offer'] : [])
       expect(controls.launches).toEqual([])

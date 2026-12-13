@@ -58,6 +58,14 @@ afterEach(() => {
 describe('the desktop port and a raw terminal view', () => {
   const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
+  it('keeps the session opening outside the launch surface parameters', async () => {
+    const params = { session_id: SESSION }
+    await tauriPort().launchSurface(params, 'open-share')
+    expect(shell.invoked).toStrictEqual([
+      { command: 'launch_surface', args: { params, opening: 'open-share' } }
+    ])
+  })
+
   it('opens a view with the session, the grid and a channel of its own', async () => {
     shell.answers.set('terminal_view_open', '7')
     const heard: unknown[] = []

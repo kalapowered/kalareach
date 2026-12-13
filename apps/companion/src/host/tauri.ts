@@ -521,7 +521,7 @@ export function tauriPort(): HostPort {
     heldAuthorisedFile: () => call<HeldFile>('held_authorised_file', {}),
     onAuthorisedFileChanged: (listener) => listening<null>(AUTHORISED_FILE_EVENT, () => listener()),
 
-    launchSurface: (params) => read('launch_surface', params),
+    launchSurface: (params, opening) => readIn('launch_surface', params, opening),
     launchCommands: () => call<LaunchCommandsReading>('launch_commands_list', {}),
     launchCommandSave: (params) => mutate('launch_commands_save', params, {}),
     launchCommandRemove: (params) => mutate('launch_commands_remove', params, {}),

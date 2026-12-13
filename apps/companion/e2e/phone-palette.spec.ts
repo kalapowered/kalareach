@@ -902,9 +902,14 @@ for (const cause of ['hidden', 'pagehide', 'pause', 'native', 'rights', 'connect
     if (cause === 'focus' || cause === 'stale') {
       await expect.poll(launches, { timeout: 6000 }).toBe(1)
     } else {
-      await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })).toBeEnabled({
-        timeout: 6000
-      })
+      const chip = page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })
+      if (cause === 'native') {
+        await expect.poll(() => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state)).toBe('watching')
+        await expect(page.getByRole('switch', { name: 'Take control' })).not.toBeChecked()
+        await expect(chip).toBeDisabled({ timeout: 6000 })
+      } else {
+        await expect(chip).toBeEnabled({ timeout: 6000 })
+      }
       expect(Date.now() - began).toBeLessThan(10_000)
       await page.waitForTimeout(350)
       expect(await launches()).toBe(0)
@@ -988,5 +993,69 @@ for (const action of ['cancel', 'manual', 'reopen', 'resume'] as const) {
     expect(Date.now() - began).toBeLessThan(10_000)
     await expect(toggle).toBeEnabled()
     await shots()
+  })
+}
+
+for (const event of ['foreground', 'background'] as const) {
+  test('an Android setup review interrupted by ' + event, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: event === 'foreground' ? 'no-preference' : 'reduce' })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/harness.html?surface=android&tab=attention')
+    const id = await page.evaluate(() => {
+      const host = window.krTestHost
+      if (!host) throw new Error('Missing host')
+      host.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+      host.offerAgents(2)
+      host.setSetup({
+        visit: 'same', host_device_id: 'studio', environment_id: 'local',
+        rows: [{ plugin_id: 'agent', attempt: 'offered', previous_attempt: null, earlier_unknown: false, previous: null,
+          label: 'OpenCode', status: 'available', reference: 'offer' }]
+      }, { hosts_known: true, ceremony: 'screen_lock', requests: [{
+        reference: 'review', host_name: 'Studio', title: 'Set up OpenCode', detail: null, value: null,
+        facts: [{ label: 'Release', value: '1.2', code: true }], notice: 'Access requested',
+        placement: null, statement: null, reading: null, checkable: true, expires_at_ms: Date.now() + 60000
+      }] }, 'completed')
+      const session = host.addShellSession()
+      document.dispatchEvent(new Event('visibilitychange'))
+      return session
+    })
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+    await page.locator('.pl-row[data-session="' + id + '"]').click()
+    const offer = page.getByRole('button', { name: 'Set up OpenCode' })
+    await expect(offer).toBeEnabled()
+    await page.waitForTimeout(SETTLE_MS + 100)
+    await offer.click()
+    const confirm = page.getByRole('button', { name: 'Confirm with your screen lock' })
+    await expect(confirm).toBeEnabled()
+    const held = await page.evaluateHandle((away) => {
+      const host = window.krTestHost
+      if (!host) throw new Error('Missing host')
+      const reads = host.hold('launchSurface')
+      host.pauseShortcut()
+      if (away) {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+        document.dispatchEvent(new Event('visibilitychange'))
+        Reflect.deleteProperty(document, 'visibilityState')
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      return reads
+    }, event === 'background')
+    const calls = () => page.evaluate(() => window.krTestHost?.setupCalls ?? [])
+    await expect.poll(() => held.evaluate((read) => read.count)).toBeGreaterThan(0)
+    if (event === 'foreground') {
+      await expect(confirm).toBeEnabled()
+      await page.waitForTimeout(SETTLE_MS + 100)
+      await confirm.click()
+      await expect.poll(calls).toContain('finish:offer')
+    } else {
+      await expect(confirm).toHaveCount(0)
+      await expect.poll(calls).toContain('cancel:same')
+    }
+    await held.evaluate((read) => read.release())
+    await expect(page.getByRole('button', { name: 'Try Claude Code' })).toBeEnabled()
+    expect((await calls()).filter((op) => op === 'finish:offer')).toHaveLength(event === 'foreground' ? 1 : 0)
+    expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual(event === 'foreground' ? ['review'] : [])
+    expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
+    await page.screenshot({ path: screenshotPath('owner-' + event + '-' + test.info().project.name) })
   })
 }

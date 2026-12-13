@@ -2843,10 +2843,14 @@ export function fakeHost(
       return settledSetup()
     },
     // Read on the link every agent read uses, which never holds the session's input.
-    launchSurface: (params) =>
+    launchSurface: (params, opening) =>
       reading('launchSurface', () => {
         requireConnection()
         const sessionId = (params as { session_id?: string } | null)?.session_id ?? ''
+        checkOpening('launchSurface', sessionId, opening)
+        if (opening === undefined && openings.get(sessionId)?.grantId != null) {
+          refuse('PERMISSION_DENIED', 'This share needs its own session opening.')
+        }
         if (!listed().some((session) => session.session_id === sessionId)) {
           refuse('UNKNOWN_SESSION', 'This session is not running on this computer.')
         }
@@ -3378,6 +3382,7 @@ export function fakeHost(
           rowsAbove: terminalRowsAbove
         },
         {
+          foreground: () => foreground,
           // Read and pressed on the view's own link, which is the one that can hold the input.
           read: (controls) =>
             reading('launchSurface', () => {
@@ -3394,6 +3399,9 @@ export function fakeHost(
               resolve(
                 reading('launch', () => {
                   requireConnection()
+                  if (press.expected_foreground !== undefined && press.expected_foreground !== foreground) {
+                    refuse('TERMINAL_UNAVAILABLE', 'Start cancelled because the app paused.')
+                  }
                   shortcutPresses.push(press.expected_foreground ?? null)
                   return launching.press(sessionId, controls, press)
                 })
@@ -5794,11 +5802,13 @@ function fakeTerminalView(
     readonly rowsAbove: boolean
   } = { holdingMoves: false, holdingControl: false, wheel: 'reaches', rowsAbove: true },
   launch: {
+    readonly foreground: () => number
     readonly read: (controls: boolean) => Promise<LaunchSurfaceReading>
     readonly press: (controls: boolean, press: LaunchPress) => Promise<ShellLaunchResult>
     /** The view's lease on the session's input was granted. */
     readonly took: () => void
   } = {
+    foreground: () => 0,
     read: () => Promise.resolve({ state: 'not_served' }),
     press: () => refused('LEASE_LOST', 'This view does not control the program.'),
     took: () => undefined
@@ -5885,6 +5895,7 @@ function fakeTerminalView(
   let otherHolds = false
   let leaseEpoch = 1
   let quoted: number | null = null
+  let shortcutForeground: number | undefined
   const controlNow = (): TerminalControl => ({
     number: asked,
     state: !wanted ? 'watching' : leased ? 'controlling' : 'taking',
@@ -5934,6 +5945,12 @@ function fakeTerminalView(
     const quotedEpoch = quoted
     quoted = null
     if (!wanted) return
+    if (shortcutForeground !== undefined && shortcutForeground !== launch.foreground()) {
+      wanted = false
+      leased = false
+      controlChanged()
+      return
+    }
     // The host refuses an acquire that quotes an epoch that has moved on, whatever the test grants.
     const moved = quotedEpoch !== null && quotedEpoch !== leaseEpoch
     if (granted && !moved) {
@@ -6123,6 +6140,12 @@ function fakeTerminalView(
             if (input.number <= asked) return Promise.resolve()
             asked = input.number
             wanted = input.kind === 'take'
+            shortcutForeground = input.kind === 'take' ? input.expected_foreground : undefined
+            if (shortcutForeground !== undefined && shortcutForeground !== launch.foreground()) {
+              wanted = false
+              controlChanged()
+              return Promise.resolve()
+            }
             endedWhy = null
             if (!wanted) leased = false
             inputs.push(input)
