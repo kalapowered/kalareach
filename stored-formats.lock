@@ -36,7 +36,7 @@
         "version": 3,
         "migrates_from": 0
       },
-      "digest": "d6599715b41621a25d8f12057bb695334bd188fd8215488a08549bcba374207c",
+      "digest": "839793cdf6671d1e0dd2183bdea9590ce138643ffc93a7c642d36ac6efa7fdc8",
       "kept": [
         "ChangeManifest",
         "InstallationRecord, InstallationState (crates/kr-controller/src/agent_tools.rs)"
