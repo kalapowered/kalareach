@@ -117,8 +117,8 @@ export function chipsPlace({ reading, holdsRight, inFlight, terminal }: PlaceCon
 
 /** The name of the control that starts one offer, as the host gives the offer's label. */
 export function chipName(offer: LaunchOffer): string {
-  return `Start ${offer.label}`
+  return `Try ${offer.label}`
 }
 
 /** The accessible name of the row. */
-export const CHIPS_NAME = 'Start an agent'
+export const CHIPS_NAME = 'Terminal shortcuts'

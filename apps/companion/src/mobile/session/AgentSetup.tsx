@@ -156,7 +156,7 @@ function enter(
       list: { ...list, rows },
       ask: (row) => { void ask(row) },
       status,
-      refresh: status || rows.some((row) => row.status !== 'available') ? restart : undefined
+      refresh: status || rows.length === 0 || rows.some((row) => row.status !== 'available') ? restart : undefined
     })
   }
 
@@ -282,6 +282,7 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
       setReveal(false)
     }
     const restart = () => {
+      if (openings.tokenOf(session) !== opening || document.visibilityState === 'hidden') return
       hide()
       resume()
     }
@@ -322,7 +323,9 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
   const shown = rows.filter((row) => reveal || !hidden(row))
   const guard = useEntryPress({ names: shown.map((row) => row.plugin_id), live: Boolean(ask) })
   const ownerGuard = useEntryPress({ names: review ? [review.request.reference] : [], live: Boolean(review) })
-  if (!status && !review && !rows.length) return null
+  const available = shown.filter((row) => row.status === 'available').length
+  const canRefresh = prompt ? refresh : undefined
+  if (!status && !review && !rows.length && !canRefresh) return null
   return (
     <div className="m-setup" role="group" aria-label="Agent setup" onFocus={revealControl} tabIndex={-1} ref={focus}>
       {status ? <p role="status">{status}</p> : null}
@@ -364,7 +367,7 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
         </Sheet>,
         document.body
       )}
-      {shown.some((row) => row.status === 'available') ? <p>Found on this host</p> : null}
+      {available > 0 ? <p className="m-caption">Agent setup</p> : null}
       {list && ask
         ? shown.map((row) =>
             row.status !== 'available' ? (
@@ -380,6 +383,7 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
                 {row.earlier_unknown ? <p role="status">{earlierResult}</p> : null}
                 {row.previous ? <p role="status">{receipt(row.label, row.previous)}</p> : null}
                 <CommitButton
+                  tone={available === 1 ? 'primary' : 'default'}
                   guard={guard}
                   data-command={row.plugin_id}
                   onCommit={() => {
@@ -405,10 +409,10 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
             )
           )
         : null}
-      {refresh ? (
+      {canRefresh ? (
         <Button tone="quiet" onClick={() => {
           move.current = true
-          refresh()
+          canRefresh()
         }}>
           Refresh setup
         </Button>

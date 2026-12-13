@@ -74,6 +74,11 @@
   transform: none;
 }
 
+.m-starts > .btn > span {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 .m-starts svg {
   flex: none;
 }

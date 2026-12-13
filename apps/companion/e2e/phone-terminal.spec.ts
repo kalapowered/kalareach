@@ -1048,7 +1048,7 @@ test.describe('the foot under a thumb', () => {
     })
     // The row of agent starts follows control: it stands in its place before control, dimmed, once the host has said so.
     // That reading is the start of the watch, not what it watches: the take is.
-    const start = page.getByRole('button', { name: 'Start Claude Code' })
+    const start = page.getByRole('button', { name: 'Try Claude Code' })
     await expect(start).toBeDisabled()
     await page.evaluate(() => {
       const watch = window as unknown as { tops: number[]; watching: boolean }
@@ -1100,7 +1100,7 @@ test.describe('the foot under a thumb', () => {
     page
   }) => {
     await openTerminal(page, 390, 844)
-    const start = page.getByRole('button', { name: 'Start Claude Code' })
+    const start = page.getByRole('button', { name: 'Try Claude Code' })
     await expect(start).toBeDisabled()
     // Each dimmed control says what it waits for, in the words of the switch that gives the control.
     await expect(start).toHaveAccessibleDescription('Take control')

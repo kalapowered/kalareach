@@ -496,3 +496,35 @@ it('reports a failed identity check without sending setup', async () => {
   expect(screen.getByRole('status')).toHaveTextContent('Could not check this request. Setup did not start.')
   expect(controls.setupCalls).toEqual(['list:shell:opening', 'ask:offer', 'cancel:visit'])
 })
+
+it('refreshes an empty result only on request and offers setup without running a command', async () => {
+  const { controls, open } = setup(owner(), { ...list, rows: [] })
+  open()
+  await screen.findByRole('button', { name: 'Refresh setup' })
+  expect(screen.queryByRole('button', { name: 'Set up OpenCode' })).toBeNull()
+  controls.setSetup({ ...list, visit: 'next' }, owner(), 'completed')
+  expect(controls.setupCalls).toEqual(['list:shell:opening'])
+  await press('Refresh setup')
+  expect(await screen.findByRole('button', { name: 'Set up OpenCode' })).toBeVisible()
+  expect(screen.queryByText('Found on this host')).toBeNull()
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:visit', 'list:shell:opening'])
+  expect(controls.reviewed).toEqual([])
+  expect(controls.launches).toEqual([])
+})
+
+it('drops a late refresh result when setup authority ends', async () => {
+  const { controls, port, open } = setup(owner(), { ...list, rows: [] })
+  const page = open()
+  await screen.findByRole('button', { name: 'Refresh setup' })
+  let release: () => void = () => { throw new Error('No refresh') }
+  vi.spyOn(port, 'setupList').mockImplementationOnce(() => new Promise((resolve) => {
+    release = () => { resolve({ ...list, visit: 'late' }) }
+  }))
+  await press('Refresh setup')
+  page.rerender(<AgentSetup prompt={null} port={port} session="shell" opening="opening" openings={openings} />)
+  await act(async () => { release() })
+  expect(screen.queryByRole('group', { name: 'Agent setup' })).toBeNull()
+  expect(document.body).not.toHaveTextContent('OpenCode')
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:visit', 'cancel:late'])
+  expect(controls.launches).toEqual([])
+})

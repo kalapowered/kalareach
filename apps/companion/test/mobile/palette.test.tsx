@@ -82,10 +82,13 @@ function draw(state: PaletteState, armed: string | null = null, flying = false) 
 describe('the palette of starts', () => {
   it('draws_one_start_for_each_offer_with_the_rows_own_words', () => {
     draw(STARTS)
-    const group = screen.getByRole('group', { name: 'Start an agent' })
+    const group = screen.getByRole('group', { name: 'Terminal shortcuts' })
     expect(group).toBeTruthy()
-    expect(screen.getByRole('button', { name: chipName(FIRST) })).toBeTruthy()
-    expect(screen.getByRole('button', { name: chipName(SECOND) })).toBeTruthy()
+    const heading = screen.getByText('Run in Terminal')
+    for (const offer of [FIRST, SECOND]) {
+      const control = screen.getByRole('button', { name: `Try ${offer.label}` })
+      expect(control.getAttribute('aria-describedby')).toBe(heading.id)
+    }
   })
 
   it('arms_the_offer_that_was_pressed_once', () => {
@@ -213,8 +216,8 @@ describe('the palette of starts', () => {
 describe('the lines that stand for the palette', () => {
   it('says_the_one_line_where_the_host_offers_no_agent_and_draws_no_start', () => {
     draw({ kind: 'no-offer' })
-    expect(screen.getByText('No agent is available to start here.')).toBeTruthy()
-    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    expect(screen.getByText('No terminal shortcuts for this session.')).toBeTruthy()
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
   })
 
   it('says_that_the_agent_shows_in_terminal_with_the_switchs_own_act', () => {
@@ -246,4 +249,15 @@ describe('the lines that stand for the palette', () => {
     draw({ kind: 'none' })
     expect(screen.queryByTestId('palette')).toBeNull()
   })
+})
+
+it('passes the offered command unchanged even when its label differs from the shell word', () => {
+  const alias = { ...FIRST, command: { arguments: ['my-alias'] } }
+  const view = draw({ kind: 'starts', offers: [alias], lit: true, words: null, act: false,
+    prompt: { generation: '7', revision: '3' } })
+  const control = screen.getByRole('button', { name: 'Try Claude Code' })
+  expect(view.onStart).not.toHaveBeenCalled()
+  settle()
+  activate(control)
+  expect(view.onStart).toHaveBeenCalledExactlyOnceWith(alias)
 })

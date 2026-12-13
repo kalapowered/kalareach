@@ -118,7 +118,7 @@ async function startSession(page: Page, surface: Surface, size: Size, agents: nu
   await openSheet(page)
   await page.getByRole('button', { name: 'Start' }).click()
   await expect(page.locator('[data-pane]').first()).toHaveAttribute('data-pane', 'semantic')
-  await expect(page.getByRole('group', { name: 'Start an agent' })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Terminal shortcuts' })).toBeVisible()
 }
 
 /** After a start, the person chooses the terminal and takes control: the row of agents stands at the ready prompt. */
@@ -334,9 +334,9 @@ for (const surface of ['ios', 'android'] as const) {
     }) => {
       // Nothing is pressed after Start: the conversation shows, with the palette of the host's agents, and nothing is taken.
       await startSession(page, surface, size, 2)
-      const palette = page.getByRole('group', { name: 'Start an agent' })
-      await expect(palette.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
-      for (const name of ['Start Claude Code', 'Start Codex CLI']) {
+      const palette = page.getByRole('group', { name: 'Terminal shortcuts' })
+      await expect(palette.getByRole('button')).toHaveText(['Try Claude Code', 'Try Codex CLI'])
+      for (const name of ['Try Claude Code', 'Try Codex CLI']) {
         const control = palette.getByRole('button', { name })
         await control.scrollIntoViewIfNeeded()
         await expect.poll(() => reached(control), { message: `a touch at the centre of ${name}` }).toBe(true)
@@ -356,13 +356,13 @@ for (const surface of ['ios', 'android'] as const) {
       // count the lines of and is not in the low-room state at any size: the row, which gives way first in low
       // room, stands at the largest text as at the default.
       await expect(page.locator('.m-session')).not.toHaveAttribute('data-low-room')
-      const row = page.getByRole('group', { name: 'Start an agent' })
+      const row = page.getByRole('group', { name: 'Terminal shortcuts' })
       await expect(row).toBeVisible()
-      await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+      await expect(row.getByRole('button')).toHaveText(['Try Claude Code', 'Try Codex CLI'])
       // The room's own check, with the row standing as a part of the foot and before any scroll of ours: nothing of
       // the foot is cut, covered or out of reach at this size.
       await expectGivingWay(page, await roomSums(page), `a started session with the row of agents, ${size.name}`)
-      for (const name of ['Start Claude Code', 'Start Codex CLI']) {
+      for (const name of ['Try Claude Code', 'Try Codex CLI']) {
         const control = row.getByRole('button', { name })
         await control.scrollIntoViewIfNeeded()
         await expect.poll(() => reached(control), { message: `a touch at the centre of ${name}` }).toBe(true)
@@ -374,8 +374,8 @@ for (const surface of ['ios', 'android'] as const) {
     // starts are live.
     test(`launches once from a press on the palette and ends in the terminal, ${size.name}, ${surface}`, async ({ page }) => {
       await startSession(page, surface, size, 2)
-      const palette = page.getByRole('group', { name: 'Start an agent' })
-      const start = palette.getByRole('button', { name: 'Start Claude Code' })
+      const palette = page.getByRole('group', { name: 'Terminal shortcuts' })
+      const start = palette.getByRole('button', { name: 'Try Claude Code' })
       await expect(start).toBeEnabled()
       await page.waitForTimeout(SETTLE_MS + 100)
       await start.click()
@@ -399,7 +399,7 @@ for (const surface of ['ios', 'android'] as const) {
 
     test(`launches from a start pressed from the keyboard, ${size.name}, ${surface}`, async ({ page }) => {
       await startSession(page, surface, size, 2)
-      const start = page.getByRole('group', { name: 'Start an agent' }).getByRole('button', { name: 'Start Claude Code' })
+      const start = page.getByRole('group', { name: 'Terminal shortcuts' }).getByRole('button', { name: 'Try Claude Code' })
       await expect(start).toBeEnabled()
       await page.waitForTimeout(SETTLE_MS + 100)
       await start.focus()
@@ -424,7 +424,7 @@ for (const surface of ['ios', 'android'] as const) {
     await startSession(page, surface, TWICE, null)
     await reachTheRow(page)
     await expect(page.locator('.m-session')).not.toHaveAttribute('data-low-room')
-    const row = page.getByRole('group', { name: 'Start an agent' })
+    const row = page.getByRole('group', { name: 'Terminal shortcuts' })
     await expect(row).toBeVisible()
     await expect(row.getByRole('button').first()).toBeEnabled()
     const read = await row.evaluate((node) => ({
@@ -475,8 +475,8 @@ for (const surface of ['ios', 'android'] as const) {
     )
     expect(takes, 'no take was made by the screen').toBe(0)
     // The row of agents follows control: it stands in its place, dimmed, and nothing in it is pressed.
-    const dimmed = page.getByRole('group', { name: 'Start an agent' }).getByRole('button')
-    await expect(dimmed).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+    const dimmed = page.getByRole('group', { name: 'Terminal shortcuts' }).getByRole('button')
+    await expect(dimmed).toHaveText(['Try Claude Code', 'Try Codex CLI'])
     for (const control of await dimmed.all()) await expect(control).toBeDisabled()
   })
 

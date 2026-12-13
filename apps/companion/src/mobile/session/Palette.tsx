@@ -173,6 +173,7 @@ export function Palette({
     case 'starts':
       return (
         <div className="m-palette" data-testid="palette" data-state={lit ? 'lit' : 'unlit'}>
+          <p className="m-caption" id={headingId}>Run in Terminal</p>
           <div className="m-starts" role="group" aria-label={CHIPS_NAME}>
             {state.offers.map((offer) => (
               <CommitButton
@@ -180,7 +181,7 @@ export function Palette({
                 data-offer={offer.plugin_id}
                 disabled={!lit}
                 guard={guard}
-                aria-describedby={!lit && words !== null ? reasonId : undefined}
+                aria-describedby={lit ? headingId : words !== null ? reasonId : undefined}
                 style={{ minBlockSize: size }}
                 onCommit={() => {
                   onStart(offer)
