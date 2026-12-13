@@ -146,7 +146,7 @@ struct World {
     controller: Arc<ControllerIdentity>,
     boot: kr_protocol::identity::BootIdentity,
     machine: Machine,
-    _serving: kr_ipc::testing::Serving,
+    serving: tokio::task::AbortHandle,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -221,9 +221,9 @@ async fn world(script: &str, with_floor: bool) -> World {
     );
     // What the launch specification of a worker its daemon tells does before the endpoint serves.
     service.hold_local_access_until_told();
-    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
+    let serving = tokio::spawn(Arc::clone(&service).serve(listener)).abort_handle();
     World {
-        _serving: serving,
+        serving,
         _temp: temp,
         service,
         runtime,
@@ -233,6 +233,16 @@ async fn world(script: &str, with_floor: bool) -> World {
         controller,
         boot,
         machine,
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        if std::thread::panicking() && !self.serving.is_finished() {
+            // A poisoned lock must not replace the original failure.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.close()));
+        }
+        self.serving.abort();
     }
 }
 
@@ -406,6 +416,7 @@ impl World {
         // records the closure, even on the fixture with one executor thread.
         tokio::task::block_in_place(|| {
             let bound = Duration::from_secs(20);
+            let deadline = std::time::Instant::now() + bound;
             let mut session = self.runtime.session_within(bound).expect("fixture session");
             let (_, gate) = self.runtime.close_locked(
                 &mut session,
@@ -413,13 +424,28 @@ impl World {
             );
             drop(session);
             gate.release();
-            let began = std::time::Instant::now();
             while self
                 .runtime
                 .try_session()
                 .is_none_or(|session| session.closure().is_none())
             {
-                assert!(began.elapsed() < bound, "fixture closure timed out");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "fixture closure timed out"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The monitor can still be asleep after the drain writes its record.
+            self.serving.abort();
+            assert!(
+                self.runtime.stop_tasks_for_tests(deadline),
+                "fixture tasks did not stop"
+            );
+            while !self.serving.is_finished() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "fixture server did not stop"
+                );
                 std::thread::sleep(Duration::from_millis(10));
             }
         });
@@ -1774,7 +1800,17 @@ async fn the_second_statement_meets_a_pending_withdrawal(
     } else {
         closed(2)
     };
-    let (acknowledged, _daemon_end) = start_the_statement(daemon, first);
+    // The second connection replaces this one while its answer is on hold.
+    // Keep the original task so teardown can check how it ended.
+    let acknowledged = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&acknowledged);
+    let pending = tokio::spawn(async move {
+        let answer = daemon.announce_local_access(first).await;
+        if answer.is_ok() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        answer
+    });
     let waiting = Arc::clone(&world.service);
     let answered = Arc::clone(&acknowledged);
     if !holds_by(deadline, move || {
@@ -1802,6 +1838,10 @@ async fn the_second_statement_meets_a_pending_withdrawal(
         return Err("the statement never reached the end of its wait");
     }
 
+    if pending.is_finished() {
+        return Err("the first connection ended before its replacement");
+    }
+
     // The second statement arrives while the first has not run its withdrawal.
     let (second, statement) = if repeated {
         (world.authority(generation).await, first)
@@ -1822,6 +1862,12 @@ async fn the_second_statement_meets_a_pending_withdrawal(
         .await
         .expect("the session is read");
     go_statement.send(()).expect("lets the first statement go");
+    match ends_by(deadline, pending).await {
+        Some(Ok(Ok(_) | Err(kr_ipc::IpcError::PeerClosed))) => {}
+        Some(Ok(Err(_))) => return Err("the replaced connection failed"),
+        Some(Err(_)) => return Err("the first statement task failed"),
+        None => return Err("the first statement did not end after replacement"),
+    }
     let window = tokio::task::spawn_blocking(move || {
         attach_ended
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
