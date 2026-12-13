@@ -615,10 +615,48 @@ impl Session {
         Self::open_with(config, backend, None)
     }
 
+    /// Writes a fixture to an exclusively created journal before migration and the first read.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an existing store or an unavailable journal.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn open_with_initial_journal(
+        config: SessionConfig,
+        prepare: impl FnOnce(&std::path::Path),
+    ) -> Result<Self> {
+        if config.journal_path.is_none() {
+            return Err(WorkerError::InvalidArgument(
+                "the fixture needs a journal path".to_owned(),
+            ));
+        }
+        Self::open_stores(
+            config,
+            Self::native_backend(),
+            Some(0),
+            Some(Box::new(prepare)),
+        )
+    }
+
     fn open_with(
+        config: SessionConfig,
+        backend: kr_term::policy::Backend,
+        launch_generation: Option<u64>,
+    ) -> Result<Self> {
+        Self::open_stores(
+            config,
+            backend,
+            launch_generation,
+            #[cfg(any(test, feature = "testing"))]
+            None,
+        )
+    }
+
+    fn open_stores(
         mut config: SessionConfig,
         backend: kr_term::policy::Backend,
         launch_generation: Option<u64>,
+        #[cfg(any(test, feature = "testing"))] prepare: Option<crate::journal::InitialJournal<'_>>,
     ) -> Result<Self> {
         // The creation geometry is admitted here rather than only inside the terminal, so a
         // request that breaks more than one of section 8's three constraints is told about all of
@@ -674,6 +712,8 @@ impl Session {
             }
         })?;
         let recovered = existing_journal || !new_spool;
+        #[cfg(any(test, feature = "testing"))]
+        let require_fixture = prepare.is_some();
         let opened = if recovered {
             match config.journal_path.as_deref() {
                 Some(path) => Journal::open_existing(path),
@@ -685,10 +725,14 @@ impl Session {
             Journal::for_launch(
                 config.journal_path.as_deref(),
                 launch_generation.unwrap_or(0),
+                #[cfg(any(test, feature = "testing"))]
+                prepare,
             )
         };
         let (mut journal, mut journal_failure) = match opened {
             Ok(journal) => (Some(journal), None),
+            #[cfg(any(test, feature = "testing"))]
+            Err(error) if require_fixture => return Err(error),
             Err(error @ WorkerError::PreconditionFailed { .. }) => return Err(error),
             Err(error) => (None, Some(error.to_string())),
         };

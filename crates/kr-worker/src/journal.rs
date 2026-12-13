@@ -469,6 +469,9 @@ fn continuous_floor() -> i64 {
     .unwrap_or(i64::MAX)
 }
 
+#[cfg(any(test, feature = "testing"))]
+pub(crate) type InitialJournal<'a> = Box<dyn FnOnce(&std::path::Path) + 'a>;
+
 impl Journal {
     /// Opens a journal on disk.
     ///
@@ -560,7 +563,11 @@ impl Journal {
         Ok(false)
     }
 
-    pub(crate) fn for_launch(path: Option<&std::path::Path>, generation: u64) -> Result<Self> {
+    pub(crate) fn for_launch(
+        path: Option<&std::path::Path>,
+        generation: u64,
+        #[cfg(any(test, feature = "testing"))] prepare: Option<InitialJournal<'_>>,
+    ) -> Result<Self> {
         let Some(path) = path else {
             return Self::prepare(
                 Connection::open_in_memory().map_err(unavailable)?,
@@ -582,6 +589,10 @@ impl Journal {
                 });
             }
             Err(error) => return Err(unavailable_detail_owned(error.to_string())),
+        }
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(prepare) = prepare {
+            prepare(path);
         }
         Self::prepare(
             kr_flush::release::open_connection(path, None).map_err(unavailable)?,
