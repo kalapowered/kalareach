@@ -4497,6 +4497,14 @@ impl WorkerService {
             // must stop it. One produced afterwards is a refusal, and the caller is owed that
             // refusal rather than a socket that closed.
             let protected = !withdrawn.is_set();
+            // Mark before dispatch. The handler can wait for the session or
+            // the broker, and a second task can hold the writer afterwards.
+            let mut privacy = match &next {
+                Next::Frame(ControlFrame::Request(request)) if !state.facts.controller => {
+                    ReadPrivacy::for_method(&self, request.method.method())
+                }
+                _ => None,
+            };
             // The request this iteration answers, when it is one that was recorded as waiting
             // (a request or a mutation, and a prepared action's second pass). Only the end of
             // such a request counts it off; a response to a frame that carries no recorded
@@ -4790,10 +4798,22 @@ impl WorkerService {
                 let written = !stream_broken
                     && tokio::time::timeout(
                         crate::runtime::ACCEPTANCE_WRITE_TIMEOUT,
-                        write_frame(&writable, &writer, &reply, &withdrawn, protected),
+                        write_frame_held(
+                            &writable,
+                            &writer,
+                            &reply,
+                            &withdrawn,
+                            protected,
+                            None,
+                            privacy.as_mut(),
+                        ),
                     )
                     .await
                     .unwrap_or_default();
+                if privacy.is_some_and(|read| read.withheld && read.method == Method::AgentSnapshot)
+                {
+                    state.semantic_snapshots = SemanticSnapshots::default();
+                }
                 // Whatever came of it, a final answer to a recorded request has been dealt with:
                 // written, replaced by its refusal, or dropped with the connection. An interim
                 // keepalive is not an answer.
@@ -12625,6 +12645,7 @@ impl WorkerService {
         let filter = Self::history_of(caller, Method::AgentSnapshot, "an agent snapshot")?;
         let lane = self.broker.observation();
         let mark = lane.privacy_mark();
+        state.semantic_snapshots.at_mark(mark);
         let reading = SnapshotReading {
             reader: SnapshotReader::of(caller),
             application_instance_id: params.subject.application_instance_id,
@@ -14609,12 +14630,21 @@ const MAX_SNAPSHOTS_READ: usize = 32;
 /// snapshot of its own.
 #[derive(Debug, Default)]
 struct SemanticSnapshots {
+    privacy: Option<crate::broker::observation::PrivacyMark>,
     reading: std::collections::BTreeMap<SnapshotReading, Reading>,
     /// The order readings were last continued in.
     continued: u64,
 }
 
 impl SemanticSnapshots {
+    // A node from a previous privacy epoch cannot continue a new snapshot.
+    fn at_mark(&mut self, mark: crate::broker::observation::PrivacyMark) {
+        if self.privacy != Some(mark) {
+            self.reading.clear();
+            self.privacy = Some(mark);
+        }
+    }
+
     /// Returns what the snapshot a request from `from_node` continues has carried, or nothing
     /// when the request begins a snapshot.
     fn carried_before(
@@ -15014,7 +15044,80 @@ async fn write_frame_unless(
     protected: bool,
     abandoned: Option<&mut tokio::sync::oneshot::Receiver<()>>,
 ) -> bool {
-    write_frame_held(writable, writer, frame, withdrawn, protected, abandoned).await
+    write_frame_held(
+        writable, writer, frame, withdrawn, protected, abandoned, None,
+    )
+    .await
+}
+
+struct ReadPrivacy<'a> {
+    service: &'a WorkerService,
+    method: Method,
+    generation: Option<crate::privacy::PrivacyGeneration>,
+    observation: crate::broker::observation::PrivacyMark,
+    withheld: bool,
+}
+
+impl<'a> ReadPrivacy<'a> {
+    fn for_method(service: &'a WorkerService, method: Option<Method>) -> Option<Self> {
+        let method = method?;
+        if !matches!(method, Method::SessionRead | Method::AgentSnapshot) {
+            return None;
+        }
+        Some(Self {
+            service,
+            method,
+            generation: service
+                .runtime
+                .try_session()
+                .map(|session| session.privacy().generation()),
+            observation: service.broker.observation().privacy_mark(),
+            withheld: false,
+        })
+    }
+
+    // Privacy changes take this same session lock. Never wait for it while
+    // holding the writer, or keep it while waiting for socket readiness.
+    fn current(&self) -> Option<std::sync::MutexGuard<'a, Session>> {
+        let session = self.service.runtime.try_session()?;
+        (self.generation == Some(session.privacy().generation())
+            && self.service.broker.observation().privacy_mark() == self.observation)
+            .then_some(session)
+    }
+
+    // Prepare the replacement outside both locks. Preserve refusals and
+    // session metadata. No part of an old snapshot can be continued.
+    fn replacement(&self, frame: &ControlFrame) -> kr_ipc::Result<Option<Vec<u8>>> {
+        let ControlFrame::Response(Response {
+            request_id,
+            outcome: Outcome::Ok(value),
+        }) = frame
+        else {
+            return Ok(None);
+        };
+        let replacement = match self.method {
+            Method::SessionRead => {
+                let mut read: SessionReadResult =
+                    value.to_typed().map_err(kr_protocol::frame::FrameError::Cbor)?;
+                if read.session.application.take().is_none()
+                    && !read.last_command_block.is_present()
+                {
+                    return Ok(None);
+                }
+                read.last_command_block = Nullable::null();
+                respond(*request_id, encode(&read))
+            }
+            Method::AgentSnapshot => respond(
+                *request_id,
+                Err(WorkerError::JournalUnavailable {
+                    detail: "The worker could not verify privacy for this snapshot. Request a new snapshot."
+                        .to_owned(),
+                }),
+            ),
+            _ => unreachable!("only local session and agent reads have a privacy mark"),
+        };
+        kr_ipc::framed::FrameWriter::encode(StreamKind::Control, &replacement).map(Some)
+    }
 }
 
 /// [`write_frame_unless`], holding a local connection's frames to the local owner's lease.
@@ -15031,7 +15134,16 @@ async fn write_frame_held(
     withdrawn: &Withdrawal,
     protected: bool,
     mut abandoned: Option<&mut tokio::sync::oneshot::Receiver<()>>,
+    mut privacy: Option<&mut ReadPrivacy<'_>>,
 ) -> bool {
+    let mut withheld = match privacy
+        .as_ref()
+        .map(|read| read.replacement(frame))
+        .transpose()
+    {
+        Ok(replacement) => replacement.flatten(),
+        Err(_) => return false,
+    };
     let Ok(mut bytes) = kr_ipc::framed::FrameWriter::encode(StreamKind::Control, frame) else {
         return false;
     };
@@ -15105,6 +15217,7 @@ async fn write_frame_held(
                             return false;
                         };
                         bytes = replacement;
+                        withheld = None;
                         hold = None;
                     }
                     crate::local_gate::Verdict::Replace(_) | crate::local_gate::Verdict::Stop => {
@@ -15128,6 +15241,28 @@ async fn write_frame_held(
             if !offered && sender.is_mid_frame() {
                 return false;
             }
+            let _session = if let Some(read) = privacy.as_mut()
+                && withheld.is_some()
+            {
+                if let Some(current) = read.current() {
+                    Some(current)
+                } else {
+                    // A partial frame has no safe suffix. No later writer can
+                    // continue it or interleave a different frame with it.
+                    if begun {
+                        return false;
+                    }
+                    if offered {
+                        sender.withdraw_unstarted();
+                        offered = false;
+                    }
+                    bytes = withheld.take().expect("prepared replacement");
+                    read.withheld = true;
+                    None
+                }
+            } else {
+                None
+            };
             // A local connection's frame is offered a piece at a time, and the lease is asked
             // again before each transport write: one attempt can take several, and the lease can
             // end between them. The refusal that stops an attempt is acted on at the top of the
@@ -16628,6 +16763,25 @@ mod tests {
             "an ended snapshot"
         );
         assert!(snapshots.reading.is_empty());
+    }
+
+    #[test]
+    fn an_old_continuation_cannot_charge_a_new_snapshot() {
+        let lane = crate::broker::observation::ObservationLane::new();
+        let mut snapshots = SemanticSnapshots::default();
+        snapshots.at_mark(lane.privacy_mark());
+        snapshots.after(reading("device:a", 1), &part(5, Some(900)));
+        let continuation = |snapshots: &SemanticSnapshots| {
+            snapshots
+                .carried_before(&reading("device:a", 1), Some(5))
+                .bytes
+        };
+        snapshots.at_mark(lane.privacy_mark());
+        assert_eq!(continuation(&snapshots), 900);
+        lane.set_private(true);
+        lane.set_private(false);
+        snapshots.at_mark(lane.privacy_mark());
+        assert_eq!(continuation(&snapshots), 0, "stale continuation");
     }
 
     /// Past its ceiling a connection lets go of the reading continued longest ago, and keeps the
