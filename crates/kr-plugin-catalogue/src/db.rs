@@ -1002,6 +1002,17 @@ impl Records<'_> {
             .map_err(|source| self.failure(&source))
     }
 
+    pub(crate) fn has_seed_decision(
+        &self,
+        environment: EnvironmentId,
+        plugin: &PluginId,
+    ) -> CatalogueResult<bool> {
+        Ok(
+            self.has_setting(&format!("{}{plugin}", crate::seed::SEED_INSTALLED))?
+                || self.has_setting(&crate::seed::scoped_decision(environment, plugin))?,
+        )
+    }
+
     // Older shared stores have only the global key, even after an uninstall. Keep it
     // until upgrades from those stores end. A controller still uses the global key.
     pub(crate) fn seed_decided(
@@ -1820,8 +1831,7 @@ impl Changes<'_> {
                 continue;
             }
             let name = format!("{}{plugin}", crate::seed::SEED_INSTALLED);
-            if self.setting(&name)?.is_none() && self.installation(environment, &plugin)?.is_none()
-            {
+            if !self.has_setting(&name)? && self.installation(environment, &plugin)?.is_none() {
                 self.put_setting(&name, "left")?;
                 if candidate.is_some() {
                     break;
@@ -1849,6 +1859,16 @@ impl Changes<'_> {
             .transaction
             .execute_batch(&format!("PRAGMA user_version = {MARKED_SCHEMA_VERSION}"))
             .map_err(|source| self.0.failure(&source))
+    }
+
+    // A decision we cannot read still prevents a new installation. Removing
+    // the root only retires decisions that the old seed marked installed.
+    pub(crate) fn clear_seed_installation(&self, name: &str) -> CatalogueResult<()> {
+        self.execute(
+            "DELETE FROM settings WHERE name = ?1 AND value = 'installed'",
+            params![name],
+        )?;
+        Ok(())
     }
 
     /// Removes one named setting.

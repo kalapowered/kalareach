@@ -6284,6 +6284,19 @@ mod concurrent_seeds {
                 Some(new.highest_root()),
                 "malformed decision must not keep the old root"
             );
+            assert!(
+                outcome.failure.is_none(),
+                "the retained decision must not interrupt the new seed: {}",
+                outcome.report()
+            );
+            assert_eq!(
+                catalogue
+                    .active(&RepositoryId::new("official").unwrap())
+                    .unwrap()
+                    .unwrap()
+                    .index_digest,
+                new.index_digest()
+            );
             assert!(outcome.installed.is_empty());
             assert!(!installed(&catalogue).unwrap().enabled);
             assert_eq!(

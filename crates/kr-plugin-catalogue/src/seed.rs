@@ -29,7 +29,7 @@ use tough::schema::{RoleType, Root, Signed};
 
 use crate::authority::{Authority, Effect, committed};
 use crate::ceiling::InstallationGrant;
-use crate::db::Records;
+use crate::db::{Changes, Records};
 use crate::error::{CatalogueError, CatalogueResult};
 use crate::install::Installation;
 use crate::repository::{CapabilityCeiling, Enrolment, EnrolmentKey, RepositoryId, RepositoryKind};
@@ -974,6 +974,25 @@ fn owners_enrolment(
     Ok(None)
 }
 
+// Both root-change transactions must account for the installations and
+// retirements visible under their own write lock.
+fn disable_tester_releases(
+    changes: &Changes<'_>,
+    key: &EnrolmentKey,
+    installations: &mut [Installation],
+) -> CatalogueResult<bool> {
+    let mut changed = false;
+    for installation in installations {
+        if installation.enrolment == *key && installation.enabled {
+            installation.enabled = false;
+            changes.install(installation)?;
+            changed = true;
+        }
+    }
+    changed |= changes.empty_retired_of(key)?;
+    Ok(changed)
+}
+
 impl Catalogue {
     /// Reads the history for one exact release without granting authority.
     ///
@@ -1216,13 +1235,11 @@ impl Catalogue {
     /// and the seed's record of each package it had installed, so that the seed that follows enrols
     /// the bundle's own root afresh, and it leaves the record of the key's tester origin: the old
     /// installations and retired releases keep reading as the tester catalogue's, and this build
-    /// honours nothing of them, for as long as one of them exists. A restart between the two finds
-    /// the enrolment still marked and still not trusted, with nothing left to disable, so the
-    /// first changes nothing and the second runs; a restart after the second finds no enrolment of
-    /// that root. No grant reaches the new root: the old installation is not the one an install
-    /// from the new root is compared with, so every grant is asked again. The way back is the
-    /// owner's confirmed install of the new package, which takes the old installation's disabled
-    /// state, and then an enable.
+    /// honours nothing of them, for as long as one of them exists. Both commits disable any
+    /// installations they find, including those another writer added between commits. A restart
+    /// after the second finds no enrolment of that root. The owner must confirm the grants
+    /// again when installing from the new root. The new installation inherits the disabled
+    /// state of the previous one until the owner enables it.
     ///
     /// An enrolment that the owner removed is not touched: it has no root to compare, and admission
     /// already leaves out what came through it.
@@ -1253,15 +1270,8 @@ impl Catalogue {
                 &*self.broker,
                 &mut Change::new(&SeedAuthority),
                 |changes| {
-                    let mut changed = false;
-                    for mut installation in changes.installations()? {
-                        if installation.enrolment == key && installation.enabled {
-                            installation.enabled = false;
-                            changes.install(&installation)?;
-                            changed = true;
-                        }
-                    }
-                    changed |= changes.empty_retired_of(&key)?;
+                    let changed =
+                        disable_tester_releases(changes, &key, &mut changes.installations()?)?;
                     if changed {
                         changes.raise_admission_revision()?;
                     }
@@ -1279,8 +1289,12 @@ impl Catalogue {
                     let Some(current) = changes.enrolment_by_key(&key)? else {
                         return Ok((Vec::new(), Transition::SeedRecorded));
                     };
+                    // An installation can arrive or be enabled between the
+                    // commits. Removal itself raises the admission revision.
+                    let mut installations = changes.installations()?;
+                    disable_tester_releases(changes, &key, &mut installations)?;
                     let mut installed = Vec::new();
-                    for installation in changes.installations()? {
+                    for installation in installations {
                         if installation.enrolment != key {
                             continue;
                         }
@@ -1293,9 +1307,7 @@ impl Catalogue {
                             }
                             _ => scoped_decision(installation.environment_id, &plugin),
                         };
-                        if changes.setting(&name)?.as_deref() == Some("installed") {
-                            changes.delete_setting(&name)?;
-                        }
+                        changes.clear_seed_installation(&name)?;
                         installed.push(plugin);
                     }
                     changes.remove_enrolment(&key)?;
@@ -1485,15 +1497,20 @@ impl Catalogue {
     ) -> CatalogueResult<Seeded> {
         let plugin_id = &package.plugin_id;
         let (existing, recorded) = self.db.read(|records| {
-            Ok((
-                records.installation(environment_id, plugin_id)?,
-                records.seed_decided(environment_id, plugin_id)?,
-            ))
+            let existing = records.installation(environment_id, plugin_id)?.is_some();
+            // A retained installation is never replaced. Its decision can stay
+            // opaque without interrupting seeding of other packages.
+            let recorded = if existing {
+                records.has_seed_decision(environment_id, plugin_id)?
+            } else {
+                records.seed_decided(environment_id, plugin_id)?
+            };
+            Ok((existing, recorded))
         })?;
         if recorded {
             return Ok(Seeded::Settled);
         }
-        if existing.is_some() {
+        if existing {
             self.record_left(environment_id, plugin_id)?;
             return Ok(Seeded::Left);
         }
@@ -1648,7 +1665,7 @@ impl Catalogue {
             &*self.broker,
             &mut Change::new(&SeedAuthority),
             |changes| {
-                if !changes.seed_decided(environment_id, plugin_id)? {
+                if !changes.has_seed_decision(environment_id, plugin_id)? {
                     changes.record_seed_decision(
                         self.environment,
                         environment_id,
