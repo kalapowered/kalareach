@@ -181,8 +181,12 @@ A prompt sent from a draft to the host on this computer carries its text only, s
 
 Nothing that needs a right is offered before the connection has said what it
 may do. The launch surface is read again every few seconds while a session is on screen, when the
-person takes control or gives it back, and after a launch. A button drawn at one prompt stays
-disabled once the prompt moves, until the person says they have looked at it. A launch quotes the
+person takes control or gives it back, and after a launch.
+On desktop, if the prompt changes, your shortcuts won't work until you've reviewed the new
+prompt. On phone, Chat will use the prompt that was verified when you used the shortcut (or the
+first Terminal verifies if Chat had no verified prompt). If the prompt, input buffer or working
+directory changes before submission, the phone cancels the attempt.
+A launch quotes the
 prompt generation and the buffer revision of the newest read, and the host refuses a quote that has
 gone stale before anything is typed; every button is then disabled until the surface is read again.
 A launch whose outcome the editor could not confirm is not reported as nothing typed.
@@ -232,7 +236,9 @@ wheel sideways) and so does a drag; on the phone, a one-finger drag. Four button
 Right, move it a page at a time for a keyboard or a screen reader, and each is disabled where the
 window can go no further. On a phone with larger text they wrap onto a second line.
 
-Take control is the only way in, and its label says it is a takeover. The view asks the session for
+Use “Take control” to take input from another view. A shortcut in Chat will only try to take
+control if no one has control.
+The view asks the session for
 its one input lease, which takes the keys from whoever held them, and a window in the history comes
 back to the live screen. While the session answers, the view says it is asking. Once it has control,
 the program gets the wheel on both platforms, as wheel events at the session's cell under the
@@ -1052,15 +1058,16 @@ A hand-over asks the host to describe the plan and put it to the owner devices, 
 ## Saved launch commands
 
 A host keeps a list of launch commands beside the agents it offers: each has a label, a program and
-separate arguments. They are drawn on the launch surface in a group headed "Saved commands" under the
-installed agents, each with its program shown under its label, so a command labelled like an
-installed agent is never taken for it; a saved command whose label equals an agent's is drawn in
-this group with its program. The host keeps the list in a store of its own, `launch-commands.json`
+separate arguments.
+To help distinguish saved commands from agent shortcuts (in case you give them the same label),
+the program is shown under each command’s label in “Saved commands” on desktop.
+The host keeps the list in a store of its own, `launch-commands.json`
 in the environment's state directory, with a revision that is a random non-zero number made for
 each change. The revision is compared for equality only. A release that does not name the store
 leaves the file alone, so a rollback keeps the list and hides the buttons until the next update.
 
-**What a press sends.** A saved command is pressed by the rules of an installed agent: the button is
+**What a press sends.** The same launch rules apply to a saved command and an agent shortcut on the desktop.
+The button is
 lit only at a verified empty prompt, on the link that holds the session's input, and the press quotes
 the prompt generation and the buffer revision of the newest read. The vector the press sends is the
 program and then the arguments, as saved; it goes through `shell.launch` unchanged. The page draws
