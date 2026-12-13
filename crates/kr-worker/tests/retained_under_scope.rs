@@ -36,7 +36,6 @@ use kr_protocol::receipt::{ActionReadParams, ActionReadResult, ReceiptResponse, 
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{CanonicalSet, DurationMs, Nullable, TimestampMs, U64, Uuid};
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
-use kr_worker::journal::Journal;
 use kr_worker::questions::Now;
 use kr_worker::questions::binding::VerifiedSource;
 use kr_worker::runtime::SessionRuntime;
@@ -439,10 +438,19 @@ fn held(host: &Host, question_id: QuestionId) -> Question {
 
 /// The bytes the journal keeps as an action's result.
 fn kept(host: &Host, actor: &ActorId, action_id: ActionId) -> Option<Vec<u8>> {
-    Journal::open_read_only(&host.journal_path)
-        .expect("the journal opens")
-        .read_result(actor, action_id)
-        .expect("the result reads")
+    use rusqlite::OptionalExtension as _;
+    rusqlite::Connection::open_with_flags(
+        &host.journal_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("the journal opens")
+    .query_row(
+        "SELECT result FROM results WHERE actor_id = ?1 AND action_id = ?2",
+        rusqlite::params![actor.as_str(), action_id.get().as_bytes().as_slice()],
+        |row| row.get(0),
+    )
+    .optional()
+    .expect("the stored result reads")
 }
 
 fn resolved(value: ParamsValue) -> QuestionResolveResult {

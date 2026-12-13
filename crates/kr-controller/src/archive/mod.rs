@@ -1441,20 +1441,11 @@ impl ArchiveService {
             .ok_or_else(|| {
                 ControllerError::InvalidArgument(format!("no receipt for action {action_id}"))
             })?;
-        // A journal whose own record says privacy mode is on holds no result its reader may be
-        // shown, whatever the daemon's privacy mode says now: what it still holds is a remnant the
-        // next recovery or collection takes out, and it is not served in the meantime.
-        let withheld = journal
-            .read_privacy()
-            .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?
-            .is_some_and(|record| record.enabled);
-        let retained = if withheld {
-            None
-        } else {
-            journal
-                .read_result(actor_id, action_id)
-                .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?
-        };
+        // The journal verifies privacy in the same snapshot as the result.
+        // A missing or invalid row still permits the receipt's metadata.
+        let retained = journal
+            .read_result(actor_id, action_id)
+            .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
         Ok((receipt, retained))
     }
 

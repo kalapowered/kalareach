@@ -866,7 +866,7 @@ impl Session {
             engine.set_history_kept(false);
         }
         if let Some(journal) = journal.as_mut() {
-            journal.set_content_owed(privacy.is_enabled() || unresolved);
+            journal.set_content_fenced(privacy.is_enabled() || unresolved);
         }
         // The same reading decides whether facts are captured: a session that cannot say privacy
         // mode is off captures none.
@@ -5545,6 +5545,7 @@ impl Session {
             journal.record_privacy(generation.get(), false, now)?;
         }
         self.privacy = privacy;
+        self.settle_receipt_fence();
         self.forget_application();
         self.resume_retaining();
         // Read here, after the cleanup and the journal's write and not with the reading above:
@@ -5658,16 +5659,13 @@ impl Session {
         }
     }
 
-    /// Raises the fence on settled receipts' content while this session owes its removal or cannot
-    /// read whether privacy mode is on, and lowers it when neither is so.
-    ///
-    /// Called wherever the obligations change, so that the journal's readers answer from the
-    /// obligations as they stand ([`crate::journal::Journal::set_content_owed`]).
+    /// Finishing cleanup does not turn privacy off.
     fn settle_receipt_fence(&mut self) {
-        let owed =
-            self.privacy_cleanup.unresolved.is_some() || self.privacy_cleanup.receipts.is_some();
+        let fenced = self.privacy.is_enabled()
+            || self.privacy_cleanup.unresolved.is_some()
+            || self.privacy_cleanup.receipts.is_some();
         if let Some(journal) = self.journal.as_mut() {
-            journal.set_content_owed(owed);
+            journal.set_content_fenced(fenced);
         }
     }
 

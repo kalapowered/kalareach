@@ -296,13 +296,17 @@ fn a_journal_that_records_privacy_mode_serves_no_result_and_recovery_and_collect
                 .receipt(session_id, &actor, action, true)
                 .expect("reads the receipt")
         };
-        let envelope_on_disk = |session_id| {
-            Journal::open_read_only(archive.paths().journal_database(session_id))
-                .expect("reads")
-                .read_intent(&actor, action)
-                .expect("reads")
-                .is_some()
-        };
+        let envelope_on_disk =
+            |session_id| {
+                rusqlite::Connection::open_with_flags(
+                archive.paths().journal_database(session_id),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ).expect("open raw journal").query_row(
+                "SELECT intent IS NOT NULL FROM receipts WHERE actor_id = ?1 AND action_id = ?2",
+                rusqlite::params![actor.as_str(), action.get().as_bytes().as_slice()],
+                |row| row.get::<_, bool>(0),
+            ).expect("stored envelope")
+            };
         assert!(
             envelope_on_disk(private),
             "{entry}: the remnant is on the disk before the pass"
@@ -3178,4 +3182,45 @@ async fn a_crash_leaves_an_external_program_running_and_the_closure_says_it_coul
         kr_protocol::session::OwnershipCoverage::Incomplete,
         "{fenced:?}"
     );
+}
+
+#[test]
+fn archive_requires_an_affirmative_off_record_to_show_a_result() {
+    let (_temp, archive) = host();
+    let id = session();
+    let actor = ActorId::new("test:archive").expect("actor");
+    let action = kr_worker::journal::action_id_from([1; 16]);
+    journal_with_a_settled_receipt_holding_content(&archive, id, false);
+    let path = archive.paths().journal_database(id);
+    let stored = rusqlite::Connection::open(&path).expect("journal");
+    let read = || {
+        archive
+            .receipt(id, &actor, action, true)
+            .expect("receipt metadata")
+    };
+    let previous = read();
+    assert!(previous.result.0.is_some());
+    for sql in [
+        "DELETE FROM privacy",
+        "INSERT INTO privacy (id,generation,enabled,recorded_at_ms) VALUES (1,'unknown',0,0)",
+        "UPDATE privacy SET generation=2, enabled=3",
+    ] {
+        stored.execute_batch(sql).expect("damaged privacy");
+        let shown = read();
+        assert_eq!(shown.receipt, previous.receipt);
+        assert!(
+            shown.result.0.is_none(),
+            "archive returned a result without verified privacy"
+        );
+        let ownership = take(&archive, id);
+        archive
+            .recover_journal(&ownership)
+            .expect("recover metadata");
+        drop(ownership);
+        assert!(read().result.0.is_none());
+    }
+    stored
+        .execute_batch("UPDATE privacy SET generation=1, enabled=0")
+        .expect("restore");
+    assert_eq!(read(), previous, "recovery destroyed a disputed result");
 }

@@ -10073,3 +10073,69 @@ fn a_journal_without_the_channel_provenance_column_gets_it_when_opened() {
         "and the provenance is recorded with it"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_privacy_row_withholds_the_close_result_on_read_and_replay() {
+    let host = host().await;
+    let mut client = controller_client(&host).await;
+    let mutation = close_mutation(
+        &client,
+        &host,
+        DEFAULT_MUTATION_TTL.get(),
+        ParamsValue::empty(),
+    );
+    let action = mutation.action_id;
+    assert!(matches!(
+        send_mutation(&mut client, mutation.clone()).await,
+        Outcome::Ok(_)
+    ));
+    client.confirm_delivery(action).await.expect("confirm");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        host.service.runtime().wait_closed(),
+    )
+    .await
+    .expect("closed");
+    assert_eq!(
+        held_on_disk(&host.journal_path, action),
+        ("applied".to_owned(), true, true)
+    );
+    let db = rusqlite::Connection::open(&host.journal_path).expect("journal");
+    db.execute_batch("DELETE FROM privacy")
+        .expect("missing row");
+    let read = send_request(
+        &mut client,
+        Request {
+            request_id: RequestId::new(5),
+            method: Method::ActionRead.into(),
+            method_version: MethodVersion::V1,
+            params: ParamsValue::from_typed(&kr_protocol::receipt::ActionReadParams {
+                action_id: action,
+                session_id: None,
+            })
+            .expect("params"),
+        },
+    )
+    .await;
+    let Outcome::Ok(value) = read else {
+        panic!("action.read must keep metadata")
+    };
+    let shown: kr_protocol::receipt::ActionReadResult = value.to_typed().expect("read");
+    assert_eq!(shown.receipt.action_id, action);
+    assert_eq!(shown.receipt.state, ReceiptState::Applied);
+    assert!(
+        shown.result.as_ref().is_none(),
+        "action.read disclosed a close result"
+    );
+    let Outcome::Ok(duplicate) = send_mutation(&mut client, mutation).await else {
+        panic!("missing retained receipt")
+    };
+    let kept: kr_protocol::receipt::ReceiptResponse = duplicate
+        .to_typed()
+        .expect("duplicate must return metadata");
+    assert_eq!(kept.receipt, shown.receipt);
+    assert_eq!(
+        held_on_disk(&host.journal_path, action),
+        ("applied".to_owned(), true, true)
+    );
+}
