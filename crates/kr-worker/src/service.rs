@@ -15109,7 +15109,10 @@ struct ReadPrivacy<'a> {
 impl<'a> ReadPrivacy<'a> {
     fn for_method(service: &'a WorkerService, method: Option<Method>) -> Option<Self> {
         let method = method?;
-        if !matches!(method, Method::SessionRead | Method::AgentSnapshot) {
+        if !matches!(
+            method,
+            Method::SessionRead | Method::AgentSnapshot | Method::HistoryPage | Method::ActionRead
+        ) {
             return None;
         }
         Some(Self {
@@ -15162,7 +15165,31 @@ impl<'a> ReadPrivacy<'a> {
                         .to_owned(),
                 }),
             ),
-            _ => unreachable!("only local session and agent reads have a privacy mark"),
+            Method::HistoryPage => {
+                // Extend an existing gap from its original cursor and keep its cause.
+                let mut page: kr_protocol::recovery::HistoryPageResult =
+                    kr_cbor::from_canonical_value(value.as_value())
+                        .map_err(kr_protocol::frame::FrameError::Cbor)?;
+                if page.bytes.is_empty() {
+                    return Ok(None);
+                }
+                page.bytes = kr_protocol::scalars::Bytes::new(Vec::new());
+                page.oldest_retained_cursor = page.next_cursor;
+                page.gap = Nullable::some(kr_protocol::recovery::HistoryGap {
+                    from_cursor: page.gap.0.map_or(page.from_cursor, |gap| gap.from_cursor),
+                    to_cursor: page.next_cursor,
+                    cause: page.gap.0.and_then(|gap| gap.cause),
+                });
+                respond(*request_id, encode(&page))
+            }
+            Method::ActionRead => {
+                use crate::history_filter::retained::{member, with_member_nulled};
+                if matches!(member(value, "result"), Some(kr_cbor::CanonicalValue::Null)) {
+                    return Ok(None);
+                }
+                respond(*request_id, Ok(with_member_nulled(value, "result")))
+            }
+            _ => unreachable!("only local reads of retained content have a privacy mark"),
         };
         kr_ipc::framed::FrameWriter::encode(StreamKind::Control, &replacement).map(Some)
     }

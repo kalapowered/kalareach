@@ -250,3 +250,65 @@ async fn partial_receipt_after_a_cycle() {
 async fn partial_receipt_without_a_change() {
     exercise(Method::ActionRead, Pause::Partial, Change::None).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_withheld_page_extends_the_existing_gap_and_keeps_its_cause() {
+    use kr_protocol::recovery::HistoryGapCause;
+    use kr_worker::persistence::retention::OutputRetention;
+    let host = host().await;
+    {
+        let mut session = host.service.runtime().session();
+        for _ in 0..16 {
+            session.ingest_output(&[b'x'; 8192]).expect("output");
+        }
+        let held = session.retained_output_bytes();
+        let evicted = session.apply_output_retention(
+            OutputRetention {
+                session_cap_bytes: 1024,
+                ..OutputRetention::DEFAULT
+            },
+            held,
+            kr_ipc::now_ms(),
+            false,
+        );
+        assert!(!evicted.is_empty());
+    }
+    let params = HistoryPageParams {
+        session_id: host.session_id,
+        from_cursor: U64::new(7),
+        max_bytes: U64::new(1024),
+    };
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let before: HistoryPageResult =
+        within("original", client.request(Method::HistoryPage, &params))
+            .await
+            .expect("connected")
+            .expect("page")
+            .to_typed()
+            .expect("typed");
+    assert!(!before.bytes.is_empty());
+    let mut gap = before.gap.0.expect("evicted prefix");
+    assert_eq!(gap.from_cursor, params.from_cursor);
+    assert_eq!(gap.cause, Some(HistoryGapCause::SessionCapacity));
+    assert_eq!(gap.to_cursor, before.from_cursor);
+    let (arrived, go) = host.service.stall_read_reply();
+    let (reply, ()) = tokio::join!(
+        within("withheld", client.request(Method::HistoryPage, &params)),
+        async {
+            within("prepared", arrived).await.expect("armed");
+            change_privacy(&host, true);
+            go.send(()).expect("resume");
+        }
+    );
+    let after: HistoryPageResult = reply
+        .expect("connected")
+        .expect("page")
+        .to_typed()
+        .expect("typed");
+    gap.to_cursor = before.next_cursor;
+    assert!(after.bytes.is_empty());
+    assert_eq!(after.gap.0, Some(gap), "lost the prior gap or its cause");
+    assert_eq!(after.from_cursor, before.from_cursor);
+    assert_eq!(after.next_cursor, before.next_cursor);
+    assert_eq!(after.oldest_retained_cursor, before.next_cursor);
+}
