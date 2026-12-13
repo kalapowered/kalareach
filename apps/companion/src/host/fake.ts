@@ -764,7 +764,7 @@ export interface FakeHostControls {
   /** Every state the connection went through that is still kept for a replay, oldest first. */
   connectionHistory(): readonly ConnectionState[]
   /** Deliver a platform pause, or repeat an older notification. */
-  pauseShortcut(generation?: number): void
+  pauseShortcut(generation?: number): number
   readonly shortcutPresses: readonly (number | null)[]
   /**
    * The host withdrew the connection and the application replaced it with one the host admits: the
@@ -4728,6 +4728,7 @@ export function fakeHost(
     pauseShortcut(generation = foreground + 1) {
       foreground = Math.max(generation, foreground)
       for (const listen of shortcutPauses) listen(generation)
+      return shortcutPauses.size
     },
     replaceConnection() {
       replacements += 1

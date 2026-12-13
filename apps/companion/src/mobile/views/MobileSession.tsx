@@ -1156,13 +1156,23 @@ export function MobileSession({
     }
     const stopOpening = openings.subscribe(check)
     const stopConnection = port.watchConnection(check, () => interrupt())
-    const pauses = watch([port.onShortcutPause(interrupt)])
     return () => {
       stopOpening()
       stopConnection()
-      pauses.stop()
     }
   }, [interrupt, openings, port, sessionId, token])
+
+  useLayoutEffect(() => {
+    // Registration is asynchronous. A previous cleanup must only remove its own listener.
+    let current = true
+    const pauses = watch([port.onShortcutPause((foreground) => {
+      if (current) interrupt(foreground)
+    })])
+    return () => {
+      current = false
+      pauses.stop()
+    }
+  }, [interrupt, port])
   // What the bound agent says of its own terminal commands: the read is of the instance that is live now, and the
   // agent's name is the one its start control shows.
   const terminalRead = session.agent.terminalCommands

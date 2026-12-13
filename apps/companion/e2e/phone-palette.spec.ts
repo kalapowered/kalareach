@@ -869,7 +869,7 @@ for (const cause of ['hidden', 'pagehide', 'pause', 'native', 'rights', 'connect
         }
         Reflect.deleteProperty(document, 'visibilityState')
       } else if (how === 'native' || how === 'stale') {
-        host.pauseShortcut(1)
+        if (host.pauseShortcut(1) !== 1) throw new Error('expected one active pause listener')
       } else if (how === 'rights') {
         const rights = host.connectionHistory().at(-1)?.rights
         if (!rights?.includes('terminal.input')) throw new Error('no input right')
