@@ -69,6 +69,10 @@ async fn host() -> Host {
 }
 
 async fn serving(buffer: Option<usize>) -> Host {
+    serving_shell(buffer, "exec cat").await
+}
+
+async fn serving_shell(buffer: Option<usize>, script: &str) -> Host {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let environment_id = temp.environment_id();
@@ -98,7 +102,7 @@ async fn serving(buffer: Option<usize>) -> Host {
         display_number: DisplayNumber::new(1),
         // A shell that lasts as long as the session does: it ends when the session closes its
         // terminal, not at a time of its own.
-        shell: kr_worker::testing::posix_script("exec cat"),
+        shell: kr_worker::testing::posix_script(script),
         shell_mode: ShellMode::NativeCompat,
         worker_profile: WorkerProfile::HeadlessUser,
         desktop: DesktopBinding::none(),
