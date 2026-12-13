@@ -96,7 +96,7 @@ fn plant(host: &Host, spool: bool) -> SessionId {
             kr_worker::history::SpoolLayout::new(8, 1 << 20),
         )
         .expect("a spool");
-        history.append(OUTPUT);
+        history.append(OUTPUT).expect("append output");
     }
     session_id
 }
@@ -179,7 +179,7 @@ fn plant_recorded(
         kr_worker::history::SpoolLayout::new(8, 1 << 20),
     )
     .expect("a spool");
-    history.append(OUTPUT);
+    history.append(OUTPUT).expect("append output");
     session_id
 }
 

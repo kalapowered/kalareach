@@ -1974,7 +1974,7 @@ fn closed_session_in(
         layout,
     )
     .expect("a spool");
-    history.append(output);
+    history.append(output).expect("append output");
     session_id
 }
 

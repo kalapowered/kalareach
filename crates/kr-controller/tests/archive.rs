@@ -614,7 +614,7 @@ fn a_closed_sessions_retained_output_is_paged_from_its_spool() {
             kr_worker::history::SpoolLayout::new(8, 1 << 20),
         )
         .expect("a spool");
-        history.append(b"0123456789abcdef");
+        history.append(b"0123456789abcdef").expect("append output");
     }
     let page = archive.history_page(session_id, 0, 4096).expect("a page");
     assert_eq!(page.bytes.as_slice(), b"0123456789abcdef");
@@ -653,7 +653,7 @@ fn a_hole_inside_a_closed_sessions_retained_output_is_part_of_what_the_archive_r
         )
         .expect("a spool");
         for byte in *b"abcd" {
-            history.append(&[byte; 8]);
+            history.append(&[byte; 8]).expect("append output");
         }
     }
     std::fs::remove_file(spool.join(format!("{:020}.out", 8))).expect("removes a middle segment");
@@ -723,7 +723,7 @@ fn closed_session_with_history(archive: &ArchiveService, aged: bool) -> SessionI
         kr_worker::history::SpoolLayout::new(8, 1 << 20),
     )
     .expect("a spool");
-    history.append(b"0123456789abcdef");
+    history.append(b"0123456789abcdef").expect("append output");
     session_id
 }
 
@@ -1984,7 +1984,7 @@ fn closed_days_ago(archive: &ArchiveService, days: u64) -> SessionId {
         kr_worker::history::SpoolLayout::new(8, 1 << 20),
     )
     .expect("a spool");
-    history.append(b"0123456789abcdef");
+    history.append(b"0123456789abcdef").expect("append output");
     session_id
 }
 
