@@ -8,6 +8,10 @@
 //! from the order counter before the continuous clock; and that the ledger and the journal write
 //! it into the same row as the record, and into no other row.
 
+#[cfg(unix)]
+#[path = "common/shutdown.rs"]
+mod shutdown;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1231,7 +1235,8 @@ async fn question_asked_from_inside_a_session() -> Asked {
         .expect("a worker service"),
     );
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
-    let closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    #[cfg(unix)]
+    let serving = shutdown::Shutdown::new(&runtime, Some(serving));
 
     let outcome = folder.path().join("outcome");
     let started = Instant::now();
@@ -1244,7 +1249,6 @@ async fn question_asked_from_inside_a_session() -> Asked {
     let feed_at_retry = std::fs::read_to_string(folder.path().join("feed")).unwrap_or_default();
 
     // The clocks' log is read after the session has ended.
-    drop(closing);
     drop(serving);
     drop(service);
     drop(runtime);
@@ -2145,7 +2149,10 @@ async fn the_stamp_of_a_turn_that_ended_on_the_stream_is_stored_and_read_back() 
 /// caller gives the runtime, which the service reads its order counter from. The fields end in the
 /// order they stand in: the runtime is closed, the serving ends, then the service and the session.
 struct Served {
-    _closing: kr_worker::testing::ClosedOnDrop,
+    #[cfg(unix)]
+    _serving: shutdown::Shutdown,
+    // Windows owns the shell through its job.
+    #[cfg(not(unix))]
     _serving: kr_ipc::testing::Serving,
     service: Arc<WorkerService>,
     runtime: Arc<SessionRuntime>,
@@ -2222,9 +2229,9 @@ fn service_over_a_waiting_session(clock: Arc<dyn SharedClock>) -> Served {
         .expect("a worker service"),
     );
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
-    let closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    #[cfg(unix)]
+    let serving = shutdown::Shutdown::new(&runtime, Some(serving));
     Served {
-        _closing: closing,
         _serving: serving,
         service,
         runtime,
