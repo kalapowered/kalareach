@@ -638,6 +638,8 @@ pub const NARROWER: &[Narrower] = &[
                         },
                         Item {
                             krate: "kr_controller",
+                            // The daemon passes `items_readable` in `Vouched`. The six methods
+                            // keep the caller's application instance and binding revision.
                             name: "RemoteConnection::forwarded_mutation",
                             now: "eab56a0a979ab7049709c5f297a06058629b58db38b444ccadebf9bef9326137",
                             across: &[],
