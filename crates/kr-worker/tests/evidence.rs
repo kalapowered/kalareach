@@ -168,12 +168,15 @@ fn stamp_literals(text: &str) -> usize {
         .count()
 }
 
-/// The lines of `text` that are not comment.
+#[allow(
+    dead_code,
+    reason = "only the source lexer and function boundaries are needed here"
+)]
+#[path = "standing_scan/mod.rs"]
+mod scan;
+
 fn code_of(text: &str) -> String {
-    text.lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    scan::blank(text).split_whitespace().collect::<String>()
 }
 
 /// Where in `text` the first reading of the stamp is: a call `.stamp()`, or a path to the function,
@@ -211,7 +214,7 @@ fn function_body(production: &str, name: &str) -> String {
 /// Whether the body reads the stamp before it reaches `later`, which it holds.
 fn stamp_precedes(body: &str, later: &str) -> bool {
     let code = code_of(body);
-    match (first_stamp(&code), code.find(later)) {
+    match (first_stamp(&code), code.find(&code_of(later))) {
         (Some(stamp), Some(at)) => stamp < at,
         _ => false,
     }
@@ -324,49 +327,76 @@ fn sources_under(directory: &Path, found: &mut Vec<(PathBuf, String)>) {
 }
 
 fn stream_order(stream: &str, duplex: &str) -> bool {
-    let compact = |source: &str, name: &str| {
-        code_of(&function_body(&production_part(source), name))
-            .split_whitespace()
+    fn body(source: &str, name: &str) -> String {
+        let code: Vec<_> = scan::without_test_modules(&scan::blank(source))
+            .chars()
+            .collect();
+        code.iter()
+            .zip(scan::function_at(&code))
+            .filter_map(|(c, owner)| {
+                (owner.as_deref() == Some(name) && !c.is_whitespace()).then_some(*c)
+            })
             .collect::<String>()
-    };
-    let entry = compact(stream, "read_upstream_frame");
-    let relay = compact(duplex, "carry_upstream");
-    let marked = compact(stream, "read_marked_upstream_frame");
-    let dispatch = ".read_marked_upstream_frame(";
-    let stamp = "{letstamp=clock.as_ref().map(crate::production::OrderClock::stamp);";
+            .replace(",)", ")")
+            .replace(",}", "}")
+    }
+    let entry = body(stream, "read_upstream_frame");
+    let relay = body(duplex, "carry_upstream");
+    let marked = body(stream, "read_marked_upstream_frame");
+    let stamp = "letstamp=clock.as_ref().map(crate::production::OrderClock::stamp);";
     let history = "instance.note_turn(HistoryKind::TurnEnded,&turn,now,privacy);";
-    let notice = "{notices.push(kr_protocol::attention::SessionEventNotice::TurnCompleted{turn_id:turn.clone(),},stamp,);";
-    entry.ends_with("{self.read_marked_upstream_frame(connection,method,frame,now,self.observation.privacy_mark(),);")
-        && entry.matches(dispatch).count() == 1
-        && relay.contains("}self.broker.read_marked_upstream_frame(self.connection,&forwarded.method,frame,now,privacy,);")
-        && relay.matches(dispatch).count() == 1
-        && [stamp, history, notice].iter().all(|part| marked.matches(*part).count() == 1)
-        && marked.contains(&format!("{stamp}{history}"))
-        && marked.split_once(history).is_some_and(|(_, rest)| rest.contains(notice))
+    let notice = "notices.push(kr_protocol::attention::SessionEventNotice::TurnCompleted{turn_id:turn.clone()},stamp);";
+    entry == "{self.read_marked_upstream_frame(connection,method,frame,now,self.observation.privacy_mark());"
+        && relay.contains("}self.broker.read_marked_upstream_frame(self.connection,&forwarded.method,frame,now,privacy);")
+        && relay.matches("read_marked_upstream_frame(").count() == 1
+        && ["OrderClock::stamp", "HistoryKind::TurnEnded", "SessionEventNotice::TurnCompleted"]
+            .iter().all(|part| marked.matches(*part).count() == 1)
+        && marked.contains(&format!("{{{stamp}{history}"))
+        && marked.split_once(history).is_some_and(|(_, rest)| rest.contains(&format!("{{{notice}")))
 }
 
 #[test]
 fn the_stream_routes_both_reads_to_the_stamp_before_history_and_notice() {
-    let stream = include_str!("../src/broker/stream.rs");
-    let duplex = include_str!("../src/broker/duplex.rs");
-    assert!(stream_order(stream, duplex));
-    let bypass = stream.replace("self.read_marked_upstream_frame(", "self.other(");
-    assert!(!stream_order(&bypass, duplex));
-    let wrong = duplex.replace(
-        "self.broker.read_marked_upstream_frame(",
-        "other.read_marked_upstream_frame(",
-    );
-    assert!(!stream_order(stream, &wrong));
+    assert!(stream_order(
+        include_str!("../src/broker/stream.rs"),
+        include_str!("../src/broker/duplex.rs")
+    ));
+    let entry = "fn read_upstream_frame() { self.read_marked_upstream_frame(
+        connection, method, frame, now, self.observation.privacy_mark(), ); }";
+    let relay = "fn carry_upstream() { if ready {} self.broker.read_marked_upstream_frame(
+        self.connection, &forwarded.method, frame, now, privacy); }";
     let stamp = "let stamp = clock.as_ref().map(crate::production::OrderClock::stamp);";
     let history = "instance.note_turn(HistoryKind::TurnEnded, &turn, now, privacy);";
-    let late = stream
-        .replace(stamp, "")
-        .replace(history, &format!("{history} {stamp}"));
-    assert!(!stream_order(&late, duplex));
-    let duplicate = stream.replace(stamp, &format!("{stamp} {stamp}"));
-    assert!(!stream_order(&duplicate, duplex));
-    let different = stream.replace("notices.push(", "other.push(");
-    assert!(!stream_order(&different, duplex));
+    let notice = "notices.push(kr_protocol::attention::SessionEventNotice::TurnCompleted {
+        turn_id: turn.clone(), }, stamp, );";
+    let sample = format!(
+        "{entry} fn read_marked_upstream_frame() {{ {stamp} {history} if ready {{ {notice} }} }}"
+    );
+    assert!(stream_order(&sample, relay));
+    assert!(!stream_order(
+        &sample.replace("self.read_", "other.read_"),
+        relay
+    ));
+    assert!(!stream_order(
+        &sample,
+        &relay.replace("self.broker.", "other.broker.")
+    ));
+    for broken in [
+        sample
+            .replace(stamp, "")
+            .replace(history, &format!("{history} {stamp}")),
+        sample.replace(stamp, &format!("{stamp} {stamp}")),
+        sample.replace(
+            stamp,
+            &format!("instance.note_turn(\nHistoryKind::TurnEnded, &turn, now, privacy,); {stamp}"),
+        ),
+        sample.replace(notice, &format!("{notice} {notice}")),
+        sample.replace(notice, &format!("/* {notice} */")),
+        sample.replace(notice, &format!("let decoy = r#\"{notice}\"#;")),
+        sample.replace("notices.push(", "other.push("),
+    ] {
+        assert!(!stream_order(&broken, relay));
+    }
 }
 
 #[test]
@@ -571,7 +601,7 @@ fn a_stamp_is_built_only_in_its_own_module_and_six_sites_take_one() {
         .expect("the binder's source");
     for function in ["apply_revocation", "revoked_settled"] {
         let body = function_body(&binder, function);
-        for later in ["format!(", "AdapterNotice {"] {
+        for later in ["format!(", "AdapterNotice{"] {
             assert!(
                 code_of(&body).contains(later),
                 "`{function}` builds the words with `{later}`"

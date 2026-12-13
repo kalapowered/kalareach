@@ -574,19 +574,19 @@ fn code_of(text: &str) -> String {
         .join("\n")
 }
 
+#[allow(
+    dead_code,
+    reason = "only the source lexer and function boundaries are needed here"
+)]
+#[path = "standing_scan/mod.rs"]
+mod scan;
+
 // The stream writes binding changes to instance history. The one-argument
 // method of the same name writes description facts and must never occur here.
 fn stream_history_only(source: &str) -> bool {
-    let chars: Vec<_> = production(source).chars().collect();
-    let mut code = String::new();
-    let mut at = 0;
-    while at < chars.len() {
-        let end = token_end(&chars, at);
-        if end == at + 1 {
-            code.push(chars[at]);
-        }
-        at = end;
-    }
+    let code: Vec<_> = scan::blank(&production(source)).chars().collect();
+    let owners = scan::function_at(&code);
+    let calls = scan::calls(&code);
     let expected = [
         (
             "adopt_thread",
@@ -605,57 +605,73 @@ fn stream_history_only(source: &str) -> bool {
             "instance.note_thread(HistoryKind::ThreadEnded,left,now,privacy);",
         ),
     ];
-    let all = code.split_whitespace().collect::<String>();
-    if all.matches(".note_thread(").count() != expected.len()
-        || all.contains(".note_event(")
-        || all.contains(".note_intent(")
-    {
-        return false;
+    let mut actual = Vec::new();
+    for (at, name) in calls {
+        match name.as_str() {
+            "note_event" | "note_intent" => return false,
+            "note_thread" => {}
+            _ => continue,
+        }
+        let start = code[..at]
+            .iter()
+            .rposition(|c| matches!(*c, '{' | ';'))
+            .map_or(0, |i| i + 1);
+        let Some(end) = code[at..].iter().position(|c| *c == ';') else {
+            return false;
+        };
+        let call = code[start..=at + end]
+            .iter()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .replace(",)", ")");
+        actual.push((owners[at].as_deref().unwrap_or(""), call));
     }
-    expected.iter().all(|(name, call)| {
-        let Some((_, tail)) = code.split_once(&format!("    fn {name}(")) else {
-            return false;
-        };
-        let Some((body, _)) = tail.split_once("\n    }\n") else {
-            return false;
-        };
-        let body = body.split_whitespace().collect::<String>();
-        body.match_indices(*call)
-            .filter(|(offset, _)| body[..*offset].ends_with(['{', ';']))
-            .count()
-            == 1
-    })
+    actual
+        .iter()
+        .map(|(name, call)| (*name, call.as_str()))
+        .eq(expected)
 }
 
 #[test]
 fn only_the_four_binding_history_calls_belong_in_the_stream() {
     let stream = include_str!("../src/broker/stream.rs");
     assert!(stream_history_only(stream));
+    let sample = "fn adopt_thread() {
+        instance.note_thread(HistoryKind::ThreadEnded,left.as_str(),now,privacy);
+        instance.note_thread(HistoryKind::ThreadStarted,thread.as_str(),now,privacy);
+    }
+    fn adopt_leave() { instance.note_thread(HistoryKind::ThreadEnded,&left,now,privacy); }
+    fn adopt_thread_left() { instance.note_thread(HistoryKind::ThreadEnded,left,now,privacy,); }";
+    assert!(stream_history_only(sample));
+    assert!(stream_history_only(&format!(
+        "{sample} /* facts.note_event(kind, text); */"
+    )));
     for added in [
         "facts.note_thread(None);",
         "instance.note_thread(None);",
+        "Type::note_thread(&mut facts, None);",
         "facts.note_event(kind, text);",
         "facts.note_intent(text);",
     ] {
         assert!(!stream_history_only(&format!(
-            "{stream}\nfn extra() {{ {added} }}"
+            "{sample}\nfn extra() {{ {added} }}"
         )));
     }
     for changed in [
         "facts.note_thread(",
         "self.instance.note_thread(",
         "other_instance.note_thread(",
+        "// instance.note_thread(",
     ] {
-        assert!(!stream_history_only(&stream.replacen(
+        assert!(!stream_history_only(&sample.replacen(
             "instance.note_thread(",
             changed,
             1
         )));
     }
-    let moved = stream.replacen("fn adopt_leave(", "fn other(", 1);
-    assert!(!stream_history_only(&moved));
-    let without = stream.replacen("instance.note_thread(", "// instance.note_thread(", 1);
-    assert!(!stream_history_only(&without));
+    assert!(!stream_history_only(
+        &sample.replace("fn adopt_leave(", "fn other(")
+    ));
 }
 
 #[test]
@@ -666,16 +682,19 @@ fn the_agents_words_reach_no_fact_notice_journal_or_file() {
         .find(|(path, _)| path == "broker/stream.rs")
         .expect("stream");
     assert!(stream_history_only(&stream.1));
-    for needle in [".note_event(", ".note_thread(", ".note_intent("] {
-        let feeders: Vec<&str> = files_that_hold(&sources, needle)
-            .into_iter()
-            .filter(|path| *path != "description_facts.rs")
-            .filter(|path| !(needle == ".note_thread(" && *path == "broker/stream.rs"))
-            .collect();
-        assert!(
-            feeders.iter().all(|path| FACT_FEEDERS.contains(path)),
-            "`{needle}` feeds the lists' facts from a file that is not named for it: {feeders:?}"
-        );
+    for (path, source) in &sources {
+        if path == "description_facts.rs" || path == "broker/stream.rs" {
+            continue;
+        }
+        let code: Vec<_> = scan::blank(&production(source)).chars().collect();
+        for (_, name) in scan::calls(&code) {
+            if matches!(name.as_str(), "note_event" | "note_thread" | "note_intent") {
+                assert!(
+                    FACT_FEEDERS.contains(&path.as_str()),
+                    "unexpected {name} in {path}"
+                );
+            }
+        }
     }
     // The entry of the agent's words, and the module that holds the decoder and the writer: the
     // words pass through both.
