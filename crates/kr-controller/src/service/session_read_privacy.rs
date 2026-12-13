@@ -442,3 +442,102 @@ async fn an_older_worker_cannot_restore_a_script_after_privacy_ends() {
     assert_eq!(described(&world, false).await, [current.session]);
     world.serving.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_initial_create_keeps_the_session_without_its_foreground_name() {
+    use kr_protocol::session::SessionCreateResult;
+
+    let script = Scripted::new();
+    script.show_application(SCRIPT);
+    let world = super::reported_late(&script).await;
+    let controller = &world.controller;
+    let reservation = controller
+        .registry
+        .lock()
+        .await
+        .reservation_for_session(world.session_id)
+        .expect("registry")
+        .expect("reservation");
+    let mut create =
+        crate::service::a_create_that_launches_nothing::create_params(world.environment_id);
+    create.presentation = kr_protocol::session::Presentation::Terminal;
+    let endpoint = world.worker.endpoint.as_text();
+    let mut expected = read(&world).await.expect("read").session;
+    assert_eq!(expected.application.take().as_deref(), Some(SCRIPT));
+    let value = controller
+        .answer_a_created_session(&create, &reservation, endpoint.clone())
+        .await
+        .expect("create");
+    enable(controller, &[world.session_id]);
+    let answer: SessionCreateResult = value.to_typed().expect("create response");
+    assert!(!answer.deduplicated);
+    assert_eq!(answer.endpoint.0, Some(endpoint));
+    assert_eq!(
+        answer.presentation_error.0,
+        Some(
+            kr_shell_integration::host::terminal::TerminalUnavailable::NoneAvailable
+                .to_protocol_error()
+        )
+    );
+    assert!(
+        answer.session.application.is_none(),
+        "the initial create disclosed a program"
+    );
+    assert_eq!(answer.session, expected);
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_create_replay_cannot_keep_a_name_across_a_privacy_change() {
+    use kr_protocol::session::SessionCreateResult;
+
+    for full_cycle in [false, true] {
+        let script = Scripted::new();
+        script.show_application(SCRIPT);
+        let world = super::reported_late(&script).await;
+        let controller = &world.controller;
+        let reservation = controller
+            .registry
+            .lock()
+            .await
+            .reservation_for_session(world.session_id)
+            .expect("registry")
+            .expect("reservation");
+        let mut expected = read(&world).await.expect("read").session;
+        assert_eq!(expected.application.take().as_deref(), Some(SCRIPT));
+        let before = script.reads();
+        let held = controller
+            .replay_create(&reservation)
+            .await
+            .respond(RequestId::new(4))
+            .copied()
+            .into_answer_for_test();
+        assert_eq!(script.reads(), before + 1);
+        if full_cycle {
+            cycle(controller, &[world.session_id]);
+        } else {
+            enable(controller, &[world.session_id]);
+        }
+        let (mut writer, mut reader) = owner_connection(&world._temp, 2).await;
+        writer.write_message(&held).await.expect("write");
+        let ControlFrame::Response(frame) = timeout(BOUND, reader.read_message::<ControlFrame>())
+            .await
+            .expect("bounded read")
+            .expect("response")
+        else {
+            panic!("expected a response")
+        };
+        let Outcome::Ok(reply) = frame.outcome else {
+            panic!("expected a successful create")
+        };
+        let answer: SessionCreateResult = reply.to_typed().expect("create result");
+        assert!(answer.deduplicated && answer.presentation_error.0.is_none());
+        assert_eq!(answer.endpoint.0, Some(world.worker.endpoint.as_text()));
+        assert!(
+            answer.session.application.is_none(),
+            "the owner replay disclosed a program"
+        );
+        assert_eq!(answer.session, expected);
+        world.serving.abort();
+    }
+}
