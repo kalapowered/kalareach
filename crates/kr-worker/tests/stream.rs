@@ -6161,3 +6161,167 @@ async fn a_revoked_release_has_no_standing_for_the_words_after_a_component_fault
         .await;
     assert_eq!(world.words(), vec!["Standing.".to_owned()]);
 }
+
+#[tokio::test]
+async fn a_delayed_selection_keeps_its_reply_mark_when_the_older_request_ends() {
+    use kr_worker::description_facts::DescriptionFacts;
+    use kr_worker::privacy::PrivacyGeneration;
+    for abandon in [false, true] {
+        let world = World::routing_words(1 << 20);
+        let facts = DescriptionFacts::new(false, PrivacyGeneration::INITIAL);
+        world.broker.set_description_facts(facts.clone());
+        let older = world.terminal_asks(START).await;
+        let newer = world.terminal_asks(RESUME).await;
+        let lane = world.broker.observation();
+        lane.set_private(true);
+        world.server_answers(&newer, &named("private-2")).await;
+        assert_eq!(world.thread(), None);
+        lane.set_private(false);
+        let revision = world.revision();
+        if abandon {
+            world
+                .broker
+                .client_request_given_up(world.connection, &older, true);
+        } else {
+            world.server_answers(&older, &named("obsolete")).await;
+        }
+        assert_eq!(world.thread().as_deref(), Some("private-2"));
+        assert_eq!(world.revision(), revision + 1);
+        assert_eq!(world.waiting(), None);
+        assert!(
+            world.history().is_empty(),
+            "delayed selection entered history"
+        );
+        assert!(world.words().is_empty());
+        assert!(
+            facts
+                .read(0, None)
+                .facts
+                .is_none_or(|record| record.thread.0.is_none())
+        );
+        let fresh = world.terminal_asks(RESUME).await;
+        world.server_answers(&fresh, &named("public-3")).await;
+        assert_eq!(world.thread().as_deref(), Some("public-3"));
+        let history = world.history();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].1, "public-3");
+    }
+}
+
+#[tokio::test]
+async fn a_selection_waiting_across_a_privacy_cycle_changes_only_the_live_binding() {
+    let world = World::new(1 << 20);
+    let older = world.terminal_asks(START).await;
+    let newer = world.terminal_asks(RESUME).await;
+    world.server_answers(&newer, &named("previous")).await;
+    let lane = world.broker.observation();
+    lane.set_private(true);
+    lane.set_private(false);
+    world
+        .broker
+        .client_request_given_up(world.connection, &older, true);
+    assert_eq!(world.thread().as_deref(), Some("previous"));
+    assert!(
+        world.history().is_empty(),
+        "old selection crossed a privacy cycle"
+    );
+}
+
+#[tokio::test]
+async fn a_queued_departure_keeps_its_reply_mark_and_does_not_record_a_dropped_turn() {
+    let mut world = World::new(1 << 20);
+    world.terminal_selects("thread-1").await;
+    let older = world.terminal_asks(RESUME).await;
+    let leave = world.terminal_asks(LEAVE_ONE).await;
+    let lane = world.broker.observation();
+    lane.set_private(true);
+    world.broker.discard_semantic_history();
+    world.server_answers(&leave, r#""result":{}"#).await;
+    assert_eq!(world.thread().as_deref(), Some("thread-1"));
+    lane.set_private(false);
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "current"))
+        .await;
+    assert_eq!(world.turn().as_deref(), Some("current"));
+    world.server_answers(&older, REFUSED).await;
+    assert_eq!(world.thread(), None);
+    assert_eq!(world.turn(), None);
+    let history = world.history();
+    assert!(
+        !history.iter().any(|(kind, ..)| kind == "thread.ended"),
+        "private departure entered history"
+    );
+    assert!(
+        !history.iter().any(|(kind, ..)| kind == "turn.dropped"),
+        "private departure recorded a turn"
+    );
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].0, "turn.started");
+}
+
+#[tokio::test]
+async fn a_split_thread_closure_uses_the_first_bytes_after_a_privacy_cycle() {
+    let world = World::routing_words(1 << 20);
+    let lane = world.broker.observation();
+    let broker = Arc::clone(&world.broker);
+    let once = std::sync::Once::new();
+    world.owner.on_frame(move || {
+        once.call_once(|| {
+            lane.set_private(true);
+            lane.set_private(false);
+            broker
+                .advance_binding(
+                    instance(),
+                    Some(kr_protocol::ids::AgentThreadId::new("thread-1").expect("thread")),
+                    NOW,
+                )
+                .expect("new binding");
+        });
+    });
+    let first = r#"{"method":"thread/closed","params":{"threadId":"other"}}"#;
+    let split = r#"{"method":"thread/closed","params":{"threadId":"thread-1"}}"#;
+    let (prefix, suffix) = split.split_at(split.len() / 2);
+    let before = format!("{first}\n{prefix}");
+    let after = format!("{suffix}\n");
+    let input = before.as_bytes().chain(after.as_bytes());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        world.owner.serve(input, true),
+    )
+    .await
+    .expect("two reads");
+    assert_eq!(world.thread(), None);
+    assert!(world.history().is_empty(), "split closure entered history");
+}
+
+#[tokio::test]
+async fn a_public_reply_cannot_publish_a_private_client_selection() {
+    let world = World::new(1 << 20);
+    let lane = world.broker.observation();
+    lane.set_private(true);
+    let request = world.terminal_asks(RESUME).await;
+    lane.set_private(false);
+    world.server_answers(&request, &named("thread-2")).await;
+    assert_eq!(world.thread().as_deref(), Some("thread-2"));
+    assert!(
+        world.history().is_empty(),
+        "private client selection entered history"
+    );
+}
+
+#[tokio::test]
+async fn a_later_public_leave_cannot_repeat_a_private_binding_name() {
+    let mut world = World::new(1 << 20);
+    let lane = world.broker.observation();
+    lane.set_private(true);
+    world.terminal_selects("thread-1").await;
+    lane.set_private(false);
+    assert_eq!(world.thread().as_deref(), Some("thread-1"));
+    let request = world.terminal_asks(LEAVE_ONE).await;
+    world.server_answers(&request, r#""result":{}"#).await;
+    assert_eq!(world.thread(), None);
+    assert!(
+        world.history().is_empty(),
+        "public leave repeated a private binding name"
+    );
+}
