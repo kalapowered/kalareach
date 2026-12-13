@@ -52,8 +52,11 @@ kr-controller.workspace = true
 # the file it runs from.
 kr-crypto = { workspace = true, features = ["testing"] }
 kr-ipc = { workspace = true, features = ["testing"] }
-kr-worker.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# The Unix harness selects the attention reader through ServiceBinding::journal_path.
+kr-worker = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

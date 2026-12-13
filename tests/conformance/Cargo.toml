@@ -41,12 +41,15 @@ signal-hook.workspace = true
 kr-crypto.workspace = true
 kr-ipc = { workspace = true, features = ["testing"] }
 kr-protocol.workspace = true
-kr-worker.workspace = true
 # Each tree a test runs the report over, and each application a case starts, gets a directory of
 # its own.
 tempfile.workspace = true
 tokio.workspace = true
 url.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# The Unix harness selects the attention reader through ServiceBinding::journal_path.
+kr-worker = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
