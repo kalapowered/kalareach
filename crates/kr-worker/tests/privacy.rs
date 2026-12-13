@@ -3159,3 +3159,84 @@ fn a_recovered_session_cannot_feed_output_or_start_the_runtime() {
     );
     assert_spool(&temp, id, b"");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_orphaned_output_index_still_identifies_an_execution() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let id = SessionId::new(kr_ipc::new_uuid());
+    let env = temp.environment();
+    let index = env.session_output_times(id);
+    let times = kr_worker::output_times::TimeIndex::new(&index);
+    times.note(0, 4, 1000, true, kr_ipc::clock::boot_elapsed_ms());
+    times.flush().expect("publish the old index");
+    drop(times);
+    let before = std::fs::read(&index).unwrap();
+    assert!(!env.session_spool(id).exists() && !env.journal_database(id).exists());
+    refuse_root(&temp, id, launched(0, false)).await;
+    assert!(!env.session_spool(id).exists() && !env.journal_database(id).exists());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    let marks = kr_worker::output_times::read(&index, 0, 4, 1).expect("original times");
+    assert_eq!(marks.marks.len(), 1);
+    let mark = &marks.marks[0];
+    assert_eq!((mark.from, mark.to, mark.at_ms), (0, 4, 1000));
+    let recovered = Session::open(marker_config(&temp, id)).expect("store recovery");
+    assert!(recovered.journal().is_none());
+    assert!(!env.journal_database(id).exists());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_output_index_sidecar_is_enough_to_refuse_execution() {
+    for suffix in ["-wal", "-shm", "-journal", ".new", ".new-journal"] {
+        let temp = kr_ipc::testing::TempHost::create();
+        let id = SessionId::new(kr_ipc::new_uuid());
+        let env = temp.environment();
+        let index = env.session_output_times(id);
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        let mut sidecar = index.as_os_str().to_owned();
+        sidecar.push(suffix);
+        std::fs::write(&sidecar, b"saved").unwrap();
+        refuse_root(&temp, id, launched(0, false)).await;
+        assert!(
+            !index.exists()
+                && !env.journal_database(id).exists()
+                && !env.session_spool(id).exists()
+        );
+        assert_eq!(std::fs::read(&sidecar).unwrap(), b"saved");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_session_ignores_other_output_indexes_and_records_its_own() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let env = temp.environment();
+    let id = SessionId::new(kr_ipc::new_uuid());
+    let path = env.journal_database(id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let other = env.session_output_times(SessionId::new(kr_ipc::new_uuid()));
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, b"another session").unwrap();
+    let runtime =
+        start_printing(&temp, id, path.clone(), launched(2, false)).expect("fresh launch");
+    screen_shows(&runtime, "printed before any notice").await;
+    end(&runtime).await;
+    drop(runtime);
+    let index = env.session_output_times(id);
+    let recorded = kr_worker::output_times::read(&index, 0, 1, 1).expect("times recorded");
+    assert_eq!(recorded.marks.len(), 1);
+    let session = Session::open(config_at(&temp, id, path)).expect("archive");
+    assert!(
+        session
+            .history_page(0, 4096)
+            .unwrap()
+            .bytes
+            .as_slice()
+            .windows(7)
+            .any(|bytes| bytes == b"printed")
+    );
+    assert_eq!(
+        kr_worker::output_times::read(&index, 0, 1, 1).unwrap(),
+        recorded
+    );
+    assert_eq!(std::fs::read(&other).unwrap(), b"another session");
+}
