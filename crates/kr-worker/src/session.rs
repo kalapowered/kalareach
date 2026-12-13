@@ -5242,18 +5242,28 @@ impl Session {
                 detail: "the enabling must follow the latest reported privacy release".to_owned(),
             });
         }
-        // A repair can precede maintenance. An older notice must not overwrite the evidence.
+        // The repaired row can predate this notice. Keep its original
+        // timestamp and attention cutoffs when retrying the same enabling.
+        let mut at = now;
+        let mut recorded = false;
         if self.privacy_unresolved()
-            && let Some(Ok(Some(record))) = self.journal.as_ref().map(Journal::read_privacy)
-            && (record.generation > generation.get()
-                || (record.generation == generation.get() && !record.enabled))
+            && let Some(Ok(Some((record, time)))) =
+                self.journal.as_ref().map(Journal::read_privacy_with_time)
         {
-            return Err(WorkerError::PreconditionFailed {
-                detail: "the enabling conflicts with the recovered privacy record".to_owned(),
-            });
+            if record.generation > generation.get()
+                || (record.generation == generation.get() && !record.enabled)
+            {
+                return Err(WorkerError::PreconditionFailed {
+                    detail: "the enabling conflicts with the recovered privacy record".to_owned(),
+                });
+            }
+            if record.generation == generation.get() {
+                recorded = true;
+                at = time;
+            }
         }
         let mut privacy = self.privacy;
-        match privacy.enter(generation, now) {
+        match privacy.enter(generation, at) {
             crate::privacy::Standing::Refused => {
                 return Err(WorkerError::PreconditionFailed {
                     detail: format!(
@@ -5271,6 +5281,7 @@ impl Session {
             }
             crate::privacy::Standing::Current => {}
             crate::privacy::Standing::Newer => {
+                let id = self.id();
                 let Some(journal) = self.journal.as_mut() else {
                     return Err(WorkerError::JournalUnavailable {
                         detail: "this session has no journal, so a privacy generation cannot be \
@@ -5278,7 +5289,11 @@ impl Session {
                             .to_owned(),
                     });
                 };
-                journal.record_privacy(generation.get(), true, now)?;
+                if recorded {
+                    journal.remove_session_application(id)?;
+                } else {
+                    journal.record_privacy(generation.get(), true, now)?;
+                }
                 self.privacy = privacy;
                 self.privacy_cleanup.expected_off = None;
                 self.forget_application();
@@ -5311,7 +5326,9 @@ impl Session {
         for subsystem in extra.iter_mut() {
             subsystems.push(&mut **subsystem);
         }
-        let enabling = self.privacy.apply(&mut subsystems, now);
+        let enabling = self
+            .privacy
+            .apply(&mut subsystems, self.privacy.enabled_at_ms().unwrap_or(now));
         // What each of this session's own two could not finish, kept apart so the retry of one
         // never settles the other, and kept here because the hooks are gone after this call.
         let owed = |name: &str| {
@@ -5320,7 +5337,7 @@ impl Session {
                 .map(|unfinished| unfinished.unavailable.reason().to_owned())
         };
         self.privacy_cleanup = PrivacyCleanup {
-            // The state was written down before any of this ran, so it is not in doubt.
+            // A recorded enabling authorises the cleanup.
             unresolved: None,
             expected_off: None,
             history: owed("history"),

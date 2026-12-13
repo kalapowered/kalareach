@@ -4722,6 +4722,10 @@ impl Journal {
     ///
     /// Returns [`WorkerError::JournalUnavailable`] when the read fails.
     pub fn read_privacy(&self) -> Result<Option<PrivacyRecord>> {
+        Ok(self.read_privacy_with_time()?.map(|(record, _)| record))
+    }
+
+    pub(crate) fn read_privacy_with_time(&self) -> Result<Option<(PrivacyRecord, TimestampMs)>> {
         let row: Option<(i64, i64, i64, i64, i64)> = self
             .connection
             .query_row(
@@ -4744,18 +4748,25 @@ impl Journal {
         else {
             return Ok(None);
         };
-        if !matches!(enabled, 0 | 1) || (enabled == 1 && generation == 0) || recorded_at_ms < 0 {
+        if !matches!(enabled, 0 | 1) || (enabled == 1 && generation == 0) {
             return Err(unavailable_detail("invalid recorded privacy state"));
         }
-        Ok(Some(PrivacyRecord {
-            generation: u64::try_from(generation)
-                .map_err(|_| unavailable_detail("invalid recorded privacy generation"))?,
-            enabled: enabled != 0,
-            questions_head: u64::try_from(questions_head)
-                .map_err(|_| unavailable_detail("invalid privacy question cursor"))?,
-            host_events_head: u64::try_from(host_events_head)
-                .map_err(|_| unavailable_detail("invalid privacy host event cursor"))?,
-        }))
+        let at = TimestampMs::new(
+            u64::try_from(recorded_at_ms)
+                .map_err(|_| unavailable_detail("invalid recorded privacy time"))?,
+        );
+        Ok(Some((
+            PrivacyRecord {
+                generation: u64::try_from(generation)
+                    .map_err(|_| unavailable_detail("invalid recorded privacy generation"))?,
+                enabled: enabled != 0,
+                questions_head: u64::try_from(questions_head)
+                    .map_err(|_| unavailable_detail("invalid privacy question cursor"))?,
+                host_events_head: u64::try_from(host_events_head)
+                    .map_err(|_| unavailable_detail("invalid privacy host event cursor"))?,
+            },
+            at,
+        )))
     }
 
     /// Keep the session fence independent of both the on-disk record and
