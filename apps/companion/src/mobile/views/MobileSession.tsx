@@ -1128,6 +1128,7 @@ export function MobileSession({
   const paletteReads = useLaunchSurface(port, paletteWanted ? paletteRead : null, 0)
   const paletteReading = paletteWanted ? paletteReads.reading : null
   const start = useAgentStart({
+    openingKey,
     paletteReading,
     session: sessionId,
     opening: token ?? null,
@@ -1188,7 +1189,12 @@ export function MobileSession({
     session.agent.instances?.find((each) => each.application_instance_id === liveInstance)?.plugin_id ?? null,
     terminalCommands?.state === 'listed'
   )
-  const palette = paletteOf({
+  const stale = paletteReading?.state === 'served' && (paletteReading.foreground ?? 0) < start.foreground
+  const refreshPalette = paletteReads.again
+  useEffect(() => {
+    if (stale) refreshPalette()
+  }, [stale, start.foreground, refreshPalette])
+  const offeredPalette = paletteOf({
     settled,
     over,
     liveScreen,
@@ -1202,8 +1208,13 @@ export function MobileSession({
     agentName
   })
 
+  const palette = stale && offeredPalette.kind === 'starts'
+    ? { ...offeredPalette, lit: false, words: 'Checking the terminal.', act: false }
+    : offeredPalette
+
   const setup =
     paletteWanted &&
+    !stale &&
     inContact &&
     paired &&
     standingOpen &&
@@ -2638,8 +2649,14 @@ export function MobileSession({
                 disabled: control === null || (mode === 'view' && !canControl),
                 reason: controlReason,
                 reasonId: noControlId,
-                onTake: takeControl,
-                onRelease: lookAround
+                onTake: () => {
+                  interrupt()
+                  takeControl()
+                },
+                onRelease: () => {
+                  interrupt()
+                  lookAround()
+                }
               }}
               stop={
                 offers.interrupt.offered ? (

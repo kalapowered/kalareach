@@ -71,6 +71,7 @@ function screen(given: Partial<AgentStartInput> = {}) {
   let current: AgentStartInput = {
     session: 'session-a',
     opening: 'opening-a',
+    openingKey: 'view-a',
     pane: 'semantic',
     over: false,
     viewEnded: false,
@@ -132,7 +133,7 @@ describe('a press of a start in the conversation', () => {
     view.press()
     view.set({ pane: 'terminal', control: WATCHING })
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
-    expect(view.calls.takeControl).toHaveBeenCalledWith(true)
+    expect(view.calls.takeControl).toHaveBeenCalledWith(0)
     view.set({ control: TAKING })
     view.set({ control: TAKING })
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
@@ -329,6 +330,17 @@ describe('a Chat shortcut interrupted before submission', () => {
     }
   }
 
+  it('replacing the terminal while taking cannot move a shortcut to its new view', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    view.set({ control: TAKING })
+    view.set({ openingKey: 'view-b', control: CONTROLLING, chips: chipsOf(view.calls.start, true, reading('verified_held_here')) })
+    expect(view.hook.result.current.armed).toBeNull()
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+  })
+
   it('a delayed native pause cannot cancel a later press', () => {
     const read = reading('free_no_fence')
     if (read.state !== 'served') throw new Error('missing palette')
@@ -348,6 +360,7 @@ describe('a Chat shortcut interrupted before submission', () => {
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
     expect(view.calls.start).toHaveBeenCalledTimes(1)
     expect(view.calls.start).toHaveBeenCalledWith(FIRST, 8)
+    expect(view.calls.takeControl).toHaveBeenCalledWith(8)
   })
 
   it('takes no input if the app pauses before the terminal is ready', () => {
@@ -678,7 +691,7 @@ describe('the take is only where the lease was read free', () => {
     view.press()
     view.set({ pane: 'terminal', control: WATCHING })
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
-    expect(view.calls.takeControl).toHaveBeenLastCalledWith(true)
+    expect(view.calls.takeControl).toHaveBeenLastCalledWith(0)
   })
 
   it('ends_the_start_with_no_launch_and_no_second_take_where_the_view_reports_the_take_refused_on_its_condition', () => {
@@ -714,7 +727,7 @@ describe('the stand-in host honours the condition of a take', () => {
 
   it('takes_where_no_holder_is_in_its_read_and_the_host_grants_the_epoch_it_quoted', async () => {
     const { handle, host } = await opened()
-    await handle.input({ kind: 'take', number: 1, only_if_free: true })
+    await handle.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 })
     expect(host.control.state).toBe('taking')
     host.grantControl()
     expect(host.control).toEqual({ number: 1, state: 'controlling', ended: null })
@@ -723,7 +736,7 @@ describe('the stand-in host honours the condition of a take', () => {
   it('sends_no_acquire_where_a_holder_is_in_its_read', async () => {
     const { handle, host } = await opened()
     host.anotherHolds(true)
-    await handle.input({ kind: 'take', number: 1, only_if_free: true })
+    await handle.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 })
     // The read shows the holder: the person gets the holder's words, which the palette says for that state.
     expect(host.control).toEqual({ number: 1, state: 'watching', ended: SURFACE_WORDS.heldElsewhere })
     // Nothing was asked of the host: a grant has nothing to answer.
@@ -739,7 +752,7 @@ describe('the stand-in host honours the condition of a take', () => {
 
   it('refuses_the_take_at_the_host_where_a_holder_came_in_between_the_read_and_the_take', async () => {
     const { handle, host } = await opened()
-    await handle.input({ kind: 'take', number: 1, only_if_free: true })
+    await handle.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 })
     expect(host.control.state).toBe('taking')
     host.anotherHolds(true)
     host.grantControl()

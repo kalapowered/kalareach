@@ -916,3 +916,77 @@ for (const cause of ['hidden', 'pagehide', 'pause', 'native', 'rights', 'connect
     expect(await takes()).toBe(1)
   })
 }
+
+for (const action of ['cancel', 'manual', 'reopen', 'resume'] as const) {
+  test('a Chat shortcut stays with its first terminal: ' + action, async ({ page, browserName }) => {
+    const surface = browserName === 'webkit' ? 'ios' : 'android'
+    await page.emulateMedia({ reducedMotion: action === 'cancel' ? 'no-preference' : 'reduce' })
+    await openSession(page, PHONES[0], TEXTS[0], 'lit', surface)
+    const start = page.getByTestId('palette').getByRole('button', { name: 'Try Claude Code' })
+    await expect(start).toBeEnabled()
+    await page.waitForTimeout(SETTLE_MS + 100)
+    const held = await page.evaluateHandle((holdTake) => {
+      const host = window.krTestHost
+      if (!host) throw new Error('Missing host')
+      if (holdTake) host.holdTerminalControl()
+      return host.hold('launchSurface')
+    }, action !== 'resume')
+    const inputs = () => page.evaluate(() => window.krTestHost?.terminalViews.flatMap((view) => view.inputs))
+    const reads = () => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.launchReads ?? 0)
+    const shots = async () => {
+      await page.screenshot({ path: screenshotPath('first-terminal-' + action + '-' + test.info().project.name) })
+    }
+    const began = Date.now()
+    if (action === 'resume') {
+      await page.evaluate(() => window.krTestHost?.pauseShortcut())
+      await expect(start).toBeDisabled()
+      await expect(start).toHaveAccessibleDescription('Checking the terminal.')
+      await expect.poll(() => held.evaluate((wait) => wait.count)).toBeGreaterThan(0)
+      await shots()
+      expect(await inputs()).toEqual([])
+      await held.evaluate((wait) => wait.release())
+      await expect(start).toBeEnabled()
+      await page.waitForTimeout(SETTLE_MS + 100)
+      await start.press('Enter')
+      await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length), { timeout: 6500 }).toBe(1)
+      expect(await inputs()).toEqual([{ kind: 'take', number: 1, only_if_free: true, expected_foreground: 1 }])
+      expect(await page.evaluate(() => window.krTestHost?.shortcutPresses)).toEqual([1])
+      return
+    }
+    await start.press('Enter')
+    await expect.poll(reads).toBeGreaterThan(0)
+    const toggle = page.getByRole('switch', { name: 'Take control' })
+    if (action === 'reopen') {
+      await page.evaluate(() => {
+        const host = window.krTestHost
+        host?.terminalViews[0]?.end('Closed')
+        host?.replaceConnection()
+      })
+      await expect.poll(() => page.evaluate(() => window.krTestHost?.terminalViews.length)).toBe(2)
+      await expect.poll(reads).toBeGreaterThan(0)
+    } else {
+      await toggle.click()
+      await expect(toggle).toHaveAttribute('aria-busy', 'true')
+      if (action === 'cancel') {
+        await toggle.click()
+        await expect(toggle).not.toHaveAttribute('aria-busy', 'true')
+      } else {
+        await page.evaluate(() => window.krTestHost?.terminalViews[0]?.grantControl())
+        await expect(toggle).toBeChecked()
+      }
+    }
+    const before = await reads()
+    await held.evaluate((wait) => wait.release())
+    await expect.poll(reads, { timeout: 6000 }).toBeGreaterThan(before + (action === 'manual' ? 1 : 0))
+    await page.waitForTimeout(300)
+    const take = { kind: 'take', number: 1 }
+    const expected = action === 'reopen' ? [] : action === 'manual' ? [take] : [take, { kind: 'release', number: 2 }]
+    expect(await inputs()).toEqual(expected)
+    expect(await page.evaluate(() => window.krTestHost?.shortcutPresses)).toEqual([])
+    expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
+    expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
+    expect(Date.now() - began).toBeLessThan(10_000)
+    await expect(toggle).toBeEnabled()
+    await shots()
+  })
+}

@@ -45,6 +45,8 @@ export interface AgentStartInput {
   readonly session: string
   /** The token of the opening the screen holds, or null where it holds none. */
   readonly opening: string | null
+  /** The terminal attempt that the shortcut will open. */
+  readonly openingKey: string
   /** Which view the screen shows. */
   readonly pane: 'semantic' | 'terminal' | 'output'
   /** Whether the opening has ended or been refused. */
@@ -63,8 +65,8 @@ export interface AgentStartInput {
   readonly chips: LaunchChipsState
   /** The session-link reading shown with the start button. */
   readonly paletteReading: LaunchSurfaceReading | null
-  /** Takes control of the terminal; with `onlyWhereFree`, only where the view's own read shows no holder. */
-  readonly takeControl: (onlyWhereFree: boolean) => void
+  /** Take the free lease only in the foreground that supplied the shortcut. */
+  readonly takeControl: (foreground: number) => void
   /** Shows the terminal. */
   readonly showTerminal: () => void
   /** Told once when the armed start has begun its launch: the focus goes to the program's keyboard. */
@@ -75,6 +77,8 @@ export interface AgentStartInput {
 
 /** What the screen is given back. */
 export interface AgentStart {
+  /** Newest pause the phone has reported. */
+  readonly foreground: number
   /** Drop pending work immediately, even when the next render already shows recovery. */
   readonly interrupt: (foreground?: number) => void
   /** The plugin of the offer that is armed, or null. */
@@ -84,6 +88,7 @@ export interface AgentStart {
 }
 
 interface Armed {
+  readonly openingKey: string
   readonly foreground: number
   readonly offer: LaunchOffer
   /** The session and the opening under which it was pressed. */
@@ -113,10 +118,12 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     setArmed(null)
   }, [])
 
+  const [foreground, setForeground] = useState(0)
   const resumed = useRef(0)
   const interrupt = useCallback((foreground?: number) => {
     if (foreground !== undefined) {
       resumed.current = Math.max(resumed.current, foreground)
+      setForeground(resumed.current)
       if ((armedNow.current?.foreground ?? 0) >= foreground) return
     }
     if (armedNow.current !== null) disarm()
@@ -150,7 +157,8 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     const foreground = (palette?.state === 'served' ? palette.foreground : undefined) ?? resumed.current
     if (foreground < resumed.current) return false
     const next: Armed = {
-      offer, foreground, session: pressedIn, opening: pressedUnder, deadline: Date.now() + ARMED_LIFE_MS
+      offer, foreground, session: pressedIn, opening: pressedUnder,
+      openingKey: latest.current.openingKey, deadline: Date.now() + ARMED_LIFE_MS
     }
     const editor = palette?.state === 'served' ? palette.surface.editor : null
     prompt.current = editor?.state === 'verified' ? editor : null
@@ -193,7 +201,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     if (armed === null || armedNow.current !== armed) return
     const verdict = ((): 'wait' | 'spent' | 'unmade' | 'not_at_prompt' | 'changed_since_fence' => {
       // Another session or another opening than the one it was pressed under: nothing of it is taken or made.
-      if (armed.session !== session || armed.opening !== opening) return 'spent'
+      if (armed.session !== session || armed.opening !== opening || armed.openingKey !== input.openingKey) return 'spent'
       if (document.visibilityState === 'hidden' || over) return 'spent'
       if (!input.connected) return 'unmade'
       if (!canControl) return 'spent'
@@ -244,7 +252,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
           took.current = true
           // The take reads the lease again on the view's link and quotes its epoch, and only where that read
           // shows no holder: a holder that came in since is refused at the host, and the take takes nothing.
-          takeControl(true)
+          takeControl(armed.foreground)
           return 'wait'
         } else {
           return 'wait'
@@ -272,5 +280,5 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     disarm()
   })
 
-  return { armed: armed?.offer.plugin_id ?? null, press, interrupt }
+  return { armed: armed?.offer.plugin_id ?? null, press, interrupt, foreground }
 }

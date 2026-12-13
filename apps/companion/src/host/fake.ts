@@ -6484,7 +6484,8 @@ const turnsOfAWheel: InputField['problem'] = (value) => {
 const INPUT_VARIANTS: Readonly<Record<string, readonly InputField[]>> = {
   take: [
     { name: 'number', problem: wholeNumber(U64) },
-    { name: 'only_if_free', problem: aFlag, defaulted: true }
+    { name: 'only_if_free', problem: aFlag, defaulted: true },
+    { name: 'expected_foreground', problem: wholeNumber(U32), defaulted: true }
   ],
   release: [{ name: 'number', problem: wholeNumber(U64) }],
   wheel: [
@@ -6587,14 +6588,16 @@ function readInputSequence(sequence: readonly unknown[]): TerminalInput | string
 }
 
 /** The input a kind and its fields make, once every field is read. */
-function inputOf(kind: string, field: (name: string) => unknown): TerminalInput {
+function inputOf(kind: string, field: (name: string) => unknown): TerminalInput | string {
   const flag = (name: string) => field(name) as boolean
   const whole = (name: string) => field(name) as number
   switch (kind) {
     case 'take':
-      // Left out when the page asks for no condition, as the page writes it.
+      if ((flag('only_if_free') === true) !== (field('expected_foreground') !== undefined)) {
+        return 'a shortcut takeover requires only_if_free and expected_foreground together'
+      }
       return flag('only_if_free') === true
-        ? { kind, number: whole('number'), only_if_free: true }
+        ? { kind, number: whole('number'), only_if_free: true, expected_foreground: whole('expected_foreground') }
         : { kind, number: whole('number') }
     case 'release':
       return { kind, number: whole('number') }

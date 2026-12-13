@@ -1003,13 +1003,14 @@ describe('the terminal visit that owns a shortcut', () => {
       const before = controls.terminalViews.at(-1)?.launchReads ?? 0
       act(() => { reads.release() })
       await waitFor(() => {
-        expect(controls.terminalViews.at(-1)?.launchReads).toBeGreaterThan(before)
+        // After a manual grant the first read can still have no fence.
+        expect(controls.terminalViews.at(-1)?.launchReads).toBeGreaterThan(before + (action === 'manual' ? 1 : 0))
       }, WAIT)
       await quiet(200)
       expect(takes(controls)).toBe(action === 'reopen' ? 0 : 1)
       expect(controls.launches).toHaveLength(0)
       expect(controls.submissions).toBe(0)
-    })
+    }, 12_000)
   }
 
   it('keeps stale shortcuts disabled until a fresh foreground read', async () => {

@@ -3575,7 +3575,8 @@ export type TerminalWheel = 'reaches' | 'unreported' | 'unwritable'
  * leaves it out takes the input from whoever holds it.
  */
 export type TerminalInput =
-  | { readonly kind: 'take'; readonly number: number; readonly only_if_free?: true }
+  | { readonly kind: 'take'; readonly number: number; readonly only_if_free?: never; readonly expected_foreground?: never }
+  | { readonly kind: 'take'; readonly number: number; readonly only_if_free: true; readonly expected_foreground: number }
   | { readonly kind: 'release'; readonly number: number }
   | ({ readonly take: number } & ProgramInput)
 
