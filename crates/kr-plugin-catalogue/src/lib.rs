@@ -551,9 +551,8 @@ impl Catalogue {
         Ok(true)
     }
 
-    /// Whether the store can hold no standing to settle: this build has no tester set, and the
-    /// store is at the format that holds no tester mark. Such a store holds no mark and no kept
-    /// origin, so a build that leaves nothing out of it can go on where the settle fails.
+    /// A build without a tester set can continue after a failed settlement only
+    /// when the store rules out tester standing, including orphaned records.
     ///
     /// # Errors
     ///
@@ -562,9 +561,23 @@ impl Catalogue {
         if self.trust.tester().is_some() {
             return Ok(false);
         }
-        self.db.read(|records| match records.format()? {
-            db::SCHEMA_VERSION => records.unmarked_history(),
-            version => Ok(version < db::MARKED_SCHEMA_VERSION),
+        self.db.read(|records| {
+            let unmarked = match records.format()? {
+                db::SCHEMA_VERSION => records.unmarked_history()?,
+                version => version < db::MARKED_SCHEMA_VERSION,
+            };
+            if !unmarked {
+                return Ok(false);
+            }
+            for prefix in [seed::REMOVED, seed::PROVENANCE] {
+                for name in records.setting_names(prefix)? {
+                    let key = &name[prefix.len()..];
+                    if !records.has_setting(&format!("{}{key}", seed::SEEDED))? {
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok(true)
         })
     }
 
@@ -628,7 +641,8 @@ impl Catalogue {
                 return Ok(false);
             };
             Ok(enrolled.enrolment.pinned_generation.is_none()
-                && tester::origin(records, &enrolled.key)? == tester::Origin::Tester)
+                && tester::origin(records, &enrolled.key)? == tester::Origin::Tester
+                && seed::consistent_seed(records, &enrolled)?)
         })
     }
 
@@ -684,15 +698,7 @@ impl Catalogue {
 
     /// Refuses a read of the bundled generation for an enrolment the seed did not make.
     fn require_seeded(&self, key: &EnrolmentKey) -> CatalogueResult<()> {
-        let name = format!("{}{key}", seed::SEEDED);
-        match self.db.read(|records| records.setting(&name))? {
-            Some(_) => Ok(()),
-            None => Err(CatalogueError::Untrusted {
-                detail: "the bundled generation is read only for the repository the seed \
-                         enrolled"
-                    .to_owned(),
-            }),
-        }
+        self.db.read(|records| require_seeded_in(records, key))
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1169,8 +1175,7 @@ impl Catalogue {
         entry: Option<&IndexEntry>,
     ) -> Option<NotAdmittedReason> {
         // A record that cannot be read does not stand: what cannot be read cannot be honoured. A
-        // store with no mark meets this too, where its settings cannot be read; a build with no
-        // tester set reads no enrolment record to honour an owner's or a seeded enrolment.
+        // store without a mark also needs readable settings.
         let honoured = self
             .db
             .read(|records| tester::honours(&self.trust, records, &installation.enrolment))
@@ -1466,16 +1471,25 @@ impl Catalogue {
                 .filter(|installation| installation.enrolment == current.key)
                 .map(|installation| installation.plugin_id)
                 .collect();
-            changes.remove_enrolment(&current.key)?;
-            // The record that the seed made this enrolment stays, so the seed never enrols again
-            // here; what is written beside it says the owner removed it, and its provenance goes.
-            if changes
-                .setting(&format!("{}{}", seed::SEEDED, current.key))?
-                .is_some()
-                || changes.seeded_key(&current.key)?
+            let mark = format!("{}{}", seed::SEEDED, current.key);
+            let provenance = format!("{}{}", seed::PROVENANCE, current.key);
+            let seeded = changes.has_setting(&mark)?
+                || changes.has_setting(&provenance)?
+                || changes.seeded_key(&current.key)?;
+            // A false development mark must not outlive the evidence against it.
+            if matches!(
+                changes.setting(&mark)?.as_deref(),
+                Some("1" | "development")
+            ) && (tester::origin(changes, &current.key)? == tester::Origin::Tester
+                || self.trust.permits_tester(&current.enrolment.root))
             {
+                changes.delete_setting(&mark)?;
+            }
+            changes.remove_enrolment(&current.key)?;
+            // Keep the owner's decision even when the mark was already missing.
+            if seeded {
                 changes.put_setting(&format!("{}{}", seed::REMOVED, current.key), "1")?;
-                changes.delete_setting(&format!("{}{}", seed::PROVENANCE, current.key))?;
+                changes.delete_setting(&provenance)?;
             }
             Ok((
                 (current.enrolment.clone(), installed.clone()),
@@ -3106,6 +3120,7 @@ impl Catalogue {
                             detail: format!("{id} was removed while {plugin_id} was installed"),
                         })?;
                 check_decided_under(id, &current.enrolment.ceiling, decided_under)?;
+                tester::refuse_unpinned(trust, changes, &key, &entry)?;
                 let previous = changes.installation(environment_id, plugin_id)?;
                 let previous_honoured = replaced_is_honoured(trust, changes, previous.as_ref())?;
                 check_installation(
@@ -3128,7 +3143,14 @@ impl Catalogue {
                     current.enrolment.ceiling.clone(),
                 );
                 if let Some(previous) = &previous {
-                    installation.enabled = previous.enabled;
+                    // Enabling the retained copy after a root change is not
+                    // permission to enable a replacement, even at the same hash.
+                    installation.enabled = previous.enabled
+                        && !changes.has_setting(&format!(
+                            "{}{}",
+                            seed::LEFT_TESTER,
+                            previous.enrolment
+                        ))?;
                     installation.pinned =
                         previous.pinned && previous.package_digest == entry.manifest_digest;
                     // The release the installation leaves may still be bound somewhere, and keeps
@@ -3257,8 +3279,14 @@ impl Catalogue {
             let mut current = changes
                 .installation(environment_id, plugin_id)?
                 .ok_or_else(|| not_installed(plugin_id))?;
-            // What was checked above is this hash. An installation that moved to another one
-            // while it was checked is a different decision.
+            // A second enrolment can publish the same bytes under a different grant.
+            if current.enrolment != installation.enrolment {
+                return Err(CatalogueError::InvalidArgument {
+                    detail: format!(
+                        "{plugin_id} moved to a different repository before the change took effect"
+                    ),
+                });
+            }
             if current.package_digest != digest {
                 return Err(CatalogueError::InvalidArgument {
                     detail: format!(
@@ -3510,14 +3538,16 @@ impl Catalogue {
 }
 
 /// Refuses a change under the bundle for an enrolment the seed did not make.
-fn require_seeded_in(changes: &Changes<'_>, key: &EnrolmentKey) -> CatalogueResult<()> {
-    match changes.setting(&format!("{}{key}", seed::SEEDED))? {
-        Some(_) => Ok(()),
-        None => Err(CatalogueError::Untrusted {
-            detail: "the bundled generation is read only for the repository the seed enrolled"
-                .to_owned(),
-        }),
+fn require_seeded_in(records: &Records<'_>, key: &EnrolmentKey) -> CatalogueResult<()> {
+    if let Some(enrolled) = records.enrolment_by_key(key)?
+        && seed::consistent_seed(records, &enrolled)?
+    {
+        return Ok(());
     }
+    Err(CatalogueError::Untrusted {
+        detail: "the bundled generation is read only for the repository the seed enrolled"
+            .to_owned(),
+    })
 }
 
 /// Runs one change to the catalogue's records, with its receipt, in one transaction inside the

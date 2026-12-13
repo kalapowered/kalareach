@@ -1052,6 +1052,34 @@ impl Records<'_> {
             .map_err(|source| self.failure(&source))
     }
 
+    pub(crate) fn setting_names(&self, prefix: &str) -> CatalogueResult<Vec<String>> {
+        let mut query = self
+            .transaction
+            .prepare("SELECT name FROM settings WHERE substr(name, 1, length(?1))=?1 ORDER BY name")
+            .map_err(|source| self.failure(&source))?;
+        query
+            .query_map([prefix], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(|source| self.failure(&source))
+    }
+
+    // These addresses can contradict a development mark even in a build
+    // without tester keys. They never establish trust in a root.
+    pub(crate) fn tester_address(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
+        self.transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM enrolments WHERE enrolment_key=?1
+               AND (metadata_url=?2 OR targets_url=?3))",
+                params![
+                    key.as_str(),
+                    crate::tester::UNSERVED_METADATA_URL,
+                    crate::tester::UNSERVED_TARGETS_URL
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.failure(&source))
+    }
+
     /// Returns every setting whose name starts with `prefix`, by name.
     ///
     /// # Errors
@@ -1667,7 +1695,7 @@ impl Changes<'_> {
     pub fn forget_unused_tester_origins(&self) -> CatalogueResult<()> {
         // Only the rows of the kept keys are asked for, and by the key's text: a row of another key,
         // or a kept name that is no key, cannot stop a change that has nothing to do with them.
-        for (name, _) in self.settings_with_prefix(crate::seed::LEFT_TESTER)? {
+        for name in self.setting_names(crate::seed::LEFT_TESTER)? {
             if !self.holds_key(&name[crate::seed::LEFT_TESTER.len()..])? {
                 self.delete_setting(&name)?;
             }
