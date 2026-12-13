@@ -138,6 +138,32 @@ fn retained(session: &Session) -> Vec<u8> {
 /// samples what arrives inside it: those are not waiting for anything.
 const LIVENESS_DEADLINE: Duration = Duration::from_secs(120);
 
+/// Keep Tokio and the host directory alive through the Unix session's drain.
+/// On Windows the job ends the shell when the session drops.
+async fn close_session(runtime: &Arc<SessionRuntime>) {
+    if cfg!(unix) {
+        let (_, gate) = runtime.close(ClosureReason::CloseRequested);
+        gate.release();
+        tokio::time::timeout(LIVENESS_DEADLINE, runtime.wait_closed())
+            .await
+            .expect("the session closes before its runtime stops");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn session_cleanup_waits_for_the_drain_and_the_closure_record() {
+    let (_host, runtime, ..) = echoing_session().await;
+    let mut drained = runtime.watch_drain_end();
+    close_session(&runtime).await;
+
+    // On this executor a newly spawned close cannot run until the caller yields.
+    drained.try_recv().expect("cleanup waited for the drain");
+    let session = runtime.session();
+    let record = session.closure().expect("cleanup waited for the record");
+    assert_eq!(record.reason, ClosureReason::CloseRequested);
+}
+
 /// Waits for `marker` to appear in the session's retained output.
 ///
 /// A marker that never appears is a failure here rather than partial output a caller has to make
@@ -231,7 +257,7 @@ async fn the_keys_go_only_to_a_controller_that_produces_the_negotiated_protocol(
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.60: `modifyOtherKeys` is a level, so the comparison is against the level in force.
@@ -269,7 +295,7 @@ async fn a_modifier_encoding_is_compared_at_the_level_the_application_asked_for(
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.60: a Windows console, which declares a profile of its own, takes the keys while the
@@ -318,7 +344,7 @@ async fn a_windows_console_takes_the_keys_under_the_ordinary_encoding_and_under_
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    close_session(&runtime).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -369,7 +395,7 @@ async fn turning_an_enhanced_protocol_on_takes_the_keys_from_a_terminal_that_can
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.61: enhanced back to legacy leaves an encoding that terminal does produce.
@@ -406,7 +432,7 @@ async fn turning_it_off_again_lets_that_terminal_take_the_keys_back() {
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.61: a holder that can produce both keeps the keys across every change.
@@ -450,7 +476,7 @@ async fn a_controller_that_produces_both_keeps_the_keys_across_the_change() {
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    close_session(&runtime).await;
 }
 
 /// The negotiations the companion's raw terminal view is to take the keys under: each with the
@@ -504,7 +530,7 @@ async fn the_companions_view_takes_the_keys_over_each_encoding_it_supplies() {
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.60: the companion's view is refused what it does not produce, with the code a view
@@ -544,7 +570,7 @@ async fn the_companions_view_is_refused_an_encoding_it_does_not_produce() {
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.61: the companion's view keeps the keys across a change between encodings it
@@ -612,7 +638,7 @@ async fn a_change_the_companions_view_cannot_follow_ends_its_lease() {
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    close_session(&runtime).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1033,7 +1059,6 @@ async fn a_lease_the_host_ends_reports_its_interrupted_input_to_the_next_holder(
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     retained_within(&runtime, b"kr-ready.", LIVENESS_DEADLINE).await;
 
     {
@@ -1092,6 +1117,7 @@ async fn a_lease_the_host_ends_reports_its_interrupted_input_to_the_next_holder(
         kr_worker::session::Interrupted::default(),
         "reported once, not once per acquire"
     );
+    close_session(&runtime).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1265,7 +1291,6 @@ async fn a_paste_open_when_the_mode_was_turned_off_is_still_closed_before_the_ne
         )
         .expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     retained_within(&runtime, b"kr-ready.", LIVENESS_DEADLINE).await;
 
     {
@@ -1337,6 +1362,7 @@ async fn a_paste_open_when_the_mode_was_turned_off_is_still_closed_before_the_ne
         1,
         "closed once, not once per attempt"
     );
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.64: an incomplete delimiter is discarded on source loss and the loss is reported.
@@ -1654,12 +1680,17 @@ struct Wired {
     // session's close then, whether or not a case closed it. On Windows the shell ends with the
     // session's job and the guard asks for no close.
     _serving: kr_ipc::testing::Serving,
-    _closing: kr_worker::testing::ClosedOnDrop,
+    closing: kr_worker::testing::ClosedOnDrop,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
 
 impl Wired {
+    async fn close(mut self) {
+        self.closing.disarm();
+        close_session(&self.runtime).await;
+    }
+
     fn target(&self) -> ActionTarget {
         ActionTarget {
             environment_id: self.environment_id,
@@ -1740,7 +1771,7 @@ async fn wired_for(script: &str, backend: Option<kr_term::policy::Backend>) -> W
     let closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     Wired {
         _serving: serving,
-        _closing: closing,
+        closing,
         _temp: temp,
         service,
         runtime,
@@ -3037,7 +3068,6 @@ fn the_hold_ends_by(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_takeover_stops_the_keystrokes_waiting_for_the_terminal_and_not_the_hosts_answer() {
     let (_host, runtime, _clock, session_id, holder, epoch) = echoing_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
 
     let (taker, taken_epoch) = {
         let mut session = runtime.session();
@@ -3085,6 +3115,7 @@ async fn a_takeover_stops_the_keystrokes_waiting_for_the_terminal_and_not_the_ho
     })
     .await
     .expect("the writer gave back the answer's place in the room");
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.49: the host answers 256 questions a second, and the places those answers took in the
@@ -3096,7 +3127,6 @@ async fn a_takeover_stops_the_keystrokes_waiting_for_the_terminal_and_not_the_ho
 #[tokio::test(flavor = "multi_thread")]
 async fn the_answers_a_writer_has_written_leave_their_share_free_for_the_next_second() {
     let (_host, runtime, clock, _session_id, holder, epoch) = echoing_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     let room = runtime.input().lock().input_room();
 
     {
@@ -3135,6 +3165,7 @@ async fn the_answers_a_writer_has_written_leave_their_share_free_for_the_next_se
         257,
         "the question of the next second is answered beside the 256 of the first"
     );
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.48 and KR-REQ-08.49: answers held behind an open paste are all written when it ends,
@@ -3151,7 +3182,6 @@ async fn answers_held_behind_a_paste_are_all_written_when_it_ends_though_more_th
     // The application writes nothing, so what brings the last answer out of the lane is the room
     // that the writer gives back and not output from the application.
     let (_host, runtime, clock, _session_id, holder, epoch) = silent_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
 
     {
         let mut session = runtime.session();
@@ -3190,6 +3220,7 @@ async fn answers_held_behind_a_paste_are_all_written_when_it_ends_though_more_th
             written()
         )
     });
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.48 and KR-REQ-08.49: the room that the writer gives back between the pump's reading
@@ -3207,7 +3238,6 @@ async fn answers_held_behind_a_paste_are_all_written_when_it_ends_though_more_th
 #[tokio::test(flavor = "multi_thread")]
 async fn room_given_back_between_the_pumps_reading_and_its_waiting_still_brings_the_answer_out() {
     let (_host, runtime, clock, _session_id, holder, epoch) = silent_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     let room = runtime.input().lock().input_room();
     let (writer_stopped, release_writer) = runtime.input().writer_hold().arm();
     let (timer_arrived, release_timer) = runtime.pause_the_timer_at_its_deadline();
@@ -3318,6 +3348,7 @@ async fn room_given_back_between_the_pumps_reading_and_its_waiting_still_brings_
             lane_and_room_report(&runtime, &room, &clock),
         )
     });
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.48 and KR-REQ-08.49: an answer that waits in the lane for room is dropped at its own
@@ -3330,8 +3361,7 @@ async fn room_given_back_between_the_pumps_reading_and_its_waiting_still_brings_
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_that_waits_for_room_is_dropped_at_its_deadline_with_nothing_else_happening() {
     let (_host, runtime, clock, _session_id, _holder, _epoch) = silent_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
-    let (writer_stopped, _release_writer) = runtime.input().writer_hold().arm();
+    let (writer_stopped, release_writer) = runtime.input().writer_hold().arm();
     let (timer_ended, release_pump) = runtime.input().pause_the_pump_at_its_timer();
 
     {
@@ -3377,12 +3407,16 @@ async fn an_answer_that_waits_for_room_is_dropped_at_its_deadline_with_nothing_e
     })
     .await
     .expect("the answer is dropped at its deadline, and the drop is recorded");
-    let session = runtime.session();
-    assert_eq!(session.engine().replies_expired(), 1);
-    assert!(
-        !session.engine().replies_pending(),
-        "an answer past its deadline is not kept"
-    );
+    {
+        let session = runtime.session();
+        assert_eq!(session.engine().replies_expired(), 1);
+        assert!(
+            !session.engine().replies_pending(),
+            "an answer past its deadline is not kept"
+        );
+    }
+    drop(release_writer);
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.49: the pump looks at the lane's own clock before it gives up on an answer's deadline,
@@ -3398,8 +3432,7 @@ async fn an_answer_that_waits_for_room_is_dropped_at_its_deadline_with_nothing_e
 async fn an_answer_is_dropped_when_the_lanes_clock_passes_its_deadline_after_the_timer_found_it_there()
  {
     let (_host, runtime, clock, _session_id, _holder, _epoch) = silent_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
-    let (writer_stopped, _release_writer) = runtime.input().writer_hold().arm();
+    let (writer_stopped, release_writer) = runtime.input().writer_hold().arm();
     let (timer_ended, release_pump) = runtime.input().pause_the_pump_at_its_timer();
 
     {
@@ -3460,6 +3493,8 @@ async fn an_answer_is_dropped_when_the_lanes_clock_passes_its_deadline_after_the
         "the answer is dropped once the lane's clock passes its deadline, and the drop is recorded",
     );
     assert!(!runtime.session().engine().replies_pending());
+    drop(release_writer);
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.49: room that the writer gives back wakes the pump for the answers that wait for it,
@@ -3472,7 +3507,6 @@ async fn an_answer_is_dropped_when_the_lanes_clock_passes_its_deadline_after_the
 #[tokio::test(flavor = "multi_thread")]
 async fn room_given_back_after_the_pumps_pass_has_ended_brings_the_waiting_answer_out() {
     let (_host, runtime, clock, _session_id, _holder, _epoch) = silent_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     let (writer_stopped, release_writer) = runtime.input().writer_hold().arm();
 
     let (pump_stopped, release_pump) = {
@@ -3514,6 +3548,7 @@ async fn room_given_back_after_the_pumps_pass_has_ended_brings_the_waiting_answe
             written()
         )
     });
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.48 and KR-REQ-08.49: the room that a lane's window gives back when the lane ends
@@ -3528,7 +3563,6 @@ async fn room_given_back_after_the_pumps_pass_has_ended_brings_the_waiting_answe
 #[tokio::test(flavor = "multi_thread")]
 async fn the_room_a_lane_gives_back_when_it_ends_brings_the_waiting_answer_out() {
     let (_host, runtime, _clock, _session_id, holder, epoch) = silent_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     let room = runtime.input().lock().input_room();
     let (writer_stopped, release_writer) = runtime.input().writer_hold().arm();
     {
@@ -3612,6 +3646,7 @@ async fn the_room_a_lane_gives_back_when_it_ends_brings_the_waiting_answer_out()
     })
     .await
     .expect("the writer writes the answer");
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.48 and KR-REQ-08.49: an answer that waits behind an open paste is dropped at its own
@@ -3625,7 +3660,6 @@ async fn the_room_a_lane_gives_back_when_it_ends_brings_the_waiting_answer_out()
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_behind_an_open_paste_is_dropped_at_its_deadline_by_the_pump_and_never_written() {
     let (_host, runtime, clock, _session_id, holder, epoch) = silent_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     let (timer_ended, release_pump) = runtime.input().pause_the_pump_at_its_timer();
 
     {
@@ -3667,6 +3701,7 @@ async fn an_answer_behind_an_open_paste_is_dropped_at_its_deadline_by_the_pump_a
     assert!(!runtime.session().engine().replies_pending());
 
     the_paste_ends_and_the_dropped_answer_was_never_written(&runtime, holder, epoch, 1).await;
+    close_session(&runtime).await;
 }
 
 /// Ends the paste that `holder` has open, as its write number `sequence`, and says that the answer
@@ -3721,7 +3756,6 @@ async fn the_paste_ends_and_the_dropped_answer_was_never_written(
 async fn an_answer_that_the_end_of_a_cursor_hold_frees_behind_an_open_paste_is_dropped_at_its_deadline()
  {
     let (_host, runtime, clock, session_id, holder, epoch) = powershell_root_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     let (timer_ended, release_pump) = runtime.input().pause_the_pump_at_its_timer();
 
     the_editor_enters(&runtime, session_id);
@@ -3777,6 +3811,7 @@ async fn an_answer_that_the_end_of_a_cursor_hold_frees_behind_an_open_paste_is_d
     assert!(!runtime.session().engine().replies_pending());
 
     the_paste_ends_and_the_dropped_answer_was_never_written(&runtime, holder, epoch, 1).await;
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.49: an answer that a cursor hold kept, and that the end of the hold frees while the
@@ -3795,8 +3830,7 @@ async fn an_answer_that_the_end_of_a_cursor_hold_frees_behind_an_open_paste_is_d
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_that_the_end_of_a_cursor_hold_frees_with_no_room_is_dropped_at_its_deadline() {
     let (_host, runtime, clock, session_id, _holder, _epoch) = powershell_root_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
-    let (writer_stopped, _release_writer) = runtime.input().writer_hold().arm();
+    let (writer_stopped, release_writer) = runtime.input().writer_hold().arm();
     let (timer_ended, release_pump) = runtime.input().pause_the_pump_at_its_timer();
 
     {
@@ -3854,14 +3888,18 @@ async fn an_answer_that_the_end_of_a_cursor_hold_frees_with_no_room_is_dropped_a
     })
     .await
     .expect("the answer is dropped at its deadline with no room, and the drop is recorded");
-    let mut session = runtime.session();
-    assert!(!session.engine().replies_pending());
-    session.pump_replies();
-    assert_eq!(
-        session.engine().replies_expired(),
-        1,
-        "the drop is counted once"
-    );
+    {
+        let mut session = runtime.session();
+        assert!(!session.engine().replies_pending());
+        session.pump_replies();
+        assert_eq!(
+            session.engine().replies_expired(),
+            1,
+            "the drop is counted once"
+        );
+    }
+    drop(release_writer);
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.49: a terminal that refuses a write ends the writer, and what the writer leaves
@@ -3877,7 +3915,6 @@ async fn an_answer_that_the_end_of_a_cursor_hold_frees_with_no_room_is_dropped_a
 async fn a_writer_that_ends_on_a_failed_write_gives_back_the_room_it_held_and_the_answer_waits_no_more()
  {
     let (_host, runtime, clock, _session_id, _holder, _epoch) = silent_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     let room = runtime.input().lock().input_room();
     let (writer_stopped, release_writer) = runtime.input().writer_hold().arm();
 
@@ -3927,6 +3964,7 @@ async fn a_writer_that_ends_on_a_failed_write_gives_back_the_room_it_held_and_th
          counted as dropped: {}",
         runtime.session().replies_dropped()
     );
+    close_session(&runtime).await;
 }
 
 /// A harness that plays the terminal's writer settles what it takes as the writer settles what it
@@ -3993,7 +4031,6 @@ async fn what_a_harness_takes_and_settles_is_given_back_as_a_written_batch_is() 
 #[tokio::test(flavor = "multi_thread")]
 async fn authority_that_ends_while_a_batch_waits_stops_the_keystrokes_and_not_the_hosts_answer() {
     let (_host, runtime, clock, _session_id, holder, epoch) = echoing_session().await;
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
 
     {
         let mut session = runtime.session();
@@ -4028,6 +4065,7 @@ async fn authority_that_ends_while_a_batch_waits_stops_the_keystrokes_and_not_th
         "keystrokes written after the grant's end reached the application: {:?}",
         String::from_utf8_lossy(&seen)
     );
+    close_session(&runtime).await;
 }
 
 /// KR-REQ-08.62 and KR-REQ-08.64, in part.
@@ -4214,7 +4252,6 @@ async fn a_forwarded_batch_made_of_two_writes_is_dropped_by_the_tighter_deadline
     let runtime = Arc::new(
         SessionRuntime::start(session, std::sync::Arc::new(clock.clone())).expect("starts"),
     );
-    let _closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
     retained_within(&runtime, b"kr-ready.", Duration::from_secs(10)).await;
     let now = kr_ipc::clock::SharedClock::boot_elapsed_ms(&clock);
     let early = now + 1_000;
@@ -4280,6 +4317,7 @@ async fn a_forwarded_batch_made_of_two_writes_is_dropped_by_the_tighter_deadline
         !contains(&seen, PASTE_START),
         "the delimiter the first write's deadline dropped was not written: {seen:?}"
     );
+    close_session(&runtime).await;
 }
 
 /// A session whose application is inside a bracketed paste that a batch of the lease opened, and
@@ -7545,6 +7583,8 @@ async fn a_forwarded_key_sent_after_a_forwarded_mutation_reaches_the_application
         second.outcome,
         kr_protocol::envelope::Outcome::Ok(_)
     ));
+    drop(proxied.link);
+    proxied.wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -7721,6 +7761,8 @@ async fn key_records_reach_the_terminal_as_legacy_input_in_the_mode_the_applicat
     typing.write(ctrl_i).await.expect("accepted");
     typing.bytes(b"kr-j.").await;
     assert_eq!(typing.received_between(b"kr-i.", b"kr-j.").await, b"\t");
+    drop(typing.client);
+    typing.wired.close().await;
 }
 
 /// KR-REQ-08.53: records written to a session whose backend asked for them are spelled in the
@@ -7760,6 +7802,8 @@ async fn key_records_reach_the_terminal_as_records_while_the_backend_asks_for_th
     typing.write(keys()).await.expect("accepted");
     typing.bytes(b"kr-f.").await;
     assert_eq!(typing.received_between(b"kr-e.", b"kr-f.").await, b"a");
+    drop(typing.client);
+    typing.wired.close().await;
 }
 
 /// KR-REQ-08.53: bytes and key records on one lease are one ordered stream, and a write refused for
