@@ -239,13 +239,14 @@ pub struct DialFailed {
 impl DialFailed {
     /// Ends the case with the helper's own message and the report after it.
     pub fn into_panic(self) -> ! {
-        panic!("the paired device connects: {}", self.report())
+        panic!("{}", self.report())
     }
 
-    fn report(&self) -> String {
+    /// The full diagnostic used when a test requires this connection to succeed.
+    pub(crate) fn report(&self) -> String {
         let now = Instant::now();
         let mut text = format!(
-            "{}\n  layer: {}\n  error: {}\n  since the host started: {} ms; since the first dial: \
+            "the paired device connects: {}\n  layer: {}\n  error: {}\n  since the host started: {} ms; since the first dial: \
              {} ms (on the capture's clock the host started at +{} ms, the first dial was at +{} \
              ms and this is +{} ms)\n  attempts: {}\n",
             self.error,
@@ -296,7 +297,7 @@ impl DialFailed {
 /// One connect of the device's to the host, authorised as the device, made again for as long as the
 /// transport gives up on an attempt unanswered ([`pairing::until_answered`]); on any other failure
 /// it returns the failure with what was seen of every attempt.
-pub(super) async fn dial(dial: &PairedDial) -> Result<NetworkTransport, DialFailed> {
+pub(crate) async fn dial(dial: &PairedDial) -> Result<NetworkTransport, DialFailed> {
     let first = Instant::now();
     let notes = Mutex::new(Vec::new());
     let kept = &notes;
