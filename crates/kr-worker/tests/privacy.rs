@@ -3173,13 +3173,21 @@ async fn an_orphaned_output_index_still_identifies_an_execution() {
     let before = std::fs::read(&index).unwrap();
     assert!(!env.session_spool(id).exists() && !env.journal_database(id).exists());
     refuse_root(&temp, id, launched(0, false)).await;
-    assert!(!env.session_spool(id).exists() && !env.journal_database(id).exists());
+    assert!(
+        !env.session_spool(id).exists() && !env.journal_database(id).exists(),
+        "output index was checked too late"
+    );
     assert_eq!(std::fs::read(&index).unwrap(), before);
     let marks = kr_worker::output_times::read(&index, 0, 4, 1).expect("original times");
     assert_eq!(marks.marks.len(), 1);
     let mark = &marks.marks[0];
     assert_eq!((mark.from, mark.to, mark.at_ms), (0, 4, 1000));
-    let recovered = Session::open(marker_config(&temp, id)).expect("store recovery");
+    let mut recovered = Session::open(marker_config(&temp, id)).expect("store recovery");
+    assert!(
+        recovered.ingest_output(b"new").is_err(),
+        "orphaned time index accepted new output"
+    );
+    assert!(recovered.launch().is_err());
     assert!(recovered.journal().is_none());
     assert!(!env.journal_database(id).exists());
     assert_eq!(std::fs::read(&index).unwrap(), before);

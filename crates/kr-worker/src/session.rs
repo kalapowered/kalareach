@@ -673,6 +673,20 @@ impl Session {
                 detail: "the session journal already exists".to_owned(),
             });
         }
+        let times = config
+            .spool_directory
+            .as_deref()
+            .and_then(kr_ipc::paths::output_times_beside);
+        let existing_times = times
+            .as_deref()
+            .map(crate::output_times::occupied)
+            .transpose()?
+            .unwrap_or(false);
+        if launch_generation.is_some() && existing_times {
+            return Err(WorkerError::PreconditionFailed {
+                detail: "the session already has an output time index".to_owned(),
+            });
+        }
         let pty = Pty::open(config.dimensions)?;
         let mut engine = crate::projection::TerminalEngine::for_backend(
             config.dimensions,
@@ -698,7 +712,7 @@ impl Session {
                     )?
                 };
                 // A spool where an environment keeps one has its time index beside it.
-                let history = match kr_ipc::paths::output_times_beside(directory) {
+                let history = match times {
                     Some(times) => history.with_time_index(times),
                     None => history,
                 };
@@ -711,7 +725,7 @@ impl Session {
                 detail: error.to_string(),
             }
         })?;
-        let recovered = existing_journal || !new_spool;
+        let recovered = existing_journal || existing_times || !new_spool;
         #[cfg(any(test, feature = "testing"))]
         let require_fixture = prepare.is_some();
         let opened = if recovered {

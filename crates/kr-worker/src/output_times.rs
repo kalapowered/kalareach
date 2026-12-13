@@ -444,14 +444,7 @@ impl TimeIndex {
             state.failure = None;
         }
         let mut left = Vec::new();
-        for name in [
-            self.inner.path.clone(),
-            beside(&self.inner.path, "-wal"),
-            beside(&self.inner.path, "-shm"),
-            beside(&self.inner.path, "-journal"),
-            beside(&self.inner.path, MAKING),
-            beside(&beside(&self.inner.path, MAKING), "-journal"),
-        ] {
+        for name in index_files(&self.inner.path) {
             match std::fs::remove_file(&name) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -467,6 +460,34 @@ impl TimeIndex {
             ))
         }
     }
+}
+
+fn index_files(path: &Path) -> [PathBuf; 6] {
+    [
+        path.to_owned(),
+        beside(path, "-wal"),
+        beside(path, "-shm"),
+        beside(path, "-journal"),
+        beside(path, MAKING),
+        beside(&beside(path, MAKING), "-journal"),
+    ]
+}
+
+// Even an unfinished index can be the last evidence of output from this session.
+pub(crate) fn occupied(path: &Path) -> crate::error::Result<bool> {
+    for file in index_files(path) {
+        match std::fs::symlink_metadata(file) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(crate::error::WorkerError::storage(
+                    "inspect the output time index",
+                    error,
+                ));
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn beside(path: &Path, suffix: &str) -> PathBuf {
