@@ -516,3 +516,27 @@ async fn a_pause_after_the_last_writer_check_cannot_mask_a_stopped_stream() {
     assert!(!failure.message.contains("paused"));
     assert!(writer.bytes.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_pause_veto_does_not_keep_a_closed_control_stream() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    let (tx, rx) = oneshot::channel();
+    let close_on_pause = async {
+        writer.waiting.notified().await;
+        crate::launch::pause_shortcuts_for_test();
+        writer.close();
+        writer.resume.notify_one();
+    };
+    let (ending, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.launch(press(true), tx), close_on_pause)
+    })
+    .await
+    .expect("writer resumed");
+    assert!(ending.is_some(), "a pause kept the closed stream");
+    assert!(writer.bytes.lock().unwrap().is_empty());
+    assert!(view.launches.is_empty());
+    let error = rx.await.unwrap().unwrap_err();
+    assert_eq!(error.code, ErrorCode::TerminalUnavailable);
+    assert_eq!(error.message, "Start cancelled because the app paused.");
+}
