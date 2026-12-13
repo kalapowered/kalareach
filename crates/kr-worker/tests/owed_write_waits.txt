@@ -77,6 +77,7 @@ exempt record_eviction it records what retention took and returns no retained ou
 exempt trim_marks it is the history's own pass over the resident window's marks
 exempt apply_retention it is the history's own retention pass over what is held
 exempt apply_retention_to_host it is the history's own retention pass over what is held
+exempt without_host_total it applies session limits after a failed host count and returns only evictions
 exempt evict_expired it is the history's own retention pass over what is held
 exempt note_withheld_strings it is the history's own pass over what is held
 exempt stop_retaining it stops retention and returns no retained output
