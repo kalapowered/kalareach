@@ -58,6 +58,10 @@ use kr_worker::session::{Session, SessionConfig};
 
 struct Worker {
     service: Arc<WorkerService>,
+    #[cfg(unix)]
+    identity: Arc<WorkerIdentity>,
+    #[cfg(unix)]
+    binding: ServiceBinding,
     session_id: SessionId,
     journal_path: PathBuf,
     known: KnownWorker,
@@ -88,25 +92,8 @@ async fn worker_for(session_id: SessionId) -> Worker {
 /// A worker for the session named whose shell runs `script`, which can print what an application
 /// prints.
 async fn worker_running(session_id: SessionId, script: &str) -> Worker {
-    worker_on(
-        kr_ipc::testing::TempHost::create(),
-        None,
-        DisplayNumber::new(1),
-        session_id,
-        script,
-    )
-    .await
-}
-
-/// A worker for the session named on the tree given, whose daemon is `controller` where one is
-/// given, at the display number given.
-async fn worker_on(
-    temp: kr_ipc::testing::TempHost,
-    controller: Option<Arc<ControllerIdentity>>,
-    display_number: DisplayNumber,
-    session_id: SessionId,
-    script: &str,
-) -> Worker {
+    let temp = kr_ipc::testing::TempHost::create();
+    let display_number = DisplayNumber::new(1);
     let environment = temp.environment();
     let environment_id = temp.environment_id();
     let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
@@ -123,12 +110,10 @@ async fn worker_on(
     );
     let store =
         kr_crypto::store::open_store_in(&environment.secrets_dir()).expect("a secret store");
-    let controller = controller.unwrap_or_else(|| {
-        Arc::new(
-            ControllerIdentity::initialise(store.store.as_ref(), environment_id)
-                .expect("a controller identity"),
-        )
-    });
+    let controller = Arc::new(
+        ControllerIdentity::initialise(store.store.as_ref(), environment_id)
+            .expect("a controller identity"),
+    );
     let journal_path = environment.journal_database(session_id);
     if let Some(parent) = journal_path.parent() {
         std::fs::create_dir_all(parent).expect("the journal directory");
@@ -161,19 +146,20 @@ async fn worker_on(
         .worker_endpoint(display_number)
         .expect("an endpoint");
     let listener = Listener::bind(&endpoint).expect("binds the endpoint");
+    let binding = ServiceBinding {
+        environment_id,
+        boot_identity: boot.clone(),
+        controller_public_key: *controller.public_key(),
+        controller_generation: ControllerGeneration::new(1),
+        journal_path: Some(journal_path.clone()),
+        build_id: build(),
+    };
     let service = Arc::new(
         WorkerService::new(
             Arc::clone(&runtime),
             Arc::clone(&identity),
             endpoint.clone(),
-            ServiceBinding {
-                environment_id,
-                boot_identity: boot.clone(),
-                controller_public_key: *controller.public_key(),
-                controller_generation: ControllerGeneration::new(1),
-                journal_path: Some(journal_path.clone()),
-                build_id: build(),
-            },
+            binding.clone(),
         )
         .expect("a worker service"),
     );
@@ -201,6 +187,10 @@ async fn worker_on(
     Worker {
         _closing: kr_worker::testing::ClosedOnDrop::of(&runtime),
         _temp: temp,
+        #[cfg(unix)]
+        identity,
+        #[cfg(unix)]
+        binding,
         service,
         session_id,
         journal_path,
@@ -221,32 +211,44 @@ const LASTING: &str = "cat";
 
 #[cfg(unix)]
 impl Worker {
-    /// The session's worker started again over the journal this one kept: the old one takes no
-    /// more connections, and a new one, at another endpoint, reads what the journal holds and goes
-    /// on from it, as a worker that is started again for a session does. The old worker's session
-    /// is not closed, so it leaves no closure in the journal, and a shell that ended would write
-    /// its closure into the journal the new worker reads, so the shell is one that lasts as long as
-    /// the session.
-    async fn restarted(self) -> Self {
-        let Self {
-            _temp,
-            session_id,
-            controller,
-            serving,
-            mut _closing,
-            ..
-        } = self;
-        _closing.disarm();
-        serving.abort();
-        let _ = serving.await;
-        worker_on(
-            _temp,
-            Some(controller),
-            DisplayNumber::new(2),
-            session_id,
-            LASTING,
-        )
-        .await
+    /// Reopen the service and its journal reader on a different socket. The session keeps
+    /// its runtime, terminal, worker identity and shutdown guard throughout.
+    async fn reopen_service(mut self) -> Self {
+        let runtime = Arc::clone(self.service.runtime());
+        let root = runtime.session().root_identity().expect("the live shell");
+        self.serving.abort();
+        let stopped = (&mut self.serving)
+            .await
+            .expect_err("the listener was still running");
+        assert!(stopped.is_cancelled());
+
+        let endpoint = self
+            ._temp
+            .environment()
+            .worker_endpoint(DisplayNumber::new(2))
+            .expect("a different endpoint");
+        assert_ne!(endpoint.as_text(), self.known.endpoint.as_text());
+        let listener = Listener::bind(&endpoint).expect("bind the second endpoint");
+        let service = Arc::new(
+            WorkerService::new(
+                Arc::clone(&runtime),
+                Arc::clone(&self.identity),
+                endpoint.clone(),
+                self.binding.clone(),
+            )
+            .expect("reopen the service on the live session"),
+        );
+        assert!(!Arc::ptr_eq(&service, &self.service));
+        assert!(Arc::ptr_eq(service.runtime(), self.service.runtime()));
+        assert_eq!(service.runtime().session().root_identity(), Some(root));
+        assert!(!service.runtime().session().root_has_ended());
+        assert_eq!(service.attention_pages_read(), 0);
+        self.known.descriptor.endpoint = endpoint.as_text();
+        self.known.endpoint = endpoint;
+        self.service = service;
+        self.serving = tokio::spawn(Arc::clone(&self.service).serve(listener));
+        self._ending = kr_ipc::testing::Serving::guarding(&self.serving);
+        self
     }
 }
 
@@ -5275,11 +5277,98 @@ mod session_work {
         host.stop().await;
     }
 
-    /// KR-REQ-14.35: a review acknowledgement binds the version it was made against, and a turn
-    /// that ends again after the worker was started again is a later version of the same subject:
-    /// the stand-in names its turn the same way each time, so what makes the second one new work
-    /// is the version, which the worker takes from its journal and not from what it counted since
-    /// it started.
+    fn consumed(host: &net_support::Host, session_id: SessionId) -> u64 {
+        let db = rusqlite::Connection::open_with_flags(
+            host.attention_database(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open the attention store for reading");
+        db.busy_timeout(Duration::from_secs(10))
+            .expect("wait for a concurrent write");
+        db.query_row(
+            "SELECT sequence FROM attention_consumed WHERE origin = ?1 AND source = ?2",
+            [
+                session_id.to_string(),
+                AttentionSource::HostEvents.as_str().to_owned(),
+            ],
+            |row| row.get(0),
+        )
+        .expect("the session's host event cursor")
+    }
+
+    async fn reconnect(
+        first: Worker,
+        host: &net_support::Host,
+        reach: &Arc<TestReach>,
+        control: &mut LocalClient,
+        before: &ReviewState,
+    ) -> Worker {
+        let cursor = consumed(host, first.session_id);
+        assert_eq!(cursor, before.current_version.get());
+        assert_eq!(cursor, newest_event(&first));
+        let second = first.reopen_service().await;
+        reach.add(&second);
+        host.controller()
+            .attention()
+            .watch(Arc::clone(reach) as Arc<dyn Reach>, second.known.clone());
+
+        // The new reader has opened the journal and caught up before the next event.
+        let deadline = Instant::now() + PATIENCE;
+        while second.service.held_attention_requests() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "no request held at the new endpoint"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(second.service.attention_pages_read() > 0);
+        assert_eq!(newest_event(&second), cursor);
+        assert_eq!(consumed(host, second.session_id), cursor);
+        let kept = review_when(control, &before.subject, |_| true).await;
+        assert_eq!(kept.current_version, before.current_version);
+        assert_eq!(
+            kept.acknowledged_version,
+            Nullable::some(before.current_version)
+        );
+        assert!(!kept.outstanding);
+        second
+    }
+
+    async fn check_later_turn(
+        host: &net_support::Host,
+        control: &mut LocalClient,
+        worker: &Worker,
+        before: &ReviewState,
+        reopened: &ReviewState,
+    ) {
+        assert_eq!(reopened.subject, before.subject);
+        assert_eq!(reopened.current_version.get(), newest_event(worker));
+        assert_eq!(
+            consumed(host, worker.session_id),
+            reopened.current_version.get()
+        );
+        assert_eq!(
+            reopened.acknowledged_version,
+            Nullable::some(before.current_version)
+        );
+        assert!(reopened.outstanding);
+        let items = owner_inbox(control).await;
+        assert_eq!(
+            of_rule(&items, AttentionRule::ReviewReady).len(),
+            1,
+            "one review for the same subject"
+        );
+        let changes = owner_changes(control, worker.session_id).await;
+        let turns = changes
+            .changes
+            .iter()
+            .filter(|change| change.kind == SemanticChangeKind::TurnCompleted)
+            .count();
+        assert_eq!(turns, 2, "one change for each completion: {changes:?}");
+    }
+
+    /// KR-REQ-14.35: the worker service reopens on the live terminal. A second end of
+    /// the same turn has a later journal version than the one the owner acknowledged.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_turn_that_ends_again_after_the_worker_restarted_reopens_the_review() {
         let first = lasting_worker().await;
@@ -5308,12 +5397,8 @@ mod session_work {
             Nullable::some(before.current_version)
         );
 
-        // The worker is started again over the journal, and the daemon reaches it there.
-        let second = first.restarted().await;
-        reach.add(&second);
-        host.controller()
-            .attention()
-            .watch(Arc::clone(&reach) as Arc<dyn Reach>, second.known.clone());
+        drop(gateway);
+        let second = reconnect(first, &host, &reach, &mut control, &before).await;
         let again = Gateway::over(&second.service, second.session_id);
         let mut terminal = again.run_a_turn("second");
         terminal.prints("TUI: turn/completed").await;
@@ -5328,6 +5413,7 @@ mod session_work {
             "and what was acknowledged is still the earlier version"
         );
 
+        check_later_turn(&host, &mut control, &second, &before, &reopened).await;
         terminal.ends().await;
         again.finish().await;
         host.stop().await;
@@ -5537,9 +5623,8 @@ mod session_work {
         host.stop().await;
     }
 
-    /// KR-REQ-14.35: a worker started again over the journal is reached by the daemon again, which
-    /// asks for the records past the cursor it had read, so the review a person acknowledged stays
-    /// acknowledged and the next record the journal gets is read.
+    /// KR-REQ-14.35: the new reader resumes at the acknowledged turn. A failed
+    /// command advances the cursor, and only another turn reopens the review.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_worker_started_again_over_the_journal_is_read_on_from_the_cursor_it_had() {
         let first = lasting_worker().await;
@@ -5573,14 +5658,8 @@ mod session_work {
         .await;
         review_when(&mut control, &subject, |state| !state.outstanding).await;
 
-        // The worker is started again over the journal, and the daemon reaches it there. A command
-        // that fails afterwards is a record past the turn's, so its item says the daemon has read
-        // the journal through the turn again.
-        let second = first.restarted().await;
-        reach.add(&second);
-        host.controller()
-            .attention()
-            .watch(Arc::clone(&reach) as Arc<dyn Reach>, second.known.clone());
+        drop(route);
+        let second = reconnect(first, &host, &reach, &mut control, &before).await;
         report(&second, 1, "make", 1);
         let deadline = Instant::now() + PATIENCE;
         loop {
@@ -5597,6 +5676,22 @@ mod session_work {
             !replayed.outstanding,
             "the replay of the same record is no later end: {replayed:?}"
         );
+        assert_eq!(
+            replayed.acknowledged_version,
+            Nullable::some(before.current_version)
+        );
+        let after_command = consumed(&host, second.session_id);
+        assert!(after_command > before.current_version.get());
+        assert_eq!(after_command, newest_event(&second));
+
+        let route = HookRoute::over(&second);
+        route.hook(30, SESSION_STARTED);
+        route.hook(40, TURN_ENDED);
+        let reopened = review_when(&mut control, &subject, |state| {
+            state.current_version.get() > after_command
+        })
+        .await;
+        check_later_turn(&host, &mut control, &second, &before, &reopened).await;
         host.stop().await;
     }
 
