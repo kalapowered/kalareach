@@ -144,7 +144,7 @@ const paneShown = () => document.querySelector('[data-pane]')?.getAttribute('dat
 
 /** Waits until the palette stands with its starts lit, and lets the settle time of a start that has just come pass. */
 async function litPalette(): Promise<HTMLElement> {
-  const group = await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
+  const group = await screen.findByRole('group', { name: 'Terminal shortcuts' }, WAIT)
   await waitFor(() => {
     expect(within(group).getAllByRole('button')[0]).toBeEnabled()
   }, WAIT)
@@ -335,7 +335,7 @@ describe('the conversation of a session with no agent', () => {
     const { port, controls } = fakeHost()
     controls.computerHoldsInput(true)
     openShellSession(port, controls)
-    const group = await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' }, WAIT)
     await screen.findByText(HOLDER, {}, WAIT)
     const first = firstStart(group)
     expect(first).toBeDisabled()
@@ -438,10 +438,10 @@ describe('the conversation of a session with no agent', () => {
     await screen.findByTestId('mobile-conversation', {}, WAIT)
     await quiet(500)
     expect(screen.queryByTestId('palette')).toBeNull()
-    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
     // The agent's read settles: the palette follows.
     reads.release()
-    await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
+    await screen.findByRole('group', { name: 'Terminal shortcuts' }, WAIT)
   })
 
   it('lights_no_start_after_a_return_from_the_terminal_before_that_visits_own_read_arrives_and_then_follows_it', async () => {
@@ -468,13 +468,13 @@ describe('the conversation of a session with no agent', () => {
     await quiet(300)
     // The old reading says free; none of it is drawn before this visit's own read has arrived.
     const lit = screen
-      .queryAllByRole('button', { name: /^Start / })
+      .queryAllByRole('button', { name: /^Try / })
       .filter((start) => !start.hasAttribute('disabled'))
     expect(lit).toHaveLength(0)
     reads.release()
     // The visit's own read says that another holds the input: the starts follow it, dimmed, with the holder named.
     await screen.findByText(HOLDER, {}, WAIT)
-    const group = screen.getByRole('group', { name: 'Start an agent' })
+    const group = screen.getByRole('group', { name: 'Terminal shortcuts' })
     for (const start of within(group).getAllByRole('button')) expect(start).toBeDisabled()
     expect(takes(controls)).toBe(0)
     expect(controls.launches).toHaveLength(0)
@@ -497,7 +497,7 @@ describe('the conversation of a session with no agent', () => {
       expect(reads.count).toBeGreaterThan(0)
     }, WAIT)
     expect(paneShown()).toBe('semantic')
-    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
     expect(screen.queryByTestId('palette')).toBeNull()
     expect(screen.queryByText(READING_WORDS)).toBeNull()
     reads.release()
@@ -526,7 +526,7 @@ describe('the conversation of a session with no agent', () => {
       expect(reads.count).toBeGreaterThan(0)
     }, WAIT)
     const lit = screen
-      .queryAllByRole('button', { name: /^Start / })
+      .queryAllByRole('button', { name: /^Try / })
       .filter((start) => !start.hasAttribute('disabled'))
     expect(lit).toHaveLength(0)
     reads.release()
@@ -545,7 +545,7 @@ describe('the conversation of a session with no agent', () => {
       }
     }
     openShellSession(both, controls)
-    const group = await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' }, WAIT)
     await screen.findByText(HOLDER, {}, WAIT)
     // The holder is what the person can do something about: its words stand, the editor's own words do not, and the
     // act that shows the terminal is offered with them.
@@ -592,13 +592,13 @@ describe('the conversation of a session with no agent', () => {
     await quiet(300)
     // The old reading says free; none of it is drawn before the read of this visit has arrived.
     const lit = screen
-      .queryAllByRole('button', { name: /^Start / })
+      .queryAllByRole('button', { name: /^Try / })
       .filter((start) => !start.hasAttribute('disabled'))
     expect(lit).toHaveLength(0)
     reads.release()
     // The visit's own read says that another holds the input: the starts follow it, dimmed, with the holder named.
     await screen.findByText(HOLDER, {}, WAIT)
-    const group = screen.getByRole('group', { name: 'Start an agent' })
+    const group = screen.getByRole('group', { name: 'Terminal shortcuts' })
     for (const start of within(group).getAllByRole('button')) expect(start).toBeDisabled()
     expect(takes(controls)).toBe(0)
     expect(controls.launches).toHaveLength(0)
@@ -652,7 +652,7 @@ describe('the conversation of a session with no agent', () => {
     await quiet(300)
     expect(palette.reads).toBe(before)
     expect(screen.queryByText(HOLDER)).toBeNull()
-    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
     release()
     await litPalette()
     expect(palette.reads).toBeGreaterThan(before)
@@ -833,7 +833,7 @@ describe('the palette read of a session whose terminal view holds the input, on 
     const { held, palette, release } = withHeldClose(port, true)
     openShellSession(held, controls)
     // The assertions below read by role and name; the waits read the page's own nodes, which costs a few ms of real time.
-    const group = () => screen.queryByRole('group', { name: 'Start an agent' })
+    const group = () => screen.queryByRole('group', { name: 'Terminal shortcuts' })
     const startOne = () => document.querySelector<HTMLButtonElement>('.m-palette [role="group"] button')
     const take = () => document.querySelector<HTMLButtonElement>('button[role="switch"]')
     await passUntil('the palette stands with its starts lit', () => startOne()?.disabled === false)
@@ -923,6 +923,8 @@ describe('agent setup eligibility', () => {
     } else {
       await quiet()
       expect(screen.queryByRole('button', button)).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Refresh setup' })).toBeNull()
+      expect(screen.queryByRole('group', { name: 'Agent setup' })).toBeNull()
       expect(controls.setupCalls).toEqual([])
     }
     expect(takes(controls)).toBe(0)

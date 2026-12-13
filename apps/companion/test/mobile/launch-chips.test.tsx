@@ -226,7 +226,7 @@ function draw(link: LaunchLink, given: Drawn = {}): { redraw: (next?: Drawn) => 
   }
 }
 
-const row = () => screen.queryByRole('group', { name: 'Start an agent' })
+const row = () => screen.queryByRole('group', { name: 'Terminal shortcuts' })
 
 /** Waits for a start control, lets the settle time pass, and clicks it as an assistive tool does (no pointer). */
 async function pressStart(name: string): Promise<void> {
@@ -246,14 +246,14 @@ async function surfaceRead(host: { readonly reads: { readonly count: number } })
 }
 
 describe('the row of agent controls', () => {
-  it('shows one control for each offered agent, in the host’s order, named Start and the label', async () => {
+  it('shows one control for each offered agent, in the host’s order, named Try and the label', async () => {
     const host = scripted()
     draw(host.link)
-    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' })
     const names = within(group)
       .getAllByRole('button')
       .map((button) => button.textContent)
-    expect(names).toEqual(['Start Claude Code', 'Start Codex CLI'])
+    expect(names).toEqual(['Try Claude Code', 'Try Codex CLI'])
   })
 
   it('is not drawn where the prompt is not ready', async () => {
@@ -290,9 +290,9 @@ describe('the row of agent controls', () => {
     const host = scripted()
     host.now.reading = reading('free_no_fence', 2)
     draw(host.link, { typing: false, controlState: 'viewing' })
-    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' })
     const controls = within(group).getAllByRole('button')
-    expect(controls.map((button) => button.textContent)).toEqual(['Start Claude Code', 'Start Codex CLI'])
+    expect(controls.map((button) => button.textContent)).toEqual(['Try Claude Code', 'Try Codex CLI'])
     for (const control of controls) {
       expect(control).toBeDisabled()
       // Each says what it waits for, in the words of the switch that gives the control.
@@ -308,7 +308,7 @@ describe('the row of agent controls', () => {
     const host = scripted()
     host.now.reading = reading('free_no_fence', 2)
     const view = draw(host.link, { typing: false, controlState: 'viewing' })
-    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' })
     const frame = group.parentElement
     const before = within(group).getAllByRole('button')
     expect(frame?.hasAttribute('data-needs-control')).toBe(true)
@@ -320,7 +320,7 @@ describe('the row of agent controls', () => {
     await waitFor(() => {
       expect(before[0]).toBeEnabled()
     })
-    expect(screen.getByRole('group', { name: 'Start an agent' })).toBe(group)
+    expect(screen.getByRole('group', { name: 'Terminal shortcuts' })).toBe(group)
     expect(group.parentElement).toBe(frame)
     expect(frame?.hasAttribute('data-needs-control')).toBe(false)
     const after = within(group).getAllByRole('button')
@@ -343,10 +343,10 @@ describe('the row of agent controls', () => {
     const host = scripted()
     host.now.reading = reading('free_no_fence', 2)
     const view = draw(host.link, { typing: false, controlState: 'viewing' })
-    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' })
     // Control is taken here, and the reading has not changed yet: the place stands, and does not go and come back.
     view.redraw({ typing: true, controlState: 'controlling' })
-    expect(screen.getByRole('group', { name: 'Start an agent' })).toBe(group)
+    expect(screen.getByRole('group', { name: 'Terminal shortcuts' })).toBe(group)
     for (const control of within(group).getAllByRole('button')) expect(control).toBeDisabled()
   })
 
@@ -371,7 +371,7 @@ describe('the row of agent controls', () => {
     const host = scripted()
     host.now.reading = reading('verified_held_elsewhere', 2)
     const view = draw(host.link, { typing: false, controlState: 'viewing' })
-    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' })
     const controls = within(group).getAllByRole('button')
     for (const control of controls) expect(control).toBeDisabled()
     host.now.reading = READY()
@@ -379,14 +379,14 @@ describe('the row of agent controls', () => {
     await waitFor(() => {
       expect(controls[0]).toBeEnabled()
     })
-    expect(screen.getByRole('group', { name: 'Start an agent' })).toBe(group)
+    expect(screen.getByRole('group', { name: 'Terminal shortcuts' })).toBe(group)
   })
 
   it('keeps its place, dimmed, while the fence is exchanged after a take, and says no words of control then', async () => {
     const host = scripted()
     host.now.reading = reading('free_no_fence', 2)
     const view = draw(host.link, { typing: false, controlState: 'viewing' })
-    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' })
     const controls = within(group).getAllByRole('button')
     // The take is made, and the reader has proved no fence for this phone yet.
     const unproved = reading('free_no_fence', 2) as unknown as { surface: { input: string } }
@@ -396,7 +396,7 @@ describe('the row of agent controls', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
-    expect(screen.getByRole('group', { name: 'Start an agent' })).toBe(group)
+    expect(screen.getByRole('group', { name: 'Terminal shortcuts' })).toBe(group)
     for (const control of controls) {
       expect(control).toBeDisabled()
       // Control is held here, so the words of the switch that gives it would be false.
@@ -407,13 +407,13 @@ describe('the row of agent controls', () => {
     await waitFor(() => {
       expect(controls[0]).toBeEnabled()
     })
-    expect(screen.getByRole('group', { name: 'Start an agent' })).toBe(group)
+    expect(screen.getByRole('group', { name: 'Terminal shortcuts' })).toBe(group)
   })
 
   it('goes while a launch of the screen is in flight', async () => {
     const host = scripted()
     draw(host.link)
-    await pressStart('Start Claude Code')
+    await pressStart('Try Claude Code')
     await waitFor(() => {
       expect(row()).toBeNull()
     })
@@ -423,8 +423,8 @@ describe('the row of agent controls', () => {
   it('makes one launch with the pressed offer and the prompt of the newest reading', async () => {
     const host = scripted()
     draw(host.link)
-    const codex = await screen.findByRole('button', { name: 'Start Codex CLI' })
-    const claude = screen.getByRole('button', { name: 'Start Claude Code' })
+    const codex = await screen.findByRole('button', { name: 'Try Codex CLI' })
+    const claude = screen.getByRole('button', { name: 'Try Claude Code' })
     settle()
     // Two presses, on two controls, that reach the screen before a drawing has taken the row away: the launch that
     // is in flight takes the first, and the second does nothing. Both are in one act, so that no drawing comes between
@@ -445,7 +445,7 @@ describe('the row of agent controls', () => {
   it('quotes the prompt of the newest reading at the press, and not the first it read', async () => {
     const host = scripted()
     const view = draw(host.link)
-    await screen.findByRole('group', { name: 'Start an agent' })
+    await screen.findByRole('group', { name: 'Terminal shortcuts' })
     const before = host.reads.count
     // The prompt has moved on since: a second generation, and the buffer another revision on.
     host.now.reading = later('2', '7')
@@ -457,7 +457,7 @@ describe('the row of agent controls', () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
     settle()
-    activate(screen.getByRole('button', { name: 'Start Codex CLI' }))
+    activate(screen.getByRole('button', { name: 'Try Codex CLI' }))
     expect(host.pressed).toEqual([
       {
         command: { arguments: ['codex'] },
@@ -470,7 +470,7 @@ describe('the row of agent controls', () => {
   it('goes after the launch and comes back when the prompt is ready again', async () => {
     const host = scripted()
     const view = draw(host.link)
-    await pressStart('Start Claude Code')
+    await pressStart('Try Claude Code')
     // The launch put an agent on the prompt: the next reading says it is not ready.
     host.now.reading = reading('not_at_prompt', 2)
     await act(async () => {
@@ -484,13 +484,13 @@ describe('the row of agent controls', () => {
     // The agent ended: the prompt is ready, and a woken read says so.
     host.now.reading = READY()
     view.redraw({ stamp: 1 })
-    expect(await screen.findByRole('group', { name: 'Start an agent' })).toBeTruthy()
+    expect(await screen.findByRole('group', { name: 'Terminal shortcuts' })).toBeTruthy()
   })
 
   it('says the host’s reason in a message in passing when it refuses a launch, with the row away', async () => {
     const host = scripted()
     draw(host.link)
-    await pressStart('Start Claude Code')
+    await pressStart('Try Claude Code')
     // The launch took the row, and the line the reason would stand under, with it.
     await waitFor(() => {
       expect(row()).toBeNull()
@@ -538,7 +538,7 @@ describe('the row of agent controls', () => {
   it('gives the focus to the terminal’s keyboard when the pressed control goes with the row', async () => {
     const host = scripted()
     draw(host.link)
-    const chip = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const chip = await screen.findByRole('button', { name: 'Try Claude Code' })
     chip.focus()
     expect(document.activeElement).toBe(chip)
     settle()
@@ -554,7 +554,7 @@ describe('the row of agent controls', () => {
   it('leaves the focus alone where the pressed control did not hold it', async () => {
     const host = scripted()
     draw(host.link)
-    const chip = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const chip = await screen.findByRole('button', { name: 'Try Claude Code' })
     expect(document.activeElement).toBe(document.body)
     settle()
     activate(chip)
@@ -567,13 +567,13 @@ describe('the row of agent controls', () => {
   it('is not drawn while a keyboard stands over the page, and is back when the keyboard goes', async () => {
     const host = scripted()
     const view = draw(host.link)
-    await screen.findByRole('group', { name: 'Start an agent' })
+    await screen.findByRole('group', { name: 'Terminal shortcuts' })
     view.redraw({ keyboardUp: true })
     await waitFor(() => {
       expect(row()).toBeNull()
     })
     view.redraw({ keyboardUp: false })
-    await screen.findByRole('group', { name: 'Start an agent' })
+    await screen.findByRole('group', { name: 'Terminal shortcuts' })
   })
 
   it('is not drawn where a keyboard stands when the row is first weighed', async () => {
@@ -586,13 +586,13 @@ describe('the row of agent controls', () => {
   it('is not drawn in the session’s low-room state, and is back when the room is', async () => {
     const host = scripted()
     const view = draw(host.link)
-    await screen.findByRole('group', { name: 'Start an agent' })
+    await screen.findByRole('group', { name: 'Terminal shortcuts' })
     view.redraw({ lowRoom: true })
     await waitFor(() => {
       expect(row()).toBeNull()
     })
     view.redraw({ lowRoom: false })
-    await screen.findByRole('group', { name: 'Start an agent' })
+    await screen.findByRole('group', { name: 'Terminal shortcuts' })
   })
 
   it('is not drawn where the session is in its low-room state when the row is first weighed', async () => {
@@ -634,7 +634,7 @@ describe('the row of agent controls', () => {
       const host = scripted()
       const room = vi.fn((): TerminalRoom | null => null)
       draw(host.link, { terminalRoom: room })
-      await screen.findByRole('button', { name: 'Start Claude Code' })
+      await screen.findByRole('button', { name: 'Try Claude Code' })
       const before = room.mock.calls.length
       expect(before, 'the fit was weighed when the row was drawn').toBeGreaterThan(0)
       // The pane's height changes; the sizes of the session and of the row are the same, so nothing that watches them
@@ -667,13 +667,13 @@ describe('the row of agent controls', () => {
     expect(row()).toBeNull()
     // With the room back the row stands, live where control is held.
     view.redraw({ typing: true, controlState: 'controlling', lowRoom: false, keyboardUp: false })
-    expect(await screen.findByRole('button', { name: 'Start Claude Code' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: 'Try Claude Code' })).toBeEnabled()
   })
 
   it('gives the focus to the terminal’s keyboard when a keyboard comes up while a control of the row has it', async () => {
     const host = scripted()
     const view = draw(host.link)
-    const chip = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const chip = await screen.findByRole('button', { name: 'Try Claude Code' })
     chip.focus()
     expect(document.activeElement).toBe(chip)
     view.redraw({ keyboardUp: true })
@@ -713,7 +713,7 @@ describe('a press on a control of the row', () => {
   it('starts nothing where it begins within the settle time after the row is drawn, and says nothing', async () => {
     const host = scripted()
     draw(host.link)
-    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const control = await screen.findByRole('button', { name: 'Try Claude Code' })
     // A tap meant for what stood there a moment ago: the row has just come.
     tap(control)
     expect(host.pressed).toEqual([])
@@ -723,7 +723,7 @@ describe('a press on a control of the row', () => {
   it('starts one agent where the press begins after the settle time, with the command that was shown', async () => {
     const host = scripted()
     draw(host.link)
-    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const control = await screen.findByRole('button', { name: 'Try Claude Code' })
     settle()
     tap(control)
     expect(host.pressed).toEqual(SHOWN)
@@ -732,14 +732,14 @@ describe('a press on a control of the row', () => {
   it('takes no press within the settle time after the row comes back, where a keyboard had taken it away', async () => {
     const host = scripted()
     const view = draw(host.link)
-    await screen.findByRole('group', { name: 'Start an agent' })
+    await screen.findByRole('group', { name: 'Terminal shortcuts' })
     settle()
     view.redraw({ keyboardUp: true })
     await waitFor(() => {
       expect(row()).toBeNull()
     })
     view.redraw({ keyboardUp: false })
-    const back = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const back = await screen.findByRole('button', { name: 'Try Claude Code' })
     tap(back)
     expect(host.pressed).toEqual([])
     settle()
@@ -751,7 +751,7 @@ describe('a press on a control of the row', () => {
     const host = scripted()
     host.now.reading = reading('free_no_fence', 2)
     const view = draw(host.link, { typing: false, controlState: 'viewing' })
-    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const control = await screen.findByRole('button', { name: 'Try Claude Code' })
     expect(control).toBeDisabled()
     // The place has stood longer than the settle time when control is taken.
     settle()
@@ -772,7 +772,7 @@ describe('a press on a control of the row', () => {
     unproved.surface.input = 'held_here'
     host.now.reading = unproved as unknown as LaunchSurfaceReading
     const view = draw(host.link)
-    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const control = await screen.findByRole('button', { name: 'Try Claude Code' })
     expect(control).toBeDisabled()
     host.now.reading = READY()
     await reread(host, view, 1)
@@ -790,7 +790,7 @@ describe('a press on a control of the row', () => {
   it('starts nothing where the control was live, dimmed and live again within one press', async () => {
     const host = scripted()
     const view = draw(host.link)
-    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const control = await screen.findByRole('button', { name: 'Try Claude Code' })
     settle()
     down(control)
     // The control is dimmed for a moment under the finger (control given back), and live again (taken).
@@ -805,7 +805,7 @@ describe('a press on a control of the row', () => {
   it('starts nothing where the control changed hands within one press', async () => {
     const host = scripted()
     const view = draw(host.link)
-    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const control = await screen.findByRole('button', { name: 'Try Claude Code' })
     settle()
     down(control)
     view.redraw({ controlState: 'viewing', controlNumber: 2 })
@@ -817,7 +817,7 @@ describe('a press on a control of the row', () => {
   it('starts nothing where the control was asked for again within one press and ends in the same word', async () => {
     const host = scripted()
     const view = draw(host.link)
-    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const control = await screen.findByRole('button', { name: 'Try Claude Code' })
     settle()
     down(control)
     // Two requests (given back, taken again) that one render combines: the word is 'controlling' before and after,
@@ -831,7 +831,7 @@ describe('a press on a control of the row', () => {
   it('starts nothing where the same agent has another command at the release than at the begin', async () => {
     const host = scripted()
     const view = draw(host.link)
-    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const control = await screen.findByRole('button', { name: 'Try Claude Code' })
     settle()
     down(control)
     host.now.reading = changedCommand()
@@ -844,7 +844,7 @@ describe('a press on a control of the row', () => {
   it('starts nothing where the prompt’s generation moved on within one press', async () => {
     const host = scripted()
     const view = draw(host.link)
-    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const control = await screen.findByRole('button', { name: 'Try Claude Code' })
     settle()
     down(control)
     host.now.reading = later('2', '1')
@@ -856,7 +856,7 @@ describe('a press on a control of the row', () => {
   it('starts nothing where the prompt’s buffer revision moved on within one press', async () => {
     const host = scripted()
     const view = draw(host.link)
-    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const control = await screen.findByRole('button', { name: 'Try Claude Code' })
     settle()
     down(control)
     host.now.reading = later('1', '7')
@@ -868,7 +868,7 @@ describe('a press on a control of the row', () => {
   it('starts nothing where the press began before the deadline and its handler runs after it', async () => {
     const host = scripted()
     draw(host.link)
-    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    const control = await screen.findByRole('button', { name: 'Try Claude Code' })
     // The finger went down a moment after the row came: the event is stamped then, and the page was busy.
     const began = dated('pointerdown')
     // The deadline passes before the handler runs: a press is dated where it began, not where it is handled.

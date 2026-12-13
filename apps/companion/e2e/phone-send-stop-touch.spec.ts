@@ -134,14 +134,14 @@ for (const phone of PHONES) {
 
   test(`one tap of a finger on a start button starts one agent, on ${phone.label}`, async ({ page }) => {
     await openInControl(page, phone)
-    const row = page.getByRole('group', { name: 'Start an agent' })
+    const row = page.getByRole('group', { name: 'Terminal shortcuts' })
     await expect(row).toBeVisible()
-    const chip = row.getByRole('button', { name: 'Start Claude Code' })
+    const chip = row.getByRole('button', { name: 'Try Claude Code' })
     // The control is live and its place has stood for longer than the settle time: a press that begins now is taken.
     await expect(chip).toBeEnabled()
     await page.waitForTimeout(SETTLE_MS + 100)
     await tap(page, chip)
-    await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
+    await expect(page.getByRole('group', { name: 'Terminal shortcuts' })).toHaveCount(0)
     // The host received one launch of the agent that was tapped, and no more come after it.
     const launches = () => page.evaluate(() => window.krTestHost?.launches.map((launch) => launch.command) ?? [])
     await expect.poll(launches).toEqual([{ arguments: ['claude'] }])

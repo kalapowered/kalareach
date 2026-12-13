@@ -126,18 +126,31 @@ first. A managed shell is the host's qualified package: Ctrl-D at an empty promp
 instead), and the host reads the shell's editor, so it knows when the prompt is empty. A stock shell is the
 system's own, for compatibility: Ctrl-D does what the shell does and can close the session, and the
 editor is not read. The host describes a session's launch surface, and the terminal view reads it on
-its own link, the one that holds the session's input. A managed shell's launch buttons start an
-agent at the prompt once the person has taken control of the terminal and the host has verified the
-prompt empty; a stock shell's show the command to type and start nothing. The conversation shows
-the same surface in words and never lights a button, since the link it reads on holds no input.
-The commands that the host saves are drawn in a group of their own under the installed agents
-(see "Saved launch commands").
+its own link, the one that holds the session's input.
+
+When you’re on the phone, and there’s no agent active, shortcuts for running commands in
+Terminal can show up in Chat. They’re all from packages on your computer. It’s possible that
+your shell is configured to look for programs in different places, or you have an alias, so this
+doesn’t tell you whether the program is installed or not.
+
+To try running a command, tap “Try Codex CLI” under “Run in Terminal”. This will actually try to
+launch it for you in the Terminal. Your phone can take control if the input is free, and submit
+the command in the terminal only after the host verifies that the prompt is empty. Look in the
+Terminal to see what happens. The shortcut row in Terminal disappears when the software keyboard
+opens or the window leaves too little room.
+
+On a paired phone that’s allowed to manage your computer, Chat can also offer “Set up Codex
+CLI”. This opens a separate review of the plugin permissions. If the setup list was empty when
+you installed a program, tap “Refresh setup” to check again.
+
+On the desktop, the terminal view will try to submit commands if the host verifies the prompt is
+empty and you have control of it. In the conversation view, it only describes the options. If
+you’ve saved commands, they’ll appear in a group of their own (see "Saved launch commands"). On
+a stock shell, you just have to type them yourself. On the desktop, it’ll tell you what to type.
+
 Where the host does not serve the read, the screen says that starting something is not available
 on that host. Attaching, detaching, closing, file transfer, agents and the terminal work in both
-shells. When used on the phone, the session screen will draw a start control for each agent that is
-offered by the host, but only while this device has control over the session, the managed shell's
-prompt is verified to be empty, the system's software keyboard is not displayed, and the window's
-height is sufficient to fit the terminal's rows. On the desktop, the creation sheet will show the
+shells. On the desktop, the creation sheet will show the
 managed shell side by side with the stock shell before anything exists. A stock shell is labelled as
 such in the session list, in the session header and in the session settings, and in the list on the
 phone. A managed shell the host
@@ -168,8 +181,12 @@ A prompt sent from a draft to the host on this computer carries its text only, s
 
 Nothing that needs a right is offered before the connection has said what it
 may do. The launch surface is read again every few seconds while a session is on screen, when the
-person takes control or gives it back, and after a launch. A button drawn at one prompt stays
-disabled once the prompt moves, until the person says they have looked at it. A launch quotes the
+person takes control or gives it back, and after a launch.
+On desktop, if the prompt changes, your shortcuts won't work until you've reviewed the new
+prompt. On phone, Chat will use the prompt that was verified when you used the shortcut (or the
+first Terminal verifies if Chat had no verified prompt). If the prompt, input buffer or working
+directory changes before submission, the phone cancels the attempt.
+A launch quotes the
 prompt generation and the buffer revision of the newest read, and the host refuses a quote that has
 gone stale before anything is typed; every button is then disabled until the surface is read again.
 A launch whose outcome the editor could not confirm is not reported as nothing typed.
@@ -219,7 +236,9 @@ wheel sideways) and so does a drag; on the phone, a one-finger drag. Four button
 Right, move it a page at a time for a keyboard or a screen reader, and each is disabled where the
 window can go no further. On a phone with larger text they wrap onto a second line.
 
-Take control is the only way in, and its label says it is a takeover. The view asks the session for
+Use “Take control” to take input from another view. A shortcut in Chat will only try to take
+control if no one has control.
+The view asks the session for
 its one input lease, which takes the keys from whoever held them, and a window in the history comes
 back to the live screen. While the session answers, the view says it is asking. Once it has control,
 the program gets the wheel on both platforms, as wheel events at the session's cell under the
@@ -1039,15 +1058,16 @@ A hand-over asks the host to describe the plan and put it to the owner devices, 
 ## Saved launch commands
 
 A host keeps a list of launch commands beside the agents it offers: each has a label, a program and
-separate arguments. They are drawn on the launch surface in a group headed "Saved commands" under the
-installed agents, each with its program shown under its label, so a command labelled like an
-installed agent is never taken for it; a saved command whose label equals an agent's is drawn in
-this group with its program. The host keeps the list in a store of its own, `launch-commands.json`
+separate arguments.
+To help distinguish saved commands from agent shortcuts (in case you give them the same label),
+the program is shown under each command’s label in “Saved commands” on desktop.
+The host keeps the list in a store of its own, `launch-commands.json`
 in the environment's state directory, with a revision that is a random non-zero number made for
 each change. The revision is compared for equality only. A release that does not name the store
 leaves the file alone, so a rollback keeps the list and hides the buttons until the next update.
 
-**What a press sends.** A saved command is pressed by the rules of an installed agent: the button is
+**What a press sends.** The same launch rules apply to a saved command and an agent shortcut on the desktop.
+The button is
 lit only at a verified empty prompt, on the link that holds the session's input, and the press quotes
 the prompt generation and the buffer revision of the newest read. The vector the press sends is the
 program and then the arguments, as saved; it goes through `shell.launch` unchanged. The page draws

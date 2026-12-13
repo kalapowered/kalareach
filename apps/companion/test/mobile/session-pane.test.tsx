@@ -162,7 +162,7 @@ describe('the view the phone session screen opens on', () => {
     expect(screen.getByTestId('mobile-conversation')).toBeInTheDocument()
     expect(theSwitch()).not.toBeNull()
     expect(screen.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('group', { name: 'Start an agent' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Terminal shortcuts' })).toBeInTheDocument()
   })
 
   it('opens_on_the_chat_with_the_switch_and_the_palette_where_the_host_refuses_to_say_and_no_agent_is_bound', async () => {
@@ -191,7 +191,7 @@ describe('the view the phone session screen opens on', () => {
     expect(paneShown()).toBe('semantic')
     expect(theSwitch()).not.toBeNull()
     expect(await screen.findByText('This agent shows in Terminal.')).toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
   })
 
   it('says_the_one_line_where_the_host_offers_no_agent', async () => {
@@ -204,8 +204,8 @@ describe('the view the phone session screen opens on', () => {
         <OnSession sessionId={shell} />
       </AppProvider>
     )
-    expect(await screen.findByText('No agent is available to start here.')).toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    expect(await screen.findByText('No terminal shortcuts for this session.')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
   })
 
   it('draws_no_palette_and_makes_no_claim_before_the_surface_is_read', async () => {
@@ -220,7 +220,7 @@ describe('the view the phone session screen opens on', () => {
     )
     await screen.findByTestId('mobile-conversation')
     expect(screen.queryByTestId('palette')).toBeNull()
-    expect(document.body).not.toHaveTextContent('No agent is available to start here.')
+    expect(document.body).not.toHaveTextContent('No terminal shortcuts for this session.')
     expect(document.body).not.toHaveTextContent('This agent shows in Terminal.')
   })
 
@@ -308,7 +308,7 @@ describe('the view the phone session screen opens on', () => {
       </AppProvider>
     )
     expect(await screen.findByTestId('palette-reason', {}, { timeout: 8000 })).toHaveTextContent(NO_LIVE_SCREEN_WORDS)
-    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
   })
 
   it('opens_on_the_chat_at_a_first_visit_as_it_does_at_a_later_one', async () => {

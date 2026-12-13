@@ -30,7 +30,7 @@ import type { TerminalCommand, TerminalCommandsReading } from '../../model/termi
 import type { Served } from './served'
 
 /** The line where the host offers no agent. */
-export const NO_OFFER_WORDS = 'No agent is available to start here.'
+export const NO_OFFER_WORDS = 'No terminal shortcuts for this session.'
 
 /** The line where an agent is bound and its conversation is not served: the way to it is the terminal. */
 export const IN_TERMINAL_WORDS = 'This agent shows in Terminal.'

@@ -104,13 +104,13 @@ for (const size of CASES) {
     }) => {
       await openInControl(page, surface, size, 2)
       await expectRoomState(page, lowRoom)
-      const row = page.getByRole('group', { name: 'Start an agent' })
+      const row = page.getByRole('group', { name: 'Terminal shortcuts' })
       if (lowRoom) {
         await expect(row, 'the row is not drawn in the low-room state').toHaveCount(0)
       } else {
         await expect(row).toBeVisible()
-        await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
-        for (const name of ['Start Claude Code', 'Start Codex CLI']) {
+        await expect(row.getByRole('button')).toHaveText(['Try Claude Code', 'Try Codex CLI'])
+        for (const name of ['Try Claude Code', 'Try Codex CLI']) {
           await expectReached(row.getByRole('button', { name }), TARGET[surface])
         }
         expect(await overrunning(page, '.launch-chips'), 'lines past the screen’s edge in the row').toEqual([])
@@ -122,12 +122,12 @@ for (const size of CASES) {
       test.skip(lowRoom, 'the row is not drawn in the low-room state')
       await openInControl(page, surface, size, 2)
       await expectRoomState(page, false)
-      const row = page.getByRole('group', { name: 'Start an agent' })
+      const row = page.getByRole('group', { name: 'Terminal shortcuts' })
       await expect(row).toBeVisible()
-      const chip = row.getByRole('button', { name: 'Start Claude Code' })
+      const chip = row.getByRole('button', { name: 'Try Claude Code' })
       await expectPressable(chip)
       await chip.click()
-      await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
+      await expect(page.getByRole('group', { name: 'Terminal shortcuts' })).toHaveCount(0)
       const launches = await page.evaluate(
         () => window.krTestHost?.launches.map((launch) => launch.command) ?? []
       )
@@ -232,11 +232,11 @@ for (const size of CASES) {
     test('a launch pressed from the keyboard leaves the focus on the terminal’s own keyboard', async ({ page }) => {
       test.skip(lowRoom, 'the row is not drawn in the low-room state')
       await openInControl(page, surface, size, 2)
-      const chip = page.getByRole('group', { name: 'Start an agent' }).getByRole('button', { name: 'Start Claude Code' })
+      const chip = page.getByRole('group', { name: 'Terminal shortcuts' }).getByRole('button', { name: 'Try Claude Code' })
       await expectPressable(chip)
       await chip.focus()
       await page.keyboard.press('Enter')
-      await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
+      await expect(page.getByRole('group', { name: 'Terminal shortcuts' })).toHaveCount(0)
       await expect(page.getByRole('textbox', { name: 'Type to the program' })).toBeFocused()
     })
   })

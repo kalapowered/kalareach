@@ -3456,7 +3456,7 @@ test.describe("the phone's room for its terminal", () => {
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
     await takeControl(page)
-    const row = page.getByRole('group', { name: 'Start an agent' })
+    const row = page.getByRole('group', { name: 'Terminal shortcuts' })
     await expect(row).toBeVisible()
     // The row's own box lies inside the screen, and its last control lies past the edge, where the row's scroll reaches it.
     const placed = await row.evaluate((node) => ({
@@ -3505,7 +3505,7 @@ test.describe("the phone's room for its terminal", () => {
       document.querySelector<HTMLElement>('.launch-chips-row')?.style.setProperty('position', 'fixed')
       document.querySelector<HTMLElement>('.launch-chips-row')?.style.setProperty('left', '400px')
     })
-    expect(await pastTheEdge(page, '.launch-chips-row'), 'the row moved past the edge').toEqual(['Start an agent'])
+    expect(await pastTheEdge(page, '.launch-chips-row'), 'the row moved past the edge').toEqual(['Terminal shortcuts'])
   })
 
   // Where the row of agent controls holds more than it shows, its edge cuts one control part way, so
@@ -3523,7 +3523,7 @@ test.describe("the phone's room for its terminal", () => {
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
       await takeControl(page)
-      const row = page.getByRole('group', { name: 'Start an agent' })
+      const row = page.getByRole('group', { name: 'Terminal shortcuts' })
       await expect(row).toBeVisible()
       const read = await row.evaluate((node) => ({
         scrolls: node.scrollWidth > node.clientWidth + 1,
@@ -3557,7 +3557,7 @@ test.describe("the phone's room for its terminal", () => {
     // The row leaves IN the low-room state, so the case says first that the session is in it: the session's own measure
     // (its room in lines of the composer field's text), not the size.
     await expect(page.locator('.m-session'), 'the session is in its low-room state').toHaveAttribute('data-low-room', '')
-    await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
+    await expect(page.getByRole('group', { name: 'Terminal shortcuts' })).toHaveCount(0)
   })
 
   // The terminal's room comes first. While a software keyboard stands the row of agent starts is not
@@ -3572,7 +3572,7 @@ test.describe("the phone's room for its terminal", () => {
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
       await takeControl(page)
-      const row = page.getByRole('group', { name: 'Start an agent' })
+      const row = page.getByRole('group', { name: 'Terminal shortcuts' })
       await expect(row).toBeVisible()
       await expectRoom(page, phone.rows, 'with the keyboard down and the row standing')
       await page.getByLabel('Type to the program').focus()

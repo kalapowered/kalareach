@@ -181,7 +181,7 @@ async function touchAtCentre(button: Locator): Promise<TouchAtCentre> {
  * and its words lie within the visible area of every scroller that holds them.
  */
 async function expectStartsWhole(page: Page): Promise<void> {
-  const buttons = page.getByRole('group', { name: 'Start an agent' }).getByRole('button')
+  const buttons = page.getByRole('group', { name: 'Terminal shortcuts' }).getByRole('button')
   const count = await buttons.count()
   expect(count, 'the palette draws its starts').toBeGreaterThan(0)
   for (let each = 0; each < count; each += 1) {
@@ -267,13 +267,13 @@ for (const phone of PHONES) {
       page
     }) => {
       await openSession(page, phone, text, 'lit', 'ios')
-      const palette = page.getByRole('group', { name: 'Start an agent' })
-      await expect(palette.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+      const palette = page.getByRole('group', { name: 'Terminal shortcuts' })
+      await expect(palette.getByRole('button')).toHaveText(['Try Claude Code', 'Try Codex CLI'])
       await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
       // No field that cannot send, and not the hint that messages do not reach the session.
       await expect(page.getByLabel('Message this session')).toHaveCount(0)
       await expect(page.locator('body')).not.toContainText('Messages from the phone do not reach this session')
-      const start = palette.getByRole('button', { name: 'Start Claude Code' })
+      const start = palette.getByRole('button', { name: 'Try Claude Code' })
       await expect(start).toBeEnabled()
       await expectStartsWhole(page)
       await picture(page, 'lit', phone, text)
@@ -306,9 +306,9 @@ for (const phone of PHONES) {
 
     test(`a host that offers no agent says the one line, ${where}`, async ({ page }) => {
       await openSession(page, phone, text, 'none', 'ios')
-      const line = page.getByText('No agent is available to start here.')
+      const line = page.getByText('No terminal shortcuts for this session.')
       await expect(line).toBeVisible()
-      await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
+      await expect(page.getByRole('group', { name: 'Terminal shortcuts' })).toHaveCount(0)
       await line.scrollIntoViewIfNeeded()
       await picture(page, 'no-offer', phone, text)
     })
@@ -316,7 +316,7 @@ for (const phone of PHONES) {
     test(`a host that does not serve the surface says so and draws no start, ${where}`, async ({ page }) => {
       await openSession(page, phone, text, 'unserved', 'ios')
       await expect(page.getByTestId('palette-reason')).toHaveText('Starting something here is not available on this host.')
-      await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
+      await expect(page.getByRole('group', { name: 'Terminal shortcuts' })).toHaveCount(0)
       await picture(page, 'not-served', phone, text)
     })
   }
@@ -370,7 +370,7 @@ for (const surface of ['ios', 'android'] as const) {
         page
       }) => {
         await openSession(page, phone, text, 'held', surface)
-        const palette = page.getByRole('group', { name: 'Start an agent' })
+        const palette = page.getByRole('group', { name: 'Terminal shortcuts' })
         await expect(palette.getByRole('button').first()).toBeDisabled()
         await expect(page.getByTestId('palette-reason')).toHaveText("Another connection holds this terminal's input.")
         await expect(page.getByRole('button', { name: 'Terminal' })).toBeVisible()
@@ -398,7 +398,7 @@ for (const surface of ['ios', 'android'] as const) {
         page
       }) => {
         await openSession(page, phone, text, 'prompt', surface)
-        const palette = page.getByRole('group', { name: 'Start an agent' })
+        const palette = page.getByRole('group', { name: 'Terminal shortcuts' })
         await expect(palette.getByRole('button').first()).toBeDisabled()
         await expect(page.getByTestId('palette-reason')).toHaveText(
           'The terminal is not at a prompt: something is running in it.'
@@ -422,7 +422,7 @@ for (const surface of ['ios', 'android'] as const) {
       const text = TEXTS[1]
       await openSession(page, phone, text, scene, surface)
       const view = page.locator('.m-session[data-pane="semantic"] .ms-view')
-      const upper = page.getByRole('group', { name: 'Start an agent' }).getByRole('button').first()
+      const upper = page.getByRole('group', { name: 'Terminal shortcuts' }).getByRole('button').first()
       await expect(upper).toBeDisabled()
       await framesDrawn(page)
       const room = await view.evaluate((node) => ({ client: node.clientHeight, scroll: node.scrollHeight }))
@@ -495,7 +495,7 @@ for (const phone of PHONES) {
         await page.mouse.move(1, hit.y)
         await page.mouse.up()
 
-        await page.getByRole('button', { name: 'Start Codex CLI' }).focus()
+        await page.getByRole('button', { name: 'Try Codex CLI' }).focus()
         await page.keyboard.press(buttonTab(browserName))
         await expect(pictures).toBeFocused()
         await expect(pictures).toHaveAttribute('aria-expanded', 'false')
@@ -529,8 +529,8 @@ for (const phone of PHONES) {
         const tab = buttonTab(browserName)
         await page.emulateMedia({ colorScheme, reducedMotion: colorScheme === 'dark' ? 'reduce' : 'no-preference' })
         await openSession(page, phone, text, 'lit', test.info().project.name === 'webkit' ? 'ios' : 'android')
-        const starts = page.getByRole('group', { name: 'Start an agent' }).getByRole('button')
-        await expect(starts).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+        const starts = page.getByRole('group', { name: 'Terminal shortcuts' }).getByRole('button')
+        await expect(starts).toHaveText(['Try Claude Code', 'Try Codex CLI'])
         await expect(starts.first()).toBeEnabled()
         const pictures = page.getByRole('button', { name: 'Pictures in this session' })
         expect(await standsStill(starts.first())).toBe(true)
@@ -631,7 +631,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
             await expect(reason).toContainText('This device may not send files to this host')
             await expect(page.getByTestId('mobile-conversation').getByTestId('attach-reason')).toBeVisible()
             if (landscape) {
-              const starts = page.getByRole('group', { name: 'Start an agent' }).getByRole('button')
+              const starts = page.getByRole('group', { name: 'Terminal shortcuts' }).getByRole('button')
               await expect(starts).toHaveCount(2)
               await starts.last().focus()
               await page.keyboard.press(tab)
@@ -710,7 +710,7 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
         await expect(reason).toHaveCount(1)
         await bringToCentre(reason)
         await expect(reason).toBeInViewport()
-        await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(landscape ? 1 : 0)
+        await expect(page.getByRole('group', { name: 'Terminal shortcuts' })).toHaveCount(landscape ? 1 : 0)
         expect(await page.evaluate(() => window.krTestHost?.launches.length)).toBe(0)
         expect(await page.evaluate(() => window.krTestHost?.reviewed)).toEqual(['review'])
       })
@@ -740,7 +740,7 @@ for (const change of ['departure', 'generation', 'same'] as const) {
     const text = TEXTS[0]
     await page.emulateMedia({ reducedMotion: change === 'departure' ? 'no-preference' : 'reduce' })
     await openSession(page, phone, text, change === 'departure' ? 'lit' : 'verified', 'ios')
-    const start = page.getByRole('button', { name: 'Start Claude Code' })
+    const start = page.getByRole('button', { name: 'Try Claude Code' })
     await expect(start).toBeEnabled()
     await page.evaluate(() => window.krTestHost?.holdTerminalControl())
     await page.waitForTimeout(SETTLE_MS + 100)
@@ -767,7 +767,7 @@ for (const change of ['departure', 'generation', 'same'] as const) {
     if (change === 'same') {
       await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length), { timeout: 6000 }).toBe(1)
     } else {
-      await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Start Claude Code' })).toBeEnabled({
+      await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })).toBeEnabled({
         timeout: 6000
       })
       if (change === 'generation') {
@@ -780,3 +780,56 @@ for (const change of ['departure', 'generation', 'same'] as const) {
     expect(await takes()).toBe(1)
   })
 }
+
+test('an empty setup read leaves the shortcuts usable until the owner asks again, 320x568, text-312', async ({ page, browserName }) => {
+  const phone = PHONES[1]
+  const text = TEXTS[1]
+  const surface = browserName === 'webkit' ? 'ios' : 'android'
+  await page.setViewportSize({ width: phone.width, height: phone.height })
+  await withSystemTextScale(page, text.scale)
+  await page.goto(`/harness.html?surface=${surface}&tab=attention`)
+  const session = await page.evaluate(() => {
+    const host = window.krTestHost
+    if (!host) throw new Error('Missing host')
+    host.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+    host.offerAgents(2)
+    host.setSetup({ visit: 'empty', host_device_id: 'studio', environment_id: 'local', rows: [] },
+      { hosts_known: false, ceremony: 'none', requests: [] }, 'refused')
+    const id = host.addShellSession()
+    document.dispatchEvent(new Event('visibilitychange'))
+    return id
+  })
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+  await page.locator(`.pl-row[data-session="${session}"]`).click()
+  const refresh = page.getByRole('button', { name: 'Refresh setup' })
+  const shortcut = page.getByRole('button', { name: 'Try Codex CLI' })
+  await expect(refresh).toBeVisible()
+  await expect(shortcut).toBeEnabled()
+  await expect(shortcut).toHaveAccessibleDescription('Run in Terminal')
+  await expectStartsWhole(page)
+  await page.evaluate(() => {
+    window.krTestHost?.setSetup({
+      visit: 'found', host_device_id: 'studio', environment_id: 'local',
+      rows: [{ plugin_id: 'kalareach/codex', label: 'Codex CLI', attempt: 'one', status: 'available',
+        reference: 'offer', previous_attempt: null, earlier_unknown: false, previous: null }]
+    }, { hosts_known: false, ceremony: 'none', requests: [] }, 'refused')
+  })
+  const setup = page.getByRole('button', { name: 'Set up Codex CLI' })
+  await expect(setup).toHaveCount(0)
+  await bringToCentre(refresh)
+  expect(await standsStill(refresh)).toBe(true)
+  expect((await touchAtCentre(refresh)).cutBy).toBe('')
+  await picture(page, 'refresh', phone, text)
+  await refresh.focus()
+  await page.keyboard.press('Enter')
+  await expect(setup).toBeEnabled()
+  await expect(shortcut).toBeEnabled()
+  await bringToCentre(setup)
+  expect(await standsStill(setup)).toBe(true)
+  expect((await touchAtCentre(setup)).cutBy).toBe('')
+  await picture(page, 'setup-found', phone, text)
+  expect(await page.evaluate(() => window.krTestHost?.setupCalls)).toEqual([
+    expect.stringMatching(/^list:/), 'cancel:empty', expect.stringMatching(/^list:/)
+  ])
+  expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
+})
