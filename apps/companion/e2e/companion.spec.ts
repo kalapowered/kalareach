@@ -4422,6 +4422,15 @@ test.describe("the phone's tab bar", () => {
         await onPhone(page, surface, seen)
         const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('button')
         await expect(tabs).toHaveCount(3)
+        await expect(page.locator('html')).toHaveAttribute('data-surface', surface)
+        await page.evaluate(async () => { await document.fonts.ready })
+        // Setting the phone spacing at mount must not start the toast's padding transition.
+        const initial = await page.locator('.m-main').evaluate((list) =>
+          list.getAnimations().filter((animation) =>
+            animation instanceof CSSTransition && animation.transitionProperty.startsWith('padding')
+          ).length
+        )
+        expect(initial).toBe(0)
         const placed = await tabs.evaluateAll((buttons) =>
           buttons.map((button) => {
             const label = Array.from(button.children).find(
