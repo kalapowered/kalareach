@@ -965,3 +965,81 @@ it('keeps the setup sheet when a palette read fails and closes it when another d
   expect(controls.reviewed).toEqual([])
   expect(controls.launches).toEqual([])
 }, 25_000)
+
+describe('the terminal visit that owns a shortcut', () => {
+  for (const action of ['cancel', 'manual', 'reopen'] as const) {
+    it('does not reuse a shortcut after ' + action, async () => {
+      const person = userEvent.setup()
+      const { port, controls } = fakeHost()
+      controls.holdTerminalControl()
+      openShellSession(port, controls)
+      const button = firstStart(await litPalette())
+      const reads = controls.hold('launchSurface')
+      await person.click(button)
+      await waitFor(() => {
+        expect(controls.terminalViews[0]?.launchReads).toBeGreaterThan(0)
+        expect(reads.count).toBeGreaterThan(0)
+      }, WAIT)
+      if (action === 'reopen') {
+        act(() => {
+          controls.terminalViews[0]?.end('Closed')
+          controls.replaceConnection()
+        })
+        await waitFor(() => {
+          expect(controls.terminalViews[1]?.launchReads).toBeGreaterThan(0)
+        }, WAIT)
+      } else {
+        const toggle = screen.getByRole('switch', SWITCH)
+        await person.click(toggle)
+        await waitFor(() => { expect(toggle.getAttribute('aria-busy')).toBe('true') }, WAIT)
+        if (action === 'cancel') {
+          await person.click(toggle)
+          await waitFor(() => { expect(controls.terminalViews[0]?.inputs[1]?.kind).toBe('release') }, WAIT)
+        } else {
+          act(() => { controls.terminalViews[0]?.grantControl() })
+          await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+        }
+      }
+      const before = controls.terminalViews.at(-1)?.launchReads ?? 0
+      act(() => { reads.release() })
+      await waitFor(() => {
+        expect(controls.terminalViews.at(-1)?.launchReads).toBeGreaterThan(before)
+      }, WAIT)
+      await quiet(200)
+      expect(takes(controls)).toBe(action === 'reopen' ? 0 : 1)
+      expect(controls.launches).toHaveLength(0)
+      expect(controls.submissions).toBe(0)
+    })
+  }
+
+  it('keeps stale shortcuts disabled until a fresh foreground read', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    openShellSession(port, controls)
+    const start = firstStart(await litPalette())
+    const reads = controls.hold('launchSurface')
+    act(() => { controls.pauseShortcut() })
+    await quiet()
+    expect(start).toBeDisabled()
+    expect(start.isConnected).toBe(true)
+    fireEvent.click(start)
+    expect(controls.terminalViews).toHaveLength(0)
+    await waitFor(() => { expect(reads.count).toBeGreaterThan(0) }, WAIT)
+    act(() => { reads.release() })
+    await pressFirstStart(person)
+    await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
+    expect(takes(controls)).toBe(1)
+    expect(controls.shortcutPresses).toEqual([1])
+  })
+
+  it('quotes the foreground on its first free lease', async () => {
+    const { port, controls } = fakeHost()
+    openShellSession(port, controls)
+    await pressFirstStart(userEvent.setup())
+    await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
+    expect(controls.terminalViews[0]?.inputs).toEqual([
+      { kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 }
+    ])
+    expect(controls.shortcutPresses).toEqual([0])
+  })
+})
