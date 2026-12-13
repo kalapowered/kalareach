@@ -1644,7 +1644,11 @@ impl Session {
     /// through, and tells the lane whether privacy mode is on. A session that cannot read whether
     /// it is on is taken to be, as history and description facts take it.
     pub fn observe_with(&mut self, lane: Arc<crate::broker::observation::ObservationLane>) {
-        lane.set_private(!self.retains_content());
+        if self.privacy_unresolved() {
+            lane.suspend_retention();
+        } else {
+            lane.set_private(self.privacy.is_enabled());
+        }
         self.observation = Some(lane);
     }
 
@@ -5492,19 +5496,22 @@ impl Session {
             // The controller cannot release a live worker that still owes an enabling. Do not
             // invent that enabling or purge the stores on the strength of a gap.
             let detail = format!(
-                "privacy is already off at generation {}. Verify the record for generation {} or enable privacy again before resuming retention",
+                "privacy was already off at generation {} before the release at generation {}. Enable privacy again before resuming retention",
                 self.privacy.generation().get(),
                 generation.get()
             );
-            self.privacy_cleanup = PrivacyCleanup::unresolved(&detail);
-            self.privacy_cleanup.expected_off = Some(generation);
+            self.privacy_cleanup = PrivacyCleanup {
+                unresolved: Some(UnresolvedPrivacy::Disputed(detail.clone())),
+                expected_off: Some(generation),
+                ..PrivacyCleanup::default()
+            };
             self.history.stop_retaining();
             self.history.set_discard_owed(true);
             self.engine.set_history_kept(false);
             self.settle_receipt_fence();
-            self.description_facts.fence(self.privacy.generation());
+            self.description_facts.suspend();
             if let Some(lane) = &self.observation {
-                lane.set_private(true);
+                lane.suspend_retention();
             }
             self.answered = Answered::default();
             self.forget_application();
@@ -5569,6 +5576,14 @@ impl Session {
         // The state first, because what the other two owe depends on it. A journal this host
         // still cannot open leaves every obligation where it is rather than clearing one of them
         // on the strength of work it could not do.
+        // A later off row cannot prove that the intervening private
+        // interval was cleaned up. Only a new enabling can do that.
+        if matches!(
+            self.privacy_cleanup.unresolved,
+            Some(UnresolvedPrivacy::Disputed(_))
+        ) {
+            return;
+        }
         if self.privacy_unresolved() {
             match self
                 .journal
@@ -6490,19 +6505,29 @@ pub const fn cursor(value: u64) -> StreamCursor {
 /// What this session's own privacy cleanup still owes, by obligation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct PrivacyCleanup {
-    /// Why this host does not know whether privacy mode is on, when it does not.
-    ///
-    /// It is an obligation of its own because it is cleared by a different thing from the other
-    /// two: reading the state back. Until it is, this session retains nothing, reports its
-    /// cleanup as unfinished and does not let privacy mode be turned off, because turning off
-    /// something it cannot see would be a claim rather than a change.
-    unresolved: Option<String>,
+    /// A missing original record may be repaired. A disputed release
+    /// requires an enabling before any retention can resume.
+    unresolved: Option<UnresolvedPrivacy>,
     /// The launch or notice that an unreadable or contradictory record must account for.
     expected_off: Option<crate::privacy::PrivacyGeneration>,
     /// Why the retained output is still there, when it is.
     history: Option<String>,
     /// Why a settled receipt's content is still there, when it is.
     receipts: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UnresolvedPrivacy {
+    Unreadable(String),
+    Disputed(String),
+}
+
+impl UnresolvedPrivacy {
+    fn reason(&self) -> &str {
+        match self {
+            Self::Unreadable(why) | Self::Disputed(why) => why,
+        }
+    }
 }
 
 impl PrivacyCleanup {
@@ -6524,7 +6549,7 @@ impl PrivacyCleanup {
     /// Returns the obligations of a session that cannot say whether privacy mode is on.
     fn unresolved(why: &str) -> Self {
         Self {
-            unresolved: Some(why.to_owned()),
+            unresolved: Some(UnresolvedPrivacy::Unreadable(why.to_owned())),
             expected_off: None,
             history: Some(why.to_owned()),
             receipts: Some(why.to_owned()),
@@ -6544,7 +6569,10 @@ impl PrivacyCleanup {
     /// unavailable rather than as work still settling.
     fn unavailable(&self) -> Vec<(&'static str, crate::privacy::Unavailable)> {
         [
-            ("session", self.unresolved.as_deref()),
+            (
+                "session",
+                self.unresolved.as_ref().map(UnresolvedPrivacy::reason),
+            ),
             ("history", self.history.as_deref()),
             ("receipts", self.receipts.as_deref()),
         ]
@@ -6556,7 +6584,7 @@ impl PrivacyCleanup {
     /// Returns what is outstanding, for a person.
     fn describe(&self) -> Option<String> {
         let parts: Vec<&str> = [
-            self.unresolved.as_deref(),
+            self.unresolved.as_ref().map(UnresolvedPrivacy::reason),
             self.history.as_deref(),
             self.receipts.as_deref(),
         ]

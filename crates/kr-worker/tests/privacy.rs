@@ -3504,6 +3504,13 @@ fn editing_an_off_record_cannot_authorise_a_disputed_release() {
             .enable_privacy(PrivacyGeneration::new(5), &mut [])
             .is_err()
     );
+    put_the_privacy_record_right(&temp, id, 7, 1);
+    session.collect_expired();
+    assert!(
+        segments(&temp, id) > 0,
+        "an edited on row authorised cleanup"
+    );
+    assert!(!session.privacy().is_enabled());
     session
         .enable_privacy(PrivacyGeneration::new(7), &mut [])
         .expect("actual enable");

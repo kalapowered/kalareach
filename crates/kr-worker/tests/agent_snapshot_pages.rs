@@ -834,5 +834,9 @@ async fn a_late_observation_cannot_erase_or_publish_a_disputed_log() {
                 "late observation erased the disputed log"
             );
         }
+        let runtime = host.service.runtime();
+        let (_, gate) = runtime.close(kr_protocol::session::ClosureReason::CloseRequested);
+        gate.release();
+        within("close after the privacy decision", runtime.wait_closed()).await;
     }
 }

@@ -799,6 +799,15 @@ pub struct PrivacyMark {
     epoch: u64,
 }
 
+/// Only a confirmed enabling permits a writer to discard earlier history.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum RetentionState {
+    Retaining,
+    Suspended,
+    Private,
+}
+
 /// The queue of what the worker has to offer, and the views of what each binding has missed.
 ///
 /// Its `Debug` says where privacy mode stands and what is wanted, and never an entry: an entry
@@ -813,8 +822,8 @@ pub struct ObservationLane {
     native_wanted: AtomicBool,
     /// Whether any binding takes terminal output.
     terminal_wanted: AtomicBool,
-    /// Whether privacy mode is on.
-    private: AtomicBool,
+    /// One read distinguishes capture, suspension and authorised cleanup.
+    retention: std::sync::atomic::AtomicU8,
     /// Advances each time privacy mode is turned on or off, so that what was taken in before a
     /// change can be told from what was taken in after it ([`Self::privacy_mark`]).
     privacy_epoch: AtomicU64,
@@ -1005,7 +1014,7 @@ impl ObservationLane {
             link_wake: tokio::sync::Notify::new(),
             native_wanted: AtomicBool::new(false),
             terminal_wanted: AtomicBool::new(false),
-            private: AtomicBool::new(false),
+            retention: std::sync::atomic::AtomicU8::new(RetentionState::Retaining as u8),
             privacy_epoch: AtomicU64::new(0),
             capturing: AtomicBool::new(false),
             windows: Mutex::new(Windows::default()),
@@ -1664,7 +1673,7 @@ impl ObservationLane {
     /// stamps the newer one. A hand-over that comes before the component is registered is marked
     /// too, and the mark stays when the binding's view is forgotten ([`Self::forget`]).
     pub fn expose(&self, binding: BrokerBindingId, made_in_privacy: bool) {
-        if !(made_in_privacy || self.private.load(Ordering::Acquire)) {
+        if !(made_in_privacy || self.is_private()) {
             return;
         }
         let mut inner = self.inner.unchecked();
@@ -1713,20 +1722,40 @@ impl ObservationLane {
     /// keeps nothing derived from it beyond the entries waiting, which the pump takes off in bounded
     /// time.
     pub fn set_private(&self, private: bool) {
+        self.set_retention(if private {
+            RetentionState::Private
+        } else {
+            RetentionState::Retaining
+        });
+    }
+
+    pub(crate) fn suspend_retention(&self) {
+        self.set_retention(RetentionState::Suspended);
+    }
+
+    fn set_retention(&self, state: RetentionState) {
         let mut inner = self.inner.unchecked();
-        if self.private.swap(private, Ordering::AcqRel) != private {
+        if self.retention.swap(state as u8, Ordering::AcqRel) != state as u8 {
             self.privacy_epoch.fetch_add(1, Ordering::AcqRel);
             self.privacy_wake.notify_one();
         }
-        if private {
+        if state != RetentionState::Retaining {
             inner.words_tainted = true;
         }
     }
 
-    /// Returns true while privacy mode is on.
+    pub(super) fn retention(&self) -> RetentionState {
+        match self.retention.load(Ordering::Acquire) {
+            v if v == RetentionState::Retaining as u8 => RetentionState::Retaining,
+            v if v == RetentionState::Private as u8 => RetentionState::Private,
+            _ => RetentionState::Suspended,
+        }
+    }
+
+    /// Returns true while privacy mode is on or retention is suspended.
     #[must_use]
     pub fn is_private(&self) -> bool {
-        self.private.load(Ordering::Acquire)
+        self.retention() != RetentionState::Retaining
     }
 
     /// Waits until privacy mode may have been turned on or off since the last wait returned.
@@ -1763,7 +1792,7 @@ impl ObservationLane {
     pub fn began_connection(&self) {
         let mut inner = self.inner.unchecked();
         inner.connection += 1;
-        inner.words_tainted = self.private.load(Ordering::Acquire);
+        inner.words_tainted = self.is_private();
         #[cfg(feature = "testing")]
         self.documents_read
             .lock()

@@ -399,6 +399,17 @@ impl DescriptionFacts {
         });
     }
 
+    /// Stop capture and invalidate outstanding reads without clearing
+    /// earlier facts on the strength of a disputed release.
+    pub(crate) fn suspend(&self) {
+        {
+            let mut state = self.state();
+            state.private = true;
+            state.stop_reads();
+        }
+        self.shared.changed.notify_waiters();
+    }
+
     /// Turns capture off and clears the record, for the generation privacy mode was enabled at.
     pub fn fence(&self, generation: PrivacyGeneration) {
         {
@@ -531,6 +542,10 @@ impl State {
         self.record = Record::default();
         self.cwd = None;
         self.line = Line::default();
+        self.stop_reads();
+    }
+
+    fn stop_reads(&mut self) {
         self.revision += 1;
         self.epoch += 1;
         if let Probe::Running(waiting) = &mut self.probe {
@@ -1261,6 +1276,34 @@ mod tests {
         assert_eq!(read(&facts).thread.0.as_deref(), Some("thread-1"));
         facts.note_thread(None);
         assert_eq!(read(&facts).thread.0, None);
+    }
+
+    #[test]
+    fn suspension_preserves_earlier_facts_without_capturing_or_showing_them() {
+        let facts = facts();
+        facts.note_intent("original");
+        let before = facts.state().record.clone();
+        let epoch = facts.state().epoch;
+        facts.suspend();
+        facts.note_thread(Some("later"));
+        let during = facts.read(0, None);
+        assert!(
+            during.private && during.facts.is_none(),
+            "suspension disclosed facts"
+        );
+        assert_eq!(
+            facts.state().record,
+            before,
+            "suspension replaced earlier facts"
+        );
+        assert!(
+            facts.state().epoch > epoch,
+            "suspension left an old read valid"
+        );
+        facts.fence(PrivacyGeneration::new(3));
+        assert_eq!(facts.state().record, Record::default());
+        facts.release(PrivacyGeneration::new(4));
+        assert_eq!(facts.state().record, Record::default());
     }
 
     /// While privacy mode is on nothing is captured, the fence clears what was there, and
