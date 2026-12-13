@@ -412,10 +412,20 @@ impl Lease {
     /// Stop a shortcut that crossed a native pause before its next call.
     pub fn cancel_paused(&mut self, foreground: u32) -> bool {
         if self.held.is_none() && self.shortcut.is_some_and(|expected| expected != foreground) {
-            self.expected = None;
-            return self.refused("Start cancelled because the app paused.".to_owned());
+            return self.cancel_shortcut("Start cancelled because the app paused.");
         }
         false
+    }
+
+    /// The generation of the conditional take. Manual control has no generation.
+    pub const fn shortcut(&self) -> Option<u32> {
+        self.shortcut
+    }
+
+    /// No acquire left the connection, so no lease reply can settle this take.
+    pub fn cancel_shortcut(&mut self, reason: &'static str) -> bool {
+        self.expected = None;
+        self.refused(reason.to_owned())
     }
 
     /// The next call the lease owes the session, if any: leases to give back first, then the one
@@ -677,7 +687,7 @@ pub(super) mod tests {
     use kr_protocol::limits::MAX_INPUT_FRAME_LEN;
     use kr_protocol::scalars::{Nullable, U64};
 
-    fn acquired(epoch: u64) -> Result<ParamsValue, ProtocolError> {
+    pub(in crate::terminal) fn acquired(epoch: u64) -> Result<ParamsValue, ProtocolError> {
         Ok(ParamsValue::from_typed(&InputAcquireResult {
             lease: InputLeaseState {
                 epoch: InputLeaseEpoch::new(epoch),

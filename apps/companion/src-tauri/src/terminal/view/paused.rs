@@ -27,6 +27,7 @@ struct Writer {
     bytes: std::sync::Mutex<Vec<u8>>,
     writes: AtomicUsize,
     closed: AtomicBool,
+    refuse: AtomicBool,
 }
 
 impl Writer {
@@ -80,7 +81,7 @@ impl Writer {
 
 impl ControlTransport for Writer {
     fn connection_id(&self) -> ConnectionId {
-        ConnectionId::new(kr_ipc::new_uuid())
+        ConnectionId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16]))
     }
     fn limits(&self) -> ReceiveLimits {
         ReceiveLimits::default()
@@ -111,6 +112,9 @@ impl ControlTransport for Writer {
     ) -> TransportFuture<'a, SendOutcome> {
         Box::pin(async move {
             assert!(not_after > Instant::now());
+            if self.refuse.load(Ordering::SeqCst) {
+                return Ok(SendOutcome::NoneWent);
+            }
             Ok(self.write(frame, wanted).await)
         })
     }
@@ -143,6 +147,7 @@ fn paired(prefix: bool) -> (View, Arc<Writer>) {
         bytes: Default::default(),
         writes: AtomicUsize::new(0),
         closed: AtomicBool::new(false),
+        refuse: AtomicBool::new(false),
     });
     let size = Dimensions::new(80, 24);
     let session_id = SessionId::new(kr_ipc::new_uuid());
@@ -199,16 +204,20 @@ fn press(shortcut: bool) -> Press {
     .unwrap()
 }
 
+fn prepare_acquire(view: &mut View) {
+    assert!(view.lease.request_if_free(1, crate::launch::foreground()));
+    let id = RequestId::new(9);
+    view.lease.sent(Owed::ReadLease, id);
+    view.lease
+        .answered(id, crate::terminal::input::tests::snapshot(4, false));
+    assert!(view.lease.expected_epoch().is_some());
+}
+
 async fn acquire(prefix: bool, shortcut: bool) {
     let _serial = FOREGROUND.lock().await;
     let (mut view, writer) = paired(prefix);
     if shortcut {
-        assert!(view.lease.request_if_free(1, crate::launch::foreground()));
-        let id = RequestId::new(9);
-        view.lease.sent(Owed::ReadLease, id);
-        view.lease
-            .answered(id, crate::terminal::input::tests::snapshot(4, false));
-        assert!(view.lease.expected_epoch().is_some());
+        prepare_acquire(&mut view);
     } else {
         assert!(view.lease.request(1, true));
     }
@@ -300,4 +309,49 @@ async fn manual_take_still_sends() {
 #[tokio::test]
 async fn manual_launch_still_sends() {
     launch(true, false).await;
+}
+
+#[tokio::test]
+async fn a_current_shortcut_sends_both_mutations_and_tracks_the_replies() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(true);
+    writer.resume.notify_one();
+    prepare_acquire(&mut view);
+    assert!(view.dispatch().await.is_none());
+    let id = RequestId::new(view.next_request);
+    assert!(view.lease.owns(id));
+    assert!(
+        view.lease
+            .answered(id, crate::terminal::input::tests::acquired(5))
+    );
+    assert_eq!(view.lease.control().state, ControlState::Controlling);
+    let (reply, _rx) = oneshot::channel();
+    assert!(view.launch(press(true), reply).await.is_none());
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 2);
+    assert_eq!(view.launches.len(), 1);
+    assert!(!writer.is_closed());
+}
+
+#[tokio::test]
+async fn an_unsent_launch_is_definite_even_when_the_connection_has_ended() {
+    let _serial = FOREGROUND.lock().await;
+    for closed in [false, true] {
+        let (mut view, writer) = paired(false);
+        writer.refuse.store(true, Ordering::SeqCst);
+        writer.resume.notify_one();
+        if closed {
+            writer.close();
+        }
+        let (tx, rx) = oneshot::channel();
+        assert_eq!(view.launch(press(true), tx).await.is_some(), closed);
+        assert!(view.launches.is_empty());
+        let error = rx.await.unwrap().expect_err("no byte went");
+        assert_eq!(error.code, ErrorCode::TerminalUnavailable);
+        assert!(!error.message.contains("paused"));
+        assert!(writer.bytes.lock().unwrap().is_empty());
+        prepare_acquire(&mut view);
+        assert_eq!(view.dispatch().await.is_some(), closed);
+        assert_eq!(view.lease.control().state, ControlState::Watching);
+        assert!(view.lease.owed().is_none());
+    }
 }

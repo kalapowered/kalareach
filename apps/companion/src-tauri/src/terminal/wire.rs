@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kr_client::shown::Shown;
-use kr_client::transport::ControlTransport;
+use kr_client::transport::{ControlTransport, SendOutcome};
 use kr_ipc::client::LocalClient;
 use kr_protocol::envelope::{
     ActionTarget, ControlEvent, ControlFrame, MutationRequest, Outcome, ParamsValue, Request,
@@ -41,6 +41,14 @@ const REFUSAL_WAIT: Duration = Duration::from_secs(2);
 /// its requests in sequence, as a session of the client library does, and the wire's calls and the
 /// loop's carry on from one another.
 const OWN_REQUESTS: u64 = 1;
+
+/// A paired writer knows whether it stopped before any byte went.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Delivery {
+    Sent,
+    Unsent { reason: &'static str, closed: bool },
+    Lost,
+}
 
 /// A view's connection to its session.
 pub(super) enum Wire {
@@ -175,6 +183,42 @@ impl Wire {
         match self {
             Self::Local(client) => client.writer().write_message(frame).await.is_ok(),
             Self::Paired(paired) => paired.transport.send(frame).await.is_ok(),
+        }
+    }
+
+    /// For paired shortcuts the generation must still hold after waiting for
+    /// capacity and before every write, including the last piece of the frame.
+    pub(super) async fn send_mutation(
+        &mut self,
+        mutation: MutationRequest,
+        foreground: Option<u32>,
+    ) -> Delivery {
+        let lifetime = Duration::from_millis(mutation.requested_ttl_ms.get());
+        let frame = ControlFrame::Mutation(Box::new(mutation));
+        if let (Self::Paired(paired), Some(expected)) = (&*self, foreground) {
+            let wanted = || crate::launch::foreground() == expected;
+            let deadline = tokio::time::Instant::now() + lifetime;
+            return match paired
+                .transport
+                .send_before(&frame, deadline, &wanted)
+                .await
+            {
+                Ok(SendOutcome::Whole) => Delivery::Sent,
+                Ok(SendOutcome::NoneWent) => Delivery::Unsent {
+                    reason: if wanted() {
+                        "This view's request could not be written."
+                    } else {
+                        "Start cancelled because the app paused."
+                    },
+                    closed: !paired.transport.can_send(),
+                },
+                Ok(SendOutcome::PartWent) | Err(_) => Delivery::Lost,
+            };
+        }
+        if self.send(&frame).await {
+            Delivery::Sent
+        } else {
+            Delivery::Lost
         }
     }
 
