@@ -494,3 +494,110 @@ fn requested_grant() -> InstallationGrant {
         PluginCapability::TerminalInput,
     ])
 }
+
+async fn check_replacement_enable(lose_marker: bool) {
+    let home = tempfile::tempdir().expect("directory");
+    let mut catalogue = offline(home.path());
+    apply(&mut catalogue, &bundle(home.path()).await).await;
+    let old = confirmed(&mut catalogue).await;
+    let next = bundle(&home.path().join("next")).await;
+    apply(&mut catalogue, &next).await;
+    assert_eq!(recorded_format(home.path()), 4);
+    assert!(!installed(&catalogue).expect("retained").enabled);
+    drop(catalogue);
+
+    let db = old_connection(home.path());
+    let marker = format!("tester_left:{}", old.enrolment);
+    if lose_marker {
+        assert_eq!(
+            db.execute(
+                "DELETE FROM settings WHERE name=?1 AND value='1'",
+                [&marker]
+            )
+            .expect("lose the old marker"),
+            1
+        );
+    }
+    let original: String = db
+        .query_row(
+            "SELECT value FROM settings WHERE name='setup:key' AND EXISTS
+             (SELECT 1 FROM settings WHERE name='setup:lineage' AND value='tester')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("original tester lineage");
+    assert_eq!(original, old.enrolment.as_str());
+
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(next.trust().clone());
+    let retained = catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enable the retained copy");
+    assert!(retained.enabled && retained.enrolment == old.enrolment);
+    excluded(&catalogue, &retained);
+    let present: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE name=?1)",
+            [&marker],
+            |row| row.get(0),
+        )
+        .expect("old marker");
+    assert_eq!(present, !lose_marker);
+
+    let id = RepositoryId::new("official").expect("id");
+    let digest = catalogue
+        .index(&id)
+        .expect("index")
+        .find(&plugin(), &version())
+        .expect("entry")
+        .manifest_digest;
+    catalogue
+        .install_with(
+            &id,
+            environment(),
+            &plugin(),
+            &version(),
+            digest,
+            requested_grant(),
+            None,
+            &mut Change::new(&Owner::confirming()),
+        )
+        .await
+        .expect("confirm installation from the replacement root");
+    let replacement = installed(&catalogue).expect("replacement");
+    assert_ne!(replacement.enrolment, old.enrolment);
+    assert!(
+        !replacement.enabled,
+        "a replacement inherited the retained copy's enable"
+    );
+    assert!(
+        catalogue
+            .admissions(environment(), &[], &this_host())
+            .expect("disabled")
+            .packages
+            .is_empty()
+    );
+    catalogue
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enable replacement");
+    assert_eq!(
+        catalogue
+            .admissions(environment(), &[], &this_host())
+            .expect("enabled")
+            .packages
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_replacement_needs_its_own_enable_when_the_old_marker_is_missing() {
+    check_replacement_enable(true).await;
+}
+
+#[tokio::test]
+async fn a_replacement_needs_its_own_enable_when_the_old_marker_survives() {
+    check_replacement_enable(false).await;
+}
