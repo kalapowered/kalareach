@@ -384,3 +384,128 @@ async fn a_removed_development_seed_keeps_its_recorded_cap() {
         );
     }
 }
+
+async fn contradictory_mark(store: Store, value: &str) {
+    let home = tempfile::tempdir().expect("directory");
+    let (db, installation, trust) = removed(home.path(), store).await;
+    let key = &installation.enrolment;
+    if !matches!(store, Store::Legacy) {
+        assert_eq!(setting(&db, "setup:lineage"), "tester");
+        assert_eq!(
+            setting(&db, "setup:key") == key.as_str(),
+            matches!(store, Store::Tracked)
+        );
+    }
+    assert_eq!(
+        db.execute(
+            "UPDATE settings SET value=?1 WHERE name=?2 AND value='tester'",
+            [value, &format!("seeded:{key}")],
+        )
+        .expect("replace the mark after removal"),
+        1
+    );
+
+    // Read both builds before the assertion so the first cannot mask the second.
+    let readers = [trust, no_tester_set()].map(|build| {
+        let mut catalogue = open(home.path());
+        catalogue.trust_as(build);
+        catalogue
+    });
+    let admitted = readers.each_ref().map(|catalogue| {
+        catalogue
+            .admissions(environment(), &[], &this_host())
+            .expect("admissions")
+            .packages
+            .len()
+    });
+    assert_eq!(
+        admitted,
+        [0, 0],
+        "a contradictory mark admitted a removed tester package (current, no tester)"
+    );
+    for catalogue in &readers {
+        check_refusal(catalogue, &installation);
+    }
+}
+
+#[tokio::test]
+async fn a_removed_format_three_tester_cannot_become_an_ordinary_seed() {
+    contradictory_mark(Store::Legacy, "1").await;
+}
+
+#[tokio::test]
+async fn a_removed_format_three_tester_cannot_become_a_development_seed() {
+    contradictory_mark(Store::Legacy, "development").await;
+}
+
+#[tokio::test]
+async fn a_removed_tester_replacement_cannot_become_an_ordinary_seed() {
+    contradictory_mark(Store::Replacement, "1").await;
+}
+
+#[tokio::test]
+async fn a_removed_tester_replacement_cannot_become_a_development_seed() {
+    contradictory_mark(Store::Replacement, "development").await;
+}
+
+#[tokio::test]
+async fn the_original_tester_lineage_outlives_a_contradictory_removal_mark() {
+    for value in ["1", "development"] {
+        contradictory_mark(Store::Tracked, value).await;
+    }
+}
+
+#[tokio::test]
+async fn genuine_development_removals_keep_their_grants_across_store_formats() {
+    for format in [2, 3, 4] {
+        let home = tempfile::tempdir().expect("directory");
+        let source = adapter(&home.path().join("source")).await;
+        let bundle = seed_bundle(&source);
+        let mut catalogue = if format == 3 {
+            // A scoped decision in a shared catalogue also raises the format to 3.
+            offline(home.path())
+        } else {
+            if format == 2 {
+                drop(offline(home.path()));
+            }
+            allocate(home.path());
+            open(home.path())
+        };
+        catalogue.trust_as(bundle.trust().clone());
+        let outcome = catalogue
+            .seed(&bundle, environment(), RepositoryBudgets::defaults())
+            .await;
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
+        let key = official_key(&catalogue);
+        let before = states(&catalogue, &[]);
+        assert_eq!(before.len(), 1);
+        assert!(!before[0].grant_cap.is_empty() && !before[0].ends_at_next_boundary);
+        catalogue
+            .remove_repository(&RepositoryId::new("official").expect("id"))
+            .expect("remove development repository");
+        let db = Connection::open(
+            catalogue
+                .root()
+                .join(kr_plugin_catalogue::db::DATABASE_FILE),
+        )
+        .expect("database");
+        let actual: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .expect("format");
+        assert_eq!(actual, format);
+        assert_eq!(setting(&db, &format!("removed:{key}")), "1");
+        assert_eq!(setting(&db, &format!("seeded:{key}")), "1");
+        if format == 4 {
+            assert_eq!(setting(&db, "setup:lineage"), "1");
+            assert_eq!(setting(&db, "setup:key"), key.as_str());
+        }
+        for build in [no_tester_set(), another_tester_set()] {
+            catalogue.trust_as(build);
+            assert_eq!(
+                states(&catalogue, &[]),
+                before,
+                "development format {format}"
+            );
+        }
+    }
+}
