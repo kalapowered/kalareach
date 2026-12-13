@@ -755,3 +755,84 @@ async fn an_unexplained_release_withholds_retained_agent_text() {
         kr_protocol::error::ErrorCode::StorageUnavailable
     );
 }
+
+async fn privacy_notice(
+    host: &Host,
+    authority: &mut BoundLink,
+    generation: u64,
+    enabled: bool,
+) -> bool {
+    within("privacy decision", async {
+        authority
+            .send(&ControlFrame::PrivacyGeneration(
+                kr_protocol::privacy::PrivacyGenerationNotice {
+                    environment_id: host._temp.environment_id(),
+                    generation: U64::new(generation),
+                    enabled,
+                },
+            ))
+            .await
+            .expect("send");
+        for _ in 0..32 {
+            match authority.recv().await.expect("response") {
+                ControlFrame::PrivacyGenerationAck(ack) => {
+                    assert_eq!(ack.generation.get(), generation);
+                    return true;
+                }
+                ControlFrame::Response(response)
+                    if matches!(response.outcome, Outcome::Error(_)) =>
+                {
+                    return false;
+                }
+                ControlFrame::Notification(_) | ControlFrame::Event(_) => {}
+                _ => panic!("unexpected response"),
+            }
+        }
+        panic!("no privacy decision")
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_observation_cannot_erase_or_publish_a_disputed_log() {
+    for activate in [false, true] {
+        let host = host().await;
+        let mut authority = daemon(&host, smallest()).await;
+        assert!(privacy_notice(&host, &mut authority, 3, true).await);
+        assert!(privacy_notice(&host, &mut authority, 4, false).await);
+        converse(&host, &[("public", 1000)]);
+        let mut reader = owner(&host, smallest()).await;
+        assert_eq!(
+            part(&mut reader, &host, None).await.entries[0].text,
+            "public"
+        );
+        assert!(!privacy_notice(&host, &mut authority, 6, false).await);
+        converse(&host, &[("late", 1001)]);
+        let refusal = within(
+            "disputed read",
+            reader.request(Method::AgentSnapshot, &params(&host, None)),
+        )
+        .await
+        .expect("answer")
+        .expect_err("read disputed history");
+        assert_eq!(
+            refusal.code,
+            kr_protocol::error::ErrorCode::StorageUnavailable
+        );
+        if activate {
+            assert!(privacy_notice(&host, &mut authority, 7, true).await);
+            assert!(privacy_notice(&host, &mut authority, 8, false).await);
+            converse(&host, &[("fresh", 1002)]);
+            let page = part(&mut reader, &host, None).await;
+            assert_eq!(page.entries.len(), 1);
+            assert_eq!(page.entries[0].text, "fresh");
+            assert!(page.history_gap);
+        } else {
+            assert_eq!(
+                host.service.broker().discard_semantic_history().entries,
+                1,
+                "late observation erased the disputed log"
+            );
+        }
+    }
+}

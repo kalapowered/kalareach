@@ -844,6 +844,33 @@ mod tests {
     }
 
     #[test]
+    fn an_internal_stale_cursor_is_a_gap_not_a_withheld_entry() {
+        let mut log = log(3);
+        let mark = log.lane.privacy_mark();
+        log.lane.set_private(true);
+        log.lane.set_private(false);
+        let stale = log
+            .append_reported(
+                HistoryKind::Notification,
+                "stale",
+                TimestampMs::new(4),
+                first(),
+                mark,
+            )
+            .expect("spent");
+        assert_eq!(stale.get(), 4);
+        said(&mut log, "fresh", 5);
+        let replay = whole(&log, Some(StreamCursor::new(3)), &EverythingAdmitted);
+        assert!(replay.history_gap, "missing internal cursor not reported");
+        assert_eq!(replay.withheld, 0);
+        assert_eq!(replay.entries.len(), 1);
+        assert_eq!(replay.entries[0].node.get(), 5);
+        assert_eq!(replay.consumed.get(), 5);
+        let after = whole(&log, Some(stale), &EverythingAdmitted);
+        assert!(!after.history_gap);
+    }
+
+    #[test]
     fn a_report_cannot_cross_two_privacy_changes_at_its_cursor() {
         let lane = lane();
         let mut log = SemanticLog::new(Arc::clone(&lane));
