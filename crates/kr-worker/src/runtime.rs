@@ -613,7 +613,13 @@ fn read_terminal(
     let mut filled = 0;
     let mut mark = privacy.mark();
     loop {
-        let current = privacy.mark();
+        // ConPTY may collect a pending read or return the rest of its buffer.
+        // Both belong to the read that started under the previous mark.
+        let current = if reader.continues_read() {
+            mark
+        } else {
+            privacy.mark()
+        };
         if filled > 0 && mark != current {
             if output
                 .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark))
