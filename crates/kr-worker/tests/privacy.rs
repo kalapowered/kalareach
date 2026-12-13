@@ -29,6 +29,9 @@ use kr_worker::privacy::{
 use kr_worker::pty::ShellCommand;
 use kr_worker::session::{Session, SessionConfig};
 
+#[path = "privacy/terminal_read.rs"]
+mod terminal_read;
+
 /// A live session on the internal disk, with a journal and a spool of its own.
 fn session_on_disk() -> (kr_ipc::testing::TempHost, Session) {
     let temp = kr_ipc::testing::TempHost::create();
@@ -1361,7 +1364,7 @@ fn privacy_on_with_a_write_in_flight(
 ) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<bool>) {
     session.ingest_output(&[b'x'; 4096]).expect("output");
     let (_, owed) = session
-        .ingest_output_deferring_the_spool(&[b'y'; 4096])
+        .ingest_output_deferring_the_spool(&[b'y'; 4096], session.output_read_mark())
         .expect("output");
     let write = owed.expect("the second batch's write to the spool is owed");
     let (tell, making) = make_the_write_when_told(write, &[b'y'; 4096]);

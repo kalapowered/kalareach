@@ -18,6 +18,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use kr_protocol::recovery::{
     HistoryGap, HistoryGapCause, HistoryPageResult, MAX_HISTORY_PAGE_BYTES,
@@ -321,6 +322,30 @@ impl WithheldStrings {
     }
 }
 
+/// The retention epoch at the start of a terminal read. Odd epochs withhold output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadMark(u64);
+
+/// The session changes this under its lock. The terminal thread only samples it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReadPrivacy(Arc<AtomicU64>);
+
+impl ReadPrivacy {
+    pub(crate) fn mark(&self) -> ReadMark {
+        ReadMark(self.0.load(Ordering::Acquire))
+    }
+
+    fn retaining(&self) -> bool {
+        self.mark().0.is_multiple_of(2)
+    }
+
+    fn set_retaining(&self, keep: bool) {
+        if keep != self.retaining() {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
 /// Retained output for one session.
 #[derive(Debug)]
 pub struct OutputHistory {
@@ -342,11 +367,9 @@ pub struct OutputHistory {
     /// not since its last byte. Measuring from the last byte would let one byte a minute extend
     /// one interval for a week, and the whole of it would then be held by the newest byte in it.
     resident_marks: VecDeque<ResidentMark>,
-    /// Whether output is being retained at all.
-    ///
-    /// Privacy mode disables content-history retention prospectively, which is this: what arrives
-    /// while it is false reaches the live parser and the attachments and is not kept.
-    retaining: bool,
+    read_privacy: ReadPrivacy,
+    /// A parser span starting before this cursor includes input from an earlier epoch.
+    public_from: u64,
     /// The ranges the spool could not take while it was stopped, newest last.
     ///
     /// A stopped spool keeps what it holds and takes nothing more, so the output that arrives
@@ -467,7 +490,8 @@ impl OutputHistory {
             resident_start: 0,
             next_cursor: 0,
             spool: None,
-            retaining: true,
+            read_privacy: ReadPrivacy::default(),
+            public_from: 0,
             unretained: VecDeque::new(),
             left_behind: None,
             resident_marks: VecDeque::new(),
@@ -701,7 +725,7 @@ impl OutputHistory {
     ///
     /// Returns an error if the output would exceed the cursor range.
     pub fn append(&mut self, bytes: &[u8]) -> Result<u64> {
-        let (start, owed) = self.append_deferred(bytes)?;
+        let (start, owed) = self.append_deferred(bytes, self.read_privacy.mark())?;
         if let Some(write) = owed
             && !write.perform(bytes)
         {
@@ -739,7 +763,11 @@ impl OutputHistory {
     /// # Errors
     ///
     /// Returns an error before any change if the output would exceed the cursor range.
-    pub fn append_deferred(&mut self, bytes: &[u8]) -> Result<(u64, Option<SpoolWrite>)> {
+    pub fn append_deferred(
+        &mut self,
+        bytes: &[u8],
+        read: ReadMark,
+    ) -> Result<(u64, Option<SpoolWrite>)> {
         let end = self
             .next_cursor
             .checked_add(bytes.len() as u64)
@@ -755,7 +783,8 @@ impl OutputHistory {
         if bytes.is_empty() {
             return Ok((start, None));
         }
-        if !self.retaining {
+        if read != self.read_privacy.mark() || !self.read_privacy.retaining() {
+            self.public_from = end;
             // Privacy mode has disabled retention. The cursor still advances, because it is the
             // session's own position and a client that asked for what it missed is told the range
             // is gone rather than served later output under an earlier cursor.
@@ -1103,6 +1132,14 @@ impl OutputHistory {
             .map(TimestampMs::new)
     }
 
+    pub(crate) fn read_privacy(&self) -> &ReadPrivacy {
+        &self.read_privacy
+    }
+
+    pub(crate) fn private_at(&self, cursor: u64) -> bool {
+        cursor < self.public_from || !self.read_privacy.retaining()
+    }
+
     /// Stops retaining output.
     ///
     /// What is already held stays until [`Self::discard_retained`] takes it; what arrives after
@@ -1110,14 +1147,15 @@ impl OutputHistory {
     /// separate: a capture still running while the removal walked the spool would write behind
     /// the cleanup.
     pub fn stop_retaining(&mut self) {
-        self.retaining = false;
+        self.read_privacy.set_retaining(false);
+        self.public_from = self.next_cursor;
     }
 
     /// Starts retaining output again, from this moment.
     ///
     /// Nothing before it is reconstructed.
     pub fn resume_retaining(&mut self) {
-        self.retaining = true;
+        self.read_privacy.set_retaining(true);
     }
 
     /// Removes every byte of retained output, and returns what went.
@@ -4276,7 +4314,9 @@ mod tests {
             OutputHistory::with_spool(4, directory.clone(), SpoolLayout::new(8, 1 << 20))
                 .expect("a spool");
         history.append(b"ab").expect("append output");
-        let (start, owed) = history.append_deferred(b"cdefgh").expect("append output");
+        let (start, owed) = history
+            .append_deferred(b"cdefgh", history.read_privacy.mark())
+            .expect("append output");
         assert_eq!(start, 2);
         let write = owed.expect("the bytes continue the newest segment, so their write is owed");
         let (gap, bytes) = read_to_end(&history, 0);
@@ -4304,7 +4344,9 @@ mod tests {
             OutputHistory::with_spool(64, directory.clone(), SpoolLayout::new(64, 1 << 20))
                 .expect("a spool");
         history.append(b"ab").expect("append output");
-        let (_, owed) = history.append_deferred(b"cd").expect("append output");
+        let (_, owed) = history
+            .append_deferred(b"cd", history.read_privacy.mark())
+            .expect("append output");
         let mut write = owed.expect("the write is owed");
         std::fs::remove_file(directory.join(format!("{:020}.out", 0))).expect("removes the file");
         history.apply_retention(OutputRetention::DEFAULT, 4, kr_ipc::now_ms(), true);
@@ -4335,7 +4377,9 @@ mod tests {
                 .open_segment
                 .is_none()
         );
-        let (_, owed) = history.append_deferred(b"efgh").expect("append output");
+        let (_, owed) = history
+            .append_deferred(b"efgh", history.read_privacy.mark())
+            .expect("append output");
         let write = owed.expect("the write that opens the segment again is owed too");
         assert!(write.perform(b"efgh"));
         history.settle_spool_write();
@@ -4348,7 +4392,9 @@ mod tests {
                 .is_some(),
             "the spool writes through the handle the write opened"
         );
-        let (_, owed) = history.append_deferred(b"ij").expect("append output");
+        let (_, owed) = history
+            .append_deferred(b"ij", history.read_privacy.mark())
+            .expect("append output");
         let write = owed.expect("and so is the next");
         assert!(write.file.is_some(), "which is made through that handle");
         assert!(write.perform(b"ij"));
@@ -4369,7 +4415,9 @@ mod tests {
             OutputHistory::with_spool(64, directory.clone(), SpoolLayout::new(64, 1 << 20))
                 .expect("a spool");
         history.append(b"abcd").expect("append output");
-        let (_, owed) = history.append_deferred(b"efgh").expect("append output");
+        let (_, owed) = history
+            .append_deferred(b"efgh", history.read_privacy.mark())
+            .expect("append output");
         let mut write = owed.expect("the write is owed");
         history.apply_retention(OutputRetention::DEFAULT, 8, kr_ipc::now_ms(), true);
         write.short = Some(2);
@@ -4404,7 +4452,9 @@ mod tests {
             OutputHistory::with_spool(64, directory.clone(), SpoolLayout::new(64, 1 << 20))
                 .expect("a spool");
         history.append(b"abcd").expect("append output");
-        let (_, owed) = history.append_deferred(b"efgh").expect("append output");
+        let (_, owed) = history
+            .append_deferred(b"efgh", history.read_privacy.mark())
+            .expect("append output");
         drop(owed);
         history.settle_spool_write();
         assert_eq!(history.suspended().map(|(at, _)| at), Some(4));
@@ -4427,7 +4477,9 @@ mod tests {
             OutputHistory::with_spool(64, directory.clone(), SpoolLayout::new(64, 1 << 20))
                 .expect("a spool");
         history.append(b"ab").expect("append output");
-        let (_, owed) = history.append_deferred(b"cd").expect("append output");
+        let (_, owed) = history
+            .append_deferred(b"cd", history.read_privacy.mark())
+            .expect("append output");
         let write = owed.expect("the write is owed");
         let making = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -4450,7 +4502,9 @@ mod tests {
         history: &mut OutputHistory,
     ) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<bool>) {
         history.append(b"ab").expect("append output");
-        let (_, owed) = history.append_deferred(b"cd").expect("append output");
+        let (_, owed) = history
+            .append_deferred(b"cd", history.read_privacy.mark())
+            .expect("append output");
         let write = owed.expect("the write is owed");
         let (tell, told) = std::sync::mpsc::channel();
         let making = std::thread::spawn(move || {
@@ -4642,7 +4696,9 @@ mod tests {
                 .with_time_index(directory.join("times"));
         history.set_clock_proven(true);
         history.append(b"ab").expect("append output");
-        let (_, owed) = history.append_deferred(b"cd").expect("append output");
+        let (_, owed) = history
+            .append_deferred(b"cd", history.read_privacy.mark())
+            .expect("append output");
         let write = owed.expect("the write is owed");
         let times = history.time_index().expect("an index");
         assert_eq!(times.first_cursor_from(0), Some(0), "the output is timed");
@@ -4682,10 +4738,14 @@ mod tests {
             OutputHistory::with_spool(64, directory.clone(), SpoolLayout::new(64, 1 << 20))
                 .expect("a spool");
         history.append(b"ab").expect("append output");
-        let (_, owed) = history.append_deferred(b"cd").expect("append output");
+        let (_, owed) = history
+            .append_deferred(b"cd", history.read_privacy.mark())
+            .expect("append output");
         let first = owed.expect("the first write is owed");
         assert!(first.perform(b"cd"));
-        let (_, owed) = history.append_deferred(b"ef").expect("append output");
+        let (_, owed) = history
+            .append_deferred(b"ef", history.read_privacy.mark())
+            .expect("append output");
         let second = owed.expect("the second write is owed");
         drop(first);
         history.settle_spool_write();
@@ -5467,7 +5527,9 @@ mod tests {
         let mut owing =
             OutputHistory::with_spool(8, root.join("owing.log"), layout()).expect("a spool");
         owing.append(&[b'a'; 12]).expect("append output");
-        let (_, owed) = owing.append_deferred(b"efgh").expect("append output");
+        let (_, owed) = owing
+            .append_deferred(b"efgh", owing.read_privacy.mark())
+            .expect("append output");
         let write = owed.expect("the bytes continue the newest segment, so their write is owed");
         let now = kr_ipc::now_ms();
         assert!(
@@ -5505,7 +5567,9 @@ mod tests {
         let mut failing =
             OutputHistory::with_spool(8, root.join("failing.log"), layout()).expect("a spool");
         failing.append(&[b'a'; 12]).expect("append output");
-        let (_, owed) = failing.append_deferred(b"efgh").expect("append output");
+        let (_, owed) = failing
+            .append_deferred(b"efgh", failing.read_privacy.mark())
+            .expect("append output");
         // The write is dropped without being made, which is how one that cannot be made ends.
         drop(owed.expect("the bytes continue the newest segment, so their write is owed"));
         let now = kr_ipc::now_ms();
@@ -5734,7 +5798,11 @@ mod cursor_bounds {
             if source.kind() == std::io::ErrorKind::InvalidInput));
         assert_eq!(history.append(b"a").expect("last byte"), cursor);
         assert_eq!(history.append(b"").expect("empty append"), u64::MAX);
-        assert!(history.append_deferred(b"b").is_err());
+        assert!(
+            history
+                .append_deferred(b"b", history.read_privacy.mark())
+                .is_err()
+        );
         assert_eq!(history.next_cursor(), u64::MAX);
         assert_eq!(history.retained_bytes(), u64::from(retain));
         if retain {

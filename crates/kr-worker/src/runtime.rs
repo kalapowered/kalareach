@@ -1068,6 +1068,7 @@ impl SessionRuntime {
         // works in silence leaves out. Nothing here is on a clock that an idle session pays for.
         // The mark is the session's own, because a command its shell's integration reports
         // starting is marked there.
+        let read_privacy = session.read_privacy().clone();
         let activity = session.activity();
         let idle_sweep = session.idle_sweep();
         // The pump decides when to look at the lane on the lane's own clock.
@@ -1112,14 +1113,29 @@ impl SessionRuntime {
             let mut reader = reader;
             let mut buffer = vec![0_u8; 64 * 1024];
             let mut filled = 0_usize;
+            let mut mark = read_privacy.mark();
             loop {
+                // A nonblocking read can straddle a privacy change. Use its earlier epoch,
+                // and finish a batch before adding bytes from a different one.
+                let current = read_privacy.mark();
+                if filled > 0 && mark != current {
+                    if output_sender
+                        .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    filled = 0;
+                    continue;
+                }
+                mark = current;
                 // Counted as it leaves the terminal, before it is batched or queued: from there it
                 // is output this worker holds, and a closure waits for it.
                 match counter.read(&mut reader, &mut buffer[filled..]) {
                     Ok(0) => {
                         if filled > 0 {
                             let _ = output_sender
-                                .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec()));
+                                .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark));
                         }
                         let _ = output_sender.blocking_send(ReadEvent::Ended);
                         break;
@@ -1134,7 +1150,7 @@ impl SessionRuntime {
                             continue;
                         }
                         if output_sender
-                            .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec()))
+                            .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark))
                             .is_err()
                         {
                             break;
@@ -1148,7 +1164,7 @@ impl SessionRuntime {
                         // terminal that has gone is reported by the wait itself.
                         if filled > 0 {
                             if output_sender
-                                .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec()))
+                                .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark))
                                 .is_err()
                             {
                                 break;
@@ -1173,7 +1189,7 @@ impl SessionRuntime {
                         // before it happened is still the application's output.
                         if filled > 0 {
                             let _ = output_sender
-                                .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec()));
+                                .blocking_send(ReadEvent::Bytes(buffer[..filled].to_vec(), mark));
                         }
                         let _ = output_sender.blocking_send(ReadEvent::Ended);
                         break;
@@ -1507,7 +1523,7 @@ impl SessionRuntime {
         let task = tokio::spawn(async move {
             while let Some(event) = output_receiver.recv().await {
                 match event {
-                    ReadEvent::Bytes(bytes) => {
+                    ReadEvent::Bytes(bytes, mark) => {
                         // Something in this session is running. Whatever it is may be a process
                         // that was not there at the last observation.
                         ingest.sink.activity.note();
@@ -1521,7 +1537,7 @@ impl SessionRuntime {
                             if let Ok(mut session) = ingest.session.lock() {
                                 acquisition.held();
                                 let Ok((_, owed)) =
-                                    session.ingest_output_deferring_the_spool(&bytes)
+                                    session.ingest_output_deferring_the_spool(&bytes, mark)
                                 else {
                                     // No byte of this batch was consumed. Fence input before
                                     // releasing the session, then use the normal stop and drain.
@@ -2567,7 +2583,7 @@ impl PendingDelivery {
 
 #[derive(Debug)]
 enum ReadEvent {
-    Bytes(Vec<u8>),
+    Bytes(Vec<u8>, crate::history::ReadMark),
     Ended,
 }
 

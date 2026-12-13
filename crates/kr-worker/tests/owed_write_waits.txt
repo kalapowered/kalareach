@@ -44,6 +44,8 @@ reader oldest_written_at_ms via standing
 reader page via standing
 reader page_within via page
 reader page_without_files via page_within
+exempt read_privacy it gives the reader the current retention epoch without reading output
+exempt private_at it classifies the cursor of a live span and returns no retained bytes
 exempt next_cursor it is the session's own position, which a discard leaves
 exempt awaits_the_host_cap_lock it is about the host's cap, which a discard leaves
 exempt left_behind it is what the last retention pass left, which a discard does not touch
