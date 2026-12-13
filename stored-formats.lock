@@ -135,7 +135,7 @@
         "version": 4,
         "migrates_from": 0
       },
-      "digest": "d3c537a5934a2851ebb605b1b34e21fe1fc8dcbf03cff2082796a8d57cd507e0",
+      "digest": "8c8fa663690e6578cd4cc83aa5bd34f5c0c0a0a9b41f51b227e173fbe4244ae9",
       "kept": [
         "EnrolmentBudgets",
         "CatalogueAddResult",
