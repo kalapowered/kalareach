@@ -10950,3 +10950,79 @@ async fn a_paired_receipt_of_an_earlier_close_keeps_the_result_without_the_progr
     assert_eq!(result, expected);
     world.serving.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_create_replay_cannot_keep_a_name_across_a_privacy_change() {
+    use super::a_copy_from_a_services_record::{EVERY_RIGHT, mutation_of};
+    use crate::service::a_read_that_meets_a_worker_on_its_way_out::{Scripted, reported_late};
+    use kr_protocol::envelope::ControlFrame;
+    use kr_protocol::session::SessionCreateResult;
+    use kr_protocol::update::ReleaseName;
+
+    for full_cycle in [false, true] {
+        let script = Scripted::new();
+        script.show_application("sample-script.py");
+        let mut world = reported_late(&script).await;
+        let controller = &world.controller;
+        world.worker.release = Some(ReleaseName::new("0.1.0+aaaaaaaaaaaa").expect("older release"));
+        controller
+            .directory
+            .lock()
+            .await
+            .insert(world.worker.clone(), None);
+        let (connection, recording) =
+            super::write_boundary::paired_connection(controller, 86, EVERY_RIGHT);
+        let create =
+            crate::service::a_create_that_launches_nothing::create_params(world.environment_id);
+        let mutation = mutation_of(
+            &world,
+            &connection,
+            Method::SessionCreate,
+            91,
+            ParamsValue::from_typed(&create).expect("params"),
+        );
+        // The fixture's worker reported under a local token. Make its reservation
+        // the one this device would have made with the same create parameters.
+        let actor = connection.device.principal();
+        let digest = kr_protocol::digest::mutation_digest(&mutation, &actor).expect("digest");
+        let db = rusqlite::Connection::open(world._temp.environment().registry_database())
+            .expect("registry");
+        assert_eq!(db.execute(
+            "UPDATE reservations SET actor_id=?1, create_token=?2, payload_digest=?3 WHERE session_id=?4",
+            rusqlite::params![actor.as_str(), mutation.action_id.get().as_bytes().as_slice(), digest.as_bytes().as_slice(), world.session_id.get().as_bytes().as_slice()],
+        ).expect("paired reservation"), 1);
+        drop(db);
+        let held = connection
+            .answer_now(ControlFrame::Mutation(Box::new(mutation)))
+            .await
+            .expect("create");
+        assert!(
+            held.asked
+                .as_ref()
+                .is_some_and(super::decision::Asked::is_kept)
+        );
+        let endpoint = world.worker.endpoint.as_text();
+        let unfiltered: SessionCreateResult = answered(held.frame().clone());
+        assert_eq!(unfiltered.endpoint.0.as_deref(), Some(endpoint.as_str()));
+        privacy_mode_is_on_and_settled(controller, world.session_id).await;
+        if full_cycle {
+            privacy_mode_is_turned_off(controller).await;
+        }
+        assert!(connection.write_answer(connection.output(), held).await);
+        let frames = recording.frames();
+        assert_eq!(frames.len(), 1);
+        let answer: SessionCreateResult = answered(frames[0].clone());
+        assert!(answer.deduplicated && answer.presentation_error.0.is_none());
+        assert_eq!(answer.session.session_id, world.session_id);
+        let withheld = kr_protocol::hostinfo::export::withheld(
+            kr_protocol::hostinfo::export::ContentClass::Path,
+            &endpoint,
+        );
+        assert_eq!(answer.endpoint.0, Some(withheld));
+        assert!(
+            answer.session.application.is_none(),
+            "the paired replay disclosed a program"
+        );
+        world.serving.abort();
+    }
+}

@@ -6687,6 +6687,42 @@ mod tests {
     }
 
     #[test]
+    fn a_published_summary_cannot_keep_the_foreground_after_the_domain_closes() {
+        use kr_protocol::session::{ApplicationState, SessionState};
+
+        let directory = tempfile::tempdir().expect("session");
+        let mut session = session_over(
+            &directory.path().join("journal.sqlite"),
+            &directory.path().join("spool"),
+        );
+        let domain = session.input();
+        domain.lock().set_state(SessionState::Live);
+        domain
+            .lock()
+            .put_application_state(Some(ApplicationState::AgentBusy));
+        session.set_application(Some("sample-script.py".to_owned()));
+        let published = session.published();
+        let live = published.answer(&domain).summary;
+        assert_eq!(live.application.as_deref(), Some("sample-script.py"));
+        assert_eq!(live.application_state.0, Some(ApplicationState::AgentBusy));
+        // Stop between the domain's transition and publication of the final summary.
+        domain.lock().set_state(SessionState::Closing);
+        domain.lock().set_state(SessionState::Closed);
+        let closed = published.answer(&domain);
+        assert_eq!(closed.summary.state, SessionState::Closed);
+        assert_eq!(closed.summary.session_id, live.session_id);
+        assert!(
+            closed.summary.application.is_none(),
+            "the closed summary disclosed a program"
+        );
+        assert!(
+            closed.summary.application_state.0.is_none(),
+            "the closed summary retained its application state"
+        );
+        assert!(closed.outstanding_launches.is_none());
+    }
+
+    #[test]
     fn an_inconsistent_cursor_refuses_output_before_either_stream_changes() {
         let directory = tempfile::tempdir().unwrap();
         let mut session = session_over(
