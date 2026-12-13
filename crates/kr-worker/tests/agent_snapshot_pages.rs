@@ -1045,3 +1045,6 @@ async fn a_public_session_can_serve_a_genuinely_empty_agent_page() {
     gate.release();
     within("close after empty snapshot", runtime.wait_closed()).await;
 }
+
+#[path = "agent_snapshot_pages/retained.rs"]
+mod retained;

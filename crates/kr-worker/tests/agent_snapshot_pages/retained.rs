@@ -1,0 +1,252 @@
+use super::*;
+use kr_protocol::receipt::{ActionReadParams, ActionReadResult, ReceiptState};
+use kr_protocol::recovery::{HistoryGap, HistoryPageParams, HistoryPageResult};
+use kr_protocol::scalars::Digest256;
+
+const LENGTH: usize = 48 * 1024;
+
+fn page(host: &Host) -> ParamsValue {
+    host.service
+        .runtime()
+        .session()
+        .ingest_output(&vec![b'h'; LENGTH])
+        .expect("output");
+    ParamsValue::from_typed(&HistoryPageParams {
+        session_id: host.session_id,
+        from_cursor: U64::ZERO,
+        max_bytes: U64::new(LENGTH as u64),
+    })
+    .expect("page request")
+}
+
+fn action(host: &Host) -> ParamsValue {
+    let caller = ActorId::new(format!("local:{}", kr_ipc::paths::current_uid())).expect("owner");
+    let action_id = kr_worker::journal::action_id_from([6; 16]);
+    let result = kr_cbor::to_canonical_vec(&"r".repeat(LENGTH)).expect("result");
+    let mut session = host.service.runtime().session();
+    let journal = session.journal_mut().expect("journal");
+    journal
+        .accept(&kr_worker::journal::Submission {
+            actor_id: caller.clone(),
+            action_id,
+            method: Method::SessionAttach.into(),
+            method_version: MethodVersion::V1,
+            payload_digest: Digest256::from_bytes([6; 32]),
+            subject_digest: Digest256::from_bytes([6; 32]),
+            intent: vec![0xa0],
+            accepted_deadline_ms: Some(TimestampMs::new(kr_ipc::now_ms().get() + 120_000)),
+            now_ms: kr_ipc::now_ms(),
+        })
+        .expect("admitted");
+    journal
+        .mark_dispatching(caller.clone(), action_id, kr_ipc::now_ms())
+        .expect("dispatched");
+    journal
+        .settle(
+            caller,
+            action_id,
+            ReceiptState::Applied,
+            Some(&result),
+            None,
+            kr_ipc::now_ms(),
+        )
+        .expect("settled");
+    ParamsValue::from_typed(&ActionReadParams {
+        action_id,
+        session_id: Some(host.session_id),
+    })
+    .expect("receipt request")
+}
+
+async fn send(client: &mut LocalClient, id: u64, method: Method, params: &ParamsValue) {
+    let request = ControlFrame::Request(Request {
+        request_id: RequestId::new(id),
+        method: method.into(),
+        method_version: MethodVersion::V1,
+        params: params.clone(),
+    });
+    within("request", client.send(&request))
+        .await
+        .expect("send");
+}
+
+fn success(frame: kr_ipc::Result<ControlFrame>, id: u64) -> ParamsValue {
+    let ControlFrame::Response(Response {
+        request_id,
+        outcome: Outcome::Ok(value),
+    }) = frame.expect("complete frame")
+    else {
+        panic!("expected a successful response");
+    };
+    assert_eq!(request_id, RequestId::new(id));
+    value
+}
+
+#[derive(Clone, Copy)]
+enum Pause {
+    Prepared,
+    #[cfg(unix)]
+    Partial,
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    None,
+    Enable,
+    Cycle,
+}
+
+async fn exercise(method: Method, pause: Pause, change: Change) {
+    let host = serving(Some(2048)).await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let params = match method {
+        Method::HistoryPage => page(&host),
+        Method::ActionRead => action(&host),
+        _ => unreachable!(),
+    };
+    send(&mut client, 7, method, &params).await;
+    let original = success(within("original", client.recv()).await, 7);
+    if method == Method::HistoryPage {
+        let page: HistoryPageResult = original.to_typed().expect("page");
+        assert!(page.bytes.as_slice() == vec![b'h'; LENGTH]);
+    } else {
+        let read: ActionReadResult = original.to_typed().expect("receipt");
+        assert_eq!(
+            read.result.0,
+            Some(ParamsValue::from_typed(&"r".repeat(LENGTH)).expect("result"))
+        );
+    }
+
+    let release = match pause {
+        Pause::Prepared => {
+            let (arrived, go) = host.service.stall_read_reply();
+            send(&mut client, 8, method, &params).await;
+            within("prepared", arrived).await.expect("armed");
+            Some(go)
+        }
+        #[cfg(unix)]
+        Pause::Partial => {
+            send(&mut client, 8, method, &params).await;
+            within("partial frame", async {
+                while !host.service.partial_local_frame() {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+            })
+            .await;
+            None
+        }
+    };
+    if !matches!(change, Change::None) {
+        change_privacy(&host, matches!(change, Change::Cycle));
+    }
+    if let Some(go) = release {
+        go.send(()).expect("resume");
+    }
+    let reply = within("remainder", client.recv()).await;
+    if matches!(change, Change::None) {
+        assert_eq!(success(reply, 8), original);
+        return;
+    }
+    #[cfg(unix)]
+    if matches!(pause, Pause::Partial) {
+        assert!(
+            matches!(reply, Err(kr_ipc::IpcError::TruncatedFrame { .. })),
+            "the stale retained frame continued"
+        );
+        return;
+    }
+    let value = success(reply, 8);
+    if method == Method::HistoryPage {
+        let before: HistoryPageResult = original.to_typed().expect("original page");
+        let after: HistoryPageResult = value.to_typed().expect("withheld page");
+        assert!(
+            after.bytes.is_empty(),
+            "stale history bytes reached the local caller"
+        );
+        assert_eq!(after.from_cursor, before.from_cursor);
+        assert_eq!(after.next_cursor, before.next_cursor);
+        assert_eq!(after.oldest_retained_cursor, before.next_cursor);
+        assert_eq!(
+            after.gap.0,
+            Some(HistoryGap {
+                from_cursor: U64::ZERO,
+                to_cursor: before.next_cursor,
+                cause: None,
+            })
+        );
+    } else {
+        let before: ActionReadResult = original.to_typed().expect("original receipt");
+        let after: ActionReadResult = value.to_typed().expect("withheld receipt");
+        assert!(
+            !after.result.is_present(),
+            "stale action result reached the local caller"
+        );
+        assert_eq!(after.receipt, before.receipt);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prepared_page_on_activation() {
+    exercise(Method::HistoryPage, Pause::Prepared, Change::Enable).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prepared_page_after_a_cycle() {
+    exercise(Method::HistoryPage, Pause::Prepared, Change::Cycle).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prepared_page_without_a_change() {
+    exercise(Method::HistoryPage, Pause::Prepared, Change::None).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn partial_page_on_activation() {
+    exercise(Method::HistoryPage, Pause::Partial, Change::Enable).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn partial_page_after_a_cycle() {
+    exercise(Method::HistoryPage, Pause::Partial, Change::Cycle).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn partial_page_without_a_change() {
+    exercise(Method::HistoryPage, Pause::Partial, Change::None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prepared_receipt_on_activation() {
+    exercise(Method::ActionRead, Pause::Prepared, Change::Enable).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prepared_receipt_after_a_cycle() {
+    exercise(Method::ActionRead, Pause::Prepared, Change::Cycle).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prepared_receipt_without_a_change() {
+    exercise(Method::ActionRead, Pause::Prepared, Change::None).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn partial_receipt_on_activation() {
+    exercise(Method::ActionRead, Pause::Partial, Change::Enable).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn partial_receipt_after_a_cycle() {
+    exercise(Method::ActionRead, Pause::Partial, Change::Cycle).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn partial_receipt_without_a_change() {
+    exercise(Method::ActionRead, Pause::Partial, Change::None).await;
+}
