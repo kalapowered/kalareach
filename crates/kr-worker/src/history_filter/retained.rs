@@ -879,6 +879,8 @@ mod tests {
             "the owner saw the saved program"
         );
         assert_eq!(replay(&scoped(Some(0), &[], true)), expected);
+        assert_eq!(replay(&Disclosure::WholeWithItems), expected);
+        assert_eq!(replay(&scoped_with_items(true)), expected);
     }
 
     fn scoped_with_items(items: bool) -> Disclosure {
