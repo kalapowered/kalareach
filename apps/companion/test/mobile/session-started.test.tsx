@@ -86,9 +86,9 @@ function withHeldClose(port: HostPort, fails = false) {
   const palette = { reads: 0 }
   const held: HostPort = {
     ...port,
-    launchSurface: (params) => {
+    launchSurface: (params, opening) => {
       palette.reads += 1
-      return port.launchSurface(params)
+      return port.launchSurface(params, opening)
     },
     openTerminalView: async (...args) => {
       const view = await port.openTerminalView(...args)
@@ -539,8 +539,8 @@ describe('the conversation of a session with no agent', () => {
     controls.launchScenario('not_at_prompt')
     const both: HostPort = {
       ...port,
-      launchSurface: async (params) => {
-        const read = await port.launchSurface(params)
+      launchSurface: async (params, opening) => {
+        const read = await port.launchSurface(params, opening)
         return read.state === 'served' ? { ...read, surface: { ...read.surface, input: 'held_elsewhere' } } : read
       }
     }
@@ -1043,4 +1043,112 @@ describe('the terminal visit that owns a shortcut', () => {
     ])
     expect(controls.shortcutPresses).toEqual([0])
   })
+})
+
+describe('phone reads and owner confirmation', () => {
+  it('reads a shared Chat palette through its opening without pairing access', async () => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({ rights: [] })
+    const session = controls.addShellSession()
+    controls.standings.answerOpens(session, SHARE_STANDING)
+    render(<AppProvider port={port}><OnSession sessionId={session} grantId={SHARE} /></AppProvider>)
+    const first = firstStart(await litPalette())
+    const token = controls.standings.opens.find((item) => item.sessionId === session)?.opening
+    expect(token).toBeTruthy()
+    const reads = controls.standings.carried.filter((item) => item.command === 'launchSurface')
+    expect(reads.length).toBeGreaterThan(0)
+    expect(reads.every((item) => item.sessionId === session && item.opening === token)).toBe(true)
+    await expect(async () => port.launchSurface({ session_id: session })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+    await expect(async () => port.launchSurface({ session_id: session }, 'different')).rejects.toMatchObject({ code: 'STALE_SESSION' })
+    fireEvent.click(first)
+    await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
+    expect(takes(controls)).toBe(1)
+  }, 15_000)
+
+  it('returns a late conditional lease after a native pause', async () => {
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    openShellSession(port, controls)
+    await pressFirstStart(userEvent.setup())
+    await waitFor(() => { expect(takes(controls)).toBe(1) }, WAIT)
+    const view = controls.terminalViews[0]
+    expect(view.inputs[0]).toMatchObject({ kind: 'take', only_if_free: true, expected_foreground: 0 })
+    act(() => {
+      controls.pauseShortcut()
+      view.grantControl()
+    })
+    await quiet(300)
+    expect(view.control.state).toBe('watching')
+    expect(controls.launches).toEqual([])
+    expect(controls.submissions).toBe(0)
+  })
+
+  for (const event of ['pause', 'hidden', 'rights', 'contact', 'session'] as const) {
+    it('checks pending owner confirmation after ' + event, async () => {
+      const { port, controls } = fakeHost()
+      controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+      controls.offerAgents(2)
+      controls.setSetup({
+        host_device_id: 'studio', environment_id: 'local', visit: 'one',
+        rows: [{ label: 'OpenCode', plugin_id: 'agent', attempt: 'offered', previous_attempt: null, earlier_unknown: false, previous: null, status: 'available', reference: 'offer' }]
+      }, {
+        hosts_known: false,
+        ceremony: 'face_id',
+        requests: [{
+          reference: 'review', host_name: 'Studio', title: 'Check OpenCode', detail: null, value: null,
+          facts: [{ label: 'Release', value: '1.2', code: true }], notice: 'Access requested',
+          placement: null, statement: null, reading: null, checkable: true, expires_at_ms: Date.now() + 60_000
+        }]
+      }, 'completed')
+      const session = controls.addShellSession()
+      let finish!: () => void
+      const review = vi.spyOn(port, 'ownerConfirmationReview').mockImplementationOnce(
+        () => new Promise((resolve) => { finish = () => resolve('confirmed') })
+      )
+      render(<AppProvider port={port}><OnSession sessionId={session} /></AppProvider>)
+      const offer = await screen.findByRole('button', { name: 'Set up OpenCode' }, WAIT)
+      await quiet(SETTLE_MS + 100)
+      fireEvent.click(offer)
+      const confirm = await screen.findByRole('button', { name: 'Confirm with Face ID' }, WAIT)
+      await quiet(SETTLE_MS + 100)
+      fireEvent.click(confirm)
+      await waitFor(() => { expect(review).toHaveBeenCalledExactlyOnceWith('review') }, WAIT)
+      const reads = controls.hold('launchSurface')
+      act(() => {
+        if (event === 'pause') controls.pauseShortcut()
+        if (event === 'hidden') {
+          const state = vi.spyOn(document, 'visibilityState', 'get')
+          try {
+            state.mockReturnValue('hidden')
+            document.dispatchEvent(new Event('visibilitychange'))
+            state.mockReturnValue('visible')
+            document.dispatchEvent(new Event('visibilitychange'))
+          } finally {
+            state.mockRestore()
+          }
+        }
+        if (event === 'contact') {
+          controls.setConnected(false)
+          controls.setConnected(true)
+        }
+        if (event === 'rights') {
+          controls.setRights(['session.view', 'terminal.input'])
+          controls.setRights(['session.view', 'terminal.input', 'host.manage'])
+        }
+        if (event === 'session') controls.standings.say(session, { state: 'superseded' })
+      })
+      await quiet()
+      await act(async () => { finish(); await Promise.resolve() })
+      const cancelled = controls.setupCalls.slice(controls.setupCalls.indexOf('ask:offer')).includes('cancel:one')
+      expect(cancelled).toBe(event !== 'pause')
+      const sent = controls.setupCalls.filter((word) => word === 'finish:offer')
+      expect(sent).toEqual(event === 'pause' ? ['finish:offer'] : [])
+      expect(controls.launches).toEqual([])
+      expect(takes(controls)).toBe(0)
+      act(() => { reads.release() })
+      await quiet()
+      expect(review).toHaveBeenCalledTimes(1)
+      expect(controls.setupCalls.filter((word) => word === 'finish:offer')).toEqual(sent)
+    }, 15_000)
+  }
 })

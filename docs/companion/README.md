@@ -187,6 +187,7 @@ prompt. On phone, Chat will use the prompt that was verified when you used the s
 first Terminal verifies if Chat had no verified prompt). The phone cancels the attempt if it detects a
 change to the prompt, input buffer or working directory before submission. It also cancels a
 pending shortcut if the app pauses or loses contact or input permission.
+Using the control switch or replacing the terminal view also cancels a pending shortcut.
 A launch quotes the
 prompt generation and the buffer revision of the newest read, and the host refuses a quote that has
 gone stale before anything is typed; every button is then disabled until the surface is read again.

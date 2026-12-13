@@ -527,6 +527,12 @@ for (const size of [SIZES[0], SIZES[2]]) {
   test(`lists the commands with no act where the share holds no live screen, ${size.label}, ${PHONES[0].label}`, async ({ page }) => {
     const scene: Scene = { phone: PHONES[0], size, height: PHONES[0].height, answer: 'listed', share: true }
     await openSession(page, scene)
+    await expect.poll(() => page.evaluate((session) => {
+      const host = window.krTestHost
+      const token = host?.standings.opens.find((item) => item.sessionId === session)?.opening
+      const reads = host?.standings.carried.filter((item) => item.command === 'launchSurface' && item.sessionId === session) ?? []
+      return Boolean(token && reads.length && reads.every((item) => item.opening === token))
+    }, SESSION)).toBe(true)
     const list = page.getByTestId('palette-commands')
     await expect(list).toBeVisible({ timeout: READ_MS })
     // The name comes from the launch surface, which a share may not read: the line says commands, with a name or without.

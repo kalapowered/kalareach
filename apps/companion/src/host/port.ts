@@ -2521,7 +2521,7 @@ export interface HostPort {
    * here: the buttons that start something are drawn from the read of a terminal view's own link.
    * A host that does not serve the read is answered as `not_served`.
    */
-  launchSurface(params: ShellLaunchSurfaceParams): Promise<LaunchSurfaceReading>
+  launchSurface(params: ShellLaunchSurfaceParams, opening?: string): Promise<LaunchSurfaceReading>
   /**
    * The launch commands saved on the host and the revision of the list, read on the connection for
    * the host alone. A host of a release that does not serve the list is answered as `not_served`,

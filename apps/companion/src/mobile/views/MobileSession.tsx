@@ -1117,13 +1117,13 @@ export function MobileSession({
   // and for each close once. The computer can still name the closed view as the holder for a short time.
   const [waitForClose] = useState(closeWaiter)
   const paletteRead = useMemo(
-    () => async () => {
+    () => token === undefined ? null : async () => {
       await waitForClose(terminalClosed())
-      return port.launchSurface({ session_id: sessionId })
+      return port.launchSurface({ session_id: sessionId }, token)
     },
     // The number is not read in the function: it only makes the function new.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [port, sessionId, terminalClosed, waitForClose, visit.number]
+    [port, sessionId, token, terminalClosed, waitForClose, visit.number]
   )
   const paletteReads = useLaunchSurface(port, paletteWanted ? paletteRead : null, 0)
   const paletteReading = paletteWanted ? paletteReads.reading : null
@@ -1146,17 +1146,29 @@ export function MobileSession({
     say
   })
   const { interrupt } = start
+  // Retire a pending confirmation synchronously. A lost right can return before React renders.
+  const currentSetup = useRef(0)
+  const [setupGeneration, setSetupGeneration] = useState(0)
+  const setupOpenings = useMemo(() => ({
+    tokenOf: (id: string) => currentSetup.current === setupGeneration ? openings.tokenOf(id) : undefined
+  }), [openings, setupGeneration])
   useLayoutEffect(() => {
-    // Observe each change. A loss and recovery can share a React render.
+    let reviewing = false
     const check = (state = port.connectionLatest(), resynced = false) => {
       const record = openings.get(sessionId)
-      if (
-        resynced || !state?.connected || record?.token !== token ||
-        !rightsOf(record, state.rights)?.includes('terminal.input')
-      ) interrupt()
+      const rights = state?.connected && record && record.token === token ? rightsOf(record, state.rights) : null
+      if (resynced || !rights?.includes('terminal.input')) interrupt()
+      const permitted = Boolean(state?.paired && record?.standing?.state === 'open' &&
+        record.standing.via === 'pairing' && record.standing.includes_live_screen &&
+        rights?.includes('host.manage') && rights.includes('terminal.input'))
+      if (reviewing && (!permitted || resynced)) {
+        currentSetup.current += 1
+        setSetupGeneration(currentSetup.current)
+      }
+      reviewing = permitted
     }
     const stopOpening = openings.subscribe(check)
-    const stopConnection = port.watchConnection(check, () => interrupt())
+    const stopConnection = port.watchConnection(check, () => check(null))
     return () => {
       stopOpening()
       stopConnection()
@@ -1186,6 +1198,7 @@ export function MobileSession({
   const agentName = useAgentLabel(
     port,
     sessionId,
+    token,
     session.agent.instances?.find((each) => each.application_instance_id === liveInstance)?.plugin_id ?? null,
     terminalCommands?.state === 'listed'
   )
@@ -1214,7 +1227,6 @@ export function MobileSession({
 
   const setup =
     paletteWanted &&
-    !stale &&
     inContact &&
     paired &&
     standingOpen &&
@@ -1224,7 +1236,8 @@ export function MobileSession({
     rights?.includes('host.manage') &&
     start.armed === null &&
     !chips.flying
-      ? paletteReads.reading === null && paletteReads.unread !== null
+      // A credential prompt can pause Android without taking it out of the foreground.
+      ? stale || (paletteReads.reading === null && paletteReads.unread !== null)
         ? undefined
         : (palette.kind === 'no-offer' || (palette.kind === 'starts' && palette.lit))
           ? setupPrompt(paletteReads.reading)
@@ -2095,12 +2108,12 @@ export function MobileSession({
   )
   const setupChoices = token ? (
     <AgentSetup
-      key={JSON.stringify([sessionId, token, visit.number])}
+      key={JSON.stringify([sessionId, token, visit.number, setupGeneration])}
       prompt={setup}
       port={port}
       session={sessionId}
       opening={token}
-      openings={openings}
+      openings={setupOpenings}
     />
   ) : null
 

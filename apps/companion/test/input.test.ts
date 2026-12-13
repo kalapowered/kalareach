@@ -283,6 +283,39 @@ describe('the scripted host reads input as native code does (KR-REQ-10.01)', () 
     expect(last !== undefined && last.state !== 'ended' ? last.control.state : null).toBe('controlling')
   })
 
+  it('vetoes stale shortcut takes and launches but keeps manual control after a pause', async () => {
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    controls.holdTerminalViews()
+    const session = controls.addShellSession()
+    const view = await port.openTerminalView(session, { columns: 80, rows: 8 }, () => {}, undefined, null)
+    const host = controls.terminalViews[0]
+    host.attach()
+    host.show()
+    controls.pauseShortcut()
+    await view.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 })
+    expect(host.inputs).toEqual([])
+    expect(host.control.state).toBe('watching')
+    await view.input({ kind: 'take', number: 2 })
+    controls.pauseShortcut()
+    host.grantControl()
+    expect(host.control.state).toBe('controlling')
+    await view.launchSurface()
+    const read = await view.launchSurface()
+    if (read.state !== 'served' || read.surface.editor.state !== 'verified') throw new Error('Missing prompt')
+    const press = {
+      command: read.surface.offers[0].command,
+      expected_prompt_generation: read.surface.editor.prompt_generation,
+      expected_buffer_revision: read.surface.editor.buffer_revision
+    }
+    await expect(view.launch({ ...press, expected_foreground: 1 })).rejects.toMatchObject({ code: 'TERMINAL_UNAVAILABLE' })
+    expect(controls.launches).toEqual([])
+    await view.launch(press)
+    expect(controls.launches).toHaveLength(1)
+    expect(controls.shortcutPresses).toEqual([null])
+    await view.close()
+  })
+
   it('refuses any input once the view has ended, as native code does, and records none of it', async () => {
     const { port, controls } = fakeHost()
     const view: TerminalView = await port.openTerminalView(SESSION_MAIN, { columns: 80, rows: 8 }, () => {}, undefined, null)
