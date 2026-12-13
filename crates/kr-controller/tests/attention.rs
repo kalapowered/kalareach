@@ -5291,9 +5291,11 @@ mod session_work {
                 session_id.to_string(),
                 AttentionSource::HostEvents.as_str().to_owned(),
             ],
-            |row| row.get(0),
+            |row| row.get::<_, i64>(0),
         )
         .expect("the session's host event cursor")
+        .try_into()
+        .expect("a nonnegative cursor")
     }
 
     async fn reconnect(
