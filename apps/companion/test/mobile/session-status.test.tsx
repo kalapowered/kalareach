@@ -94,7 +94,7 @@ async function delayed() {
       ...useSessionStatus(FIRST, environmentId !== null, environmentId, listedAt)
     }),
     {
-      initialProps: busy.environment_id as string | null,
+      initialProps: busy.environment_id,
       wrapper: ({ children }) => <AppProvider port={host}>{children}</AppProvider>
     }
   )
