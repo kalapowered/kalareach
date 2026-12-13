@@ -298,6 +298,50 @@ describe('the question closing asks', () => {
 })
 
 describe('closing a session', () => {
+  it('reports closing without claiming the session has closed', async () => {
+    const { host, closes, onClosed } = draw({
+      answer: (done) =>
+        ({
+          ...done,
+          value: { session_id: SESSION, state: 'closing', durability: 'volatile', closure: null }
+        }) as unknown as Closed
+    })
+    const read = await host.port.sessionRead({ session_id: SESSION })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(onClosed).toHaveBeenCalledTimes(1)
+    })
+    expect(spoken).toEqual([`Closing session ${read.session.display_number}.`])
+    expect(closes).toHaveLength(1)
+  })
+
+  it('keeps an applied close without a result uncertain', async () => {
+    const { closes, onClosed } = draw({ answer: (done) => ({ ...done, value: null }) })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(spoken).toHaveLength(1)
+    })
+    expect(spoken).toEqual([UNKNOWN])
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(closes).toHaveLength(1)
+  })
+
+  it('reports an uncertain close if the connection fails after dispatch', async () => {
+    const { closes, onClosed } = draw({
+      close: () => Promise.reject(new FakeHostError('RESOURCE_UNAVAILABLE', 'Connection lost.').toPayload())
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(spoken.length + screen.queryAllByTestId('close-session-refusal').length).toBe(1)
+    })
+    expect(spoken).toEqual([UNKNOWN])
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(closes).toHaveLength(1)
+  })
+
   it('makes one close call under the screen’s opening, leads back and says the session’s number', async () => {
     const { host, closes, sent, onClosed } = draw()
     const read = await host.port.sessionRead({ session_id: SESSION })
