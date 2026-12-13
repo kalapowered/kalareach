@@ -149,9 +149,39 @@ struct Host {
 impl Drop for Host {
     /// Stops the shell this fixture started, however the case ended.
     fn drop(&mut self) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = self.runtime.session().force_close();
-        }));
+        if std::thread::panicking() {
+            // A failed case can leave the session lock poisoned.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(mut session) = self.runtime.session_within(CLOSURE_WAIT) {
+                    let _ = session.force_close();
+                }
+            }));
+            return;
+        }
+        // A forced root exit starts the worker's timed drain. Keep the test
+        // runtime alive until that task records the closure.
+        tokio::task::block_in_place(|| {
+            let mut session = self
+                .runtime
+                .session_within(CLOSURE_WAIT)
+                .expect("fixture session");
+            let (_, gate) = self.runtime.close_locked(
+                &mut session,
+                kr_protocol::session::ClosureReason::CloseRequested,
+            );
+            session.force_close().expect("stop the fixture shell");
+            drop(session);
+            gate.release();
+            let began = Instant::now();
+            while self
+                .runtime
+                .try_session()
+                .is_none_or(|session| session.closure().is_none())
+            {
+                assert!(began.elapsed() < CLOSURE_WAIT, "fixture closure timed out");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
     }
 }
 
