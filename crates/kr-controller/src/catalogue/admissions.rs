@@ -96,10 +96,8 @@ pub struct Snapshot {
     pub withheld: BTreeSet<ReleaseKey>,
     /// Each catalogue whose index could not be read, once.
     pub unread: Vec<UnreadIndex>,
-    /// Where the computation stood among the module's snapshots when the module recorded it: a
-    /// snapshot that holds a release back moves the count on and takes the new value, and a whole
-    /// one takes the count it began at. A whole snapshot with a lower number than a partial one
-    /// was computed before that one, and says nothing of what the partial one found.
+    /// Orders snapshots across partial results and repairs at the same revision.
+    /// Fresh checks with the same partial result share the same epoch.
     pub epoch: u64,
 }
 

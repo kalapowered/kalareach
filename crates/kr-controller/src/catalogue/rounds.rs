@@ -48,71 +48,80 @@ impl Controller {
     /// Computes the admissions in force now, within one bounded exchange of `start`, or `None`
     /// with the refusal recorded for the doctor.
     pub(crate) async fn current_snapshot(&self, start: tokio::time::Instant) -> Option<Snapshot> {
-        let live = self.reported_live();
-        match self
-            .catalogue
-            .snapshot_within(&live, start + WORKER_EXCHANGE)
-            .await
-        {
-            Ok(snapshot) => self.catalogue.with_snapshot_epoch(|epoch| {
-                if snapshot.epoch != epoch {
+        let deadline = start + WORKER_EXCHANGE;
+        for _ in 0..crate::catalogue::SNAPSHOT_ATTEMPTS {
+            let live = self.reported_live();
+            let snapshot = match self
+                .catalogue
+                .snapshot_once(live, deadline, Some(Arc::clone(&self.plugin_bridge)))
+                .await
+            {
+                Ok(Some(snapshot)) => snapshot,
+                Ok(None) => continue,
+                Err(error) => {
+                    self.note_admissions(format!(
+                        "the admissions could not be computed: {}",
+                        error.message
+                    ));
                     return None;
                 }
-                self.settle_index_note(&snapshot);
-                Some(snapshot)
-            }),
-            Err(error) => {
-                self.note_admissions(format!(
-                    "the admissions could not be computed: {}",
-                    error.message
-                ));
-                None
+            };
+            let covered = snapshot.covered();
+            let started = self.catalogue.with_snapshot_epoch(|epoch| {
+                if snapshot.epoch != epoch || !self.plugin_bridge.covers_live(&covered) {
+                    return None;
+                }
+                Some(self.settle_index_note(&snapshot))
+            })?;
+            if let Some(note) = started {
+                eprintln!("kr-controller: {note}");
             }
+            return Some(snapshot);
         }
+        self.note_admissions(
+            "the admissions changed during each check. The host will retry on the next pass"
+                .to_owned(),
+        );
+        None
     }
 
     /// Brings the doctor's note about an index that cannot be read into line with `snapshot`:
     /// one note for the whole run of snapshots that leave a catalogue out, replaced in place as
     /// the fault changes and taken away by the first snapshot that leaves none out. The daemon's
     /// own log says it once, when the run starts.
-    fn settle_index_note(&self, snapshot: &Snapshot) {
-        let started = {
-            let mut notes = self
-                .admission_notes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let at = notes.iter().position(|note| note.starts_with(INDEX_UNREAD));
-            if snapshot.unread.is_empty() {
-                if let Some(at) = at {
-                    notes.remove(at);
-                }
-                return;
+    fn settle_index_note(&self, snapshot: &Snapshot) -> Option<String> {
+        let mut notes = self
+            .admission_notes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = notes.iter().position(|note| note.starts_with(INDEX_UNREAD));
+        if snapshot.unread.is_empty() {
+            if let Some(at) = at {
+                notes.remove(at);
             }
-            let note = format!(
-                "{INDEX_UNREAD}{}. Older workers receive no candidate packages in a partial update. \
+            return None;
+        }
+        let note = format!(
+            "{INDEX_UNREAD}{}. Older workers receive no candidate packages in a partial update. \
                  Check the terminal for pending approvals even if a revocation warning clears.",
-                snapshot
-                    .unread
-                    .iter()
-                    .map(|unread| format!("{} ({})", unread.repository, unread.detail))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            );
-            match at {
-                Some(at) => {
-                    notes[at] = note;
-                    None
-                }
-                None => {
-                    notes.push(note.clone());
-                    let excess = notes.len().saturating_sub(16);
-                    notes.drain(..excess);
-                    Some(note)
-                }
+            snapshot
+                .unread
+                .iter()
+                .map(|unread| format!("{} ({})", unread.repository, unread.detail))
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+        match at {
+            Some(at) => {
+                notes[at] = note;
+                None
             }
-        };
-        if let Some(note) = started {
-            eprintln!("kr-controller: {note}");
+            None => {
+                notes.push(note.clone());
+                let excess = notes.len().saturating_sub(16);
+                notes.drain(..excess);
+                Some(note)
+            }
         }
     }
 
@@ -218,45 +227,47 @@ impl Controller {
     /// reclaim that needs room waits for it from there on.
     pub(super) async fn first_admissions(&self, session_id: SessionId) -> Vec<PluginAdmissions> {
         let start = tokio::time::Instant::now();
-        let snapshot = match self.current_snapshot(start).await {
-            Some(snapshot) => snapshot,
-            None => Snapshot::nothing(
-                self.catalogue
-                    .admission_revision_within(start + WORKER_EXCHANGE)
-                    .await
-                    .unwrap_or(0),
-            ),
-        };
-        let Some((frame, snapshot)) = self.catalogue.with_snapshot_epoch(|epoch| {
-            // An overtaken launch can still start the terminal. It gets no candidates
-            // until the first round after registration.
-            let snapshot = if snapshot.epoch == epoch {
-                snapshot
-            } else {
-                Snapshot::nothing(snapshot.revision)
+        let deadline = start + WORKER_EXCHANGE;
+        // An overlapping publication can supersede a launch after its package checks.
+        // Allow one more selection within the original deadline.
+        for attempt in 0..2 {
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let Some(snapshot) = self.current_snapshot(start).await else {
+                continue;
             };
-            let frame = self.plugin_bridge.first_frame(
-                session_id,
-                snapshot.revision,
-                snapshot.epoch,
-                snapshot.covered(),
-                snapshot.withheld.clone(),
-            )?;
-            Some((frame, snapshot))
-        }) else {
-            return Vec::new();
-        };
-        let environment_id = self.paths.environment_id();
-        match snapshot.parts(environment_id, frame, Recipient::Launch) {
-            Ok(parts) if self.launch_current(session_id, frame) => parts,
-            Ok(_) => self.empty_launch(session_id, snapshot.revision),
-            Err(why) => {
-                self.note_admissions(format!("session {session_id}: {why}"));
-                Snapshot::nothing(snapshot.revision)
-                    .parts(environment_id, frame, Recipient::Launch)
-                    .unwrap_or_default()
+            let covered = snapshot.covered();
+            let frame = self.catalogue.with_snapshot_epoch(|epoch| {
+                if snapshot.epoch != epoch || !self.plugin_bridge.covers_live(&covered) {
+                    return None;
+                }
+                self.plugin_bridge.first_frame(
+                    session_id,
+                    snapshot.revision,
+                    epoch,
+                    covered,
+                    snapshot.withheld.clone(),
+                )
+            });
+            let Some(frame) = frame else { continue };
+            match snapshot.parts(self.paths.environment_id(), frame, Recipient::Launch) {
+                Ok(parts) if self.launch_current(session_id, frame) => return parts,
+                Ok(_) if attempt == 0 => continue,
+                Ok(_) => return self.empty_launch(session_id, snapshot.revision),
+                Err(why) => {
+                    self.note_admissions(format!("session {session_id}: {why}"));
+                    break;
+                }
             }
         }
+        let revision = self
+            .catalogue
+            .admission_revision_within(deadline)
+            .await
+            .unwrap_or(0);
+        self.note_admissions(format!("session {session_id}: the host could not confirm the first admissions. The session starts without command integrations"));
+        self.reserve_empty_launch(session_id, revision)
     }
 
     /// Check the reserved launch after work outside the catalogue and bridge locks.
@@ -275,6 +286,10 @@ impl Controller {
         self.note_admissions(format!(
             "session {session_id}: the admissions changed before launch. The session starts without command integrations"
         ));
+        self.reserve_empty_launch(session_id, revision)
+    }
+
+    fn reserve_empty_launch(&self, session_id: SessionId, revision: u64) -> Vec<PluginAdmissions> {
         let frame = self.catalogue.with_snapshot_epoch(|epoch| {
             self.plugin_bridge.first_frame(
                 session_id,
@@ -323,8 +338,9 @@ impl Controller {
         };
         let covered = snapshot.covered();
         let withheld = snapshot.withheld.clone();
+        let for_send = covered.clone();
         let frame = self.catalogue.with_snapshot_epoch(|epoch| {
-            if snapshot.epoch != epoch {
+            if snapshot.epoch != epoch || !self.plugin_bridge.check_coverage(session_id, &covered) {
                 self.plugin_bridge.require_epoch(session_id, epoch);
                 return None;
             }
@@ -357,7 +373,8 @@ impl Controller {
         // The link wait and encoding both run outside the locks. A partial snapshot
         // published meanwhile must prevent this frame from supplying any candidates.
         let current = self.catalogue.with_snapshot_epoch(|epoch| {
-            if snapshot.epoch != epoch {
+            if snapshot.epoch != epoch || !self.plugin_bridge.check_coverage(session_id, &for_send)
+            {
                 self.plugin_bridge.require_epoch(session_id, epoch);
                 return false;
             }
@@ -408,7 +425,10 @@ impl Controller {
     }
 
     fn unanswered(&self, session_id: SessionId) -> Option<Acceptance> {
-        self.plugin_bridge.unanswered(session_id);
+        self.catalogue.with_snapshot_epoch(|epoch| {
+            self.plugin_bridge.require_epoch(session_id, epoch);
+            self.plugin_bridge.unanswered(session_id);
+        });
         None
     }
 
@@ -503,9 +523,10 @@ impl Controller {
             counts: self.plugin_bridge.counts_since(mark, revision),
             admissions: snapshot.filter(|snapshot| {
                 for_answer
-                    && self
-                        .catalogue
-                        .with_snapshot_epoch(|epoch| epoch == snapshot.epoch)
+                    && self.catalogue.with_snapshot_epoch(|epoch| {
+                        epoch == snapshot.epoch
+                            && self.plugin_bridge.covers_live(&snapshot.covered())
+                    })
             }),
         }
     }

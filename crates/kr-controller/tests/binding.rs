@@ -2458,7 +2458,7 @@ async fn a_partial_plan_cannot_republish_candidates_from_another_damaged_index()
     );
     assert_eq!(result.withheld, latest.withheld);
     assert_eq!(result.revision, latest.revision);
-    assert!(result.epoch > latest.epoch);
+    assert_eq!(result.epoch, latest.epoch);
 }
 
 /// A refresh whose one computation of the admissions fails starts no round from it: a round that
@@ -3236,5 +3236,35 @@ async fn a_partial_refresh_marks_a_busy_worker_pending_before_the_link_returns()
         pending.len(),
         1,
         "a busy worker must owe the partial update at publication"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn another_observation_of_the_same_fault_invalidates_an_unfinished_repair() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start().await;
+    let controller = hosted.controller();
+    let documents = index_documents(&hosted.tree.environment());
+    damage(&documents);
+    let initial = controller.snapshot_of_reports().await.expect("fault");
+    assert!(initial.is_partial());
+    repair(&documents);
+    let (entering, release) = pause_at(controller, TestingPoint::PackageChecks);
+    let checking = {
+        let controller = Arc::clone(controller);
+        tokio::spawn(async move { controller.snapshot_of_reports().await })
+    };
+    paused(entering).await;
+    damage(&documents);
+    let repeated = controller.snapshot_of_reports().await.expect("fault again");
+    assert_eq!(repeated, initial);
+    drop(release);
+    let result = checking
+        .await
+        .expect("computation ended")
+        .expect("fresh check");
+    assert_eq!(
+        result, repeated,
+        "the later damage cancels the apparent repair"
     );
 }

@@ -669,16 +669,19 @@ impl std::fmt::Debug for TestingHook {
 /// What the cache of snapshots holds.
 #[derive(Debug, Default)]
 struct SnapshotCache {
-    /// Raised by every partial snapshot. A computation reads it when it starts and writes the
-    /// cache only if it is unchanged when the computation ends: one that began before a partial
-    /// snapshot ended says what the index held before that, and must not stand over it.
+    /// Frames from different partial results, or from opposite sides of a repair, must
+    /// never supersede one another out of order.
     epoch: u64,
+    /// Even an unchanged fault invalidates a repair that started before this observation.
+    observed: u64,
+    /// Compare fresh partial results without keeping any candidate for reuse.
+    partial: Option<[u8; 32]>,
     held: Option<CachedSnapshot>,
 }
 
 /// How many computations one call makes, the first included, while the result it made is out of
 /// date, before it gives no result. The documentation of `snapshot_within` states this number.
-const SNAPSHOT_ATTEMPTS: usize = 3;
+pub(crate) const SNAPSHOT_ATTEMPTS: usize = 3;
 
 /// One computed snapshot and what it was computed for.
 #[derive(Debug)]
@@ -886,13 +889,14 @@ impl CatalogueModule {
     /// not given: the admissions are computed again, up to three computations in all in one call,
     /// the first included, and the caller then gets `RESOURCE_UNAVAILABLE` and no result; its round
     /// comes again on the cadence.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn snapshot_within(
         &self,
         live: &[kr_protocol::admission::LiveRelease],
         deadline: tokio::time::Instant,
     ) -> Answer<admissions::Snapshot> {
         for _ in 0..SNAPSHOT_ATTEMPTS {
-            if let Some(snapshot) = self.snapshot_once(live, deadline).await? {
+            if let Some(snapshot) = self.snapshot_once(live.to_vec(), deadline, None).await? {
                 return Ok(snapshot);
             }
         }
@@ -904,14 +908,15 @@ impl CatalogueModule {
     }
 
     /// One computation of the admissions, or `None` where its result is out of date.
-    async fn snapshot_once(
+    pub(crate) async fn snapshot_once(
         &self,
-        live: &[kr_protocol::admission::LiveRelease],
+        live: Vec<kr_protocol::admission::LiveRelease>,
         deadline: tokio::time::Instant,
+        workers: Option<Arc<bridge::WorkerBridge>>,
     ) -> Answer<Option<admissions::Snapshot>> {
         enum First {
             Cached(admissions::Snapshot),
-            /// A plan, and the cache's epoch when the computation began.
+            /// A plan and the last index observation when its computation began.
             Planned(Box<admissions::Planned>, u64),
         }
         let catalogue = tokio::time::timeout_at(deadline, Arc::clone(&self.catalogue).lock_owned())
@@ -920,7 +925,6 @@ impl CatalogueModule {
         let bridges = Arc::clone(&self.bridges);
         let snapshots = Arc::clone(&self.snapshots);
         let environment_id = self.environment_id;
-        let live = live.to_vec();
         let key = live.clone();
         let first = tokio::task::spawn_blocking(move || -> Answer<First> {
             let revision = catalogue
@@ -936,7 +940,7 @@ impl CatalogueModule {
                 {
                     return Ok(First::Cached(held.snapshot.clone()));
                 }
-                cache.epoch
+                cache.observed
             };
             let planned = admissions::plan(
                 &catalogue,
@@ -975,28 +979,53 @@ impl CatalogueModule {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(snapshot.policy);
+                // Include every field that affects either projection, plus the exact inputs.
+                // The digest only orders fresh checks. A partial result is never a cache hit.
+                let partial = if snapshot.is_partial() {
+                    let bytes = kr_cbor::to_canonical_vec(&(
+                        revision,
+                        &key,
+                        snapshot.policy,
+                        &snapshot.packages,
+                        &snapshot.releases,
+                        &snapshot.withheld,
+                    ))
+                    .map_err(|error| {
+                        ProtocolError::new(ErrorCode::StorageUnavailable, error.to_string())
+                    })?;
+                    Some(kr_cbor::sha256(&bytes))
+                } else {
+                    None
+                };
+                let covered = snapshot.covered();
                 let mut cache = snapshots
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                // Even a partial result can carry candidates from an index that another
-                // computation has since found unreadable. Never assign them the new epoch.
-                if cache.epoch != began {
+                let same_fault = partial.is_some() && partial == cache.partial;
+                if cache.observed != began && !same_fault {
                     return Ok(None);
                 }
-                if snapshot.is_partial() {
-                    // What the cache holds says what an index held before it could not be read, and
-                    // must not be served when the same releases are asked for again.
-                    cache.epoch = cache.epoch.saturating_add(1);
-                    cache.held = None;
-                    snapshot.epoch = cache.epoch;
-                } else {
-                    snapshot.epoch = began;
-                    cache.held = Some(CachedSnapshot {
-                        revision,
-                        live: key,
-                        snapshot: snapshot.clone(),
-                    });
+                if let Some(workers) = &workers
+                    && !workers.covers_live(&covered)
+                {
+                    return Ok(None);
                 }
+                if partial.is_some() || cache.partial.is_some() {
+                    cache.observed = cache.observed.saturating_add(1);
+                    if !same_fault {
+                        cache.epoch = cache.epoch.saturating_add(1);
+                    }
+                    if let Some(workers) = workers {
+                        workers.require_all(cache.epoch);
+                    }
+                }
+                cache.partial = partial;
+                snapshot.epoch = cache.epoch;
+                cache.held = partial.is_none().then(|| CachedSnapshot {
+                    revision,
+                    live: key,
+                    snapshot: snapshot.clone(),
+                });
                 drop(cache);
                 #[cfg(feature = "testing")]
                 if let Some(hook) = &hook {

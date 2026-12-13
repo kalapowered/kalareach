@@ -473,6 +473,38 @@ impl WorkerBridge {
         Some(frame)
     }
 
+    /// Test for a release discovered since a computation read the reports.
+    pub(crate) fn covers_live(&self, covered: &BTreeSet<ReleaseKey>) -> bool {
+        self.members().covers_live(|key| covered.contains(key))
+    }
+
+    /// Publication includes workers a refresh skipped because their links were busy.
+    pub(crate) fn require_all(&self, epoch: u64) {
+        for member in self.members().members.values_mut() {
+            member.require_epoch(epoch);
+        }
+    }
+
+    /// If new reports invalidate this frame, leave the member due for a fresh round.
+    pub(crate) fn check_coverage(
+        &self,
+        session_id: SessionId,
+        covered: &BTreeSet<ReleaseKey>,
+    ) -> bool {
+        let mut members = self.members();
+        if members.covers_live(|key| covered.contains(key)) {
+            return true;
+        }
+        if let Some(accepted) = members
+            .members
+            .get_mut(&session_id)
+            .and_then(|member| member.accepted.as_mut())
+        {
+            accepted.reconciled_at = None;
+        }
+        false
+    }
+
     /// Check the launch reservation against all reports, including those from other sessions.
     /// A launch omits withheld states, but its computation must still account for them.
     pub(crate) fn launch_current(&self, session_id: SessionId, frame: FrameId, epoch: u64) -> bool {
@@ -1367,6 +1399,40 @@ mod tests {
                 .is_none()
         );
         assert!(bridge.needs_round(member, 5, &installed));
+    }
+
+    #[test]
+    fn a_launch_accounts_for_every_reported_origin_even_when_it_omits_a_state() {
+        let bridge = known_bridge(3);
+        let member = recorded(&bridge, 1);
+        let launching = session(2);
+        let launch = bridge
+            .first_frame(launching, 5, 4, keys(&[release(1)]), keys(&[release(2)]))
+            .expect("a launch");
+        let frame = bridge
+            .next_frame(
+                member,
+                5,
+                4,
+                keys(&[release(1), release(2)]),
+                BTreeSet::new(),
+            )
+            .expect("a round");
+        let mut bindings = vec![binding(release(1), false), binding(release(2), true)];
+        assert_eq!(
+            bridge.accept(member, report(frame, 1, bindings.clone())),
+            Acceptance::Reconciled
+        );
+        assert!(bridge.launch_current(launching, launch, 4));
+        assert!(!bridge.launch_current(launching, launch, 5));
+        let mut other = release(2);
+        other.origin.enrolment_key = "0123456789abcdef0123456789abcdee".to_owned();
+        bindings.push(binding(other, true));
+        assert_eq!(
+            bridge.accept(member, report(frame, 2, bindings)),
+            Acceptance::Discovered
+        );
+        assert!(!bridge.launch_current(launching, launch, 4));
     }
 
     #[test]
