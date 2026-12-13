@@ -3092,17 +3092,34 @@ async fn kr_req_24_24_a_replay_that_ends_early_leaves_a_fresh_component_given_th
     })
     .await;
 
-    // The fence waits for what the pump holds in flight, so the pump is let go once privacy mode
-    // stands in the lane.
+    // Stop after one event, with the rest of the replay still charged to the pump.
     let release = async {
         until("privacy mode to stand in the lane", || async {
             lane.is_private().then_some(())
         })
         .await;
+        assert!(
+            lane.batches_in_flight() > 0,
+            "the paused replay holds a batch"
+        );
         stop.release();
     };
     tokio::join!(world.tell_privacy(&mut authority, 1, true), release);
+    // Releasing the pause wakes the pump. Only dropping its batch permits
+    // the worker to resume retention.
+    until("the interrupted replay to release its batch", || async {
+        assert!(lane.is_private());
+        (lane.batches_in_flight() == 0).then_some(())
+    })
+    .await;
+    let enabled = world.hosted._service.runtime().session().privacy();
+    assert_eq!(enabled.generation().get(), 1);
+    assert!(enabled.is_enabled());
     world.tell_privacy(&mut authority, 2, false).await;
+    let released = world.hosted._service.runtime().session().privacy();
+    assert_eq!(released.generation().get(), 2);
+    assert!(!released.is_enabled());
+    assert!(!lane.is_private());
 
     // The restored component is ready until the pump looks at its next piece, so the words that say
     // the replay ended are what to wait for before the account is read.
