@@ -1692,19 +1692,31 @@ fn unrelated_call(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dedicated_links_never_answer_or_forward_unrelated_calls() {
-    for role in [Role::Attention, Role::Descriptions] {
+    async fn reject(
+        role: Role,
+        make_frame: impl FnOnce(&ScriptedWorker, &kr_ipc::client::BoundLink) -> ControlFrame,
+    ) {
+        let (_tree, mut worker, mut client) = bounded(source_link(role)).await;
+        let frame = make_frame(&worker, &client);
+        bounded(client.send(&frame)).await.unwrap();
+        assert!(matches!(
+            bounded(client.recv()).await,
+            Err(kr_ipc::IpcError::PeerClosed)
+        ));
+        assert_eq!(
+            bounded(worker.finish_controller(ControllerState::Closed)).await,
+            Err("unexpected dedicated frame")
+        );
+    }
+
+    let [source, facts] = sources(7);
+    for (role, other_source) in [(Role::Attention, facts), (Role::Descriptions, source)] {
+        reject(role, |_, _| other_source).await;
         for mutation in [false, true] {
-            let (_tree, mut worker, mut client) = bounded(source_link(role)).await;
-            let frame = unrelated_call(&worker, &client, mutation);
-            bounded(client.send(&frame)).await.unwrap();
-            assert!(matches!(
-                bounded(client.recv()).await,
-                Err(kr_ipc::IpcError::PeerClosed)
-            ));
-            assert_eq!(
-                bounded(worker.finish_controller(ControllerState::Closed)).await,
-                Err("unexpected dedicated frame")
-            );
+            reject(role, |worker, client| {
+                unrelated_call(worker, client, mutation)
+            })
+            .await;
         }
     }
 }
