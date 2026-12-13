@@ -896,7 +896,7 @@ pub const NARROWER: &[Narrower] = &[
                 name: "described_in",
                 kinds: &[SightKind::Names],
                 now: "cdeaf78079ae001898aef40a25bfd431e2f0855eb58b062a17acf8e4563b5c5a",
-                why: "Gives, for each method, the section of a guide that describes it and that the method index links to; it names the methods and builds no request.",
+                why: "Gives, for each method, the section of a guide that describes it and that the method index links to (`item.create` to Quiet items, `plugin.setup` to Two activations, each atomic on its own); it names the methods and builds no request.",
             },
             Account {
                 krate: "kr_protocol_gen",
