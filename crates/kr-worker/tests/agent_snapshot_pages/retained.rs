@@ -175,26 +175,28 @@ fn verify_content(method: Method, reply: kr_ipc::Result<ControlFrame>, original:
     }
 }
 
-async fn exercise(method: Method, pause: Pause, change: Change) {
-    let host = ready_host().await;
-    let mut client = owner(&host, ReceiveLimits::default()).await;
+async fn initial_read(
+    host: &Host,
+    client: &mut LocalClient,
+    method: Method,
+) -> (ParamsValue, ParamsValue) {
     let params = match method {
-        Method::HistoryPage => page(&host),
-        Method::ActionRead => action(&host),
+        Method::HistoryPage => page(host),
+        Method::ActionRead => action(host),
         Method::SessionRead => {
-            name_and_command(&host, &"s".repeat(LENGTH));
+            name_and_command(host, &"s".repeat(LENGTH));
             ParamsValue::from_typed(&kr_protocol::session::SessionReadParams {
                 session_id: host.session_id,
             })
             .expect("session request")
         }
         Method::AgentSnapshot => {
-            let _entries = converse_big(&host, 1);
-            ParamsValue::from_typed(&super::params(&host, None)).expect("snapshot request")
+            let _entries = converse_big(host, 1);
+            ParamsValue::from_typed(&super::params(host, None)).expect("snapshot request")
         }
         _ => unreachable!(),
     };
-    send(&mut client, 7, method, &params).await;
+    send(client, 7, method, &params).await;
     let original = success(within("original", client.recv()).await, 7);
     if method == Method::HistoryPage {
         let page: HistoryPageResult = original.to_typed().expect("page");
@@ -229,6 +231,13 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
         );
     }
 
+    (params, original)
+}
+
+async fn exercise(method: Method, pause: Pause, change: Change) {
+    let host = ready_host().await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let (params, original) = initial_read(&host, &mut client, method).await;
     let release = match pause {
         Pause::BeforeRead => {
             let held = hold(&host).await;
@@ -679,9 +688,51 @@ async fn finish(host: Host, client: LocalClient) {
 
 // The second connection owns a real SQLite writer lock. Wait until the
 // session's privacy write reaches that lock before the read or its prepared reply proceeds.
+async fn blocked_privacy_write(
+    host: &Host,
+    fail: bool,
+) -> (rusqlite::Connection, tokio::task::JoinHandle<()>) {
+    use kr_worker::privacy::PrivacyGeneration;
+    let runtime = Arc::clone(host.service.runtime());
+    let (armed, wait) = tokio::sync::oneshot::channel();
+    let writer = tokio::task::spawn_blocking(move || {
+        let mut session = runtime.session();
+        let db = session.config().journal_path.as_ref().expect("file");
+        let block = rusqlite::Connection::open(db).expect("second writer");
+        if fail {
+            block
+                .execute_batch(
+                    "CREATE TRIGGER refuse_privacy BEFORE UPDATE ON privacy
+                BEGIN SELECT RAISE(ABORT, 'refuse privacy'); END;",
+                )
+                .expect("refusal");
+        }
+        block.execute_batch("BEGIN IMMEDIATE").expect("writer lock");
+        let waiting = session
+            .journal_mut()
+            .expect("journal")
+            .signal_next_writer_lock_wait();
+        assert!(armed.send((block, waiting)).is_ok());
+        let result = session.enable_privacy(PrivacyGeneration::new(1), &mut []);
+        if fail {
+            assert!(matches!(
+                result,
+                Err(kr_worker::WorkerError::JournalUnavailable { .. })
+            ));
+        } else {
+            result.expect("committed");
+        }
+        assert_eq!(session.privacy().is_enabled(), !fail);
+    });
+    let (block, waiting) = within("ready", wait).await.expect("armed");
+    within("waiting for the writer lock", waiting)
+        .await
+        .expect("waiting");
+    (block, writer)
+}
+
 async fn status_during_commit(named: bool, fail: bool, prepared: bool) {
     use kr_protocol::session::{SessionReadParams, SessionReadResult, SessionState};
-    use kr_worker::privacy::PrivacyGeneration;
 
     let host = ready_host().await;
     let mut client = owner(&host, ReceiveLimits::default()).await;
@@ -723,41 +774,7 @@ async fn status_during_commit(named: bool, fail: bool, prepared: bool) {
         None
     };
 
-    let runtime = Arc::clone(host.service.runtime());
-    let (armed, wait) = tokio::sync::oneshot::channel();
-    let writer = tokio::task::spawn_blocking(move || {
-        let mut session = runtime.session();
-        let db = session.config().journal_path.as_ref().expect("file");
-        let block = rusqlite::Connection::open(db).expect("second writer");
-        if fail {
-            block
-                .execute_batch(
-                    "CREATE TRIGGER refuse_privacy BEFORE UPDATE ON privacy
-                BEGIN SELECT RAISE(ABORT, 'refuse privacy'); END;",
-                )
-                .expect("refusal");
-        }
-        block.execute_batch("BEGIN IMMEDIATE").expect("writer lock");
-        let waiting = session
-            .journal_mut()
-            .expect("journal")
-            .signal_next_writer_lock_wait();
-        assert!(armed.send((block, waiting)).is_ok());
-        let result = session.enable_privacy(PrivacyGeneration::new(1), &mut []);
-        if fail {
-            assert!(matches!(
-                result,
-                Err(kr_worker::WorkerError::JournalUnavailable { .. })
-            ));
-        } else {
-            result.expect("committed");
-        }
-        assert_eq!(session.privacy().is_enabled(), !fail);
-    });
-    let (block, waiting) = within("ready", wait).await.expect("armed");
-    within("waiting for the writer lock", waiting)
-        .await
-        .expect("waiting");
+    let (block, writer) = blocked_privacy_write(&host, fail).await;
     if let Some(go) = resume {
         go.send(()).expect("resume prepared status");
     }
@@ -857,6 +874,91 @@ async fn a_busy_prepared_status_after_a_privacy_cycle() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_busy_prepared_status_after_privacy_activation() {
     exercise(Method::SessionRead, Pause::Prepared, Change::Enable).await;
+}
+
+// Start the request while the generation is absent. A rollback leaves all
+// the original content available, so the retry distinguishes the two reads.
+async fn arriving_read(method: Method, fail: bool) {
+    use kr_protocol::error::ErrorCode;
+
+    let host = ready_host().await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let (params, before) = initial_read(&host, &mut client, method).await;
+    let (block, writer) = blocked_privacy_write(&host, fail).await;
+    let previous = host.service.read_checks();
+    send(&mut client, 8, method, &params).await;
+    after_check(&host, previous).await;
+    assert!(!writer.is_finished());
+    block.execute_batch("COMMIT").expect("release writer");
+    within("settled privacy", writer).await.expect("writer");
+    drop(block);
+    let reply = within("read across privacy write", client.recv()).await;
+    let retry = if fail {
+        send(&mut client, 9, method, &params).await;
+        Some(within("retry", client.recv()).await)
+    } else {
+        None
+    };
+    finish(host, client).await;
+    if let Some(retry) = retry {
+        assert_eq!(
+            success(retry, 9),
+            before,
+            "rollback changed the retained read"
+        );
+        assert!(
+            matches!(reply, Ok(ControlFrame::Response(Response {
+                request_id, outcome: Outcome::Error(error)
+            })) if request_id == RequestId::new(8) && error.code == ErrorCode::ResourceUnavailable),
+            "the unverified read was not refused for retry"
+        );
+        return;
+    }
+    let ControlFrame::Response(response) = reply.expect("complete reply") else {
+        panic!("missing response");
+    };
+    assert_eq!(response.request_id, RequestId::new(8));
+    match response.outcome {
+        Outcome::Error(error) => assert_eq!(error.code, ErrorCode::ResourceUnavailable),
+        Outcome::Ok(value) => match method {
+            Method::HistoryPage => assert!(
+                value
+                    .to_typed::<HistoryPageResult>()
+                    .unwrap()
+                    .bytes
+                    .is_empty()
+            ),
+            Method::ActionRead => assert!(
+                !value
+                    .to_typed::<ActionReadResult>()
+                    .unwrap()
+                    .result
+                    .is_present()
+            ),
+            _ => panic!("a snapshot started during a privacy write was served"),
+        },
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_arriving_during_a_privacy_write() {
+    for fail in [true, false] {
+        arriving_read(Method::HistoryPage, fail).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn receipt_arriving_during_a_privacy_write() {
+    for fail in [true, false] {
+        arriving_read(Method::ActionRead, fail).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshot_arriving_during_a_privacy_write() {
+    for fail in [true, false] {
+        arriving_read(Method::AgentSnapshot, fail).await;
+    }
 }
 
 // Retry the same node after a refusal on a later part of one local snapshot.
