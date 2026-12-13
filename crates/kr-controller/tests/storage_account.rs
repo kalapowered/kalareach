@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use kr_client::services::AccountToken;
 use kr_client::services::account::{AccountService, IssuedGrant, RefreshToken};
-use kr_client::services::voice::VOICE_METADATA_PATH;
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::backup_read::{BackupReadParams, BackupReadResult};
 use kr_protocol::error::ErrorCode;
@@ -32,6 +31,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
 const SIGN_IN: &str = "/api/relay/payer-authorisation/sign-in";
+const VOICE_METADATA_PATH: &str = "/api/voice/metadata";
 const STATUS: &str = "/api/storage/status";
 const SYNC: &str = "/api/sync/exchange";
 
@@ -457,6 +457,7 @@ async fn each_client_presents_the_account_of_its_role_and_reaches_the_service_of
         "no voice or relay request reached the storage service"
     );
     host.stop().await;
+    assert_eq!(managed.web().requests_to(VOICE_METADATA_PATH), 1);
 }
 
 /// The storage account's grant holds `voice` and `relay.lease` as well as `backup.write`, and the
@@ -503,7 +504,12 @@ async fn the_voice_client_and_the_lease_keeper_never_ask_the_storage_account() {
         .managed_inference
         .clone()
         .expect("the voice client");
-    let _ = voice.terms().await;
+    let refused = voice
+        .terms()
+        .await
+        .expect_err("the broker is at another service");
+    assert_eq!(refused.code(), ErrorCode::HostNotConfigured);
+    assert_eq!(storage.web().requests_to(VOICE_METADATA_PATH), 0);
 
     // The carrier asks the storage account for the one scope it is for. The voice client and the
     // lease keeper ask it for no scope at all, though its grant holds the scopes they would ask.
