@@ -26,6 +26,18 @@ pub(crate) fn foreground() -> u32 {
     FOREGROUND.load(Ordering::SeqCst)
 }
 
+/// Advance the native pause counter without a mobile event loop.
+#[cfg(feature = "testing")]
+pub fn pause_shortcuts_for_test() {
+    FOREGROUND.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The generation a shortcut takes from its palette.
+#[cfg(feature = "testing")]
+pub fn shortcut_generation_for_test() -> u32 {
+    foreground()
+}
+
 #[cfg(mobile)]
 pub(crate) fn pause_shortcuts(app: &tauri::AppHandle) {
     use tauri::Emitter as _;

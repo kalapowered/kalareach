@@ -2533,11 +2533,58 @@ fn snapshot_of(worker: &ScriptedWorker, lease: &WorkerLease) -> EventsSnapshotRe
     }
 }
 
+// A pause advances the process-wide generation. Other conditional takes in this
+// test binary must observe one generation throughout their own exchange.
+static SHORTCUTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_native_pause_during_the_lease_read_stops_the_shortcut_but_allows_a_manual_take() {
+    let _shortcut = SHORTCUTS.lock().await;
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let (view, mut link) = panned(&page, &mut worker, 3, &reporting(Mouse::Sgr)).await;
+    page.take_if_free(&view, 1);
+    let read = link.expect(Method::EventsSnapshot).await;
+    let generation = companion_tauri::launch::shortcut_generation_for_test();
+    companion_tauri::launch::pause_shortcuts_for_test();
+    assert_ne!(
+        companion_tauri::launch::shortcut_generation_for_test(),
+        generation
+    );
+    let mut lease = WorkerLease::at(4);
+    link.answer(&read, &snapshot_of(&worker, &lease)).await;
+    assert!(
+        link.quiet_for(QUIET).await,
+        "a paused shortcut sent an acquire or launch after the read"
+    );
+    let cancelled = page
+        .newest(3, |state| {
+            control(state) == (1, "watching".to_owned()) && !state["control"]["ended"].is_null()
+        })
+        .await;
+    assert_eq!(
+        cancelled["control"]["ended"],
+        "Start cancelled because the app paused."
+    );
+    page.take(&view, 2);
+    let acquire = link.expect(Method::InputAcquire).await;
+    let asked: InputAcquireParams = acquire.params();
+    assert_eq!(
+        asked.expected_epoch.0, None,
+        "a manual takeover names no epoch"
+    );
+    lease.answer(&mut link, &acquire).await;
+    page.newest(3, |state| control(state) == (2, "controlling".to_owned()))
+        .await;
+    assert!(link.quiet_for(QUIET).await, "no deferred launch");
+}
+
 /// KR-REQ-13.18: a take only where the lease is free reads the lease on the view's own link first, and
 /// sends its one acquire with the epoch that read showed; the session grants it, and the page is told
 /// that the view controls the program.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_take_only_where_the_lease_is_free_quotes_the_epoch_it_read() {
+    let _shortcut = SHORTCUTS.lock().await;
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page_view = Page::new(worker.paths());
     let (view, mut link) = panned(&page_view, &mut worker, 3, &reporting(Mouse::Sgr)).await;
@@ -2585,6 +2632,7 @@ async fn a_take_only_where_the_lease_is_free_quotes_the_epoch_it_read() {
 /// input from that holder.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_take_only_where_the_lease_is_free_sends_no_acquire_where_the_read_shows_a_holder() {
+    let _shortcut = SHORTCUTS.lock().await;
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page_view = Page::new(worker.paths());
     let (view, mut link) = panned(&page_view, &mut worker, 3, &reporting(Mouse::Sgr)).await;
@@ -2621,6 +2669,7 @@ async fn a_take_only_where_the_lease_is_free_sends_no_acquire_where_the_read_sho
 /// session's words; nothing is asked again by itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_holder_that_comes_in_after_the_read_makes_the_session_refuse_the_take() {
+    let _shortcut = SHORTCUTS.lock().await;
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page_view = Page::new(worker.paths());
     let (view, mut link) = panned(&page_view, &mut worker, 3, &reporting(Mouse::Sgr)).await;
