@@ -6489,7 +6489,11 @@ mod native_bridges {
             .filter(|left| left.plugin_id == claude_code())
             .collect();
         assert_eq!(left_out.len(), 1, "{left_out:?}");
-        assert!(left_out[0].tester_not_trusted && left_out[0].detail.contains(said));
+        assert_eq!(
+            left_out[0].denial,
+            Some(kr_controller::catalogue::admissions::Denial::Untrusted)
+        );
+        assert!(left_out[0].detail.contains(said));
     }
 
     /// What the doctor advises for the catalogue's state now: the repositories' evidence as the
