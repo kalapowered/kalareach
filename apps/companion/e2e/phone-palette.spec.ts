@@ -30,7 +30,7 @@ const TEXTS = [
 ] as const
 
 /** What the host says of the launch surface and its agents in a scene. */
-type Scene = 'lit' | 'none' | 'held' | 'prompt' | 'unserved'
+type Scene = 'lit' | 'verified' | 'none' | 'held' | 'prompt' | 'unserved'
 
 /** What `touchAtCentre` says where nothing but the start, or what holds it, stands at the centre. */
 const NOTHING_ELSE = 'nothing else'
@@ -219,6 +219,7 @@ async function openSession(
     if (host === undefined) return ''
     host.offerAgents(name === 'none' ? 0 : 2)
     if (name === 'held') host.computerHoldsInput(true)
+    if (name === 'verified') host.launchScenario('verified_held_here')
     if (name === 'prompt') host.launchScenario('not_at_prompt')
     if (name === 'unserved') host.launchScenario('not_served')
     // A shell with no agent, and nothing in the listing that says an agent is in front of it or busy.
@@ -715,4 +716,48 @@ for (const phone of [...PHONES, { label: '568x320', width: 568, height: 320 }]) 
       })
     }
   }
+}
+
+for (const change of ['departure', 'generation', 'same'] as const) {
+  test(`an armed Chat start follows only the confirmed prompt: ${change}`, async ({ page }) => {
+    const phone = PHONES[0]
+    const text = TEXTS[0]
+    await page.emulateMedia({ reducedMotion: change === 'departure' ? 'no-preference' : 'reduce' })
+    await openSession(page, phone, text, change === 'departure' ? 'lit' : 'verified', 'ios')
+    const start = page.getByRole('button', { name: 'Start Claude Code' })
+    await expect(start).toBeEnabled()
+    await page.evaluate(() => window.krTestHost?.holdTerminalControl())
+    await page.waitForTimeout(SETTLE_MS + 100)
+    await start.press('Enter')
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+    const reads = () => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.launchReads ?? 0)
+    const takes = () => page.evaluate(() =>
+      window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length
+    )
+    await page.evaluate(() => window.krTestHost?.launchScenario('follow'))
+    await expect.poll(takes, { timeout: 4000 }).toBe(1)
+    if (change === 'departure') {
+      const before = await reads()
+      await page.evaluate(() => window.krTestHost?.launchScenario('not_at_prompt'))
+      await expect.poll(reads, { timeout: 4000 }).toBeGreaterThan(before)
+      await expect(page.getByText('The terminal is not at a prompt: something is running in it.')).toBeVisible()
+    }
+    await page.evaluate((move) => {
+      const host = window.krTestHost
+      host?.launchScenario('follow')
+      if (move) host?.changePromptGeneration()
+      host?.terminalViews.at(-1)?.grantControl()
+    }, change !== 'same')
+    if (change === 'same') {
+      await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length), { timeout: 6000 }).toBe(1)
+    } else {
+      await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Start Claude Code' })).toBeEnabled({
+        timeout: 6000
+      })
+      await page.waitForTimeout(300)
+      expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
+      await picture(page, `prompt-${change}`, phone, text)
+    }
+    expect(await takes()).toBe(1)
+  })
 }

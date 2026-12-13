@@ -7,8 +7,8 @@
  * says that nobody holds the input does the armed start take control; where it says that another holds
  * it, the start ends with no take and no launch, in the holder's words. Once control is held and the row
  * stands, the start makes the same launch on that link: one launch for one press, and only where the row
- * still offers the same agent with the same complete command. The palette's own read (the session link's,
- * made before the press) can be old and decides only whether a start is lit; it never decides a take.
+ * still offers the same agent with the same complete command. A verified prompt from the palette
+ * limits the start to that prompt. The terminal must confirm it on its own link.
  *
  * An armed start takes the input only from a lease that it saw free: the take asks the terminal view to
  * read the lease on its own link and to take it only where that read shows no holder, quoting the epoch
@@ -29,8 +29,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import type { TerminalControl } from '../../host/port'
-import type { LaunchOffer } from '../../model/launch'
+import type { ShellLaunchSurfaceResult } from '@kalareach/protocol'
+
+import type { LaunchSurfaceReading, TerminalControl } from '../../host/port'
+import { UNVERIFIED_WORDS, type LaunchOffer } from '../../model/launch'
 import { unmadeWords } from './palette-rules'
 import type { LaunchChipsState } from './useLaunchChips'
 
@@ -59,6 +61,8 @@ export interface AgentStartInput {
   readonly inputsSubmitted: number
   /** The row's state, read on the terminal view's own link. */
   readonly chips: LaunchChipsState
+  /** The session-link reading shown with the start button. */
+  readonly paletteReading: LaunchSurfaceReading | null
   /** Takes control of the terminal; with `onlyWhereFree`, only where the view's own read shows no holder. */
   readonly takeControl: (onlyWhereFree: boolean) => void
   /** Shows the terminal. */
@@ -98,9 +102,11 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
   // inputs the person had made through the view when it was first ready (a view counts its own).
   const seen = useRef(false)
   const took = useRef(false)
+  const prompt = useRef<Extract<ShellLaunchSurfaceResult['editor'], { state: 'verified' }> | null>(null)
   const baseline = useRef<number | null>(null)
   const disarm = useCallback(() => {
     armedNow.current = null
+    prompt.current = null
     setArmed(null)
   }, [])
 
@@ -113,6 +119,9 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     if (armedNow.current !== null || latest.current.chips.flying) return false
     const { session: pressedIn, opening: pressedUnder } = latest.current
     const next: Armed = { offer, session: pressedIn, opening: pressedUnder, deadline: Date.now() + ARMED_LIFE_MS }
+    const palette = latest.current.paletteReading
+    const editor = palette?.state === 'served' ? palette.surface.editor : null
+    prompt.current = editor?.state === 'verified' ? editor : null
     armedNow.current = next
     seen.current = false
     took.current = false
@@ -156,7 +165,28 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       if (pane === 'terminal') seen.current = true
       // Gone from the terminal, or the view or the opening ended: the person's own move, or no terminal to start in.
       if (seen.current && (pane !== 'terminal' || over || viewEnded)) return 'spent'
-      if (pane !== 'terminal' || control === null) return 'wait'
+      if (pane !== 'terminal') return 'wait'
+      // A take can temporarily remove the fence. It cannot move the press to a new prompt.
+      const reading = chips.reading
+      if (reading?.state === 'not_served') return 'unmade'
+      if (reading !== null) {
+        const { editor } = reading.surface
+        if (editor.state === 'unverified') {
+          if (editor.reason !== 'no_fence' && editor.reason !== 'reader_pending') return 'unmade'
+        } else {
+          prompt.current ??= editor
+          const kept = prompt.current
+          if (
+            kept.prompt_generation !== editor.prompt_generation ||
+            kept.buffer_revision !== editor.buffer_revision ||
+            kept.cwd_revision !== editor.cwd_revision
+          ) {
+            say(UNVERIFIED_WORDS.changed_since_fence, 'danger')
+            return 'spent'
+          }
+        }
+      }
+      if (control === null) return 'wait'
       // The person's own input comes before the launch and is not to be followed by one they did not press.
       baseline.current ??= inputsSubmitted
       if (inputsSubmitted !== baseline.current) return 'spent'
@@ -173,10 +203,9 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
         } else if (control.state === 'watching') {
           // The take waits for a read on the terminal view's own link, made after the press: control is taken
           // only where that read says that nobody holds the input. Another holder ends the start with no take.
-          const reading = chips.reading
           if (reading === null) return 'wait'
-          if (reading.state === 'served' && reading.surface.input === 'held_here') return 'wait'
-          if (reading.state !== 'served' || reading.surface.input !== 'free') return 'unmade'
+          if (reading.surface.input === 'held_here') return 'wait'
+          if (reading.surface.input !== 'free') return 'unmade'
           took.current = true
           // The take reads the lease again on the view's link and quotes its epoch, and only where that read
           // shows no holder: a holder that came in since is refused at the host, and the take takes nothing.

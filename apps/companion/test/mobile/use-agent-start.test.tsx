@@ -61,7 +61,7 @@ function chipsOf(
 }
 
 /** The screen's side of the controller: its calls are the spies, and a case changes what the screen shows. */
-function screen(given: Partial<AgentStartInput> & { readonly paletteReading?: LaunchSurfaceReading } = {}) {
+function screen(given: Partial<AgentStartInput> = {}) {
   const calls = {
     takeControl: vi.fn(),
     showTerminal: vi.fn(),
@@ -78,6 +78,7 @@ function screen(given: Partial<AgentStartInput> & { readonly paletteReading?: La
     canControl: true,
     connected: true,
     inputsSubmitted: 0,
+    paletteReading: null,
     chips: chipsOf(calls.start, false, null),
     takeControl: calls.takeControl,
     showTerminal: calls.showTerminal,
