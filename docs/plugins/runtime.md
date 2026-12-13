@@ -1325,10 +1325,11 @@ of the package. If it was retired without leaving a record, the grant cap will b
 The worker will also retain the decision and warning about revocation for the binding while its
 status is unknown. This means that a change in revocation policy will not take effect for that
 release until the revocation status is known. A disable, a removal or exclusion of the package
-from the organisation's adapter allowlist empties the cap and marks the binding to end. Also, if
-the package's identity, version or manifest digest differs from the build's tester pin, the
-worker will treat the grant cap as empty and the binding as ending, though it should be noted
-that the identity match is not sufficient to validate the signed build records of the package. A
+from the organisation's adapter allowlist empties the cap and marks the binding to end.
+For a package subject to a tester pin, the controller checks whether the package's identity,
+version and manifest digest match the build's tester pin. If not, the controller sends an
+empty grant cap and instructs the worker to close the binding at the next boundary. The worker
+complies. A matching identity alone cannot validate the package's signed build records. A
 build that rejects the enrolment skips its index and orders an empty cap and an end
 independently.
 
@@ -1358,6 +1359,14 @@ the state of installed and reported live releases from readable catalogues, incl
 revocations. A new worker has no bindings at launch. Its initial snapshot may include packages
 from readable catalogues, though it will exclude the affected releases.
 
+Before launch, the controller can pick the initial snapshot for a second time, within the
+original time limit. If the snapshot is found to be out of date at the final check just before
+the launch specification is sent, the controller sends an empty snapshot and removes command
+integrations from the launch spec. The terminal can still be launched, and the worker may
+receive later package updates, but its command integrations will remain frozen for the
+duration of the session. In this case, the doctor's catalogue check will report a warning
+while the controller retains the launch note, but not include its text.
+
 A complete snapshot may be taken even if the old index is not repaired (for example, the plugin
 was moved to another repository, and the last binding to the old repository was closed). Once no
 installation or worker report in that environment requires the old index, the controller may
@@ -1377,8 +1386,12 @@ the package, you will need to initiate a new action.
 
 If the controller has a cached copy of a complete snapshot, the damage to an index may not be
 noticed until the admission revision changes, or until the set of releases reported by the
-workers changes. Once the controller notices the damage, it will retry until the worker responds
-to a complete snapshot, even if the revision is the same. There is no fixed recovery time. The
+workers changes.
+Whenever the controller publishes a partial snapshot, it schedules a further check for each
+registered worker, even for those that are still responding to an earlier update. This ensures
+that if the worker answered an obsolete update or the connection failed, the controller will
+keep trying every 30s until the worker acknowledges a current, complete snapshot, even if the
+admission revision doesn't change. There is no fixed recovery time. The
 controller must calculate a new snapshot within the size limits and deliver it to the worker.
 
 Damage to the catalogue records may also cause the update to fail entirely, even if you are
