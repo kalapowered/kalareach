@@ -8,6 +8,8 @@
 
 #[path = "attention_source/pin.rs"]
 mod pin;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,9 +54,16 @@ struct Host {
     controller: Arc<ControllerIdentity>,
     boot: kr_protocol::identity::BootIdentity,
     // Ends the serving task when the fixture is dropped, whether or not a case closed it.
-    _serving: kr_ipc::testing::Serving,
+    serving: Option<kr_ipc::testing::Serving>,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
+}
+
+impl Host {
+    fn close_after_pin(&mut self) -> Option<shutdown::Shutdown> {
+        // Keep the Windows job's existing ownership of the shell.
+        cfg!(unix).then(|| shutdown::Shutdown::new(self.service.runtime(), self.serving.take()))
+    }
 }
 
 fn build() -> BuildId {
@@ -143,7 +152,7 @@ async fn host_with_reader(journal: bool, reader: bool) -> Host {
     );
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Host {
-        _serving: serving,
+        serving: Some(serving),
         _temp: temp,
         service,
         session_id,

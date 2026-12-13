@@ -16,8 +16,8 @@ async fn unavailable(host: &Host) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_starts_with_its_attention_reader_before_any_request() {
-    let host = host().await;
-    let _close = kr_worker::testing::ClosedOnDrop::of(host.service.runtime());
+    let mut host = host().await;
+    let _close = host.close_after_pin();
     let first = host
         .service
         .attention_reader_for_tests()
@@ -37,8 +37,8 @@ async fn a_session_starts_with_its_attention_reader_before_any_request() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_test_binding_can_still_omit_the_reader_from_a_durable_session() {
-    let host = host_with_reader(true, false).await;
-    let _close = kr_worker::testing::ClosedOnDrop::of(host.service.runtime());
+    let mut host = host_with_reader(true, false).await;
+    let _close = host.close_after_pin();
     assert!(host.journal_path.is_file());
     unavailable(&host).await;
     assert!(host.service.attention_reader_for_tests().is_none());
@@ -47,8 +47,8 @@ async fn a_test_binding_can_still_omit_the_reader_from_a_durable_session() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_transient_generation_failure_keeps_the_connection_and_writer() {
-    let host = host().await;
-    let _close = kr_worker::testing::ClosedOnDrop::of(host.service.runtime());
+    let mut host = host().await;
+    let _close = host.close_after_pin();
     let link = daemon(&host, ControllerConnectionRole::Attention).await;
     assert_eq!(link.named(), Nullable::some(U64::ZERO));
     let first = host
@@ -90,8 +90,8 @@ async fn a_transient_generation_failure_keeps_the_connection_and_writer() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_missing_journal_cannot_answer_from_the_page_cache() {
-    let host = host().await;
-    let _close = kr_worker::testing::ClosedOnDrop::of(host.service.runtime());
+    let mut host = host().await;
+    let _close = host.close_after_pin();
     let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
     let _ = page(&mut link, sources(0, 0, 0)).await;
     let _ = page(&mut link, sources(0, 0, 0)).await;
@@ -119,8 +119,8 @@ async fn a_missing_journal_cannot_answer_from_the_page_cache() {
 
 #[cfg(unix)]
 async fn replace_journal(retry: bool) {
-    let host = host().await;
-    let _close = kr_worker::testing::ClosedOnDrop::of(host.service.runtime());
+    let mut host = host().await;
+    let _close = host.close_after_pin();
     let path = &host.journal_path;
     if retry {
         let db = rusqlite::Connection::open(path).expect("writer");
@@ -178,8 +178,8 @@ async fn a_retry_never_opens_a_replacement_journal() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_existing_link_refuses_a_symlink_even_to_the_original_journal() {
-    let host = host().await;
-    let _close = kr_worker::testing::ClosedOnDrop::of(host.service.runtime());
+    let mut host = host().await;
+    let _close = host.close_after_pin();
     ask(&host, "q", "original text");
     let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
     let request = || texts(&[(AttentionSource::Questions, 1)]);
