@@ -8,6 +8,7 @@
  */
 
 import type { Locator } from '@playwright/test'
+import { platform } from 'node:os'
 
 import { expect, test, type Page } from './page-errors'
 
@@ -93,6 +94,12 @@ async function expectRoomState(page: Page, low: boolean): Promise<void> {
 /** Each size on each surface. */
 const CASES = SURFACES.flatMap((surface) => SIZES.map((size) => ({ ...size, surface })))
 
+// WebKit on macOS needs Option+Tab to include buttons in keyboard navigation.
+function tabKeys(): { readonly forward: string; readonly back: string } {
+  const option = test.info().project.name === 'webkit' && platform() === 'darwin'
+  return option ? { forward: 'Alt+Tab', back: 'Alt+Shift+Tab' } : { forward: 'Tab', back: 'Shift+Tab' }
+}
+
 for (const surface of SURFACES) {
   test(`the keyboard announces a pending close once on ${surface}`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -103,7 +110,7 @@ for (const surface of SURFACES) {
     await list.getByRole('button', { name: 'Close session', exact: true }).press('Enter')
     const sheet = page.getByRole('dialog', { name: 'Close this session?' })
     await expect(sheet.getByRole('button', { name: 'Cancel' })).toBeFocused()
-    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press(tabKeys().back)
     await expect(sheet.getByRole('button', { name: 'Close session', exact: true })).toBeFocused()
     await page.keyboard.press('Enter')
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
@@ -349,14 +356,14 @@ for (const [height, ime] of [[300, false], [560, true]] as const) {
     await expect(terminal).toHaveAttribute('aria-selected', 'true')
     await expectReached(actions, TARGET.android)
     await back.focus()
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tabKeys().forward)
     await expect(actions, 'Tab reaches the session actions').toBeFocused()
     await expect(actions).toHaveCSS('clip-path', 'none')
     await expect.poll(async () => (await reach(actions)).reached).toBe(true)
     await page.keyboard.press('Enter')
     const sheet = page.getByTestId('sheet')
     await expect(sheet).toHaveAttribute('data-presentation', 'here')
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tabKeys().forward)
     const close = page.getByTestId('close-session-action')
     await expect(close).toBeFocused()
     await page.keyboard.press('Enter')
@@ -369,14 +376,14 @@ for (const [height, ime] of [[300, false], [560, true]] as const) {
     await expect(terminal).toHaveAttribute('aria-selected', 'true')
     expect(await page.evaluate(() => window.krTestHost?.standings.carried.filter((c) => c.command === 'sessionClose')))
       .toEqual([])
-    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press(tabKeys().back)
     await expect(back).toBeFocused()
     await expect(actions).toHaveCSS('clip-path', 'none')
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tabKeys().forward)
     await expect(actions).toBeFocused()
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tabKeys().forward)
     await expect(settings).toBeFocused()
-    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press(tabKeys().back)
     await expect(actions).toBeFocused()
     await androidWindow(page, 568, false)
     await expectReached(actions, TARGET.android)
