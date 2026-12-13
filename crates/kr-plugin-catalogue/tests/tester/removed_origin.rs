@@ -283,27 +283,94 @@ async fn an_unreadable_removal_can_deny_but_cannot_silence_the_warning() {
 
 #[tokio::test]
 async fn a_removed_development_seed_keeps_its_recorded_cap() {
+    // Use the same signed generation in two stores. Only the seed writes a mark.
+    let owner_home = tempfile::tempdir().expect("owner directory");
+    let (mut owner, generation, repository) = owners_synchronised(owner_home.path()).await;
+    let owned = install_from(&mut owner, &repository)
+        .await
+        .expect("owner install");
+    owner
+        .set_enabled(environment(), &plugin(), true)
+        .await
+        .expect("enable");
+
     let home = tempfile::tempdir().expect("directory");
-    let generation = adapter(home.path()).await;
+    let bundle = seed_bundle(&generation);
     let mut catalogue = offline(home.path());
+    catalogue.trust_as(bundle.trust().clone());
     let outcome = catalogue
-        .seed(
-            &seed_bundle(&generation),
-            environment(),
-            RepositoryBudgets::defaults(),
-        )
+        .seed(&bundle, environment(), RepositoryBudgets::defaults())
         .await;
     assert!(outcome.failure.is_none(), "{}", outcome.report());
+    assert_eq!(outcome.installed, [plugin()]);
     let installed = catalogue
         .installation(environment(), &plugin())
         .expect("records")
         .expect("installed");
+    assert_eq!(installed.package_digest, owned.package_digest);
+    assert!(
+        !catalogue
+            .is_tester_enrolment(&installed.enrolment)
+            .expect("origin")
+    );
+
     let before = states(&catalogue, &[]);
-    assert!(!before[0].grant_cap.is_empty() && !before[0].ends_at_next_boundary);
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        before[0].grant_cap,
+        BTreeSet::from([
+            PluginCapability::MetadataMatch,
+            PluginCapability::DeclarativePresentation,
+            PluginCapability::BrokerSemanticEvents,
+        ])
+    );
+    assert!(!before[0].ends_at_next_boundary);
+    let owner_before = states(&owner, &[]);
+    assert_eq!(owner_before.len(), 1);
+    assert_eq!(owner_before[0].grant_cap, before[0].grant_cap);
+    assert!(!owner_before[0].ends_at_next_boundary);
+
+    // A tester build does not trust this generated development root. While
+    // it is enrolled the owner and seed must therefore have different standing.
+    let compiled = SeedTrust::compiled();
+    assert_eq!(compiled.tester().is_some(), cfg!(feature = "tester-trust"));
+    let builds = [no_tester_set(), another_tester_set(), compiled];
+    for build in &builds {
+        owner.trust_as(build.clone());
+        assert_eq!(states(&owner, &[]), owner_before);
+        catalogue.trust_as(build.clone());
+        if build.tester().is_some() {
+            let rejected = catalogue
+                .admissions(environment(), &[], &this_host())
+                .expect("admissions");
+            assert!(rejected.packages.is_empty());
+            assert_eq!(rejected.not_admitted.len(), 1);
+            assert_eq!(
+                rejected.not_admitted[0].reason,
+                NotAdmittedReason::TesterCatalogueNotTrusted
+            );
+            assert_eq!(rejected.releases.len(), 1);
+            assert!(
+                rejected.releases[0].grant_cap.is_empty()
+                    && rejected.releases[0].ends_at_next_boundary
+            );
+        } else {
+            assert_eq!(states(&catalogue, &[]), before);
+        }
+    }
+
+    catalogue.trust_as(no_tester_set());
     catalogue
         .remove_repository(&installed.repository)
         .expect("removed");
-    for build in [no_tester_set(), another_tester_set()] {
+    owner.remove_repository(&repository).expect("owner removal");
+    drop(catalogue);
+    drop(owner);
+    for build in builds {
+        let mut owner = offline(owner_home.path());
+        owner.trust_as(build.clone());
+        assert_eq!(states(&owner, &[]), owner_before);
+        let mut catalogue = offline(home.path());
         catalogue.trust_as(build);
         assert_eq!(
             states(&catalogue, &[]),
