@@ -175,6 +175,12 @@ fn decision(environment: EnvironmentId, plugin: &PluginId) -> String {
     format!("setup:decision:{environment}:{plugin}")
 }
 
+enum RemovalHistory {
+    Contradictory,
+    Empty,
+    Recorded,
+}
+
 impl Records<'_> {
     fn continuous(&self, environment: EnvironmentId) -> CatalogueResult<bool> {
         let Some(allocation) = self.allocation.filter(|a| a.id == environment) else {
@@ -206,13 +212,7 @@ impl Records<'_> {
         environment: EnvironmentId,
         plugin: &PluginId,
     ) -> CatalogueResult<bool> {
-        self.transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM settings WHERE name=?1)",
-                [crate::seed::scoped_decision(environment, plugin)],
-                |row| row.get(0),
-            )
-            .map_err(|source| self.failure(&source))
+        self.has_setting(&crate::seed::scoped_decision(environment, plugin))
     }
 
     fn candidate(
@@ -265,24 +265,169 @@ impl Records<'_> {
         ).map_err(|source| self.failure(&source))
     }
 
-    // Absence alone proves nothing. A root replacement has a different record.
-    pub(crate) fn removed_tester_repository(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
-        if self.format()? < super::MARKED_SCHEMA_VERSION {
+    // A removal record can rule out owner origin even if its value is unreadable.
+    // Only removed_tester_repository can establish a deliberate tester removal.
+    pub(crate) fn has_seed_removal(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
+        self.has_setting(&format!("{}{key}", crate::seed::REMOVED))
+    }
+
+    pub(crate) fn removed_seed_keys(&self) -> CatalogueResult<Vec<EnrolmentKey>> {
+        let failed = |source| self.failure(&source);
+        let mut query = self
+            .transaction
+            .prepare("SELECT name FROM settings WHERE name GLOB 'removed:*'")
+            .map_err(failed)?;
+        let mut rows = query.query([]).map_err(failed)?;
+        let mut keys = Vec::new();
+        while let Some(row) = rows.next().map_err(failed)? {
+            if let Ok(name) = row.get_ref(0).map_err(failed)?.as_str()
+                && let Some(text) = name.strip_prefix(crate::seed::REMOVED)
+                && let Ok(key) = EnrolmentKey::parse(text)
+            {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
+    }
+
+    // Missing or damaged evidence keeps the warning. This read can only explain a refusal.
+    pub(crate) fn removed_tester_repository(
+        &self,
+        key: &EnrolmentKey,
+        environment: EnvironmentId,
+    ) -> bool {
+        self.proves_removal(key, environment).unwrap_or(false)
+    }
+
+    fn proves_removal(
+        &self,
+        key: &EnrolmentKey,
+        environment: EnvironmentId,
+    ) -> CatalogueResult<bool> {
+        let version = self.format()?;
+        if !(super::MARKED_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&version) {
             return Ok(false);
         }
-        self.transaction.query_row(
+        let consistent: bool = self.transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM settings WHERE name='seeded:' || ?1 AND value='tester')
              AND EXISTS(SELECT 1 FROM settings WHERE name='removed:' || ?1 AND value='1')
              AND NOT EXISTS(SELECT 1 FROM enrolments WHERE enrolment_key=?1)
              AND NOT EXISTS(SELECT 1 FROM settings WHERE name='tester_left:' || ?1
-                 OR name='seed_provenance:' || ?1 OR name='setup:pending'
+                 OR name GLOB 'seed_provenance:*' OR name='setup:pending'
                  OR (name GLOB 'seeded:*' AND name <> 'seeded:' || ?1)
-                 OR (name='setup:origin' AND value <> 'retired'))
-             AND (NOT EXISTS(SELECT 1 FROM settings WHERE name IN ('setup:key','setup:lineage'))
-                  OR (?2 AND EXISTS(SELECT 1 FROM settings WHERE name='setup:origin' AND value='retired')))",
-            // After a root replacement the retired lineage names the original key.
-            params![key.as_str(), self.tester_lineage()?.is_some()], |row| row.get(0),
-        ).map_err(|source| self.failure(&source))
+                 OR (name GLOB 'removed:*' AND name <> 'removed:' || ?1))",
+            [key.as_str()], |row| row.get(0),
+        ).map_err(|source| self.failure(&source))?;
+        if !consistent {
+            return Ok(false);
+        }
+        if version < SETUP_SCHEMA_VERSION {
+            return Ok(!has_setup_state(self.transaction).map_err(|source| self.failure(&source))?);
+        }
+        if !self.allocation.is_some_and(|a| a.id == environment)
+            || !intact(self.transaction).map_err(|source| self.failure(&source))?
+            || self.setting("setup:origin")?.as_deref() != Some("retired")
+        {
+            return Ok(false);
+        }
+        let Some(original) = self.tester_lineage()? else {
+            return Ok(false);
+        };
+        let has_rows = match self.removal_history(environment, &original)? {
+            RemovalHistory::Contradictory => return Ok(false),
+            RemovalHistory::Empty => false,
+            RemovalHistory::Recorded => true,
+        };
+        if original == *key {
+            return Ok(true);
+        }
+        // A root change leaves the original key in history. While any release
+        // still refers to it the catalogue also keeps its old-origin marker.
+        let enrolled: bool = self
+            .transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM enrolments WHERE enrolment_key=?1)",
+                [original.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.failure(&source))?;
+        if enrolled {
+            return Ok(false);
+        }
+        let marker = self.setting(&format!("{}{original}", crate::seed::LEFT_TESTER))?;
+        if self.holds_key(original.as_str())? {
+            return Ok(marker.as_deref() == Some("1"));
+        }
+        Ok(marker.is_none() && has_rows)
+    }
+
+    // Only matching rows can corroborate a former key.
+    fn removal_history(
+        &self,
+        environment: EnvironmentId,
+        original: &EnrolmentKey,
+    ) -> CatalogueResult<RemovalHistory> {
+        let mut decisions = std::collections::BTreeMap::new();
+        let prefix = format!("setup:decision:{environment}:");
+        for (name, value) in self.settings_with_prefix("setup:")? {
+            match name.as_str() {
+                "setup:key" | "setup:lineage" | "setup:origin" => continue,
+                "setup:checkpoint"
+                    if value
+                        .parse::<kr_protocol::scalars::Uuid>()
+                        .is_ok_and(|id| id.to_string() == value) =>
+                {
+                    continue;
+                }
+                _ => {}
+            }
+            let Some(plugin) = name.strip_prefix(&prefix) else {
+                return Ok(RemovalHistory::Contradictory);
+            };
+            if !plugin.split_once('/').is_some_and(|(publisher, package)| {
+                kr_plugin_sdk::ids::PublisherId::new(publisher).is_ok()
+                    && kr_plugin_sdk::ids::PluginName::new(package).is_ok()
+            }) {
+                return Ok(RemovalHistory::Contradictory);
+            };
+            decisions.insert(plugin.to_owned(), value);
+        }
+        let failed = |source| self.failure(&source);
+        let mut query = self
+            .transaction
+            .prepare(
+                "SELECT environment_id, plugin_id, enrolment_key, package_digest, seeded
+             FROM main.setup_history",
+            )
+            .map_err(failed)?;
+        let mut rows = query.query([]).map_err(failed)?;
+        let mut history = RemovalHistory::Empty;
+        let environment = environment.to_string();
+        while let Some(row) = rows.next().map_err(failed)? {
+            let text = |index: usize| row.get::<_, String>(index).map_err(failed);
+            let plugin = text(1)?;
+            let digest = text(3)?;
+            let seeded = row.get::<_, i64>(4).map_err(failed)?;
+            if text(0)? != environment
+                || text(2)? != original.as_str()
+                || !matches!(seeded, 0 | 1)
+                || PayloadDigest::parse(&digest).is_err()
+            {
+                return Ok(RemovalHistory::Contradictory);
+            }
+            let Some(value) = decisions.remove(&plugin) else {
+                return Ok(RemovalHistory::Contradictory);
+            };
+            if value != "changed" && value != format!("{seeded}:{digest}") {
+                return Ok(RemovalHistory::Contradictory);
+            }
+            history = RemovalHistory::Recorded;
+        }
+        // Owner changes can concern packages the seed never tracked.
+        if decisions.values().any(|value| value != "changed") {
+            return Ok(RemovalHistory::Contradictory);
+        }
+        Ok(history)
     }
 
     // Retirement and loss of the history table cannot turn a tester key into an owner key.

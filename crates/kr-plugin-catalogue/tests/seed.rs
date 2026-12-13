@@ -9,6 +9,9 @@
 #[allow(dead_code)]
 mod support;
 
+#[path = "seed/removal_proof.rs"]
+mod removal_proof;
+
 #[path = "seed/setup_action.rs"]
 mod setup_action;
 
@@ -5755,10 +5758,11 @@ async fn the_removal_reason_requires_matching_uncontradicted_tester_evidence() {
             kr_plugin_catalogue::tester::TesterPin::new(Vec::new()),
         ),
     ));
-    assert!(matches!(
+    assert_eq!(
         reason(&catalogue),
-        NotAdmittedReason::TesterPackageNotPinned(_)
-    ));
+        NotAdmittedReason::TesterCatalogueNotTrusted,
+        "unsupported identifiers must still warn"
+    );
     catalogue.trust_as(bundle.trust().clone());
     catalogue
         .set_allowed_adapters(Some(BTreeSet::new()), &Owner::acting())
@@ -5900,5 +5904,420 @@ async fn only_a_complete_no_effect_receipt_preserves_setup_history() {
             change.is_empty().then_some(UntouchedSeed),
             "{change}"
         );
+    }
+}
+
+mod concurrent_seeds {
+    use super::*;
+    use kr_plugin_catalogue::RepositoryId;
+    use std::path::Path;
+
+    fn other_environment() -> EnvironmentId {
+        EnvironmentId::new(Uuid::from_bytes([8; 16]))
+    }
+
+    // The other connection completes its own transaction while this one stays at the boundary.
+    fn interleave<F: std::future::Future<Output = ()>>(
+        point: SeedPoint,
+        work: impl FnOnce() -> F + Send + 'static,
+    ) {
+        kr_plugin_catalogue::seed::interleave::once(point, move || {
+            let (done, wait) = std::sync::mpsc::channel();
+            let writer = std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("a runtime")
+                    .block_on(work());
+                done.send(()).expect("the seed is waiting");
+            });
+            wait.recv_timeout(std::time::Duration::from_secs(60))
+                .expect("second writer finished");
+            writer.join().expect("second writer returned");
+        });
+    }
+
+    async fn race_removal(lose_mark: bool) {
+        let home = tempfile::tempdir().expect("store");
+        let bundle = seed_bundle(&adapter(home.path()).await);
+        let mut second = shared_store(home.path());
+        let path = home.path().to_owned();
+        let first_bundle = bundle.clone();
+        interleave(SeedPoint::BeforeEnrolment, move || async move {
+            let mut first = shared_store(&path);
+            let outcome = first.seed(&first_bundle, environment(), budgets()).await;
+            assert_eq!(outcome.installed, [plugin()], "{}", outcome.report());
+            let held = installed(&first).expect("first installation");
+            first
+                .remove_repository(&held.repository)
+                .expect("owner removal");
+            if lose_mark {
+                let db = old_connection(&path);
+                assert_eq!(
+                    db.execute(
+                        "DELETE FROM settings WHERE name=?1",
+                        [format!("seeded:{}", held.enrolment)]
+                    )
+                    .unwrap(),
+                    1
+                );
+                assert_eq!(
+                    db.execute(
+                        "UPDATE settings SET value=X'ff' WHERE name=?1",
+                        [format!("removed:{}", held.enrolment)]
+                    )
+                    .unwrap(),
+                    1
+                );
+            }
+        });
+        let result = second.seed(&bundle, other_environment(), budgets()).await;
+        assert!(
+            !result.enrolled
+                && !result.committed
+                && result.failure.is_none()
+                && !result.choices.is_empty(),
+            "the stale seed must respect the completed removal: {}",
+            result.report()
+        );
+        drop(second);
+        for id in [environment(), other_environment()] {
+            let mut reopened = shared_store(home.path());
+            let next = reopened.seed(&bundle, id, budgets()).await;
+            assert!(
+                !next.committed && next.failure.is_none(),
+                "{}",
+                next.report()
+            );
+            assert!(reopened.repositories().unwrap().is_empty());
+            assert!(
+                reopened
+                    .installation(other_environment(), &plugin())
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(installed(&reopened).is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removal_settled_before_enrolment_survives_the_other_seed() {
+        race_removal(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_damaged_removal_without_a_mark_still_prevents_the_stale_seed() {
+        race_removal(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_seed_that_lost_the_enrolment_race_leaves_the_winner_intact() {
+        let home = tempfile::tempdir().expect("store");
+        let bundle = seed_bundle(&adapter(home.path()).await);
+        let mut second = shared_store(home.path());
+        let first_bundle = bundle.clone();
+        let path = home.path().to_owned();
+        interleave(SeedPoint::BeforeEnrolment, move || async move {
+            let mut first = shared_store(&path);
+            assert_eq!(
+                first
+                    .seed(&first_bundle, environment(), budgets())
+                    .await
+                    .installed,
+                [plugin()]
+            );
+        });
+        let result = second.seed(&bundle, other_environment(), budgets()).await;
+        assert!(
+            !result.enrolled && !result.committed && result.failure.is_none(),
+            "the winner already enrolled the repository: {}",
+            result.report()
+        );
+        assert_eq!(second.repositories().unwrap().len(), 1);
+        let key = installed(&second).unwrap().enrolment;
+        drop(second);
+        let mut reopened = shared_store(home.path());
+        let next = reopened.seed(&bundle, other_environment(), budgets()).await;
+        assert!(!next.enrolled && next.failure.is_none());
+        assert_eq!(
+            reopened
+                .installation(other_environment(), &plugin())
+                .unwrap()
+                .unwrap()
+                .enrolment,
+            key
+        );
+    }
+
+    async fn race_owner(declined: bool) {
+        let home = tempfile::tempdir().expect("store");
+        let source = adapter(home.path()).await;
+        let bundle = seed_bundle(&source);
+        let mut second = shared_store(home.path());
+        let mirror = RepositoryId::new("mirror").unwrap();
+        let owner = Enrolment::new(
+            mirror.clone(),
+            RepositoryKind::Mirror,
+            source.metadata_url(),
+            source.targets_url(),
+            source.root_bytes(),
+            budgets(),
+            CapabilityCeiling::default_ceiling(),
+        )
+        .unwrap();
+        let path = home.path().to_owned();
+        let first_bundle = bundle.clone();
+        interleave(SeedPoint::BeforeEnrolment, move || async move {
+            let mut first = shared_store(&path);
+            first.enrol(owner, true).expect("owner's mirror");
+            if declined {
+                let decline = first.seed(&first_bundle, environment(), budgets()).await;
+                assert!(!decline.enrolled && decline.committed && has_record(&first, "declined:"));
+                first.remove_repository(&mirror).unwrap();
+            }
+        });
+        let result = second.seed(&bundle, other_environment(), budgets()).await;
+        assert!(
+            !result.enrolled && result.failure.is_none() && !result.choices.is_empty(),
+            "the owner's choice must displace a stale seed: {}",
+            result.report()
+        );
+        assert_eq!(result.committed, !declined);
+        assert!(has_record(&second, "declined:"));
+        drop(second);
+        let mut again = shared_store(home.path());
+        if !declined {
+            again
+                .remove_repository(&RepositoryId::new("mirror").unwrap())
+                .unwrap();
+        }
+        let outcome = again.seed(&bundle, other_environment(), budgets()).await;
+        assert!(!outcome.committed && outcome.failure.is_none());
+        assert!(again.repositories().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_mirror_enrolled_before_the_seed_commit_is_the_owners_choice() {
+        race_owner(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_decline_recorded_before_the_seed_commit_outlives_the_mirror() {
+        race_owner(true).await;
+    }
+
+    async fn bundle_at(home: &Path) -> SeedBundle {
+        let generation = Generation::build(home, agent_spec(1)).await;
+        seed_bundle_trusting(&generation, support::tester_trust_of(&generation))
+    }
+
+    fn shared(home: &Path, bundle: &SeedBundle, broker: Arc<support::HoldingBroker>) -> Catalogue {
+        let mut catalogue =
+            Catalogue::with_broker(&home.join("catalogue"), broker, local()).unwrap();
+        catalogue.set_fetches_network(false);
+        catalogue.trust_as(bundle.trust().clone());
+        catalogue
+    }
+
+    fn retired_cap(home: &Path) -> Vec<String> {
+        let values: String = old_connection(home)
+            .query_row(
+                "SELECT cap FROM retired_releases WHERE environment_id=?1",
+                [other_environment().to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&values).unwrap()
+    }
+
+    async fn race_replacement(retire: bool) {
+        let home = tempfile::tempdir().unwrap();
+        let old = bundle_at(&home.path().join("one")).await;
+        let new = bundle_at(&home.path().join("two")).await;
+        let broker = Arc::new(support::HoldingBroker::default());
+        let mut first = shared(home.path(), &old, broker.clone());
+        assert_eq!(
+            first.seed(&old, environment(), budgets()).await.installed,
+            [plugin()]
+        );
+        let original = installed(&first).unwrap();
+        drop(first);
+        let mut replacement = shared(home.path(), &new, broker.clone());
+        let path = home.path().to_owned();
+        let held = broker.clone();
+        interleave(SeedPoint::AfterTesterRootDisabled, move || async move {
+            let mut second = shared(&path, &old, held.clone());
+            assert!(!installed(&second).unwrap().enabled);
+            let id = other_environment();
+            let result = second.seed(&old, id, budgets()).await;
+            assert_eq!(result.installed, [plugin()], "{}", result.report());
+            let install = second.installation(id, &plugin()).unwrap().unwrap();
+            assert!(install.enabled);
+            if retire {
+                held.hold(vec![live_release(&install)]);
+                second.uninstall(id, &plugin()).unwrap();
+                assert!(
+                    !retired_cap(&path).is_empty(),
+                    "the intervening retirement kept a cap"
+                );
+            } else {
+                second
+                    .set_enabled(environment(), &plugin(), true)
+                    .await
+                    .expect("the owner enables under the old root");
+            }
+        });
+        let changed = replacement.seed(&new, environment(), budgets()).await;
+        assert!(
+            changed.enrolled && changed.failure.is_none(),
+            "{}",
+            changed.report()
+        );
+        drop(replacement);
+        let mut reopened = shared(home.path(), &new, broker);
+        let result = reopened.seed(&new, other_environment(), budgets()).await;
+        assert!(
+            result.failure.is_none() && result.installed.is_empty(),
+            "{}",
+            result.report()
+        );
+        if retire {
+            assert!(
+                retired_cap(home.path()).is_empty(),
+                "the intervening retirement must lose its cap"
+            );
+            assert!(
+                reopened
+                    .installation(other_environment(), &plugin())
+                    .unwrap()
+                    .is_none()
+            );
+            return;
+        }
+        let prior = reopened
+            .installation(other_environment(), &plugin())
+            .unwrap()
+            .unwrap();
+        assert!(
+            !prior.enabled && !installed(&reopened).unwrap().enabled,
+            "the removal commit must disable the late installation and the re-enabled one"
+        );
+        assert_eq!(prior.enrolment, original.enrolment);
+        let before = reopened
+            .admissions(other_environment(), &[live_release(&prior)], &this_host())
+            .unwrap();
+        assert!(before.packages.is_empty());
+        assert_eq!(before.releases.len(), 1);
+        assert!(
+            before
+                .releases
+                .iter()
+                .all(|r| r.ends_at_next_boundary && r.grant_cap.is_empty())
+        );
+        let id = other_environment();
+        let confirmed = reopened
+            .install_with(
+                &original.repository,
+                id,
+                &plugin(),
+                &version(),
+                new.packages()[0].manifest.digest,
+                InstallationGrant::with([
+                    PluginCapability::TranscriptTail,
+                    PluginCapability::TerminalInput,
+                ]),
+                None,
+                &mut Change::new(&Owner::confirming()),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !confirmed.installation.enabled,
+            "replacement still needs a separate enable"
+        );
+        assert_ne!(confirmed.installation.enrolment, original.enrolment);
+        reopened.set_enabled(id, &plugin(), true).await.unwrap();
+        assert_eq!(
+            reopened
+                .admissions(id, &[], &this_host())
+                .unwrap()
+                .packages
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn the_removal_commit_disables_late_installations_before_replacement() {
+        race_replacement(false).await;
+    }
+
+    #[tokio::test]
+    async fn the_removal_commit_empties_an_intervening_retirement() {
+        race_replacement(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_damaged_installation_decision_cannot_prevent_root_replacement() {
+        let home = tempfile::tempdir().unwrap();
+        let old = bundle_at(&home.path().join("one")).await;
+        let new = bundle_at(&home.path().join("two")).await;
+        let mut catalogue = offline(home.path());
+        catalogue.trust_as(old.trust().clone());
+        assert_eq!(
+            catalogue
+                .seed(&old, environment(), budgets())
+                .await
+                .installed,
+            [plugin()]
+        );
+        drop(catalogue);
+        let key = format!("seed_installed:{}", plugin());
+        assert_eq!(
+            old_connection(home.path())
+                .execute("UPDATE settings SET value=X'ff' WHERE name=?1", [&key])
+                .unwrap(),
+            1
+        );
+        for _ in 0..2 {
+            let mut catalogue = offline(home.path());
+            catalogue.trust_as(new.trust().clone());
+            let outcome = catalogue.seed(&new, environment(), budgets()).await;
+            assert_eq!(
+                catalogue
+                    .repositories()
+                    .unwrap()
+                    .first()
+                    .map(|r| r.root.as_slice()),
+                Some(new.highest_root()),
+                "malformed decision must not keep the old root"
+            );
+            assert!(
+                outcome.failure.is_none(),
+                "the retained decision must not interrupt the new seed: {}",
+                outcome.report()
+            );
+            assert_eq!(
+                catalogue
+                    .active(&RepositoryId::new("official").unwrap())
+                    .unwrap()
+                    .unwrap()
+                    .index_digest,
+                new.index_digest()
+            );
+            assert!(outcome.installed.is_empty());
+            assert!(!installed(&catalogue).unwrap().enabled);
+            assert_eq!(
+                old_connection(home.path())
+                    .query_row(
+                        "SELECT hex(value) FROM settings WHERE name=?1",
+                        [&key],
+                        |row| row.get::<_, String>(0)
+                    )
+                    .unwrap(),
+                "FF",
+                "the unknown decision must survive"
+            );
+        }
     }
 }

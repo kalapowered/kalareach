@@ -27,8 +27,9 @@ use kr_plugin_sdk::limits::RepositoryBudgets;
 use kr_protocol::ids::{EnvironmentId, RepositoryGeneration};
 use tough::schema::{RoleType, Root, Signed};
 
-use crate::authority::Authority;
+use crate::authority::{Authority, Effect, committed};
 use crate::ceiling::InstallationGrant;
+use crate::db::{Changes, Records};
 use crate::error::{CatalogueError, CatalogueResult};
 use crate::install::Installation;
 use crate::repository::{CapabilityCeiling, Enrolment, EnrolmentKey, RepositoryId, RepositoryKind};
@@ -771,6 +772,8 @@ fn package_files(package: &BundledPackage) -> Vec<BundledFile> {
 #[cfg(any(test, feature = "testing"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeedPoint {
+    /// After the initial checks and before taking the enrolment write lock.
+    BeforeEnrolment,
     /// After the enrolment commits and before the generation is activated.
     AfterEnrolment,
     /// After the generation is activated and before any package is installed.
@@ -782,6 +785,31 @@ pub enum SeedPoint {
     AfterTesterRootDisabled,
     /// After that enrolment is removed, before the new bundle is seeded.
     AfterTesterRootRemoved,
+}
+
+/// Run one other writer at a seed boundary on the calling thread.
+#[cfg(feature = "testing")]
+pub mod interleave {
+    use super::SeedPoint;
+    use std::cell::RefCell;
+
+    type Step = (SeedPoint, Box<dyn FnOnce()>);
+
+    thread_local! {
+        static NEXT: RefCell<Option<Step>> = const { RefCell::new(None) };
+    }
+
+    /// Arrange for the next seed on this thread to call `then` once at `point`.
+    pub fn once(point: SeedPoint, then: impl FnOnce() + 'static) {
+        NEXT.with(|next| *next.borrow_mut() = Some((point, Box::new(then))));
+    }
+
+    pub(super) fn reached(point: SeedPoint) {
+        if let Some((_, then)) = NEXT.with(|next| next.borrow_mut().take_if(|(at, _)| *at == point))
+        {
+            then();
+        }
+    }
 }
 
 /// What one seeding did, for the daemon to report.
@@ -908,6 +936,63 @@ fn key_set_digest(keys: &[String]) -> String {
     PayloadDigest::of(keys.join(",").as_bytes()).to_string()
 }
 
+// A removal still occupies its key if the mark or value is damaged. A root
+// replacement writes tester_left instead and can enrol its successor.
+fn previous_choice(records: &Records<'_>, declined: &str) -> CatalogueResult<Option<&'static str>> {
+    if !records.removed_seed_keys()?.is_empty() {
+        return Ok(Some("a removal record prevents automatic enrolment"));
+    }
+    if records.has_setting(declined)? {
+        return Ok(Some("the seed previously declined this root"));
+    }
+    Ok(None)
+}
+
+/// Says why this root is the owner's, where an enrolment of theirs holds it.
+fn owners_enrolment(
+    records: &Records<'_>,
+    bundled: &[Vec<String>],
+) -> CatalogueResult<Option<String>> {
+    for enrolled in records.enrolments()? {
+        let held = enrolled.enrolment;
+        if let Ok(keys) = held.root_key_ids().map(|mut keys| {
+            keys.sort();
+            keys
+        }) && bundled.contains(&keys)
+        {
+            return Ok(Some(format!(
+                "{} already trusts a root of the bundled lineage",
+                held.id
+            )));
+        }
+        if held.id.as_str() == OFFICIAL {
+            return Ok(Some(format!(
+                "a repository named {OFFICIAL} is already enrolled with other keys"
+            )));
+        }
+    }
+    Ok(None)
+}
+
+// Both root-change transactions must account for the installations and
+// retirements visible under their own write lock.
+fn disable_tester_releases(
+    changes: &Changes<'_>,
+    key: &EnrolmentKey,
+    installations: &mut [Installation],
+) -> CatalogueResult<bool> {
+    let mut changed = false;
+    for installation in installations {
+        if installation.enrolment == *key && installation.enabled {
+            installation.enabled = false;
+            changes.install(installation)?;
+            changed = true;
+        }
+    }
+    changed |= changes.empty_retired_of(key)?;
+    Ok(changed)
+}
+
 impl Catalogue {
     /// Reads the history for one exact release without granting authority.
     ///
@@ -1009,48 +1094,19 @@ impl Catalogue {
             }
             enrolled
         } else {
-            // The decision survives loss of the seed mark. Replacing a tester
-            // root writes tester_left instead, so it can still enrol its successor.
-            if self.db.read(|records| {
-                Ok(records
-                    .settings_with_prefix(REMOVED)?
-                    .iter()
-                    .any(|(name, value)| {
-                        value == "1" && EnrolmentKey::parse(&name[REMOVED.len()..]).is_ok()
-                    }))
-            })? {
-                outcome
-                    .choices
-                    .push("the owner removed the seeded repository".to_owned());
-                return Ok(());
-            }
             let declined = format!("{DECLINED}{}", key_set_digest(&bundle_keys));
-            if self
+            if let Some(reason) = self
                 .db
-                .read(|records| records.setting(&declined))?
-                .is_some()
+                .read(|records| previous_choice(records, &declined))?
             {
-                outcome
-                    .choices
-                    .push("the seed found the owner's own enrolment of this root".to_owned());
+                outcome.choices.push(reason.to_owned());
                 return Ok(());
             }
-            if let Some(reason) = self.owners_enrolment(bundle)? {
-                let reason = reason.clone();
-                committing(
-                    &mut self.db,
-                    &*self.broker,
-                    &mut Change::new(&SeedAuthority),
-                    |changes| {
-                        changes.put_setting(&declined, &reason)?;
-                        Ok(((), Transition::SeedRecorded))
-                    },
-                )?;
-                outcome.committed = true;
-                outcome.choices.push(format!("did not seed: {reason}"));
+            let Some(enrolled) =
+                self.enrol_seed(environment_id, bundle, budgets, &declined, outcome)?
+            else {
                 return Ok(());
-            }
-            let enrolled = self.enrol_seed(environment_id, bundle, budgets, outcome)?;
+            };
             #[cfg(any(test, feature = "testing"))]
             self.stop_if(SeedPoint::AfterEnrolment)?;
             enrolled
@@ -1114,7 +1170,12 @@ impl Catalogue {
 
         #[cfg(any(test, feature = "testing"))]
         self.stop_if(SeedPoint::AfterActivation)?;
-        let enrolled = self.enrolled(&id)?;
+        let Some(enrolled) = self
+            .db
+            .read(|records| records.enrolment_by_key(&enrolled.key))?
+        else {
+            return Ok(());
+        };
         let Some(in_use) = enrolled.active else {
             return Ok(());
         };
@@ -1174,13 +1235,11 @@ impl Catalogue {
     /// and the seed's record of each package it had installed, so that the seed that follows enrols
     /// the bundle's own root afresh, and it leaves the record of the key's tester origin: the old
     /// installations and retired releases keep reading as the tester catalogue's, and this build
-    /// honours nothing of them, for as long as one of them exists. A restart between the two finds
-    /// the enrolment still marked and still not trusted, with nothing left to disable, so the
-    /// first changes nothing and the second runs; a restart after the second finds no enrolment of
-    /// that root. No grant reaches the new root: the old installation is not the one an install
-    /// from the new root is compared with, so every grant is asked again. The way back is the
-    /// owner's confirmed install of the new package, which takes the old installation's disabled
-    /// state, and then an enable.
+    /// honours nothing of them, for as long as one of them exists. Both commits disable any
+    /// installations they find, including those another writer added between commits. A restart
+    /// after the second finds no enrolment of that root. The owner must confirm the grants
+    /// again when installing from the new root. The new installation inherits the disabled
+    /// state of the previous one until the owner enables it.
     ///
     /// An enrolment that the owner removed is not touched: it has no root to compare, and admission
     /// already leaves out what came through it.
@@ -1211,15 +1270,8 @@ impl Catalogue {
                 &*self.broker,
                 &mut Change::new(&SeedAuthority),
                 |changes| {
-                    let mut changed = false;
-                    for mut installation in changes.installations()? {
-                        if installation.enrolment == key && installation.enabled {
-                            installation.enabled = false;
-                            changes.install(&installation)?;
-                            changed = true;
-                        }
-                    }
-                    changed |= changes.empty_retired_of(&key)?;
+                    let changed =
+                        disable_tester_releases(changes, &key, &mut changes.installations()?)?;
                     if changed {
                         changes.raise_admission_revision()?;
                     }
@@ -1237,8 +1289,12 @@ impl Catalogue {
                     let Some(current) = changes.enrolment_by_key(&key)? else {
                         return Ok((Vec::new(), Transition::SeedRecorded));
                     };
+                    // An installation can arrive or be enabled between the
+                    // commits. Removal itself raises the admission revision.
+                    let mut installations = changes.installations()?;
+                    disable_tester_releases(changes, &key, &mut installations)?;
                     let mut installed = Vec::new();
-                    for installation in changes.installations()? {
+                    for installation in installations {
                         if installation.enrolment != key {
                             continue;
                         }
@@ -1251,9 +1307,7 @@ impl Catalogue {
                             }
                             _ => scoped_decision(installation.environment_id, &plugin),
                         };
-                        if changes.setting(&name)?.as_deref() == Some("installed") {
-                            changes.delete_setting(&name)?;
-                        }
+                        changes.clear_seed_installation(&name)?;
                         installed.push(plugin);
                     }
                     changes.remove_enrolment(&key)?;
@@ -1291,6 +1345,8 @@ impl Catalogue {
     /// Stops the run here when a test asked it to.
     #[cfg(any(test, feature = "testing"))]
     fn stop_if(&self, point: SeedPoint) -> CatalogueResult<()> {
+        #[cfg(feature = "testing")]
+        interleave::reached(point);
         if self.seed_stop == Some(point) {
             return Err(CatalogueError::InvalidArgument {
                 detail: format!("the seed was stopped {point:?}"),
@@ -1305,32 +1361,6 @@ impl Catalogue {
         self.seed_stop = point;
     }
 
-    /// Says why this root is the owner's, where an enrolment of theirs holds it.
-    fn owners_enrolment(&self, bundle: &SeedBundle) -> CatalogueResult<Option<String>> {
-        let bundled: Vec<Vec<String>> = bundle
-            .roots()
-            .map(|(_, root)| root_role(root, Met::Bundle).map(|(keys, _)| keys))
-            .collect::<CatalogueResult<_>>()?;
-        for held in self.repositories()? {
-            if let Ok(keys) = held.root_key_ids().map(|mut keys| {
-                keys.sort();
-                keys
-            }) && bundled.contains(&keys)
-            {
-                return Ok(Some(format!(
-                    "{} already trusts a root of the bundled lineage",
-                    held.id
-                )));
-            }
-            if held.id.as_str() == OFFICIAL {
-                return Ok(Some(format!(
-                    "a repository named {OFFICIAL} is already enrolled with other keys"
-                )));
-            }
-        }
-        Ok(None)
-    }
-
     /// Enrols the official repository against the bundle's highest root, and records that the
     /// seed did.
     fn enrol_seed(
@@ -1338,8 +1368,9 @@ impl Catalogue {
         environment_id: EnvironmentId,
         bundle: &SeedBundle,
         budgets: RepositoryBudgets,
+        declined: &str,
         outcome: &mut SeedOutcome,
-    ) -> CatalogueResult<crate::db::Enrolled> {
+    ) -> CatalogueResult<Option<crate::db::Enrolled>> {
         let root = bundle.highest_root().to_vec();
         // The root's own signatures are checked as the client checks them when it loads one, so a
         // root that could never start a load leaves no record that holds the store.
@@ -1353,7 +1384,6 @@ impl Catalogue {
             .map_err(|source| CatalogueError::Untrusted {
                 detail: format!("the bundled root does not verify against itself: {source}"),
             })?;
-        let id = RepositoryId::new(OFFICIAL)?;
         let parse = |text: &str| {
             url::Url::parse(text).map_err(|source| CatalogueError::InvalidArgument {
                 detail: format!("{text} is not an address: {source}"),
@@ -1379,7 +1409,7 @@ impl Catalogue {
             )
         };
         let enrolment = Enrolment::new(
-            id.clone(),
+            RepositoryId::new(OFFICIAL)?,
             RepositoryKind::Official,
             parse(metadata_url)?,
             parse(targets_url)?,
@@ -1387,13 +1417,41 @@ impl Catalogue {
             budgets,
             CapabilityCeiling::default_ceiling(),
         )?;
+        let bundled = bundle
+            .roots()
+            .map(|(_, root)| root_role(root, Met::Bundle).map(|(keys, _)| keys))
+            .collect::<CatalogueResult<Vec<_>>>()?;
+        let owner = self
+            .db
+            .read(|records| owners_enrolment(records, &bundled))?;
         let key = EnrolmentKey::generate()?;
-        crate::Store::open(&self.root, &key)?;
-        committing(
-            &mut self.db,
-            &*self.broker,
-            &mut Change::new(&SeedAuthority),
-            |changes| {
+        // Prepare the store before taking the database lock.
+        if owner.is_none() {
+            crate::Store::open(&self.root, &key)?;
+        }
+        #[cfg(any(test, feature = "testing"))]
+        self.stop_if(SeedPoint::BeforeEnrolment)?;
+        // A second writer can seed and remove the repository before this
+        // transaction starts. Its decision outlives the repository name.
+        let pending = self.db.begin()?;
+        if let Some(reason) = pending.read(|records| {
+            if !records.settings_with_prefix(SEEDED)?.is_empty() {
+                return Ok(Some("another seed already enrolled the repository"));
+            }
+            previous_choice(records, declined)
+        })? {
+            outcome.choices.push(reason.to_owned());
+            return Ok(None);
+        }
+        // Either observation of an owner's enrolment rules out a seed.
+        let owner = pending
+            .read(|records| owners_enrolment(records, &bundled))?
+            .or(owner);
+        committed(&SeedAuthority, &Effect::Records, |permit| {
+            pending.run(permit, |changes| {
+                if let Some(reason) = &owner {
+                    return changes.put_setting(declined, reason);
+                }
                 let created = changes.start_history(environment_id)?;
                 changes.enrol(&key, &enrolment)?;
                 if let Some(environment) = self.environment {
@@ -1415,16 +1473,16 @@ impl Catalogue {
                     )?;
                     changes.track_packages(environment_id, &key, bundle.packages())?;
                 }
-                let view = crate::RepositoryView {
-                    enrolment: enrolment.clone(),
-                    active: None,
-                };
-                Ok(((), Transition::Enrolled(view)))
-            },
-        )?;
-        outcome.enrolled = true;
+                Ok(())
+            })
+        })?;
         outcome.committed = true;
-        self.enrolled(&id)
+        if let Some(reason) = owner {
+            outcome.choices.push(format!("did not seed: {reason}"));
+            return Ok(None);
+        }
+        outcome.enrolled = true;
+        self.db.read(|records| records.enrolment_by_key(&key))
     }
 
     /// Installs one bundled package once: enabled, with an empty grant, and only where this
@@ -1439,15 +1497,20 @@ impl Catalogue {
     ) -> CatalogueResult<Seeded> {
         let plugin_id = &package.plugin_id;
         let (existing, recorded) = self.db.read(|records| {
-            Ok((
-                records.installation(environment_id, plugin_id)?,
-                records.seed_decided(environment_id, plugin_id)?,
-            ))
+            let existing = records.installation(environment_id, plugin_id)?.is_some();
+            // A retained installation is never replaced. Its decision can stay
+            // opaque without interrupting seeding of other packages.
+            let recorded = if existing {
+                records.has_seed_decision(environment_id, plugin_id)?
+            } else {
+                records.seed_decided(environment_id, plugin_id)?
+            };
+            Ok((existing, recorded))
         })?;
         if recorded {
             return Ok(Seeded::Settled);
         }
-        if existing.is_some() {
+        if existing {
             self.record_left(environment_id, plugin_id)?;
             return Ok(Seeded::Left);
         }
@@ -1602,7 +1665,7 @@ impl Catalogue {
             &*self.broker,
             &mut Change::new(&SeedAuthority),
             |changes| {
-                if !changes.seed_decided(environment_id, plugin_id)? {
+                if !changes.has_seed_decision(environment_id, plugin_id)? {
                     changes.record_seed_decision(
                         self.environment,
                         environment_id,

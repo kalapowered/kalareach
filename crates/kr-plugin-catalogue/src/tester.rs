@@ -343,7 +343,7 @@ impl TesterPin {
 /// How an enrolment came to be: the seed's record of it, where there is one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
-    /// The seed made no record of it: the owner's own enrolment, or one whose record is gone.
+    /// No seed or removal record identifies this enrolment.
     Owner,
     /// The seed made it under a root of the production or development set.
     Seeded,
@@ -367,6 +367,9 @@ pub(crate) fn origin(records: &Records<'_>, key: &EnrolmentKey) -> CatalogueResu
     }
     Ok(
         match records.setting(&format!("{SEEDED}{key}"))?.as_deref() {
+            // A removal outlives the repository. Without the matching seed mark
+            // we cannot establish that its releases came from a non-tester root.
+            None if records.has_seed_removal(key)? => Origin::Tester,
             None => Origin::Owner,
             Some("1" | "development") => Origin::Seeded,
             Some(_) => Origin::Tester,
@@ -460,6 +463,7 @@ pub(crate) fn dishonoured(
     if let Some(key) = records.tester_lineage()? {
         keys.insert(key);
     }
+    keys.extend(records.removed_seed_keys()?);
     for prefix in [SEEDED, LEFT_TESTER] {
         for (name, _) in records.settings_with_prefix(prefix)? {
             keys.insert(EnrolmentKey::parse(&name[prefix.len()..])?);
