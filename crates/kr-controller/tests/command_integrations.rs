@@ -42,6 +42,9 @@ use kr_worker::broker::connectors::fixture;
 #[path = "../../kr-plugin-catalogue/tests/support/mod.rs"]
 mod generations;
 
+#[path = "command_integrations/launch_order.rs"]
+mod launch_order;
+
 /// How long the test waits for what the daemon does by itself.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -352,6 +355,17 @@ async fn launched(daemon: &Daemon) -> WorkerLaunchSpec {
 
 /// Creates a session through the daemon from `request`, as [`launched`] does.
 async fn launched_from(daemon: &Daemon, request: SessionCreateParams) -> WorkerLaunchSpec {
+    handoff(daemon, request).await.0
+}
+
+/// Read the launch specification and the admissions it announces on the same connection.
+async fn handoff(
+    daemon: &Daemon,
+    request: SessionCreateParams,
+) -> (
+    WorkerLaunchSpec,
+    Vec<kr_protocol::admission::PluginAdmissions>,
+) {
     let creating = tokio::spawn({
         let endpoint = daemon.client_endpoint.clone();
         let environment_id = daemon.environment_id;
@@ -417,9 +431,28 @@ async fn launched_from(daemon: &Daemon, request: SessionCreateParams) -> WorkerL
     let ControlFrame::LaunchSpec(specification) = specification else {
         panic!("the daemon sends a launch specification: {specification:?}");
     };
+    let header = specification.plugins;
+    assert!((1..=kr_protocol::limits::MAX_ADMISSION_PARTS).contains(&header.parts));
+    let mut admissions = Vec::new();
+    for number in 1..=header.parts {
+        let message: ControlFrame = tokio::time::timeout(PATIENCE, reader.read_message())
+            .await
+            .expect("the announced part arrives in time")
+            .expect("the part decodes");
+        let ControlFrame::PluginAdmissions(part) = message else {
+            panic!("expected admissions after the launch specification");
+        };
+        assert_eq!(part.environment_id, daemon.environment_id);
+        assert_eq!(
+            part.frame, header.frame,
+            "the launch header names the transmitted frame"
+        );
+        assert_eq!((part.part, part.parts), (number, header.parts));
+        admissions.push(*part);
+    }
     // This process is not going on to run a session, so the create is not waited for.
     creating.abort();
-    *specification
+    (*specification, admissions)
 }
 
 /// The entry the Gemini CLI package's integration gives a session.

@@ -450,6 +450,9 @@ impl Controller {
                 .filter(|entry| entry.enabled)
                 .map(|entry| entry.plugin_id),
         );
+        #[cfg(feature = "testing")]
+        self.catalogue
+            .reached(crate::catalogue::TestingPoint::LaunchReserved);
         if let Some(note) =
             crate::catalogue::integrations::omission_note(reservation.session_id, &omitted)
         {
