@@ -3059,6 +3059,37 @@ mod tests {
                 );
             }
         }
+        // These displays have a matching digest, notices and capability
+        // decisions. Only the order or the empty seed grant rules them out.
+        let checked = |shown: &PluginSetupPlan| {
+            assert!(setup_decisions(shown).is_some());
+            let mut request = pending(shown.clone());
+            request.request.action_digest = shown.action_digest().expect("matching digest");
+            check(&request, &host)
+        };
+        let mut ordered = plan.clone();
+        ordered.requested.insert(0, "metadata.match".to_owned());
+        assert!(checked(&ordered).is_ok());
+        ordered.requested.reverse();
+        assert_eq!(
+            checked(&ordered),
+            Err(CannotCheck::Unreadable),
+            "request order"
+        );
+
+        let mut empty = plan.clone();
+        empty.requested = vec!["metadata.match".to_owned()];
+        empty.params.grant.clear();
+        empty.notices.clear();
+        empty.params.prior = SetupPrior::NeverInstalled;
+        assert!(checked(&empty).is_ok());
+        empty.params.prior = SetupPrior::UntouchedSeed;
+        assert_eq!(
+            checked(&empty),
+            Err(CannotCheck::Unreadable),
+            "empty seed grant"
+        );
+
         let invalid: Edits<PluginSetupPlan> = vec![
             (
                 "unordered requests",
