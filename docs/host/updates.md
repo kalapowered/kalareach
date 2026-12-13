@@ -791,17 +791,30 @@ The same holds wherever an older release meets the package: a worker that outliv
 
 ### What is kept, and what does not go back
 
-A host's sign-in does not go back across the release that first signs a host in as the host's own
-client. An older daemon cannot read a stored sign-in that names that client, so after a rollback
-below that release the host cannot use its sign-in. Run `kr account sign-out` before the rollback:
-it removes the stored sign-in, and the sign-in ends at the service when the service has taken the
-ending. Where the rollback has been made
-without it, remove the stored sign-in by hand: it is the item of the key store whose name ends in
-`account/session`, found by name as the remove guide describes for the keys. Then sign in again. A
-revocation that was queued before the rollback names the host's client too. An older daemon sends it
-as the desktop client, which the service answers as taken and ends nothing, and then drops it, so
-end those sign-ins on your account's page. The same limit covers a stored sign-in and a queued
-revocation.
+After a host signs in as `kalareach-host`, roll back only to a release that can read that client
+identifier in both saved sign-ins and queued revocations. You need the new client identifier
+support in at least one release before you start using it so that you can roll back to a release
+that can refresh and revoke the host sign in. (The earlier compatible release can start new sign
+ins as `kalareach-desktop`.)
+
+A host that signed in as the desktop client will continue to refresh and revoke using the
+desktop client identifier. The daemon uses the desktop client identifier for older queued
+revocations that don’t include a client. Similarly, the separate storage sign in will always use
+the desktop client identifier.
+
+Before rolling back below that release, run `kr account sign-out` while the host is running.
+Check that the revocation reached the service. If the revocation does not reach the service, you
+will need to end the sign in through your [account page](https://reach.kala.to/account). (The
+older version of the daemon will try to do the queued host revocation with the desktop client
+identifier. The service acknowledges the request without ending the host grant, and the daemon
+discards the queued revocation.)
+
+If you have already rolled back to a release that is too old, the older daemon cannot read the
+host sign-in. End any affected sign ins from your account page, then return to a compatible
+release and sign out locally. If you cannot return to a compatible release, follow the [removal
+guide](remove.md#12-the-state-folder-and-the-keys) to identify the item ending in
+`account/session` for this environment and account service. Only remove the one sign in, then
+sign in again.
 
 The release that a rollback leaves becomes the previous release and stays in the store. The store keeps the current release, the previous one, one staged for a later update, and any release a running program holds. A session started under the newer release keeps that release in the store, and `kr host versions` shows it as held.
 
