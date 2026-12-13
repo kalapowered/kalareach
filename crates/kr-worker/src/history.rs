@@ -5639,3 +5639,110 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 }
+
+#[cfg(test)]
+mod cursor_bounds {
+    use super::*;
+
+    fn check_invalid_segment(another: bool) {
+        let temp = tempfile::tempdir().expect("temporary spool");
+        let root = temp.path();
+        let path = root.join(format!("{}.out", u64::MAX - 1));
+        std::fs::write(&path, b"ab").expect("segment");
+        if another {
+            std::fs::write(root.join(format!("{}.out", u64::MAX)), b"").expect("empty segment");
+        }
+        for result in [
+            OutputHistory::read_spool(root, SpoolLayout::DEFAULT),
+            OutputHistory::with_spool(8, root, SpoolLayout::DEFAULT),
+        ] {
+            assert!(matches!(result, Err(WorkerError::Storage { source, .. })
+                if source.kind() == std::io::ErrorKind::InvalidData));
+        }
+        assert_eq!(std::fs::read(path).expect("original segment"), b"ab");
+        assert!(!root.join(BOUNDARY_FILE).exists());
+    }
+
+    #[test]
+    fn invalid_final_segment() {
+        check_invalid_segment(false);
+    }
+
+    #[test]
+    fn invalid_earlier_segment() {
+        check_invalid_segment(true);
+    }
+
+    fn check_append(retain: bool) {
+        let temp = tempfile::tempdir().expect("temporary spool");
+        let root = temp.path();
+        let cursor = u64::MAX - 1;
+        assert!(write_boundary(root, cursor));
+        let mut history = OutputHistory::with_spool(8, root, SpoolLayout::DEFAULT).expect("open");
+        if !retain {
+            history.stop_retaining();
+        }
+        let result = history.append(b"ab");
+        assert_eq!(history.next_cursor(), cursor);
+        assert_eq!(history.resident_start, cursor);
+        assert!(history.resident.is_empty());
+        assert_eq!(history.retained_bytes(), 0);
+        assert_eq!(read_boundary(root), RecordedBoundary::At(cursor));
+        assert_eq!(std::fs::read_dir(root).expect("spool").take(2).count(), 1);
+        assert!(matches!(result, Err(WorkerError::Storage { source, .. })
+            if source.kind() == std::io::ErrorKind::InvalidInput));
+        assert_eq!(history.append(b"a").expect("last byte"), cursor);
+        assert_eq!(history.append(b"").expect("empty append"), u64::MAX);
+        assert!(history.append_deferred(b"b").is_err());
+        assert_eq!(history.next_cursor(), u64::MAX);
+        assert_eq!(history.retained_bytes(), u64::from(retain));
+        if retain {
+            let archive = OutputHistory::read_spool(root, SpoolLayout::DEFAULT).expect("archive");
+            assert_eq!(archive.next_cursor(), u64::MAX);
+            assert_eq!(
+                archive.page(cursor, 2).expect("tail").bytes.as_slice(),
+                b"a"
+            );
+        }
+    }
+
+    #[test]
+    fn retained_append() {
+        check_append(true);
+    }
+
+    #[test]
+    fn private_append() {
+        check_append(false);
+    }
+
+    #[test]
+    fn exclusive_spool() {
+        let temp = tempfile::tempdir().expect("temporary parent");
+        let root = temp.path().join("new");
+        let create = || OutputHistory::create_spool(8, root.clone(), SpoolLayout::DEFAULT);
+        let mut history = create().expect("first claim");
+        assert_eq!(history.next_cursor(), 0);
+        #[cfg(unix)]
+        std::fs::set_permissions(&root, {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::Permissions::from_mode(0o750)
+        })
+        .expect("existing mode");
+        assert!(matches!(create(), Err(WorkerError::Storage { source, .. })
+            if source.kind() == std::io::ErrorKind::AlreadyExists));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                root.metadata().expect("directory").permissions().mode() & 0o777,
+                0o750
+            );
+        }
+        history.append(b"old").expect("first output");
+        drop(history);
+        assert!(create().is_err());
+        let archive = OutputHistory::read_spool(root, SpoolLayout::DEFAULT).expect("archive");
+        assert_eq!(archive.page(0, 3).expect("page").bytes.as_slice(), b"old");
+    }
+}
