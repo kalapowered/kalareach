@@ -330,7 +330,7 @@ allow crates/kr-worker/src/journal.rs faulted describe get now_ms
 allow crates/kr-worker/src/journal.rs outstanding as_str get
 allow crates/kr-worker/src/journal.rs parse_action new
 allow crates/kr-worker/src/journal.rs uncertain_for_subject as_str get
-allow crates/kr-worker/src/journal.rs uncertain_for_subject_matching as_str contains get next prepare query
+allow crates/kr-worker/src/journal.rs uncertain_for_subject_matching as_str get next prepare query
 allow crates/kr-worker/src/local_gate.rs restrictions load
 allow crates/kr-worker/src/persistence/fault.rs durable_through load
 allow crates/kr-worker/src/persistence/fault.rs observe describe new
