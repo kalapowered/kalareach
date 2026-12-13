@@ -1758,8 +1758,6 @@ struct ReceiptReads {
     intent_of_the_applied: Option<Vec<u8>>,
     intent_of_the_unknown: Option<Vec<u8>>,
     intent_of_the_accepted: Option<Vec<u8>>,
-    /// The envelopes the supersession check offers for the subject of the unknown receipt.
-    offered_to_the_check: Vec<Option<Vec<u8>>>,
 }
 
 /// Puts two settled receipts in the session's journal: applied with a result, and unknown.
@@ -1805,24 +1803,53 @@ fn what_the_readers_say(journal: &kr_worker::journal::Journal) -> ReceiptReads {
             },
         )
         .expect("the check reads");
+    assert_eq!(
+        offered.into_inner(),
+        vec![intent(2)],
+        "the supersession check must see only the visible intent"
+    );
     ReceiptReads {
         result_of_the_applied: journal.read_result(&actor(), id(1)).expect("reads"),
         intent_of_the_applied: intent(1),
         intent_of_the_unknown: intent(2),
         intent_of_the_accepted: intent(3),
-        offered_to_the_check: offered.into_inner(),
     }
 }
 
-/// What the store itself holds, which no reader's answer changes: a journal opened for reading
-/// only belongs to no session and owes nothing.
+/// Inspect physical rows without passing through the journal's privacy filter.
 fn what_the_store_holds(temp: &kr_ipc::testing::TempHost, session_id: SessionId) -> ReceiptReads {
-    what_the_readers_say(
-        &kr_worker::journal::Journal::open_read_only(
-            temp.environment().journal_database(session_id),
-        )
-        .expect("the journal opens"),
+    use rusqlite::OptionalExtension as _;
+    let db = rusqlite::Connection::open_with_flags(
+        temp.environment().journal_database(session_id),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
+    .expect("journal");
+    let bytes = |number: u8, query| {
+        let action = kr_worker::journal::action_id_from([number; 16]);
+        db.query_row(
+            query,
+            rusqlite::params![actor().as_str(), action.get().as_bytes().as_slice()],
+            |row| row.get::<_, Option<Vec<u8>>>(0),
+        )
+        .optional()
+        .expect("raw receipt")
+        .flatten()
+    };
+    let intent = |number| {
+        bytes(
+            number,
+            "SELECT intent FROM receipts WHERE actor_id = ?1 AND action_id = ?2",
+        )
+    };
+    ReceiptReads {
+        result_of_the_applied: bytes(
+            1,
+            "SELECT result FROM results WHERE actor_id = ?1 AND action_id = ?2",
+        ),
+        intent_of_the_applied: intent(1),
+        intent_of_the_unknown: intent(2),
+        intent_of_the_accepted: intent(3),
+    }
 }
 
 /// The reads of a receipt whose content the removal has taken: the result and the envelope of the
@@ -1834,7 +1861,6 @@ fn after_the_removal() -> ReceiptReads {
         intent_of_the_applied: None,
         intent_of_the_unknown: None,
         intent_of_the_accepted: Some(b"the answer a person typed".to_vec()),
-        offered_to_the_check: vec![None],
     }
 }
 
@@ -1845,7 +1871,6 @@ fn whole() -> ReceiptReads {
         intent_of_the_applied: Some(b"the answer a person typed".to_vec()),
         intent_of_the_unknown: Some(b"the answer a person typed".to_vec()),
         intent_of_the_accepted: Some(b"the answer a person typed".to_vec()),
-        offered_to_the_check: vec![Some(b"the answer a person typed".to_vec())],
     }
 }
 
@@ -3405,4 +3430,39 @@ fn receipt_readers_hide_old_content_during_a_dispute_and_keep_pending_intents() 
         whole(),
         "dispute destroyed earlier content"
     );
+}
+
+#[test]
+fn a_damaged_enable_does_not_authorise_deletion_when_the_session_reopens() {
+    for invalid in [
+        "recorded_at_ms=-1",
+        "questions_head=-1",
+        "host_events_head=-1",
+    ] {
+        let (temp, mut session) = session_on_disk();
+        let id = session.id();
+        let path = temp.environment().journal_database(id);
+        settle_two_receipts(&mut session);
+        drop(session);
+        let db = rusqlite::Connection::open(&path).expect("journal");
+        db.execute_batch(&format!(
+            "UPDATE privacy SET enabled=1, generation=1, {invalid}"
+        ))
+        .expect("damage");
+        let mut reopened = Session::open(config_at(&temp, id, path)).expect("maintenance");
+        reopened.collect_expired();
+        assert!(
+            reopened.privacy_cleanup_failure().is_some(),
+            "invalid enable authorised cleanup"
+        );
+        let original = what_the_store_holds(&temp, id);
+        assert_eq!(
+            original.result_of_the_applied,
+            whole().result_of_the_applied
+        );
+        assert_eq!(
+            original.intent_of_the_unknown,
+            whole().intent_of_the_unknown
+        );
+    }
 }

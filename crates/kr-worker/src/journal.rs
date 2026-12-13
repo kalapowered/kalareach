@@ -259,13 +259,9 @@ pub struct Journal {
     /// something to read, and this is what tells it there is. It is shared rather than owned, so
     /// the one waiting can hold it without holding the journal.
     attention_changes: std::sync::Arc<tokio::sync::Notify>,
-    /// Whether the removal of settled receipts' content is owed, or the session that owns this
-    /// journal cannot say whether privacy mode is on (`withheld_now`).
-    ///
-    /// The session sets it where it owes that removal and clears it where the removal is done or
-    /// the state reads as off, so that a journal a session opens is fenced before any reader can
-    /// reach it. A journal opened for any other purpose owes nothing and reads whole.
-    content_owed: bool,
+    /// The session can forbid retention even if the store says it is off.
+    /// Readers and writers also check the row in their own snapshot.
+    content_fenced: bool,
     /// Where this host's own tests stop the commit of a dispatch marker. Compiled away in every
     /// shipped build.
     #[cfg(feature = "testing")]
@@ -623,7 +619,7 @@ impl Journal {
                 .map(|boot| boot.value.as_slice().to_vec()),
             fenced_empty: std::collections::BTreeSet::new(),
             attention_changes: std::sync::Arc::new(tokio::sync::Notify::new()),
-            content_owed: false,
+            content_fenced: false,
             #[cfg(feature = "testing")]
             marker_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
@@ -1998,8 +1994,7 @@ impl Journal {
 
     /// Reads the recoverable intent an action was accepted with.
     ///
-    /// While the removal of settled content is owed, a receipt that the removal strips has none
-    /// (`withheld_now`).
+    /// A settled receipt has no visible content until privacy is verifiably off.
     ///
     /// # Errors
     ///
@@ -2013,8 +2008,10 @@ impl Journal {
             .query_row(
                 &format!(
                     "SELECT intent FROM receipts
-                     WHERE actor_id = ?1 AND action_id = ?2 AND state NOT IN ({})",
-                    state_list(self.withheld_now())
+                     WHERE actor_id = ?1 AND action_id = ?2
+                       AND NOT (state IN ({}) AND {})",
+                    state_list(&CONTENT_WITHHELD_STATES),
+                    self.withheld_now()
                 ),
                 params![actor_id.as_str(), action_id.get().as_bytes().as_slice()],
                 |row| row.get::<_, Option<Vec<u8>>>(0),
@@ -2206,7 +2203,12 @@ impl Journal {
             .map_err(|error| faulted(&self.health, error))?;
         // Read once the write lock is held, so the record is the one this settlement commits
         // against. The session also fences settlements while the record is unresolved.
-        if withholds_content(&self.health, &transaction, self.content_owed, receipt.state)? {
+        if withholds_content(
+            &self.health,
+            &transaction,
+            self.content_fenced,
+            receipt.state,
+        )? {
             withhold_content(&self.health, &transaction, &receipt)?;
         } else if let Some(result) = result {
             transaction
@@ -2412,9 +2414,7 @@ const CONTENT_WITHHELD_STATES: [ReceiptState; 4] = [
 
 /// Receipt states as the list a SQL `IN` takes.
 ///
-/// The removal of settled content takes [`CONTENT_WITHHELD_STATES`] and a reader that answers as
-/// after the removal takes [`Journal::withheld_now`], which is that same list, so the two cannot
-/// name different receipts.
+/// The same states govern removal of settled content and access to intent envelopes.
 fn state_list(states: &[ReceiptState]) -> String {
     states
         .iter()
@@ -2423,19 +2423,23 @@ fn state_list(states: &[ReceiptState]) -> String {
         .join(", ")
 }
 
-/// Whether the privacy record in this store says privacy mode is on.
-///
-/// A store with no record has never had privacy mode on.
-fn privacy_mode_is_on(
+// An absent or damaged record permits neither disclosure nor deletion of
+// previously retained content. The migration from version 5 supplies the
+// initial off record for stores that predate mandatory privacy records.
+const RECEIPT_PRIVACY: &str = "SELECT enabled FROM privacy WHERE id = 1
+    AND typeof(enabled) = 'integer' AND enabled IN (0, 1)
+    AND typeof(generation) = 'integer' AND generation >= enabled
+    AND typeof(recorded_at_ms) = 'integer' AND recorded_at_ms >= 0
+    AND typeof(questions_head) = 'integer' AND questions_head >= 0
+    AND typeof(host_events_head) = 'integer' AND host_events_head >= 0";
+
+fn receipt_privacy(
     health: &crate::persistence::fault::JournalHealth,
     transaction: &rusqlite::Transaction<'_>,
-) -> Result<bool> {
+) -> Result<Option<bool>> {
     transaction
-        .query_row("SELECT enabled FROM privacy WHERE id = 1", [], |row| {
-            row.get::<_, i64>(0)
-        })
+        .query_row(RECEIPT_PRIVACY, [], |row| row.get(0))
         .optional()
-        .map(|enabled| enabled.is_some_and(|enabled| enabled != 0))
         .map_err(|error| faulted(health, error))
 }
 
@@ -2446,11 +2450,11 @@ fn privacy_mode_is_on(
 fn withholds_content(
     health: &crate::persistence::fault::JournalHealth,
     transaction: &rusqlite::Transaction<'_>,
-    content_owed: bool,
+    content_fenced: bool,
     state: ReceiptState,
 ) -> Result<bool> {
     Ok(CONTENT_WITHHELD_STATES.contains(&state)
-        && (content_owed || privacy_mode_is_on(health, transaction)?))
+        && (content_fenced || receipt_privacy(health, transaction)? != Some(false)))
 }
 
 /// Removes the content one receipt carries, keeping its metadata.
@@ -2695,7 +2699,7 @@ impl Journal {
         }
         // A rejection is a settlement: what the caller sent is committed with the receipt only
         // where privacy mode does not withhold it. Read once the write lock is held.
-        if withholds_content(&self.health, &transaction, self.content_owed, state)? {
+        if withholds_content(&self.health, &transaction, self.content_fenced, state)? {
             withhold_content(&self.health, &transaction, &receipt)?;
         }
         let sequence = append_event(&self.health, &transaction, &receipt)?;
@@ -3569,13 +3573,13 @@ impl Journal {
         let mut statement = self
             .connection
             .prepare(&format!(
-                "SELECT r.action_id, r.revision, r.intent FROM {} {}",
+                "SELECT r.action_id, r.revision, CASE WHEN {} THEN NULL ELSE r.intent END FROM {} {}",
+                self.withheld_now(),
                 Self::IN_THE_WAY,
                 Self::NEWEST_RECORDED_FIRST
             ))
             .map_err(|error| faulted(&self.health, error))?;
         let uncertain = ReceiptState::Unknown;
-        let envelope_withheld = self.withheld_now().contains(&uncertain);
         let mut rows = statement
             .query(params![
                 actor_id.as_str(),
@@ -3590,7 +3594,7 @@ impl Journal {
                 row.get(1).map_err(|error| faulted(&self.health, error))?,
                 row.get(2).map_err(|error| faulted(&self.health, error))?,
             );
-            if matches(intent.as_deref().filter(|_| !envelope_withheld)) {
+            if matches(intent.as_deref()) {
                 return Ok(Some((
                     parse_action(&action)?,
                     u64::try_from(revision).unwrap_or_default(),
@@ -3729,7 +3733,8 @@ impl Journal {
             receipt.updated_at_ms = observation.observed_at_ms;
             // The observation's insert holds the write lock, so the privacy record read here is
             // the one this settlement commits against.
-            let withheld = withholds_content(&self.health, &transaction, self.content_owed, state)?;
+            let withheld =
+                withholds_content(&self.health, &transaction, self.content_fenced, state)?;
             // Only a settlement that sets an error, or clears it, writes the error columns. Any other
             // leaves the code and message as they were stored: the error held here is what this
             // build makes of them, and a word that this build does not define is kept as it is.
@@ -3938,7 +3943,7 @@ impl Journal {
         // A recovered receipt settles here, so what it holds beyond its metadata goes with it
         // where privacy mode is on. The update holds the write lock, so the record read here is
         // the one this commit is made against.
-        let withheld = withholds_content(&self.health, &transaction, self.content_owed, to)?;
+        let withheld = withholds_content(&self.health, &transaction, self.content_fenced, to)?;
         let mut sequence = 0;
         for (actor_id, action_id) in &moving {
             let revision: i64 = transaction
@@ -4441,8 +4446,7 @@ impl Journal {
 
     /// Reads the retained result of an action.
     ///
-    /// While the removal of settled content is owed, a receipt that the removal strips has none
-    /// (`withheld_now`).
+    /// A settled receipt has no visible content until privacy is verifiably off.
     ///
     /// # Errors
     ///
@@ -4455,11 +4459,8 @@ impl Journal {
                 &format!(
                     "SELECT result FROM results
                      WHERE actor_id = ?1 AND action_id = ?2
-                       AND NOT EXISTS (SELECT 1 FROM receipts AS r
-                                       WHERE r.actor_id = results.actor_id
-                                         AND r.action_id = results.action_id
-                                         AND r.state IN ({}))",
-                    state_list(self.withheld_now())
+                       AND NOT ({})",
+                    self.withheld_now()
                 ),
                 params![actor_id.as_str(), action_id.get().as_bytes().as_slice()],
                 |row| row.get::<_, Vec<u8>>(0),
@@ -4537,7 +4538,7 @@ impl Journal {
             boot: None,
             fenced_empty: std::collections::BTreeSet::new(),
             attention_changes: std::sync::Arc::new(tokio::sync::Notify::new()),
-            content_owed: false,
+            content_fenced: false,
             #[cfg(feature = "testing")]
             marker_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
@@ -4721,53 +4722,55 @@ impl Journal {
     ///
     /// Returns [`WorkerError::JournalUnavailable`] when the read fails.
     pub fn read_privacy(&self) -> Result<Option<PrivacyRecord>> {
-        let row: Option<(i64, i64, i64, i64)> = self
+        let row: Option<(i64, i64, i64, i64, i64)> = self
             .connection
             .query_row(
-                "SELECT generation, enabled, questions_head, host_events_head
+                "SELECT generation, enabled, questions_head, host_events_head, recorded_at_ms
                  FROM privacy WHERE id = 1",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|error| faulted(&self.health, error))?;
-        let Some((generation, enabled, questions_head, host_events_head)) = row else {
+        let Some((generation, enabled, questions_head, host_events_head, recorded_at_ms)) = row
+        else {
             return Ok(None);
         };
-        if !matches!(enabled, 0 | 1) || (enabled == 1 && generation == 0) {
+        if !matches!(enabled, 0 | 1) || (enabled == 1 && generation == 0) || recorded_at_ms < 0 {
             return Err(unavailable_detail("invalid recorded privacy state"));
         }
         Ok(Some(PrivacyRecord {
             generation: u64::try_from(generation)
                 .map_err(|_| unavailable_detail("invalid recorded privacy generation"))?,
             enabled: enabled != 0,
-            questions_head: u64::try_from(questions_head).unwrap_or(u64::MAX),
-            host_events_head: u64::try_from(host_events_head).unwrap_or(u64::MAX),
+            questions_head: u64::try_from(questions_head)
+                .map_err(|_| unavailable_detail("invalid privacy question cursor"))?,
+            host_events_head: u64::try_from(host_events_head)
+                .map_err(|_| unavailable_detail("invalid privacy host event cursor"))?,
         }))
     }
 
-    /// Says that the removal of settled receipts' content is owed, or no longer is.
-    ///
-    /// The session that owns this journal sets it, and sets it before any reader can reach the
-    /// journal: where a session opens under privacy mode or cannot read whether it is on, where an
-    /// enabling leaves the removal unfinished, and again where the removal is done or the state
-    /// reads as off.
-    pub(crate) fn set_content_owed(&mut self, owed: bool) {
-        self.content_owed = owed;
+    /// Keep the session fence independent of both the on-disk record and
+    /// whether the cleanup of earlier content has finished.
+    pub(crate) fn set_content_fenced(&mut self, fenced: bool) {
+        self.content_fenced = fenced;
     }
 
-    /// The receipt states whose content no reader is told of now, from the one place that says so.
-    ///
-    /// None while nothing is owed. While the removal of settled content is owed, or the state of
-    /// privacy mode cannot be read, the states the removal strips ([`CONTENT_WITHHELD_STATES`]):
-    /// every reader of a result or of an envelope answers as it will after the removal, so a
-    /// receipt that the removal leaves whole, one still `accepted` or `dispatching`, is read whole.
-    /// Every reader asks this and answers from it, and none checks the flag itself.
-    const fn withheld_now(&self) -> &'static [ReceiptState] {
-        if self.content_owed {
-            &CONTENT_WITHHELD_STATES
+    /// SQL condition evaluated in the same snapshot as the content read.
+    /// A scalar subquery with no valid row yields NULL, which is not off.
+    fn withheld_now(&self) -> String {
+        if self.content_fenced {
+            "1".to_owned()
         } else {
-            &[]
+            format!("({RECEIPT_PRIVACY}) IS NOT 0")
         }
     }
 
@@ -4825,7 +4828,7 @@ impl Journal {
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| faulted(&self.health, error))?;
-        if !privacy_mode_is_on(&self.health, &transaction)? {
+        if receipt_privacy(&self.health, &transaction)? != Some(true) {
             return Ok(0);
         }
         let records = withhold_settled_content(&self.health, &transaction)?;

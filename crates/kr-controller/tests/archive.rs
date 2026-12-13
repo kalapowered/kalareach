@@ -296,13 +296,17 @@ fn a_journal_that_records_privacy_mode_serves_no_result_and_recovery_and_collect
                 .receipt(session_id, &actor, action, true)
                 .expect("reads the receipt")
         };
-        let envelope_on_disk = |session_id| {
-            Journal::open_read_only(archive.paths().journal_database(session_id))
-                .expect("reads")
-                .read_intent(&actor, action)
-                .expect("reads")
-                .is_some()
-        };
+        let envelope_on_disk =
+            |session_id| {
+                rusqlite::Connection::open_with_flags(
+                archive.paths().journal_database(session_id),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ).expect("open raw journal").query_row(
+                "SELECT intent IS NOT NULL FROM receipts WHERE actor_id = ?1 AND action_id = ?2",
+                rusqlite::params![actor.as_str(), action.get().as_bytes().as_slice()],
+                |row| row.get::<_, bool>(0),
+            ).expect("stored envelope")
+            };
         assert!(
             envelope_on_disk(private),
             "{entry}: the remnant is on the disk before the pass"
