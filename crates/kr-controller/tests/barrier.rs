@@ -11,6 +11,10 @@
 //! isolation, wait for the true barrier, resume, and prove that no affected undispatched action
 //! executed.
 
+#[cfg(unix)]
+#[path = "../../kr-worker/tests/common/shutdown.rs"]
+mod shutdown;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -123,6 +127,8 @@ fn submission(byte: u8, actor_id: &ActorId) -> Submission {
 struct Worker {
     /// First, so a worker served apart has ended before the temporary tree is removed.
     _apart: Option<ApartWorker>,
+    #[cfg(unix)]
+    _shutdown: Option<shutdown::Shutdown>,
     _serving: Option<kr_ipc::testing::Serving>,
     _closing: kr_worker::testing::ClosedOnDrop,
     runtime: Arc<SessionRuntime>,
@@ -235,10 +241,25 @@ async fn worker_serving(apart: bool) -> Worker {
         ));
         (runtime, service, None)
     };
+    let closing = kr_worker::testing::ClosedOnDrop::of(&runtime);
+    #[cfg(unix)]
+    let (closing, shutdown) = if apart {
+        (closing, None)
+    } else {
+        // Only these four cases give the worker the test's entire executor.
+        let mut closing = closing;
+        closing.disarm();
+        (
+            closing,
+            Some(shutdown::Shutdown::new(&runtime, serving.take())),
+        )
+    };
     Worker {
         _apart: apart_worker,
+        #[cfg(unix)]
+        _shutdown: shutdown,
         _serving: serving,
-        _closing: kr_worker::testing::ClosedOnDrop::of(&runtime),
+        _closing: closing,
         _temp: temp,
         runtime,
         service,
