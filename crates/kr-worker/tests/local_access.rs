@@ -147,6 +147,7 @@ struct World {
     boot: kr_protocol::identity::BootIdentity,
     machine: Machine,
     serving: tokio::task::AbortHandle,
+    finishing: std::sync::atomic::AtomicBool,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -224,6 +225,7 @@ async fn world(script: &str, with_floor: bool) -> World {
     let serving = tokio::spawn(Arc::clone(&service).serve(listener)).abort_handle();
     World {
         serving,
+        finishing: std::sync::atomic::AtomicBool::new(false),
         _temp: temp,
         service,
         runtime,
@@ -238,8 +240,12 @@ async fn world(script: &str, with_floor: bool) -> World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        if std::thread::panicking() && !self.serving.is_finished() {
-            // A poisoned lock must not replace the original failure.
+        // A failed schedule can return early or unwind. Never wait for the
+        // current task from its own drop, or retry a failed close.
+        if !*self.finishing.get_mut()
+            && tokio::task::try_id().is_none()
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.close()));
         }
         self.serving.abort();
@@ -412,6 +418,12 @@ impl World {
     }
 
     fn close(&self) {
+        self.finishing
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        // Each test runs its root future directly in its own runtime. All
+        // tasks on it belong to this case, including the server's JoinSet.
+        assert!(tokio::task::try_id().is_none());
+        let metrics = tokio::runtime::Handle::current().metrics();
         // The close gate starts a timed drain. Keep Tokio alive until the drain
         // records the closure, even on the fixture with one executor thread.
         tokio::task::block_in_place(|| {
@@ -441,10 +453,11 @@ impl World {
                 self.runtime.stop_tasks_for_tests(deadline),
                 "fixture tasks did not stop"
             );
-            while !self.serving.is_finished() {
+            while !self.serving.is_finished() || metrics.num_alive_tasks() != 0 {
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "fixture server did not stop"
+                    "fixture tasks still active: {}",
+                    metrics.num_alive_tasks()
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -1863,7 +1876,9 @@ async fn the_second_statement_meets_a_pending_withdrawal(
         .expect("the session is read");
     go_statement.send(()).expect("lets the first statement go");
     match ends_by(deadline, pending).await {
-        Some(Ok(Ok(_) | Err(kr_ipc::IpcError::PeerClosed))) => {}
+        // The first answer was held until the new authority withdrew its writer.
+        Some(Ok(Err(kr_ipc::IpcError::PeerClosed))) => {}
+        Some(Ok(Ok(_))) => return Err("the displaced authority received an acknowledgement"),
         Some(Ok(Err(_))) => return Err("the replaced connection failed"),
         Some(Err(_)) => return Err("the first statement task failed"),
         None => return Err("the first statement did not end after replacement"),

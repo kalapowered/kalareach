@@ -36,14 +36,16 @@ use kr_protocol::recovery::{EventStream, EventsSubscribeParams};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{CanonicalSet, Nullable};
 use kr_protocol::session::{
-    ClosureReason, Dimensions, DisplayNumber, INVISIBLE_DEFAULT_DIMENSIONS, MAX_CELLS, MAX_COLUMNS,
-    MAX_ROWS, ShellMode,
+    Dimensions, DisplayNumber, INVISIBLE_DEFAULT_DIMENSIONS, MAX_CELLS, MAX_COLUMNS, MAX_ROWS,
+    ShellMode,
 };
 use kr_worker::runtime::SessionRuntime;
 use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use common::{LIVENESS_DEADLINE, carries, produced, retained};
 
@@ -218,7 +220,7 @@ async fn the_first_eligible_claim_owns_the_size_and_a_conversation_view_never_cl
         )
         .expect("starts"),
     );
-    runtime.close(ClosureReason::CloseRequested).1.release();
+    let _shutdown = shutdown::Shutdown::new(&runtime, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -288,7 +290,7 @@ async fn a_claim_is_added_or_withdrawn_without_displacing_the_owner() {
         )
         .expect("starts"),
     );
-    runtime.close(ClosureReason::CloseRequested).1.release();
+    let _shutdown = shutdown::Shutdown::new(&runtime, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -316,6 +318,7 @@ async fn only_the_owners_resize_moves_the_pseudo_terminal() {
         )
         .expect("starts"),
     );
+    let _shutdown = shutdown::Shutdown::new(&runtime, None);
     produced(&runtime, b"kr-ready.").await;
 
     // The watcher reports the size it is looking at. It is a report, not an insistence.
@@ -372,8 +375,6 @@ async fn only_the_owners_resize_moves_the_pseudo_terminal() {
     // says. The marker carries the whole report, line ending and all, because a report of another
     // size can begin with these digits.
     reported_after_resize(&runtime, session_id, Some(keys), b"kr-size:30 100\n").await;
-
-    runtime.close(ClosureReason::CloseRequested).1.release();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -450,7 +451,7 @@ async fn all_three_dimension_limits_apply_at_once_and_a_refusal_changes_nothing(
         )
         .expect("starts"),
     );
-    runtime.close(ClosureReason::CloseRequested).1.release();
+    let _shutdown = shutdown::Shutdown::new(&runtime, None);
 }
 
 /// KR-REQ-08.72: the invisible default, the page bounds and the semantic-snapshot bounds.
@@ -516,7 +517,7 @@ async fn the_invisible_default_and_every_page_bound_are_what_section_eight_state
         )
         .expect("starts"),
     );
-    runtime.close(ClosureReason::CloseRequested).1.release();
+    let _shutdown = shutdown::Shutdown::new(&runtime, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -547,6 +548,7 @@ async fn the_oldest_remaining_claim_succeeds_and_the_application_is_resized_to_i
         )
         .expect("starts"),
     );
+    let _shutdown = shutdown::Shutdown::new(&runtime, None);
     produced(&runtime, b"kr-ready.").await;
 
     {
@@ -575,8 +577,6 @@ async fn the_oldest_remaining_claim_succeeds_and_the_application_is_resized_to_i
             "a session nobody is watching keeps the size its shell is running at"
         );
     }
-
-    runtime.close(ClosureReason::CloseRequested).1.release();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -678,11 +678,6 @@ async fn a_transfer_quotes_the_expected_epoch_and_notifies_every_attachment_at_o
     drop(desk);
     drop(phone);
     drop(console);
-    wired
-        .runtime
-        .close(ClosureReason::CloseRequested)
-        .1
-        .release();
 }
 
 /// KR-REQ-08.74: taking the keys does not also take the size.
@@ -723,7 +718,7 @@ async fn a_keyboard_takeover_leaves_the_size_exactly_where_it_was() {
         )
         .expect("starts"),
     );
-    runtime.close(ClosureReason::CloseRequested).1.release();
+    let _shutdown = shutdown::Shutdown::new(&runtime, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -880,11 +875,6 @@ async fn an_equal_sized_terminal_shares_the_stream_and_a_smaller_one_is_clipped_
     drop(same);
     drop(also_same);
     drop(narrow);
-    wired
-        .runtime
-        .close(ClosureReason::CloseRequested)
-        .1
-        .release();
 }
 
 /// An attachment that holds the keys, which is how a test releases the next step of an application
@@ -1243,11 +1233,6 @@ async fn a_transfer_that_moves_no_dimension_still_notifies_every_attachment() {
     drop(desk);
     drop(phone);
     drop(watching);
-    wired
-        .runtime
-        .close(ClosureReason::CloseRequested)
-        .1
-        .release();
 }
 
 /// KR-REQ-08.74: an actor with the transfer right selects another connection's terminal.
@@ -1334,11 +1319,6 @@ async fn a_transfer_selects_an_eligible_terminal_on_another_connection() {
     drop(desk);
     drop(phone);
     drop(watching);
-    wired
-        .runtime
-        .close(ClosureReason::CloseRequested)
-        .1
-        .release();
 }
 
 /// KR-REQ-08.77: a window that changes presentation is told at once, not on the next byte.
@@ -1391,11 +1371,6 @@ async fn a_window_that_changed_presentation_is_told_while_the_application_is_idl
     assert_eq!(reported.presentation, TerminalPresentationMode::Direct);
 
     drop(client);
-    wired
-        .runtime
-        .close(ClosureReason::CloseRequested)
-        .1
-        .release();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1586,11 +1561,6 @@ async fn the_attachment_methods_answer_with_the_geometry_and_the_epoch_they_prod
     assert_eq!(detached.geometry.dimensions, Dimensions::new(100, 30));
 
     drop(client);
-    wired
-        .runtime
-        .close(ClosureReason::CloseRequested)
-        .1
-        .release();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1659,7 +1629,7 @@ async fn a_claim_the_session_budget_cannot_admit_is_refused_at_attach_and_owns_n
         )
         .expect("starts"),
     );
-    runtime.close(ClosureReason::CloseRequested).1.release();
+    let _shutdown = shutdown::Shutdown::new(&runtime, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1667,6 +1637,7 @@ async fn a_claim_the_session_budget_cannot_admit_is_refused_at_attach_and_owns_n
 // ---------------------------------------------------------------------------------------------
 
 struct Wired {
+    _shutdown: shutdown::Shutdown,
     _service: Arc<WorkerService>,
     runtime: Arc<SessionRuntime>,
     session_id: SessionId,
@@ -1741,8 +1712,9 @@ async fn wired(script: &str, dimensions: Dimensions) -> Wired {
         )
         .expect("a worker service"),
     );
-    tokio::spawn(Arc::clone(&service).serve(listener));
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Wired {
+        _shutdown: shutdown::Shutdown::new(&runtime, Some(serving)),
         _temp: temp,
         _service: service,
         runtime,
