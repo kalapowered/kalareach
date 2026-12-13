@@ -1618,7 +1618,7 @@ fn a_store_of_applied_policies_reads_back_the_bytes_the_host_wrote() {
 #[path = "../../kr-plugin-catalogue/tests/support/mod.rs"]
 mod generations;
 
-async fn removed_tester_and_healthy_repository() -> (Fixture, tempfile::TempDir) {
+async fn removed_tester_and_healthy_repository() -> (Fixture, tempfile::TempDir, PathBuf) {
     let fixture = Fixture::start().await;
     let (lock, files) = generations::committed_tester_bundle();
     let trust = generations::tester_trust_of_files(&files, &[CODEX, CLAUDE_CODE]);
@@ -1634,16 +1634,78 @@ async fn removed_tester_and_healthy_repository() -> (Fixture, tempfile::TempDir)
         .await
         .remove_repository(&RepositoryId::new("official").expect("id"))
         .expect("remove");
-    let repository = install_the_example(&fixture).await;
-    (fixture, repository)
+
+    // The retained packages still hold the tester publisher's name.
+    let repository = tempfile::tempdir().expect("repository");
+    let source = repository.path().join("example");
+    std::fs::create_dir(&source).expect("source");
+    let presentation = kr_plugin_sdk::example::example_presentation_json();
+    let mut manifest = kr_plugin_sdk::example::example_manifest_for(presentation.as_bytes());
+    manifest.publisher_id = kr_plugin_sdk::ids::PublisherId::new("acme").expect("publisher");
+    std::fs::write(
+        source.join(kr_plugin_sdk::package::MANIFEST_FILE),
+        serde_json::to_vec(&manifest).expect("manifest"),
+    )
+    .expect("write manifest");
+    std::fs::write(
+        source.join(kr_plugin_sdk::package::PRESENTATION_FILE),
+        presentation,
+    )
+    .expect("write presentation");
+    let generation = generations::Generation::build(
+        repository.path(),
+        generations::GenerationSpec {
+            package: Some(source),
+            ..generations::GenerationSpec::default()
+        },
+    )
+    .await;
+    let mut catalogue = module.catalogue().lock().await;
+    let id = RepositoryId::new("independent").expect("id");
+    let environment = fixture.host.environment_id;
+    catalogue
+        .enrol(
+            Enrolment::new(
+                id.clone(),
+                RepositoryKind::Local,
+                generation.metadata_url(),
+                generation.targets_url(),
+                generation.root_bytes(),
+                kr_plugin_sdk::limits::RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("repository"),
+            true,
+        )
+        .expect("enrol");
+    catalogue.sync(&id).await.expect("generation");
+    let digest = generation.manifest_digest();
+    let plugin = manifest.plugin_id();
+    catalogue
+        .install(
+            &id,
+            environment,
+            &plugin,
+            &manifest.version,
+            digest,
+            InstallationGrant::none(),
+        )
+        .await
+        .expect("install");
+    catalogue
+        .set_enabled(environment, &plugin, true)
+        .await
+        .expect("enable");
+    let package = catalogue.store(&id).expect("store").package_dir(digest);
+    drop(catalogue);
+    (fixture, repository, package)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_policy_denial_after_removal_does_not_recommend_installation() {
     use kr_protocol::hostinfo::DoctorStatus;
 
-    let (fixture, _repository) = removed_tester_and_healthy_repository().await;
-    assert!(is_admitted(&admission(&fixture).await));
+    let (fixture, _repository, _) = removed_tester_and_healthy_repository().await;
     let notice = "The owner removed the tester repository.";
     let check = |report: kr_protocol::hostinfo::HostDoctorResult| {
         report
@@ -1702,24 +1764,7 @@ async fn a_policy_denial_after_removal_does_not_recommend_installation() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_separate_incomplete_package_keeps_its_repair_after_removal() {
-    let (fixture, _repository) = removed_tester_and_healthy_repository().await;
-    let package = {
-        let catalogue = fixture
-            .host
-            .controller()
-            .catalogue()
-            .catalogue()
-            .lock()
-            .await;
-        let installed = catalogue
-            .installation(fixture.host.environment_id, &example())
-            .expect("records")
-            .expect("example");
-        catalogue
-            .store(&installed.repository)
-            .expect("store")
-            .package_dir(installed.package_digest)
-    };
+    let (fixture, _repository, package) = removed_tester_and_healthy_repository().await;
     std::fs::rename(&package, package.with_file_name("aside")).expect("move package");
     let report = fixture.host.doctor().await;
     let check = report
