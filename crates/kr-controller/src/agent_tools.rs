@@ -46,6 +46,7 @@ use crate::error::{ControllerError, Result};
 use crate::given::Recorded;
 
 mod hooks;
+mod leftovers;
 
 /// The events hooked for an agent, for the cases that hold them to the hook command's table.
 #[cfg(feature = "testing")]
@@ -582,8 +583,9 @@ impl Installer {
             .filter(|record| record.state != InstallationState::Removed)
         else {
             let mut drift = Vec::new();
-            if recorded.is_none()
-                && params.scope == InstallScope::User
+            if let Some(removed) = recorded.as_ref() {
+                drift.extend(self.unclaimed_changes(params, &layout, removed));
+            } else if params.scope == InstallScope::User
                 && self.removal_evidence(params.agent)?.choice.is_some()
             {
                 drift.push("The installation journal is missing. Check files and hooks by hand. Status cannot confirm what remains.".to_owned());
@@ -624,6 +626,7 @@ impl Installer {
             ));
         }
         if record.state == InstallationState::Removing {
+            drift.extend(self.unclaimed_changes(params, &layout, record));
             drift.push(format!(
                 "removal stopped before it finished. Check remaining files and hooks by hand. Run `kr skill remove --agent {} --scope user` again",
                 params.agent
@@ -671,27 +674,42 @@ impl Installer {
     pub fn remove(&self, params: &AgentToolsParams) -> Result<AgentToolsRemoveResult> {
         // The record is read, and read as valid, before anything is moved: a record this build
         // does not understand must not change its name on the way to being refused.
-        self.layout(params)?;
+        let layout = self.layout(params)?;
         let mut journal = self.removal_journal(params)?;
         let read = journal
             .as_ref()
             .map(|(path, bytes)| self.parse_at(params, path, bytes))
             .transpose()?;
         let read = self.removable_from(params, read)?;
+        // Only an earlier removal can have released an undo claim.
+        let mut retained = match &read {
+            Some(record)
+                if matches!(
+                    record.state,
+                    InstallationState::Removing | InstallationState::Removed
+                ) =>
+            {
+                self.unclaimed_changes(params, &layout, record)
+            }
+            _ => Vec::new(),
+        };
         let Some(mut record) = read.filter(|record| record.state != InstallationState::Removed)
         else {
             if params.scope == InstallScope::User {
                 self.replace_journal(params, &mut journal, &self.removed_record(params)?)?;
                 self.migrate_records(params)?;
             }
+            if retained.is_empty() {
+                retained.push(format!(
+                    "this host has no record of installing {SKILL_NAME} for {} at {} scope",
+                    params.agent, params.scope
+                ));
+            }
             return Ok(AgentToolsRemoveResult {
                 agent: params.agent,
                 scope: params.scope,
                 removed: Vec::new(),
-                retained: vec![format!(
-                    "this host has no record of installing {SKILL_NAME} for {} at {} scope",
-                    params.agent, params.scope
-                )],
+                retained,
             });
         };
         if params.scope == InstallScope::User {
@@ -705,18 +723,14 @@ impl Installer {
             }
         }
         let mut removed = Vec::new();
-        let mut retained: Vec<String> = record
-            .pending
-            .iter()
-            .map(|operation| {
-                format!(
-                    "a change to {} may or may not have been written when the installation \
+        retained.extend(record.pending.iter().map(|operation| {
+            format!(
+                "a change to {} may or may not have been written when the installation \
                      stopped; the change itself is left alone, though an earlier recorded write \
                      to the same place is still undone below",
-                    operation.path()
-                )
-            })
-            .collect();
+                operation.path()
+            )
+        }));
         // What was recorded, in the order a removal can actually carry out: the files and the
         // configuration entries first, then the directories, deepest first. Record order is the
         // order the installation wrote things, and a repair can put a directory after the files
@@ -956,7 +970,9 @@ impl Installer {
                 manifest.skill_version
             ));
         }
-        drift.extend(self.hook_gaps(record));
+        if record.state != InstallationState::Removing {
+            drift.extend(self.hook_gaps(record));
+        }
         Ok(drift)
     }
 
