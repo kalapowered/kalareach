@@ -2853,6 +2853,8 @@ fn entry_command_of(running: Option<&kr_ipc::install::Running>) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod server_entry;
+
     use std::collections::BTreeMap;
 
     use kr_protocol::skill::InstallScope;
