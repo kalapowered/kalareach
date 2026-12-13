@@ -4737,6 +4737,26 @@ test.describe("the phone's tab bar", () => {
     })
   }
 
+  for (const surface of ['ios', 'android'] as const) {
+    test('keeps phone spacing and keyboard focus with reduced motion on ' + surface, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await onPhone(page, surface, { width: 320, height: 720, scale: '200%' })
+      const nav = page.getByRole('navigation', { name: 'Sections' })
+      const needs = nav.getByRole('button', { name: /^Needs you/ })
+      await expect(needs).toBeVisible()
+      await expect(page.locator('html')).toHaveAttribute('data-surface', surface)
+      await expectRootSize(page, '200%')
+      const list = page.locator('.m-main')
+      await expect(list).toHaveCSS('padding-block-end', '36px')
+      await needs.focus()
+      await expect(needs).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(needs).toHaveAttribute('aria-current', 'page')
+      await expect(needs).toBeFocused()
+      expect(await list.evaluate((element) => element.getAnimations().length)).toBe(0)
+    })
+  }
+
   // A label that fills its tab touches the edge of the screen or the word beside it, and a count that
   // is larger than its circle runs over the glyph: neither shows at one width, so every width from a
   // narrow phone to a wide one is looked at. A word keeps clear of the screen's edges and of the word

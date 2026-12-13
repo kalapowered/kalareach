@@ -119,14 +119,6 @@ export function FirstRun({
   const asking = walk === 'notify' && host !== undefined
   const pairing = !asking && (walk === 'pair' || unpaired)
   const showsApplication = hosts !== null && !asking && !pairing
-  // The application sets the surface for its own sake and takes it away as it goes; the first launch
-  // sets it again whenever the application is not the one on screen.
-  useEffect(() => {
-    document.documentElement.dataset.surface = surface
-    return () => {
-      delete document.documentElement.dataset.surface
-    }
-  }, [surface, showsApplication])
 
   if (read === null) return <div className="first-run-page" aria-busy="true" />
   // The pairing walk has not started: no read showed that no host is paired. The view is read again

@@ -6,7 +6,7 @@
  * A build that is not on a phone never renders a line of the mobile shell.
  */
 
-import type { ReactNode } from 'react'
+import { useInsertionEffect, type ReactNode } from 'react'
 
 import { App } from '../App'
 import { useApp } from '../app/state'
@@ -15,7 +15,7 @@ import { PhoneBoundary } from './components/PhoneBoundary'
 import { FirstRun } from './first-run/FirstRun'
 import { PHONE_SHOWS } from './hidden-features'
 import { MobileApp, type MobileBuild } from './MobileApp'
-import { detectSurface, isMobileSurface, type Surface } from './platform'
+import { detectSurface, isMobileSurface, type MobilePlatform, type Surface } from './platform'
 import { VoiceRoute } from '../voice/VoiceRoute'
 
 /** Reads the surface from this device, with an override for a test that states one. */
@@ -29,8 +29,20 @@ export function surfaceOf(search?: string): Surface {
 }
 
 /** The phone's stack of open surfaces, fed by the platform's Back through the host port. */
-function PhoneBack({ children }: { readonly children: ReactNode }): ReactNode {
+function PhoneBack({ surface, children }: { readonly surface: MobilePlatform; readonly children: ReactNode }): ReactNode {
   const { port } = useApp()
+  // The bars measure in their layout effects. Install the phone CSS before any
+  // child measures, and keep it through the handover from pairing to the app.
+  useInsertionEffect(() => {
+    const root = document.documentElement
+    const previous = root.dataset.surface
+    root.dataset.surface = surface
+    return () => {
+      if (previous === undefined) delete root.dataset.surface
+      else root.dataset.surface = previous
+    }
+  }, [surface])
+
   return <BackStackProvider source={port}>{children}</BackStackProvider>
 }
 
@@ -63,7 +75,7 @@ export function Shell({
   // the first launch, so that its pages and the application's surfaces answer one Back, and so that
   // the error screen, with nothing open on it, sends the application to the background on a Back.
   return (
-    <PhoneBack>
+    <PhoneBack surface={surface}>
       <PhoneBoundary form="app">{firstRun ? <FirstRun surface={surface}>{app}</FirstRun> : app}</PhoneBoundary>
     </PhoneBack>
   )

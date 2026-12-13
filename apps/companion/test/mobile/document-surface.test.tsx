@@ -18,13 +18,13 @@ describe('the surface for the phone bars', () => {
     it('sets ' + surface + ' before either bar measures its first height', async () => {
       const { port } = fakeHost()
       const heights: { bar: string; surface: string | undefined }[] = []
-      const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')?.get
-      if (height === undefined) throw new Error('missing height getter')
+      const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+      if (height?.get === undefined) throw new Error('missing height getter')
       vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
         if (this.matches('.m-tabbar, .m-topbar')) {
           heights.push({ bar: this.matches('.m-tabbar') ? 'tabs' : 'title', surface: document.documentElement.dataset.surface })
         }
-        return Number(height.call(this))
+        return Number(height.get?.call(this))
       })
       const view = render(
         <StrictMode>

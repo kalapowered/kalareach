@@ -188,13 +188,6 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
     void port.pushRefresh().catch(() => undefined)
   }, [port, lifecycle.resumed])
 
-  useEffect(() => {
-    document.documentElement.dataset.surface = resolved
-    return () => {
-      delete document.documentElement.dataset.surface
-    }
-  }, [resolved])
-
   // The last input device decides whether anything animates. A hardware keyboard is used dozens
   // of times a minute, and a transition on every key is a delay the person feels; a finger is not.
   useEffect(() => {
