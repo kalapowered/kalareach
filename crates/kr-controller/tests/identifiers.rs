@@ -23,7 +23,7 @@ use kr_protocol::project::{DestinationRequest, ProjectInitParams, ProjectInitRes
 use kr_protocol::scalars::{Nullable, U64};
 use net_support::Host;
 use net_support::pairing::mutate_as;
-use net_support::worker::Adopted;
+use net_support::worker::{Adopted, stop_with_workers};
 
 fn identifier(byte: u8) -> ActionId {
     ActionId::new(kr_protocol::scalars::Uuid::from_bytes([byte; 16]))
@@ -158,8 +158,7 @@ async fn an_identifier_spent_in_one_store_is_refused_to_a_mutation_of_another() 
     project(&host, &mut client, &work, "first", first)
         .await
         .expect("a repeat of the first is answered");
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.07: an identifier spent before a restart is spent after it.
@@ -180,8 +179,7 @@ async fn an_identifier_spent_before_a_restart_is_spent_after_it() {
 
     let mut client = host.client().await;
     assert!(is_a_reuse(privacy(&host, &mut client, true, spent).await));
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.07: an identifier that a mutation is being performed under is refused to a mutation of
@@ -236,11 +234,8 @@ async fn an_identifier_being_performed_is_refused_to_a_mutation_of_another_store
         !privacy_is_on(&host).await,
         "the refused mutation did not run"
     );
-    Arc::try_unwrap(host)
-        .unwrap_or_else(|_| panic!("the task has ended"))
-        .stop()
-        .await;
-    drop(workers);
+    let host = Arc::try_unwrap(host).unwrap_or_else(|_| panic!("the task has ended"));
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.07: an attempt that claimed its action and was left unfinished is answered as its own
@@ -284,8 +279,7 @@ async fn an_attempt_left_unfinished_is_not_refused_as_a_reuse_of_its_own_identif
         !matches!(&answered, Err(error) if error.code == ErrorCode::IdConflict),
         "the retry of an unfinished attempt is not a reuse: {answered:?}"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.07: a catalogue operation that is under way holds up no mutation of another store.
@@ -344,6 +338,5 @@ async fn a_catalogue_operation_under_way_holds_up_no_mutation_of_another_store()
         !timed_out.load(Ordering::SeqCst),
         "the mutation waited for the catalogue operation"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }

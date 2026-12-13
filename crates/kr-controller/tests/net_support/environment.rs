@@ -66,7 +66,7 @@ impl Environment {
     }
 
     pub async fn stop(self) {
-        self.host.stop().await;
+        super::worker::stop_with_workers(self.host, [self.worker]).await;
     }
 
     pub fn environment_id(&self) -> EnvironmentId {
