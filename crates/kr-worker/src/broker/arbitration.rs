@@ -1025,7 +1025,7 @@ impl Arbitration {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::broker) mod tests {
     use super::*;
     use kr_protocol::gateway::{NativeClassification, NativeMethodClass, PendingKind};
     use kr_protocol::ids::{
@@ -1048,7 +1048,7 @@ mod tests {
         }
     }
 
-    fn resource(byte: u8, request: &str) -> PendingResource {
+    pub(in crate::broker) fn resource(byte: u8, request: &str) -> PendingResource {
         PendingResource {
             resource_id: PendingResourceId::new(Uuid::from_bytes([byte; 16])),
             application_instance_id: instance(),
