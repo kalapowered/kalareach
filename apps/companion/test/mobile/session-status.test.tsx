@@ -88,7 +88,8 @@ async function delayed() {
     })
   }
   const listedAt = Date.now()
-  const view = renderHook(
+  type Reading = ReturnType<typeof useApp> & ReturnType<typeof useSessionStatus>
+  const view = renderHook<Reading, string | null>(
     (environmentId: string | null) => ({
       ...useApp(),
       ...useSessionStatus(FIRST, environmentId !== null, environmentId, listedAt)
