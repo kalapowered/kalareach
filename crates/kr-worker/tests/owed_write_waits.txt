@@ -83,6 +83,7 @@ exempt resume_retaining it starts retention again and returns no retained output
 exempt discard_retained it is the discard itself
 exempt discard_window_and_spool it is the discard itself
 exempt discard_times it is the discard of the time index
+exempt set_segment_time it sets the age of a test segment and returns no content
 exempt pause_next_spool_write it is a seam compiled only with the testing feature
 
 # The functions that read what a receipt carries as its caller's content (the intent envelope and the

@@ -972,6 +972,17 @@ impl OutputHistory {
         }
     }
 
+    /// Dates the single segment in a disk-only retention test.
+    #[cfg(feature = "testing")]
+    pub(crate) fn set_segment_time(&mut self, at: TimestampMs) {
+        assert_eq!(self.resident_capacity, 0);
+        let spool = self.spool.as_mut().expect("disk spool");
+        assert_eq!(spool.segments.len(), 1);
+        let segment = spool.segments.front_mut().expect("one segment");
+        segment.started_at_ms = at.get();
+        segment.written_at_ms = at.get();
+    }
+
     /// Stops the next write to the spool that is made with the session let go, for this host's own
     /// tests.
     ///
