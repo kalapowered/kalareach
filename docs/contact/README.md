@@ -324,32 +324,49 @@ records the fact that you asked for it to be removed before it starts trying to 
 removal finishes, the record no longer claims any files. But you should check what your remove
 command left, because a hook you edited may still run.
 
+For a user installation, there is a period during removal in which the controller has
+relinquished its claim to the item, but has not yet attempted to remove it. During this period,
+if the removal is stopped, the controller cannot use the old claim to remove either the item or a
+replacement for it when the removal is retried. In this case, inspect the skill files, server
+entry and hooks manually. A hook can still run.
+
 Once you have removed a user installation the only way to let setup repair it again is to
 install it explicitly. The controller records the files that it puts in place, but leaves the
 state as `reinstalling`. Only when nothing remains unresolved and it has saved the result of the
-action in a durable way will it change the record to `installed`. If it cannot do this then it
-will write to the controller log. The command can report success while the record still says
-`reinstalling`. Even if it records that it is installed, it may not be able to flush the
-directory to disk.
+action in a durable way will it change the record to `installed`.
+
+It is possible for a reinstall command to report success, but for the controller to be unable to
+change the journal from `reinstalling` to `installed`. The controller will attempt to log this
+failure. Check the status before deciding what to do next. Even if it records that it is
+installed, it may not be able to flush the directory to disk.
 
 If you are not sure of the result of a command then check its status with
-`kr skill status --agent <agent> --scope user`. A retry of the same action returns its saved
-result without repeating the change. If all that is left is the dispatch marker then the outcome
-stays unknown. If you restart the controller or
+`kr skill status --agent <agent> --scope user`. A retry returns the saved result only after
+the controller confirms the receipt is durable. It does not repeat the change. If all that is
+left is the dispatch marker then the outcome stays unknown. If you restart the controller or
 replay the same action then it won't complete the installation. If status still reports an
 unconfirmed reinstallation, resolve any problems and then run
 `kr skill install --agent <agent> --scope user` explicitly again.
 
-If the controller cannot find a current installation record for a user connection then it will
-look for evidence of removal in the action records for that agent. A user removal, a protected
-reinstall or a decision by setup to skip the agent can block automatic installation. (If setup
-skipped the agent and didn't record why, that receipt alone can't tell you that the removal
+The controller will check the action records for that agent even if there is a user installation
+record present. This is to handle the case when a request to remove the connection has a durable
+dispatch marker, but has not yet modified the installation record. A removal can block automatic
+repair at that point. Only a completed explicit reinstall can supersede the removals it accounted
+for. However, a replay will not complete the reinstall.
+
+A user removal, a protected reinstall or a decision by setup to skip the agent can block
+automatic installation. (If setup skipped the agent and didn't record why, that receipt alone
+can't tell you that the removal
 completed.) It doesn't use the names or dates of the receipts to decide the order that they
 arrived in.
 
-If there is a single legacy record that conflicts with removal evidence then the host won't try
-to repair the installation automatically. Use the current install command if you want to install
-it again. If there are multiple installation records for the same user installation then the
+If there is a single older installation record that conflicts with evidence of a removal, then
+[setup](../host/setup.md#agent-connections) will not attempt to repair the installation. Check
+`kr skill status --agent <agent> --scope user` first. If you want to keep connection off, then
+you should run `kr skill remove --agent <agent> --scope user`. If you want to turn connection
+back on, then you should run `kr skill install --agent <agent> --scope user`.
+
+If there are multiple installation records for the same user installation then the
 host refuses status, installation and removal. Move the other records aside only if you can
 identify the one for this host. Keep them all if you are not sure. If there is no surviving
 evidence of removal then setup can install the connection again.

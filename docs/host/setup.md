@@ -236,8 +236,10 @@ inconsistent, setup will skip that agent and recommend that you check its status
 
 If you want to remove an agent connection, run `kr skill remove --agent codex --scope user` or
 `kr skill remove --agent claude-code --scope user`, as appropriate. The controller will remember
-that you want the agent off, even if there was no installation to remove. If removal stops after
-the controller has remembered your choice, run the command again to finish the removal.
+that you want the agent off, even if there was no installation to remove.
+
+If removal stops, check the status before you try again. You can try again by running the remove
+command again while the host is running - it can undo only the changes it still knows it owns.
 
 A completed user removal prevents automatic reinstallation in this environment, even if you
 restart and lose `setup.json`. If the host loses the installation record, it can still recognise
@@ -250,6 +252,10 @@ To reconnect the agent, run `kr skill install --agent codex --scope user` or
 installation is unable to resolve a hook, correct the problem before you run that command again.
 Setup will not complete that reinstall. Only a completed explicit installation clears the removal
 decision.
+
+An explicit reinstall can report success even if the controller doesn’t manage to mark it as
+installed - you can check the status to see if the reinstall isn’t confirmed. The setup won’t
+touch the connection in that case.
 
 If the running daemon does not recognise the user installation method, the current command will
 not try the old method. If you have already updated the host, restart it with `kr host restart`.
@@ -289,11 +295,17 @@ time), and the detail will tell you the problem, and the command you need to run
 it. (If setup cannot read the status before requesting installation, the separate rule above
 applies.)
 
-If you stopped in the middle of removing the connection, setup will give you the command to
-complete the removal. If you stopped in the middle of reinstalling the connection, resolve any
-reported conflicts and use the explicit install command above. If setup cannot confirm the
-installation state, it will tell you to check the status first. A report that the skill is not
-installed does not mean that all hooks are inactive.
+If the outcome is unknown or setup cannot confirm the installation, check the status first. For
+Codex, run `kr skill status --agent codex --scope user`. For Claude Code, substitute
+`claude-code` for `codex` in these commands.
+
+If you want to keep it removed you can just run `kr skill remove --agent codex --scope user`. If
+you want to connect it you can fix the conflicts and then explicitly run
+`kr skill install --agent codex --scope user`.
+
+Check if there are skill files or a tool server entry present and whether there are hooks in the
+agent settings, as hooks may still run even if the skill is not marked as installed. If you’re
+unsure who added them, it’s safest to leave them alone.
 
 ## Signing the computer in
 
