@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use kr_protocol::scalars::Nullable;
-use kr_protocol::session::SessionSummary;
+use kr_protocol::session::{SessionState, SessionSummary};
 
 use crate::input_domain::InputShared;
 
@@ -134,7 +134,14 @@ impl PublishedSummary {
         let mut summary = self.copy();
         let domain = input.lock();
         summary.state = domain.state();
-        summary.application_state = Nullable(domain.application_state());
+        // Closure reaches the domain before the session publishes its final
+        // summary. Neither a cached name nor the previous state applies then.
+        if summary.state == SessionState::Closed {
+            summary.application = None;
+            summary.application_state = Nullable::null();
+        } else {
+            summary.application_state = Nullable(domain.application_state());
+        }
         let outstanding_launches = summary
             .state
             .is_running()

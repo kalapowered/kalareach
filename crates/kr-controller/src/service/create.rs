@@ -1206,7 +1206,12 @@ impl Controller {
             .read_from_worker_within(worker, Some(CREATE_READ_PATIENCE))
             .await
         {
-            Ok(read) => Ok(Some(read.session)),
+            Ok(mut read) => {
+                // A create result can wait for presentation or be replayed
+                // across privacy changes. Only a fresh read can name the program.
+                read.session.application = None;
+                Ok(Some(read.session))
+            }
             Err(ControllerError::UnknownSession { .. }) => Ok(None),
             Err(error) => {
                 if self
