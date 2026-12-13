@@ -1236,6 +1236,191 @@ mod tests {
         assert!(admissions.prepare(&snapshot(3, Vec::new())).is_none());
     }
 
+    fn adopt_example(
+        broker: &crate::broker::Broker,
+        id: kr_protocol::ids::ApplicationInstanceId,
+        pid: u64,
+    ) {
+        use kr_protocol::broker::{
+            AgentOwnership, AuthenticationState, BinaryIdentity, IntegrationMode, LaunchProfile,
+        };
+        use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
+        use kr_protocol::ids::{EnvironmentId, LaunchProfileId};
+        use kr_protocol::scalars::{Nullable, TimestampMs, Uuid};
+
+        let profile = LaunchProfile {
+            profile_id: LaunchProfileId::new(format!("lp-{pid}")).expect("valid"),
+            environment_id: EnvironmentId::new(Uuid::NIL),
+            binary: BinaryIdentity {
+                resolved_path: "/example-agent".to_owned(),
+                digest: Digest256::from_bytes([3; 32]),
+                version: "1.2.0".to_owned(),
+                distribution: "adopted".to_owned(),
+            },
+            arguments: vec!["example-agent".to_owned()],
+            authentication: AuthenticationState::Unknown,
+            mode: IntegrationMode::NativeTerminal,
+            ownership: AgentOwnership::Full,
+            vendor_mode: Nullable::null(),
+            resolved_at: TimestampMs::new(1),
+        };
+        let process = ProcessStartIdentity::new(pid, ProcessStartSource::LinuxProcStat, 1);
+        broker
+            .adopt_instance(profile, id, process, None)
+            .expect("adopted");
+    }
+
+    fn example_connector() -> (AdmittedPackage, Arc<kr_plugin_sdk::package::Package>) {
+        use kr_plugin_sdk::example;
+
+        let manifest = example::example_connector_manifest(
+            example::example_connector_presentation_json().as_bytes(),
+            example::example_connector_table_json().as_bytes(),
+        );
+        let source = ConnectorSource {
+            package_digest: Digest256::from_bytes([4; 32]),
+            package_dir: PathBuf::new(),
+            bridge: None,
+            granted: manifest
+                .capabilities
+                .iter()
+                .map(|item| item.capability)
+                .collect(),
+            qualified: Vec::new(),
+        };
+        let mut package = admitted(&source, manifest.plugin_id().as_str());
+        package.version = manifest.version.to_string();
+        let checked = Arc::new(kr_plugin_sdk::package::Package {
+            manifest,
+            presentation: example::example_connector_presentation(),
+            connector: Some(example::example_connector_table()),
+            files: Vec::new(),
+        });
+        (package, checked)
+    }
+
+    #[test]
+    fn an_open_approval_keeps_only_its_binding_until_the_next_admission_after_resolution() {
+        use crate::broker::arbitration::{Transmitter, tests::resource};
+        use kr_protocol::gateway::PendingState;
+        use kr_protocol::ids::{ApplicationInstanceId, UpstreamMethod};
+        use kr_protocol::scalars::Uuid;
+
+        let session = SessionId::new(Uuid::NIL);
+        let broker =
+            crate::broker::Broker::open(None, session, crate::persistence::JournalHealth::shared())
+                .expect("in-memory broker");
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        let mut approval = resource(7, "1");
+        approval.method = UpstreamMethod::new("approval/request").expect("the example method");
+        let first = approval.application_instance_id;
+        let idle = ApplicationInstanceId::new(Uuid::from_bytes([3; 16]));
+        adopt_example(&broker, first, 101);
+        adopt_example(&broker, idle, 102);
+
+        let (mut package, checked) = example_connector();
+        let admit = |round, package: &AdmittedPackage| {
+            // Supply the SDK example in memory at the point where package reads finish.
+            admissions
+                .held()
+                .verified
+                .insert(package.package_digest, Ok(Arc::clone(&checked)));
+            testing::admit(&admissions, &sources, &broker, vec![package.clone()], round)
+        };
+        let report = |frame| {
+            let mut parts = admissions
+                .report(session, broker.live_bindings(), &broker.action_refusals())
+                .expect("report");
+            assert_eq!(parts.len(), 1);
+            let part = parts.pop().expect("one part");
+            assert_eq!(part.frame, frame);
+            part.bindings
+        };
+        let initial = report(admit(1, &package));
+        assert_eq!(initial.len(), 2);
+        let mut ending = initial
+            .iter()
+            .find(|live| live.application_instance_id == first)
+            .expect("first binding")
+            .clone();
+        assert!(
+            initial
+                .iter()
+                .all(|live| !live.ending && live.release == ending.release)
+        );
+        let other = initial
+            .iter()
+            .find(|live| live.application_instance_id == idle)
+            .expect("idle binding");
+        assert_eq!(ending.release.origin, package.origin);
+        assert_eq!(ending.release.package_digest, package.package_digest);
+        broker
+            .state()
+            .arbitration
+            .record(approval.clone(), Some(ending.binding_id), None)
+            .expect("pending approval");
+
+        // A partial snapshot for an older worker ends the release and offers no replacement.
+        let end = |round| {
+            testing::hand_over(
+                &admissions,
+                &sources,
+                &broker,
+                testing::Snapshot {
+                    releases: vec![ReleaseState {
+                        ends_at_next_boundary: true,
+                        ..testing::release_of(&package)
+                    }],
+                    ..testing::Snapshot::admitting(round, Vec::new())
+                },
+            )
+        };
+        ending.ending = true;
+        for round in [2, 3] {
+            assert_eq!(report(end(round)), std::slice::from_ref(&ending));
+            assert!(broker.binding_record(other.binding_id).is_none());
+            assert_eq!(
+                broker.pending(approval.resource_id).as_ref(),
+                Some(&approval)
+            );
+        }
+        {
+            let mut state = broker.state();
+            let arbitration = &mut state.arbitration;
+            let writer = Transmitter::Native;
+            let dispatch = arbitration
+                .plan_writer_dispatch(&approval.request, writer)
+                .expect("native answer");
+            arbitration.commit(dispatch).expect("claimed");
+            let settled = arbitration
+                .plan_writer_settled(&approval.request, writer, PendingState::Resolved)
+                .expect("completion");
+            assert_eq!(
+                arbitration.commit(settled).expect("settled").state,
+                PendingState::Resolved
+            );
+        }
+        assert!(broker.binding_record(ending.binding_id).is_some());
+        assert!(report(end(4)).is_empty());
+        assert!(broker.binding_record(ending.binding_id).is_none());
+
+        // The same package arrives through a new enrolment in a complete snapshot.
+        package.origin.enrolment_key = "replacement".to_owned();
+        let fresh = report(admit(5, &package));
+        assert_eq!(fresh.len(), 2);
+        for instance in [first, idle] {
+            let live = fresh
+                .iter()
+                .find(|live| live.application_instance_id == instance)
+                .expect("bound again");
+            assert!(!live.ending);
+            assert_eq!(live.release.origin, package.origin);
+            assert_eq!(live.release.package_digest, package.package_digest);
+            assert!(initial.iter().all(|old| old.binding_id != live.binding_id));
+        }
+    }
+
     /// A report of exactly the bound's parts is made; one binding more is refused whole.
     #[test]
     fn a_report_of_the_bound_is_made_and_one_record_more_is_refused() {
