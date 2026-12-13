@@ -123,7 +123,7 @@ pub struct Recovery {
 /// An interrupted change can leave hooks active. Only the owner can resume it.
 #[must_use]
 pub fn recovery(agent: AgentTarget, change: UnfinishedInstallation) -> Recovery {
-    let (change, problem, verb) = match change {
+    let (name, problem, verb) = match change {
         UnfinishedInstallation::Removal => ("removal", "Removal did not finish", "remove"),
         UnfinishedInstallation::Reinstallation => {
             ("reinstallation", "Reinstallation did not finish", "install")
@@ -135,9 +135,20 @@ pub fn recovery(agent: AgentTarget, change: UnfinishedInstallation) -> Recovery 
         ),
     };
     let command = shown!("kr skill {} --agent {} --scope user", verb, agent.as_str());
+    let message = if change == UnfinishedInstallation::Unconfirmed {
+        shown!(
+            "{}. Hooks may still be active. First run `{}`. To remove it, run `kr skill remove --agent {} --scope user`. To reconnect, run `kr skill install --agent {} --scope user`",
+            problem,
+            command,
+            agent.as_str(),
+            agent.as_str()
+        )
+    } else {
+        shown!("{}. Hooks may still be active. Run `{}`", problem, command)
+    };
     Recovery {
-        change,
-        message: shown!("{}. Hooks may still be active. Run `{}`", problem, command),
+        change: name,
+        message,
         command,
     }
 }

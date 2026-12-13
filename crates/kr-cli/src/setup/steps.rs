@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use kr_client::services::account::{ACCOUNT_ORIGIN, RELAY_LEASE_SCOPE};
 use kr_client::shown;
 use kr_client::shown::Shown;
+use kr_protocol::error::ErrorCode;
 use kr_protocol::hostinfo::configuration::{ControllerStartup, DocumentState};
 use kr_protocol::skill::{AgentTarget, UnfinishedInstallation};
 use kr_shell_integration::host::startup::HomeLayout;
@@ -508,17 +509,35 @@ struct SkillInstall {
     next_steps: Vec<String>,
 }
 
+/// The failure that this program writes for a failed skill command.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallFailure {
+    ok: bool,
+    code: String,
+    message: String,
+    exit_code: u8,
+}
+
 enum Installation {
     LeftOff,
     Unfinished(UnfinishedInstallation),
     Finished { trust_hooks: bool },
     Unresolved(Vec<String>),
     Unread,
+    Refused(ErrorCode, String),
     Failed,
 }
 
 fn installation(ran: &Ran, agent: Agent) -> Installation {
     if !ran.ok {
+        if let Ok(Object(failure)) = serde_json::from_slice::<Object<InstallFailure>>(&ran.output)
+            && !failure.ok
+            && failure.exit_code != 0
+            && let Some(code) = ErrorCode::from_wire(&failure.code)
+        {
+            return Installation::Refused(code, failure.message);
+        }
         return Installation::Failed;
     }
     let Some(Object(document)) = read::<Object<InstallDocument>>(ran) else {
@@ -689,11 +708,13 @@ struct FailureDocument {
 pub(super) fn run_action(surface: &dyn Surface, call: &Call, _go: Go) -> Ran {
     let ran = surface.act(call);
     if !ran.ok {
-        match serde_json::from_slice::<FailureDocument>(&ran.output) {
-            Ok(failure) if !failure.ok => surface.show(failure.message.as_bytes()),
-            // An install answer can hold a full file manifest, even on an unsuccessful exit.
-            _ if matches!(call, Call::SkillInstall(_)) => {}
-            _ => surface.show(&ran.output),
+        // A failed installation can print an entire file manifest.
+        // Its caller checks the failure code before displaying any message.
+        if !matches!(call, Call::SkillInstall(_)) {
+            match serde_json::from_slice::<FailureDocument>(&ran.output) {
+                Ok(failure) if !failure.ok => surface.show(failure.message.as_bytes()),
+                _ => surface.show(&ran.output),
+            }
         }
         surface.show(&ran.errors);
     }
@@ -1275,7 +1296,8 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
             Connected::No => {}
         }
         let call = Call::SkillInstall(agent);
-        let problem = match installation(&run_action(surface, &call, go), agent) {
+        let status = Call::SkillStatus(agent).shows();
+        let (problem, command, code) = match installation(&run_action(surface, &call, go), agent) {
             Installation::LeftOff => {
                 left_off.push(shown!(
                     "Setup left {} unchanged. Hooks may still be active. To reconnect, run `{}`.",
@@ -1307,15 +1329,36 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
                 for note in notes {
                     surface.show(note.as_bytes());
                 }
-                "installation incomplete"
+                ("installation incomplete", call.retry(), None)
             }
-            Installation::Unread => "could not read the installation result",
-            Installation::Failed => "installation failed",
+            Installation::Unread | Installation::Failed => {
+                ("could not read the installation result", status, None)
+            }
+            Installation::Refused(code, message) => {
+                let (problem, command) = match code {
+                    ErrorCode::OutcomeUnknown => (
+                        "the installation outcome is unknown. Hooks may still be active",
+                        status,
+                    ),
+                    ErrorCode::UnsupportedCapability => (
+                        "restart or update the host before you retry setup",
+                        Call::Restart.shows(),
+                    ),
+                    _ => {
+                        surface.show(message.as_bytes());
+                        ("installation failed", status)
+                    }
+                };
+                (problem, command, Some(code))
+            }
         };
-        let reason = shown!("{}: {}", agent.label(), problem);
-        surface.say(&shown!("{}. Run `{}`", reason.clone(), call.retry()));
-        next.push(Shown::said(call.retry()));
-        failures.push(reason);
+        let reason = shown!("{}: {}. Run `{}`", agent.label(), problem, command);
+        surface.say(&reason);
+        next.push(Shown::said(command));
+        failures.push(match code {
+            Some(code) => shown!("{} ({})", reason, code.as_str()),
+            None => reason,
+        });
     }
     // Each agent said its own result above, with its own command; the step line repeats neither.
     // An agent that was connected counts as an act, whatever the others came to (the record and
@@ -2202,6 +2245,47 @@ mod tests {
                 "{installed} {drift:?} {file_intact}"
             );
         }
+    }
+
+    #[test]
+    fn only_a_complete_failure_document_can_select_a_recovery_command() {
+        use super::{Agent, ErrorCode, Installation, installation};
+
+        let failure = serde_json::json!({
+            "ok": false, "code": "OUTCOME_UNKNOWN", "message": "check status", "exit_code": 1
+        });
+        let read = |document: &serde_json::Value, ok| {
+            installation(
+                &Ran {
+                    ok,
+                    output: document.to_string().into_bytes(),
+                    ..Ran::default()
+                },
+                Agent::Codex,
+            )
+        };
+        assert!(matches!(
+            read(&failure, false),
+            Installation::Refused(ErrorCode::OutcomeUnknown, _)
+        ));
+        assert!(matches!(read(&failure, true), Installation::Unread));
+        for (key, value) in [
+            ("ok", serde_json::json!(true)),
+            ("exit_code", serde_json::json!(0)),
+            ("message", serde_json::Value::Null),
+            ("code", serde_json::json!("OTHER")),
+            ("code", serde_json::json!({"OUTCOME_UNKNOWN": null})),
+            ("extra", serde_json::json!(true)),
+        ] {
+            let mut changed = failure.clone();
+            changed[key] = value;
+            assert!(
+                matches!(read(&changed, false), Installation::Failed),
+                "accepted malformed {key}"
+            );
+        }
+        let array = serde_json::json!([false, "OUTCOME_UNKNOWN", "message", 1]);
+        assert!(matches!(read(&array, false), Installation::Failed));
     }
 
     #[test]

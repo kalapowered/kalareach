@@ -68,7 +68,7 @@ struct Stand {
     enable: Option<Ran>,
     /// What a command that fails writes on its output and on its errors, by the command that does
     /// its step again.
-    printed_on_failure: BTreeMap<&'static str, (&'static str, &'static str)>,
+    printed_on_failure: BTreeMap<&'static str, (String, &'static str)>,
     /// What `kr account show --json` answers, one answer to each read and the last one for every
     /// read after it. Where a case gives none, the stand-in answers from its world: signed out
     /// until a sign-in has run.
@@ -359,11 +359,12 @@ impl Stand {
     fn failing_with(
         mut self,
         retry: &'static str,
-        output: &'static str,
+        output: impl Into<String>,
         errors: &'static str,
     ) -> Self {
         self.failing.insert(retry);
-        self.printed_on_failure.insert(retry, (output, errors));
+        self.printed_on_failure
+            .insert(retry, (output.into(), errors));
         self
     }
 
@@ -9754,4 +9755,145 @@ fn a_kr_that_the_path_finds_elsewhere_does_not_count_as_this_one() {
     assert!(matches!(outcome(&results, Step::Path), Outcome::Done));
     let written = fs::read_to_string(world.zshrc()).expect("the profile");
     assert_eq!(count(&written, path::BEGIN), 1, "{written}");
+}
+
+const AGENT_FAILURE_OBSERVER: &str = "the_closing_after_an_agent_install_error";
+
+#[test]
+#[ignore = "the observer of setup's closing lines, started by the case that reads them"]
+fn the_closing_after_an_agent_install_error() {
+    use kr_protocol::error::ErrorCode;
+
+    if std::env::var_os(CLOSING_OBSERVER).is_none() {
+        return;
+    }
+    let failure = |code| {
+        let error =
+            kr_cli::CliError::refused_in_its_own_words(code, Shown::said("the command stopped"));
+        output::tool_result(kr_cli::report::failure(&error))
+            .structured_content
+            .expect("failure document")
+            .to_string()
+    };
+    println!();
+    for (name, output) in [
+        ("unknown", failure(ErrorCode::OutcomeUnknown)),
+        ("unsupported", failure(ErrorCode::UnsupportedCapability)),
+        ("broken", r#"{"ok":false,"code":"UNSUPPORTED_CAPABILITY","code":"OUTCOME_UNKNOWN","message":"do not echo this","exit_code":1}"#.to_owned()),
+        ("missing", String::new()),
+    ] {
+        for (mode, yes, json) in [("interactive", false, false), ("yes", true, false), ("json", true, true)] {
+            println!("== {name} {mode}");
+            let world = World::new();
+            world.program("codex");
+            let install = Call::SkillInstall(Agent::Codex);
+            let stand = Stand::new().holding("daemon").failing_with(install.retry(), &output, "");
+            let end = run_steps(&world.host(), &only(&[Step::Agents], yes), &stand, json);
+            assert!(matches!(end, Completion::Reported(error) if error.exit_code() != 0));
+            assert_eq!(stand.asks(), usize::from(!yes));
+            assert_eq!(stand.actions(), [install]);
+            println!("== {name} {mode} messages");
+            println!("{}", stand.said().join("\n"));
+        }
+    }
+    println!("== end");
+}
+
+fn check_agent_failure(name: &str, command: &str, phrase: &str, code: Option<&str>) {
+    let runs = closing_words_of_each_run(AGENT_FAILURE_OBSERVER);
+    for mode in ["interactive", "yes", "json"] {
+        let key = format!("{name} {mode}");
+        let lines = &runs[&key];
+        let message = if mode == "json" {
+            let report: serde_json::Value =
+                serde_json::from_str(&lines.join("\n")).expect("report");
+            assert_eq!(report["ok"], false);
+            let row = report["steps"]
+                .as_array()
+                .expect("steps")
+                .iter()
+                .find(|row| row["step"] == "agents")
+                .expect("agents");
+            assert_eq!(row["outcome"], "failed");
+            let detail = row["detail"].as_str().expect("failure detail");
+            if let Some(code) = code {
+                assert!(detail.contains(code), "missing error code in JSON");
+            }
+            detail.to_owned()
+        } else {
+            let commands: Vec<_> = lines
+                .iter()
+                .filter(|line| line.starts_with("kr "))
+                .map(String::as_str)
+                .collect();
+            assert_eq!(commands, [command], "wrong recovery command for {key}");
+            runs[&format!("{key} messages")].join("\n")
+        };
+        assert!(
+            message.contains(phrase) && message.contains(command),
+            "missing recovery advice for {key}"
+        );
+        assert!(
+            !message.contains("kr skill install") && !message.contains("do not echo this"),
+            "unsafe recovery for {key}"
+        );
+        assert!(!lines.join("\n").contains("is ready") && !message.contains("is connected"));
+    }
+}
+
+#[test]
+fn an_unknown_install_outcome_requires_status_first() {
+    check_agent_failure(
+        "unknown",
+        Call::SkillStatus(Agent::Codex).shows(),
+        "outcome is unknown",
+        Some("OUTCOME_UNKNOWN"),
+    );
+}
+
+#[test]
+fn an_unsupported_install_requires_a_host_restart_or_update() {
+    check_agent_failure(
+        "unsupported",
+        Call::Restart.shows(),
+        "update the host",
+        Some("UNSUPPORTED_CAPABILITY"),
+    );
+}
+
+#[test]
+fn an_unreadable_install_failure_never_suggests_reinstallation() {
+    for name in ["broken", "missing"] {
+        check_agent_failure(
+            name,
+            Call::SkillStatus(Agent::Codex).shows(),
+            "could not read",
+            None,
+        );
+    }
+}
+
+#[test]
+fn an_unconfirmed_install_names_both_choices_after_status() {
+    let runs = closing_words_of_each_run(RECOVERY_OBSERVER);
+    let report: serde_json::Value =
+        serde_json::from_str(&runs["unconfirmed new"].join("\n")).expect("report");
+    let agents = report["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .find(|row| row["step"] == "agents")
+        .expect("agents");
+    let detail = agents["detail"].as_str().expect("recovery");
+    assert!(
+        stands_in_order(
+            detail,
+            &[
+                "kr skill status --agent codex --scope user",
+                "kr skill remove --agent codex --scope user",
+                "kr skill install --agent codex --scope user"
+            ]
+        ),
+        "missing choices after status"
+    );
 }
