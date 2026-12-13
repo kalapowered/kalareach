@@ -253,11 +253,35 @@ struct Setup {
     host: kr_ipc::testing::TempHost,
 }
 
+enum Placement {
+    Loose,
+    Store,
+}
+
 impl Setup {
-    async fn start() -> Self {
+    async fn start(placement: Placement) -> Self {
+        use std::os::unix::fs::DirBuilderExt as _;
+
         let host = kr_ipc::testing::TempHost::create();
-        let commands = host.root().join("bin");
-        std::fs::create_dir_all(&commands).expect("a directory for the commands");
+        let home = host.root().join("home");
+        std::fs::create_dir_all(&home).expect("a home directory");
+        let commands = match placement {
+            Placement::Loose => host.root().join("bin"),
+            Placement::Store => {
+                let store = home.join(".kr-test-store");
+                std::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&store)
+                    .expect("a store");
+                std::fs::write(store.join("install.json"), "{}\n").expect("a store record");
+                store.join("current/bin")
+            }
+        };
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&commands)
+            .expect("a directory for the commands");
         let kr = commands.join("kr");
         kr_ipc::testing::place_program(Path::new(env!("CARGO_BIN_EXE_kr")), &kr);
         let hosting = commands.join("daemon-host");
@@ -265,9 +289,7 @@ impl Setup {
             &std::env::current_exe().expect("this test binary"),
             &hosting,
         );
-        let home = host.root().join("home");
         let project = host.root().join("project");
-        std::fs::create_dir_all(&home).expect("a home directory");
         std::fs::create_dir_all(project.join(".codex")).expect("a project directory");
         let log = std::fs::File::create(host.root().join("daemon.log")).expect("a log");
         let daemon = Daemon(
@@ -381,7 +403,7 @@ fn operations(listed: &Value) -> Vec<String> {
 /// that record and nothing else, so every other setting is as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
-    let setup = Setup::start().await;
+    let setup = Setup::start(Placement::Loose).await;
     // Somebody's own settings, which neither the installation nor the removal may disturb.
     std::fs::write(
         setup.home.join(".claude.json"),
@@ -584,7 +606,7 @@ async fn the_commands_install_report_and_remove_the_skill_at_both_scopes() {
 /// person's element where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_build_outside_a_store_stops_the_hooks_alone_and_leaves_the_persons_hook() {
-    let setup = Setup::start().await;
+    let setup = Setup::start(Placement::Loose).await;
     let foreign = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/kr agent hook claude-code\"}]}]}}";
     std::fs::create_dir_all(setup.home.join(".claude")).expect("a directory");
     std::fs::write(setup.home.join(".claude/settings.json"), foreign).expect("writes");
@@ -638,7 +660,7 @@ async fn a_build_outside_a_store_stops_the_hooks_alone_and_leaves_the_persons_ho
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_remaining_hook_is_visible_in_both_removal_and_status() {
-    let setup = Setup::start().await;
+    let setup = Setup::start(Placement::Loose).await;
     let remove = ["remove", "--agent", "codex", "--scope", "user"];
     let status = ["status", "--agent", "codex", "--scope", "user"];
     setup.skill(&remove);
@@ -678,7 +700,7 @@ async fn a_remaining_hook_is_visible_in_both_removal_and_status() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removal_does_not_report_an_undo_for_a_pending_write() {
-    let setup = Setup::start().await;
+    let setup = Setup::start(Placement::Loose).await;
     let verb = |name: &str| setup.skill(&[name, "--agent", "codex", "--scope", "user"]);
     verb("install");
     let path = setup
@@ -739,7 +761,12 @@ async fn a_removal_does_not_report_an_undo_for_a_pending_write() {
 }
 
 async fn first_hook_report(install: bool, json: bool) {
-    let setup = Setup::start().await;
+    let setup = Setup::start(if install {
+        Placement::Store
+    } else {
+        Placement::Loose
+    })
+    .await;
     let path = setup.home.join(".codex/hooks.json");
     std::fs::create_dir_all(path.parent().expect("parent")).expect("settings");
     let original = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}"#;
@@ -752,6 +779,9 @@ async fn first_hook_report(install: bool, json: bool) {
     }
     let before = std::fs::read_to_string(&path).expect("read settings");
     assert!(before.contains("echo mine"));
+    if install {
+        assert_eq!(before.matches(" agent hook codex").count(), 5);
+    }
     std::fs::write(&path, before.replace("echo mine", command)).expect("edit the other hook");
     let mut args = vec!["skill", "remove", "--agent", "codex", "--scope", "user"];
     if json {
