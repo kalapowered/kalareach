@@ -192,7 +192,15 @@ fn session_runtime(processors: usize) -> std::io::Result<tokio::runtime::Runtime
         .build()
 }
 
-async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
+type WorkerResult = Result<(), Box<dyn std::error::Error>>;
+
+// Give both Tokio schedulers the same entry point for polling this large
+// future. The launcher thread still runs it to completion on its own runtime.
+fn run(arguments: Arguments) -> std::pin::Pin<Box<dyn Future<Output = WorkerResult>>> {
+    Box::pin(run_session(arguments))
+}
+
+async fn run_session(arguments: Arguments) -> WorkerResult {
     let session_id = SessionId::new(arguments.session);
     let environment_id = EnvironmentId::new(arguments.environment);
     let paths = HostPaths::new(&arguments.runtime_dir, &arguments.state_dir)?;
