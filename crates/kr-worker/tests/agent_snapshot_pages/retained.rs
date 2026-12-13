@@ -8,7 +8,7 @@ const LENGTH: usize = 48 * 1024;
 // Wait for the terminal itself. ConPTY can write a prefix before the shell
 // starts. Capture the exact cursor of the test bytes under the session lock.
 async fn ready_host() -> Host {
-    let host = serving_shell(Some(2048), "printf 'kr-retained-ready.'; exec cat").await;
+    let host = serving_shell(Some(2048), "printf 'kr-retained-ready.'; exec cat", false).await;
     common::produced(host.service.runtime(), b"kr-retained-ready.").await;
     assert!(host.service.attention_reader_for_tests().is_some());
     {
@@ -855,4 +855,115 @@ async fn a_busy_snapshot_retry_keeps_the_delivered_total() {
         "busy retry reset the delivered snapshot total: {bytes} bytes exceed {total}"
     );
     assert!(FIRST_SNAPSHOT_HOLDS.contains(&limit_at.expect("total continuation")));
+}
+
+// Let the first lease check pass. Hold the next one at the floor's path,
+// where it can wait on storage immediately before the transport write.
+async fn read_during_floor_lookup(held_summary: bool, pass: usize) {
+    use kr_ipc::clock::SharedClock as _;
+    use kr_protocol::session::{SessionReadParams, SessionReadResult};
+    use kr_protocol::worker::{LocalAccess, LocalBound};
+    use kr_worker::privacy::PrivacyGeneration;
+
+    let host = serving_shell(None, "exec cat", true).await;
+    let mut authority = daemon(&host, ReceiveLimits::default()).await;
+    let lease = LocalAccess {
+        sequence: U64::new(1),
+        bound: LocalBound::Until {
+            boot_deadline_ms: U64::new(
+                kr_ipc::clock::SystemSharedClock.boot_elapsed_ms() + 3_600_000,
+            ),
+            utc_deadline_ms: U64::new(kr_ipc::now_ms().get() + 3_600_000),
+        },
+    };
+    let accepted = within("announce lease", authority.announce_local_access(lease))
+        .await
+        .expect("lease");
+    assert_eq!(accepted.sequence.get(), 1);
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    name_and_command(&host, "private command");
+    let time = Arc::clone(host.service.runtime().session().time());
+    let args = ParamsValue::from_typed(&SessionReadParams {
+        session_id: host.session_id,
+    })
+    .expect("params");
+    let held = if held_summary {
+        Some(hold(&host).await)
+    } else {
+        None
+    };
+    let (arrived, go) = host.service.stall_read_reply();
+    send(&mut client, 7, Method::SessionRead, &args).await;
+    within("prepared", arrived).await.expect("stall");
+    if let Some(held) = held {
+        held.send(()).expect("release session");
+    }
+    let (looking, release) = time.arm_floor_look_stall(pass);
+    go.send(()).expect("release reply");
+    within("lease lookup", looking).await.expect("lookup");
+
+    let runtime = Arc::clone(host.service.runtime());
+    let (armed, ready) = tokio::sync::oneshot::channel();
+    let writer = tokio::task::spawn_blocking(move || {
+        let mut session = runtime.session();
+        let block =
+            rusqlite::Connection::open(session.config().journal_path.as_ref().expect("file"))
+                .expect("journal");
+        block.execute_batch("BEGIN IMMEDIATE").expect("writer lock");
+        let waiting = session
+            .journal_mut()
+            .expect("journal")
+            .signal_next_writer_lock_wait();
+        assert!(armed.send((block, waiting)).is_ok());
+        session
+            .enable_privacy(PrivacyGeneration::new(1), &mut [])
+            .expect("privacy");
+    });
+    let wait = std::time::Duration::from_secs(1);
+    let mut ready = ready;
+    let mut release = Some(release);
+    let (block, waiting) = match tokio::time::timeout(wait, &mut ready).await {
+        Ok(answer) => answer.expect("writer armed"),
+        Err(_) => {
+            drop(release.take());
+            within("writer after lookup", ready)
+                .await
+                .expect("armed late")
+        }
+    };
+    let reached =
+        matches!(tokio::time::timeout(wait, waiting).await, Ok(Ok(()))) && release.is_some();
+    drop(block);
+    if !reached {
+        drop(release.take());
+    }
+    within("write", writer).await.expect("writer");
+    drop(release);
+    let reply = within("answer", client.recv()).await;
+    drop(authority);
+    finish(host, client).await;
+    assert!(reached, "lease lookup blocked the privacy write");
+    let read: SessionReadResult = success(reply, 7).to_typed().expect("status");
+    assert_eq!(read.held, held_summary);
+    assert!(
+        read.session.application.is_none() && !read.last_command_block.is_present(),
+        "lease lookup allowed stale data"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn the_lease_lookup_before_a_held_status_write_does_not_block_privacy() {
+    read_during_floor_lookup(true, 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn the_lease_lookup_before_a_session_write_does_not_block_privacy() {
+    read_during_floor_lookup(false, 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn the_first_lease_check_leaves_the_session_and_publication_free() {
+    for held in [true, false] {
+        read_during_floor_lookup(held, 0).await;
+    }
 }

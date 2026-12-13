@@ -70,10 +70,10 @@ async fn host() -> Host {
 }
 
 async fn serving(buffer: Option<usize>) -> Host {
-    serving_shell(buffer, "exec cat").await
+    serving_shell(buffer, "exec cat", false).await
 }
 
-async fn serving_shell(buffer: Option<usize>, script: &str) -> Host {
+async fn serving_shell(buffer: Option<usize>, script: &str, floor: bool) -> Host {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let environment_id = temp.environment_id();
@@ -113,7 +113,12 @@ async fn serving_shell(buffer: Option<usize>, script: &str) -> Host {
         worker_endpoint: None,
         send_queue_bytes: 1024 * 1024,
         resident_bytes: 64 * 1024,
-        time: kr_worker::action::time::TimeSources::system(),
+        time: if floor {
+            kr_worker::action::time::TimeSources::system()
+                .with_floor(Arc::new(kr_ipc::floor::SharedFloor::in_process(0)))
+        } else {
+            kr_worker::action::time::TimeSources::system()
+        },
         launch_profile: kr_protocol::session::LaunchProfile::default(),
     };
     let journal_path = config.journal_path.clone().expect("the harness journals");

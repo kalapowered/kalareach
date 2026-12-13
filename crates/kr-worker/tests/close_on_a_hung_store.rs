@@ -150,14 +150,16 @@ impl Drop for Host {
     /// Stops the shell this fixture started, however the case ended.
     fn drop(&mut self) {
         if std::thread::panicking() {
-            // A failed case can leave the session lock poisoned.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if let Some(mut session) = self.runtime.session_within(CLOSURE_WAIT) {
-                    let _ = session.force_close();
-                }
-            }));
-            return;
+            // A poisoned lock must not turn an earlier failure into a double panic.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.finish()));
+        } else {
+            self.finish();
         }
+    }
+}
+
+impl Host {
+    fn finish(&self) {
         // A forced root exit starts the worker's timed drain. Keep the test
         // runtime alive until that task records the closure.
         tokio::task::block_in_place(|| {
@@ -183,9 +185,7 @@ impl Drop for Host {
             }
         });
     }
-}
 
-impl Host {
     fn ready(&self) -> std::path::PathBuf {
         self.marks.path().join("ready")
     }
@@ -2113,7 +2113,7 @@ async fn a_read_of_a_session_whose_close_is_underway_says_closing_from_the_domai
 async fn a_read_of_a_session_whose_close_is_underway_and_nothing_holds_takes_it() {
     let host = host().await;
     let mut reader = host.client().await;
-    let (acceptance, _gate) = host
+    let (acceptance, gate) = host
         .runtime
         .close(kr_protocol::session::ClosureReason::CloseRequested);
     assert!(acceptance.initiated, "the close was admitted");
@@ -2124,6 +2124,7 @@ async fn a_read_of_a_session_whose_close_is_underway_and_nothing_holds_takes_it(
             .expect("nothing holds the session once the close is admitted and its gate is kept"),
     );
     let (_, read) = read_within_its_bound(&mut reader, &host, "control closing").await;
+    gate.release();
     assert_eq!(read.session.state, SessionState::Closing);
     assert!(
         read.launch_profile.0.is_some(),
@@ -2530,5 +2531,30 @@ async fn an_event_snapshot_does_not_copy_the_foreground_script() {
     assert_eq!(
         host.runtime.session().summary().application,
         live.session.application
+    );
+}
+
+// Resume an unwind already in progress, so the test observes cleanup
+// without replacing the process-wide panic hook.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn teardown_during_unwinding_finishes_an_active_drain() {
+    let host = host().await;
+    let runtime = Arc::clone(&host.runtime);
+    let (accepted, gate) = runtime.close(kr_protocol::session::ClosureReason::CloseRequested);
+    assert!(accepted.initiated);
+    gate.release();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _host = host;
+        std::panic::resume_unwind(Box::new("fixture unwind"));
+    }))
+    .expect_err("the original panic propagates");
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"fixture unwind"));
+    assert!(
+        runtime
+            .session_within(CLOSURE_WAIT)
+            .expect("session")
+            .closure()
+            .is_some(),
+        "teardown returned before the drain finished"
     );
 }
