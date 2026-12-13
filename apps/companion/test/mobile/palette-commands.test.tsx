@@ -212,3 +212,18 @@ describe('commands without conversation service', () => {
     }, 15_000)
   }
 })
+
+it('reads the shared agent label on the session opening without pairing access', async () => {
+  const { port, controls } = fakeHost()
+  controls.reachAsPhone({ rights: [] })
+  controls.records.setTerminalCommands(SESSION_MAIN, 'listed')
+  controls.records.bindPlugin(SESSION_MAIN, 'kalareach/claude-code')
+  controls.standings.answerOpens(SESSION_MAIN, { ...SHARE_WITHOUT_LIVE_SCREEN, includes_live_screen: true })
+  render(<AppProvider port={port}><OnSession grantId={SHARE} /></AppProvider>)
+  expect(await screen.findByText('Claude Code commands', {}, { timeout: 8000 })).toBeInTheDocument()
+  const token = controls.standings.opens[0]?.opening
+  expect(token).toBeTruthy()
+  const reads = controls.standings.carried.filter((item) => item.command === 'launchSurface')
+  expect(reads.length).toBeGreaterThan(0)
+  expect(reads.every((item) => item.sessionId === SESSION_MAIN && item.opening === token)).toBe(true)
+})
