@@ -12,6 +12,8 @@ and [the method and authority table](README.md#the-method-and-authority-table) e
 The last column names the section that describes what the method does and links to its
 document.
 
+> The controller forwards `session.glance`, but the current worker provides no live state. Callers receive `not_available` with both times set to `null`. The controller omits sessions outside the caller's grant or without a known worker.
+
 ## Host and environment
 
 | Method | Effect | Ingress | Summary | Described in |

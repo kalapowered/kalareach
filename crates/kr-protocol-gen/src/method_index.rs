@@ -587,6 +587,8 @@ const HEADER: &[&str] = &[
     "and [the method and authority table](README.md#the-method-and-authority-table) explains its fields.",
     "The last column names the section that describes what the method does and links to its",
     "document.",
+    "",
+    "> The controller forwards `session.glance`, but the current worker provides no live state. Callers receive `not_available` with both times set to `null`. The controller omits sessions outside the caller's grant or without a known worker.",
 ];
 
 /// Returns the method index.
