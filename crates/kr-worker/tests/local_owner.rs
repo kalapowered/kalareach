@@ -1262,13 +1262,15 @@ impl Wired {
     /// Ends what this fixture started: asks for the session's close where the shell does not end
     /// with the session, and stops the task that serves the bridge.
     ///
-    /// The close is not waited for. On Windows the shell ends with the job that holds it when the
-    /// session is dropped, and a close would keep the session's journal open through its grace
-    /// period and its drain, longer than the removal of the directory is tried again.
-    fn close(&self) {
+    /// Wait for the Unix session to drain while Tokio still drives its timers.
+    /// On Windows the job ends the shell when the session drops.
+    async fn close(&self) {
         drop(kr_worker::testing::ClosedOnDrop::of(&self.runtime));
         if let Some((_, serving)) = self.bridge.as_ref() {
             serving.abort();
+        }
+        if cfg!(unix) {
+            within("session cleanup", self.runtime.wait_closed()).await;
         }
     }
 }
@@ -1502,7 +1504,7 @@ async fn a_local_caller_under_a_grant_is_drawn_the_live_screen_alone() {
     );
 
     drop(proxy);
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.50: the local owner is drawn the whole screen on either socket, and a paired device
@@ -1553,7 +1555,7 @@ async fn the_local_owner_is_drawn_the_whole_screen_and_a_device_the_live_screen(
     );
 
     drop((window, proxy, phone));
-    wired.close();
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1593,7 +1595,7 @@ async fn a_caller_under_a_grant_that_sent_no_history_scope_is_refused_the_retain
     assert!(refused.message.contains("retained history"), "{refused:?}");
 
     drop((proxy, phone));
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.50: the screen an issuer is shown before a share exists is the owner's read. A caller
@@ -1636,7 +1638,7 @@ async fn only_the_local_owner_previews_the_screen() {
     assert!(in_a_window.screen.0.is_some());
 
     drop((window, proxy));
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.49: the local owner reads the session's retained output on either socket, as it
@@ -1672,7 +1674,7 @@ async fn the_local_owner_reads_the_retained_history_on_either_socket() {
     );
 
     drop((window, proxy));
-    wired.close();
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1736,7 +1738,7 @@ async fn a_local_caller_under_a_grant_reads_the_last_command_only_inside_its_sco
     assert!(read.last_command_block.0.is_none(), "{read:?}");
 
     drop((proxy, phone));
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.49: the local owner reads the last command on either socket, as it always did.
@@ -1766,7 +1768,7 @@ async fn the_local_owner_reads_the_last_command_on_either_socket() {
     );
 
     drop((window, proxy));
-    wired.close();
+    wired.close().await;
 }
 
 /// Privacy mode removes a session's kept command records when it turns on: a command typed before
@@ -1796,7 +1798,7 @@ async fn a_command_typed_before_privacy_mode_is_not_served_while_it_is_on() {
 
     let read = wired.read_in(&mut window).await;
     drop(window);
-    wired.close();
+    wired.close().await;
     assert!(
         read.last_command_block.0.is_none(),
         "no command record is served while privacy mode is on: {read:?}"
@@ -1840,7 +1842,7 @@ async fn the_foreground_line_with_no_command_record_says_what_it_says_for_a_fres
         .foreground()
         .expect("the foreground is read")
         .answered;
-    wired.close();
+    wired.close().await;
     assert_eq!(
         after, fresh,
         "with the records removed the foreground line names no answer, as for a fresh session"
@@ -1868,7 +1870,7 @@ async fn the_foreground_line_names_the_answers_of_the_running_line_under_privacy
             session.last_command_block(),
         )
     };
-    wired.close();
+    wired.close().await;
     assert_eq!(
         foreground.answered,
         [("/bin/ls".to_owned(), bypass)],
@@ -1971,7 +1973,7 @@ async fn a_local_caller_under_a_grant_reads_only_the_questions_its_scope_admits(
         );
         drop(proxy);
     }
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.51: a worker says, in its answer to the daemon's hello, that it holds a question read
@@ -1998,7 +2000,7 @@ async fn a_worker_states_that_it_holds_a_question_read_to_its_scope() {
         );
     }
     drop(daemon);
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.51: the local owner reads every question, answered ones included, on either socket,
@@ -2027,7 +2029,7 @@ async fn the_local_owner_reads_every_question_on_either_socket() {
     );
 
     drop((window, proxy));
-    wired.close();
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2096,7 +2098,7 @@ async fn a_local_caller_under_a_grant_detaches_only_what_its_own_connection_made
     assert!(!wired.attached(its_own));
 
     drop((window, proxy));
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.41: the local owner detaches another window's attachment on either socket, and a
@@ -2174,7 +2176,7 @@ async fn the_local_owner_detaches_another_windows_attachment_and_a_device_does_n
     assert!(!wired.attached(second));
 
     drop((window, phone, proxy, other_window));
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.41: a detach a caller may not make is refused before anything changes, and so it is
@@ -2223,7 +2225,7 @@ async fn a_detach_refused_for_another_connections_attachment_is_recorded_as_reje
     }
 
     drop((window, proxy));
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.41, the control: a detach whose effect cannot be established once its dispatch
@@ -2296,7 +2298,7 @@ async fn a_detach_whose_succession_fails_after_its_marker_stays_unknown() {
     );
 
     drop(proxy);
-    wired.close();
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2349,7 +2351,7 @@ async fn an_attachment_the_empty_prompt_gesture_detaches_is_no_longer_counted_as
     );
 
     drop(proxy);
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.45: the empty-prompt gesture detaches an attachment made under a grant inside the
@@ -2384,7 +2386,7 @@ async fn the_empty_prompt_gesture_leaves_nothing_of_a_granted_attachment_behind(
     );
 
     drop(proxy);
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.45, the control: an attachment made under a grant that its own connection detaches
@@ -2427,7 +2429,7 @@ async fn a_granted_attachment_detached_through_the_service_at_the_prompt_is_let_
     );
 
     drop(proxy);
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.45: an authority revision takes the input lease from a caller the daemon heard on its
@@ -2468,7 +2470,7 @@ async fn a_revision_takes_the_lease_from_a_local_caller_under_a_grant() {
     );
 
     drop((authority, proxy));
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.45: an authority revision takes a paired device's lease and leaves the local owner's
@@ -2532,7 +2534,7 @@ async fn a_revision_takes_a_devices_lease_and_leaves_the_local_owners() {
     );
 
     drop((authority, phone, window, proxy));
-    wired.close();
+    wired.close().await;
 }
 
 /// The grant and the device [`device`] acts under.
@@ -2634,9 +2636,9 @@ impl Typing {
         self.wired.lease_holder() == Some(self.attachment)
     }
 
-    fn close(self) {
+    async fn close(self) {
         drop((self.authority, self.phone));
-        self.wired.close();
+        self.wired.close().await;
     }
 }
 
@@ -2683,7 +2685,7 @@ async fn a_revision_takes_the_lease_of_the_grants_and_devices_it_names_and_no_ot
         .revise_within(&mut typing.authority, 6, device_reach(5, devices_own_id()))
         .await;
     assert_eq!(typing.wired.lease_holder(), None, "the phone was named");
-    typing.close();
+    typing.close().await;
 }
 
 /// KR-REQ-10.45: a reach describes the revisions after its `since`, and a worker trusts it when it
@@ -2734,7 +2736,7 @@ async fn a_reach_is_trusted_by_a_worker_that_has_fenced_the_revision_it_follows_
         .revise_within(&mut typing.authority, 9, grant_reach(8, stranger_grant))
         .await;
     assert!(typing.holds_the_lease());
-    typing.close();
+    typing.close().await;
 }
 
 /// The rights and the capabilities of a phone that may take the size of the session.
@@ -2794,9 +2796,9 @@ impl Resizing {
         }
     }
 
-    fn close(self) {
+    async fn close(self) {
         drop((self.authority, self.phone, self.window));
-        self.wired.close();
+        self.wired.close().await;
     }
 }
 
@@ -2839,7 +2841,7 @@ async fn a_revision_takes_the_size_from_the_callers_it_names_and_from_no_other()
     // The owner's own window is nobody's grant: a revision of the whole host leaves it the size.
     sized.wired.revise(&mut sized.authority, 6).await;
     assert_eq!(sized.wired.size().0, Some(sized.windows));
-    sized.close();
+    sized.close().await;
 }
 
 /// The reach of the revisions after `since` when they withdrew these grants and no device.
@@ -2912,7 +2914,7 @@ async fn a_revision_takes_the_claim_it_names_and_leaves_the_owner_the_size() {
         "the first phone keeps the size: its grant was not named"
     );
     drop(second);
-    sized.close();
+    sized.close().await;
 }
 
 /// KR-REQ-10.45: a revision that names the grants of several claims takes all of them, the owner's
@@ -2938,7 +2940,7 @@ async fn a_revision_takes_every_claim_it_names_and_the_size_goes_to_one_it_does_
         "both grants were named, so the size is the owner's window's"
     );
     drop(second);
-    sized.close();
+    sized.close().await;
 }
 
 /// KR-REQ-10.50: a paired device is attached only under a grant whose history includes the live
@@ -2995,7 +2997,7 @@ async fn a_device_whose_grant_does_not_reach_the_live_screen_is_not_attached() {
         .await;
     assert_eq!(wired.runtime.session().attachments().len(), before + 1);
     drop((authority, phone));
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-10.45: a revision of the whole host takes the size from every caller under a grant, as
@@ -3017,7 +3019,7 @@ async fn a_revision_of_the_whole_host_takes_the_size_from_every_caller_under_a_g
             .is_some_and(|summary| !summary.claim_geometry),
         "the phone's claim is gone, and it is attached still"
     );
-    sized.close();
+    sized.close().await;
 }
 
 /// Holds the worker's dispatch boundary on a thread of its own until it is dropped.
@@ -3172,7 +3174,7 @@ async fn a_refused_revision_is_fenced_by_the_worker_for_the_reach_it_was_announc
         None,
         "revision 10 may have withdrawn the phone's grant"
     );
-    typing.close();
+    typing.close().await;
 }
 
 /// KR-REQ-10.45: an announcement of a revision the worker has already fenced, which the daemon
@@ -3203,7 +3205,7 @@ async fn a_refused_repeat_of_a_revision_already_fenced_widens_no_later_reach() {
         typing.holds_the_lease(),
         "revision 3 named a stranger's grant, and the repeat of revision 2 owed nothing"
     );
-    typing.close();
+    typing.close().await;
 }
 
 /// KR-REQ-10.45: the reaches of any number of revisions a worker was refused join into one, so
@@ -3234,7 +3236,7 @@ async fn the_reaches_of_many_refused_revisions_join_into_one() {
         typing.holds_the_lease(),
         "thirty-eight revisions named a stranger's grant"
     );
-    typing.close();
+    typing.close().await;
 }
 
 /// KR-REQ-10.45: a worker that was refused revisions for its dispatch boundary and then accepts an
@@ -3322,7 +3324,7 @@ async fn an_announcement_accepted_after_refused_ones_is_joined_to_what_was_refus
         typing.holds_the_lease(),
         "six revisions named a stranger's grant, and the repeat of the newest does not widen them"
     );
-    typing.close();
+    typing.close().await;
 }
 
 /// KR-REQ-10.45: a reach that names as many grants as a notice may carry reaches the worker over
@@ -3352,7 +3354,7 @@ async fn a_reach_of_the_most_names_a_notice_may_carry_is_read_by_the_worker() {
         Some(AuthorityRevision::new(3))
     );
     assert!(typing.holds_the_lease());
-    typing.close();
+    typing.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3406,7 +3408,7 @@ async fn a_local_caller_under_a_grant_cancels_its_own_intent_and_no_other() {
     cancelled(&wired.receipt(UNDER_A_GRANT, its_own));
 
     drop(proxy);
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-23.46: the local owner cancels another actor's intent on either socket, and a paired
@@ -3466,7 +3468,7 @@ async fn the_local_owner_cancels_another_actors_intent_and_a_device_does_not() {
     cancelled(&wired.receipt(ANOTHER_ACTOR, second));
 
     drop((phone, proxy, window));
-    wired.close();
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3789,7 +3791,7 @@ async fn keystrokes_typed_while_a_fence_holds_the_session_are_accepted_and_the_i
     );
 
     drop((authority, phone));
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-PERF-002: a keystroke whose authority has run out is refused at once and leaves the lease to
@@ -3833,7 +3835,7 @@ async fn a_keystroke_whose_authority_ran_out_leaves_the_lease_to_a_task_under_th
         }
     })
     .await;
-    typing.close();
+    typing.close().await;
 }
 
 /// Waits until the application's output, as the session retained it, holds `text`.
@@ -3957,7 +3959,7 @@ async fn a_revision_that_takes_a_lease_with_a_paste_open_has_the_paste_closed_at
         "the paste the lease left open was not closed: the application has {:?}",
         String::from_utf8_lossy(&handed(false))
     );
-    typing.close();
+    typing.close().await;
 }
 
 /// KR-PERF-002: the release a refused keystroke leaves to a task is for the lease it named.
@@ -4006,7 +4008,7 @@ async fn the_release_a_refused_keystroke_asks_for_leaves_a_newer_lease_alone() {
         !typing.holds_the_lease(),
         "and the release for the lease that stands ends it"
     );
-    typing.close();
+    typing.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4065,7 +4067,7 @@ async fn a_worker_that_cannot_hold_a_program_outside_a_job_refuses_the_request_b
         "no record says a program was started"
     );
     drop(proxy);
-    wired.close();
+    wired.close().await;
 }
 
 /// KR-REQ-07.63: a caller the worker's own reading places inside the session is refused a program
@@ -4163,7 +4165,7 @@ async fn a_caller_the_worker_finds_inside_the_session_is_refused_a_program_outsi
             .contains(&kr_worker::ownership::EXTERNAL_START_LIMIT.to_owned())),
         "no record says a program was started"
     );
-    wired.close();
+    wired.close().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4332,7 +4334,7 @@ async fn a_signal_from_a_caller_outside_the_session_is_refused_and_changes_nothi
             .any(|kind| kind == kr_worker::journal::AGENT_SIGNAL),
         "no signal row was journaled: {kinds:?}"
     );
-    wired.close();
+    wired.close().await;
 }
 
 /// The call of a signal is kept in the worker's database as the action's intent. The intent holds
@@ -4403,7 +4405,7 @@ async fn the_stored_intent_of_a_signal_holds_its_conversation_digest_and_no_byte
         !holds(&intents[0], &refused_source),
         "a refused call leaves nothing of its text"
     );
-    wired.close();
+    wired.close().await;
 }
 
 /// The receipt of a signal holds two digests of the call, and neither covers the wait's key: the
@@ -4433,7 +4435,7 @@ async fn the_digests_of_a_signals_receipt_do_not_cover_its_key() {
     let different = send_a_signal_on(&wired, &mut window, action, &call).await;
     let conflict = different.expect_err("another conversation under the same identifier");
     assert_eq!(conflict.code, ErrorCode::IdConflict, "{conflict:?}");
-    wired.close();
+    wired.close().await;
 }
 
 /// A caller whose place the worker cannot establish is not taken for one inside the session: the
@@ -4675,5 +4677,5 @@ async fn a_signal_from_a_caller_that_ends_while_it_is_bound_is_refused_and_appli
             .any(|kind| kind == kr_worker::journal::AGENT_SIGNAL),
         "no signal row was journaled for the refused call: {kinds:?}"
     );
-    wired.close();
+    wired.close().await;
 }
