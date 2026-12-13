@@ -33,6 +33,7 @@ use kr_protocol::skill::{
     AgentToolsRemoveResult, AgentToolsStatusResult, ChangeManifest, ChangeOperation, InstallIntent,
     InstallScope, InstalledFile, SERVER_NAME, SKILL_NAME, UnfinishedInstallation,
 };
+use kr_worker::broker::image::FileIdentity;
 use serde_json::{Value, json};
 
 use crate::catalogue::files::{
@@ -166,6 +167,10 @@ pub struct Installer {
     /// The command an agent runs to reach the tools.
     executable: String,
     #[cfg(test)]
+    before_server_commit: Option<fn(&Path)>,
+    #[cfg(test)]
+    after_server_commit: Option<fn(&Path)>,
+    #[cfg(test)]
     before_skill_write: Option<fn(&Path)>,
     #[cfg(test)]
     fault: Option<WriteFault>,
@@ -179,6 +184,10 @@ impl Installer {
             home,
             records,
             executable,
+            #[cfg(test)]
+            before_server_commit: None,
+            #[cfg(test)]
+            after_server_commit: None,
             #[cfg(test)]
             before_skill_write: None,
             #[cfg(test)]
@@ -215,7 +224,8 @@ impl Installer {
     /// name exists and was not written by this host.
     pub fn install(&self, params: &AgentToolsParams) -> Result<AgentToolsInstallResult> {
         let layout = self.layout(params)?;
-        let documents = self.check_before_writing(&layout, self.recorded(params)?.as_ref())?;
+        let InstallationWrites { documents, server } =
+            self.check_before_writing(&layout, self.recorded(params)?.as_ref())?;
         // A record an earlier build named differently is carried onto the name this one gives it,
         // here rather than in a read, so it happens once and under this mutation's own lock.
         self.migrate_records(params)?;
@@ -293,7 +303,7 @@ impl Installer {
             .pending
             .retain(|noted| !matches!(noted, ChangeOperation::CreateDirectory { .. }));
         self.write(params, &record)?;
-        if let Some(configuration) = layout.configuration.as_ref() {
+        if let Some((configuration, before)) = server {
             // The directory the document lives in is part of the installation when this host has
             // to create it, so it is recorded like any other change.
             if let Some(parent) = configuration.path.parent() {
@@ -305,20 +315,7 @@ impl Installer {
                     self.settle_directory(params, &mut record, &directory, operation)?;
                 }
             }
-            let planned = ChangeOperation::AddConfigurationEntry {
-                path: display(&configuration.path),
-                entry: format!("{}.{SERVER_NAME}", configuration.format.key()),
-                digest: self.planned_entry_digest(configuration, params.agent),
-                // Whether this host created the document is a fact about the first installation
-                // that wrote it, not about this one. A repair keeps what was recorded.
-                created_document: self.created_document(&record, &configuration.path)
-                    || !configuration.path.exists(),
-            };
-            self.confirm_existing(params, &mut record, &planned)?;
-            self.begin(params, &mut record, planned)?;
-            let written = self.write_entry(configuration, params.agent)?;
-            let written = self.keep_provenance(&record, written, &configuration.path);
-            self.finish(params, &mut record, written)?;
+            self.write_entry(params, &mut record, configuration, before)?;
         }
         // The hook elements of the agent's own settings, where this host writes any. A refusal of
         // this layer stops the hooks alone: it comes back as words for the person, and the
@@ -387,7 +384,7 @@ impl Installer {
                 .operations
                 .retain(|op| !same_target(op, &operation));
         } else {
-            self.confirm_existing(params, record, &operation)?;
+            self.confirm_existing(params, record, &operation, before.digest())?;
         }
         self.begin(params, record, operation.clone())?;
         #[cfg(test)]
@@ -461,6 +458,7 @@ impl Installer {
         params: &AgentToolsParams,
         record: &mut InstallationRecord,
         planned: &ChangeOperation,
+        present: Option<Digest256>,
     ) -> Result<()> {
         let Some(noted) = record
             .pending
@@ -471,23 +469,8 @@ impl Installer {
             return Ok(());
         };
         let holds = match &noted {
-            ChangeOperation::WriteFile { digest, .. } => matches!(
-                planned,
-                ChangeOperation::WriteFile { replaced_digest, .. }
-                    if replaced_digest.0 == Some(*digest)
-            ),
-            ChangeOperation::AddConfigurationEntry {
-                path,
-                entry,
-                digest,
-                ..
-            } => {
-                let key = entry
-                    .rsplit_once('.')
-                    .map_or(entry.as_str(), |(key, _)| key);
-                self.entry_digest_under(Path::new(path), key)? == Some(*digest)
-            }
-            // A directory is claimed when this host creates it, and never afterwards.
+            ChangeOperation::WriteFile { digest, .. }
+            | ChangeOperation::AddConfigurationEntry { digest, .. } => present == Some(*digest),
             ChangeOperation::CreateDirectory { .. } => false,
         };
         if !holds {
@@ -537,29 +520,6 @@ impl Installer {
                 } if names_path(recorded, path)
             )
         })
-    }
-
-    /// Keeps the first installation's record of whether this host created the document.
-    fn keep_provenance(
-        &self,
-        record: &InstallationRecord,
-        written: ChangeOperation,
-        path: &Path,
-    ) -> ChangeOperation {
-        match written {
-            ChangeOperation::AddConfigurationEntry {
-                path: entry_path,
-                entry,
-                digest,
-                created_document,
-            } => ChangeOperation::AddConfigurationEntry {
-                path: entry_path,
-                entry,
-                digest,
-                created_document: created_document || self.created_document(record, path),
-            },
-            other => other,
-        }
     }
 
     /// Returns the digest the configuration entry will have once it is written.
@@ -868,35 +828,98 @@ impl Installer {
         entry
     }
 
-    /// Adds the server entry to an agent's configuration, leaving its other settings alone.
+    /// Only a claim that predates this attempt can authorise replacement.
     fn write_entry(
         &self,
+        params: &AgentToolsParams,
+        record: &mut InstallationRecord,
         configuration: &Configuration,
-        agent: AgentTarget,
-    ) -> Result<ChangeOperation> {
-        let created_document = !configuration.path.exists();
-        if let Some(parent) = configuration.path.parent()
-            && !parent.exists()
-        {
-            std::fs::create_dir_all(parent).map_err(storage)?;
-        }
-        // A shared document gets the same entry whichever agent's installation writes it, so the
-        // deadline an individual agent would declare is left out of one.
-        let declaring = (!configuration.shared).then_some(agent);
-        let digest = match configuration.format {
-            Format::CodexToml => self.write_toml_entry(&configuration.path, declaring)?,
-            format => self.write_json_entry(&configuration.path, format, declaring)?,
-        };
-        Ok(ChangeOperation::AddConfigurationEntry {
-            path: display(&configuration.path),
-            entry: format!("{}.{SERVER_NAME}", configuration.format.key()),
+        mut before: ServerDocument,
+    ) -> Result<()> {
+        let path = &configuration.path;
+        let key = configuration.format.key();
+        let present = Self::entry_digest(path, key, before.text.as_deref())?;
+        let digest = self.planned_entry_digest(configuration, params.agent);
+        let mut operation = ChangeOperation::AddConfigurationEntry {
+            path: display(path),
+            entry: format!("{key}.{SERVER_NAME}"),
             digest,
-            created_document,
-        })
+            created_document: before.text.is_none(),
+        };
+        if present.is_none() {
+            // A missing entry ends any old claim, even if an identical entry appears later.
+            record
+                .manifest
+                .operations
+                .retain(|op| !same_target(op, &operation));
+            record.pending.retain(|op| !same_target(op, &operation));
+            self.write(params, record)?;
+        } else {
+            self.confirm_existing(params, record, &operation, present)?;
+            if let ChangeOperation::AddConfigurationEntry {
+                created_document, ..
+            } = &mut operation
+            {
+                *created_document = self.created_document(record, path);
+            }
+        }
+        // Installation may have created missing directories since preflight.
+        let parents = self.server_parents(path)?;
+        if !parents.starts_with(&before.parents) {
+            return Err(configuration_changed(path));
+        }
+        before.parents = parents;
+        let declaring = (!configuration.shared).then_some(params.agent);
+        let text = before.text.as_deref();
+        let edited = match configuration.format {
+            Format::CodexToml => {
+                Some(self.toml_entry(path, declaring, text.unwrap_or_default())?)
+            }
+            format => self.json_entry(path, format, declaring, text)?,
+        };
+        // A shared entry that needs no change still has to be the file we inspected.
+        before.verify(self, path)?;
+        let Some(edited) = edited else {
+            if present != Some(digest) {
+                return Err(configuration_changed(path));
+            }
+            return self.finish(params, record, operation);
+        };
+        self.begin(params, record, operation.clone())?;
+        let changed = || self.server_changed(path, &before);
+        let failure = match write_atomically_reporting(path, edited.as_bytes(), PRIVATE, &changed) {
+            Ok(true) => {
+                #[cfg(test)]
+                if let Some(after) = self.after_server_commit {
+                    after(path);
+                }
+                // A save after the rename cannot supply the digest we claim.
+                let written = self.server_document(path);
+                match written {
+                    Ok(found)
+                        if found.parents == before.parents
+                            && found.text.as_deref() == Some(edited.as_str())
+                            && Self::entry_digest(path, key, found.text.as_deref())?
+                                == Some(digest) =>
+                    {
+                        return self.finish(params, record, operation);
+                    }
+                    Ok(_) => configuration_changed(path),
+                    Err(error) => error,
+                }
+            }
+            // The rename happened. Keep the note until recovery accounts for it.
+            Err(WriteFailure::Unsynced(error)) => return Err(error),
+            Err(WriteFailure::Checked(error)) => error,
+            Err(WriteFailure::System(error)) => storage(error),
+            Ok(false) => configuration_changed(path),
+        };
+        record.pending.retain(|op| !same_target(op, &operation));
+        self.write(params, record)?;
+        Err(failure)
     }
 
-    fn write_toml_entry(&self, path: &Path, agent: Option<AgentTarget>) -> Result<Digest256> {
-        let text = read_to_string(path)?.unwrap_or_default();
+    fn toml_entry(&self, path: &Path, agent: Option<AgentTarget>, text: &str) -> Result<String> {
         let mut document: toml_edit::DocumentMut = text.parse().map_err(|error| {
             ControllerError::InvalidArgument(format!("{}: {error}", display(path)))
         })?;
@@ -910,9 +933,6 @@ impl Installer {
             ))
         })?;
         table.set_implicit(true);
-        if table.contains_key(SERVER_NAME) {
-            self.guard_existing(path, Format::CodexToml)?;
-        }
         let mut entry = toml_edit::Table::new();
         entry["command"] = toml_edit::value(self.executable.clone());
         let mut args = toml_edit::Array::new();
@@ -931,66 +951,52 @@ impl Installer {
             entry["env"] = toml_edit::value(environment);
         }
         table.insert(SERVER_NAME, toml_edit::Item::Table(entry));
-        write_atomically(path, document.to_string().as_bytes(), PRIVATE)?;
-        self.entry_digest_under(path, Format::CodexToml.key())?
-            .ok_or_else(|| {
-                ControllerError::InvalidArgument(format!(
-                    "{} did not keep the entry",
-                    display(path)
-                ))
-            })
+        Ok(document.to_string())
     }
 
-    /// Adds the server entry to a JSON document, one member spliced in and every other byte kept,
-    /// and returns its digest.
-    ///
-    /// An entry this host wrote that is already there is replaced in its place, and left alone
-    /// when it already says what this installation would write.
-    fn write_json_entry(
+    /// Splices one member into a JSON document, or returns None for an unchanged entry.
+    fn json_entry(
         &self,
         path: &Path,
         format: Format,
         agent: Option<AgentTarget>,
-    ) -> Result<Digest256> {
+        original: Option<&str>,
+    ) -> Result<Option<String>> {
         let key = format.key();
         let members = [key, SERVER_NAME];
         let value = self.entry_value(format, agent);
         let entry = value.to_string();
-        let edited = match read_exact(path)? {
+        let edited = match original {
             // A document this host creates holds the entry and the container on the way to it.
             None => {
                 let text = serde_json::to_string_pretty(&json!({ key: { SERVER_NAME: value } }))
                     .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
                 Some(format!("{text}\n"))
             }
-            Some((text, document)) => {
+            Some(text) => {
+                let document =
+                    json::Document::read(text).map_err(|reason| not_exact(path, &reason))?;
                 let present = document
-                    .value_at(&text, &members)
+                    .value_at(text, &members)
                     .map_err(|_| not_servers(key, path))?;
                 match present {
                     None => Some(
-                        json::insert(&text, &members, &entry)
+                        json::insert(text, &members, &entry)
                             .map_err(|reason| not_exact(path, &reason))?
                             .text,
                     ),
                     Some(present) => {
-                        self.guard_existing(path, format)?;
                         let unchanged = serde_json::from_str::<Value>(present)
                             .is_ok_and(|present| present == value);
                         (!unchanged)
-                            .then(|| json::replace(&text, &members, &entry))
+                            .then(|| json::replace(text, &members, &entry))
                             .transpose()
                             .map_err(|reason| not_exact(path, &reason))?
                     }
                 }
             }
         };
-        if let Some(edited) = edited {
-            write_atomically(path, edited.as_bytes(), PRIVATE)?;
-        }
-        self.entry_digest_under(path, key)?.ok_or_else(|| {
-            ControllerError::InvalidArgument(format!("{} did not keep the entry", display(path)))
-        })
+        Ok(edited)
     }
 
     /// Reads what a removal would work from, refusing everything it cannot do.
@@ -1050,11 +1056,11 @@ impl Installer {
 
     /// What an installation that `recorded` describes would not do to the agent's tree, read
     /// from the tree.
-    fn check_before_writing(
+    fn check_before_writing<'a>(
         &self,
-        layout: &Layout,
+        layout: &'a Layout,
         recorded: Option<&InstallationRecord>,
-    ) -> Result<Vec<SkillWrite>> {
+    ) -> Result<InstallationWrites<'a>> {
         let mut documents = Vec::new();
         for (name, contents) in files() {
             let path = layout.skills.join(name);
@@ -1092,22 +1098,23 @@ impl Installer {
                 before,
             });
         }
-        if let Some(configuration) = layout.configuration.as_ref() {
-            self.guard_existing(&configuration.path, configuration.format)?;
-            // The container the entry goes into, not only the entry. A document whose server
-            // container is something other than a table is refused here rather than after the
-            // skill files have been written.
-            self.check_container(configuration)?;
-            guard_access_controls(&configuration.path, CONFIGURATION_BY_HAND)?;
-        }
-        Ok(documents)
+        let server = if let Some(configuration) = layout.configuration.as_ref() {
+            let path = &configuration.path;
+            let before = self.server_document(path)?;
+            if let Some(text) = before.text.as_deref() {
+                self.check_container(configuration, text)?;
+                self.guard_existing(path, configuration.format, text)?;
+                guard_access_controls(path, CONFIGURATION_BY_HAND)?;
+            }
+            Some((configuration, before))
+        } else {
+            None
+        };
+        Ok(InstallationWrites { documents, server })
     }
 
     /// Refuses a configuration document this installation could not finish writing.
-    fn check_container(&self, configuration: &Configuration) -> Result<()> {
-        let Some(text) = read_to_string(&configuration.path)? else {
-            return Ok(());
-        };
+    fn check_container(&self, configuration: &Configuration, text: &str) -> Result<()> {
         let path = &configuration.path;
         let key = configuration.format.key();
         if configuration.format == Format::CodexToml {
@@ -1124,16 +1131,16 @@ impl Installer {
             }
             return Ok(());
         }
-        let document = json::Document::read(&text).map_err(|reason| not_exact(path, &reason))?;
+        let document = json::Document::read(text).map_err(|reason| not_exact(path, &reason))?;
         document
-            .value_at(&text, &[key, SERVER_NAME])
+            .value_at(text, &[key, SERVER_NAME])
             .map_err(|_| not_servers(key, path))?;
         Ok(())
     }
 
     /// Refuses to replace an entry this host did not write.
-    fn guard_existing(&self, path: &Path, format: Format) -> Result<()> {
-        let Some(present) = self.entry_digest_under(path, format.key())? else {
+    fn guard_existing(&self, path: &Path, format: Format, text: &str) -> Result<()> {
+        let Some(present) = Self::entry_digest(path, format.key(), Some(text))? else {
             return Ok(());
         };
         if self.records_hold(path, format.key(), &present)? {
@@ -1236,7 +1243,11 @@ impl Installer {
     /// document that happens to hold two server containers must not have one of them answer for
     /// the other.
     fn entry_digest_under(&self, path: &Path, key: &str) -> Result<Option<Digest256>> {
-        let Some(text) = read_to_string(path)? else {
+        Self::entry_digest(path, key, self.server_document(path)?.text.as_deref())
+    }
+
+    fn entry_digest(path: &Path, key: &str, text: Option<&str>) -> Result<Option<Digest256>> {
+        let Some(text) = text else {
             return Ok(None);
         };
         if path
@@ -1252,9 +1263,9 @@ impl Installer {
                 .and_then(|servers| servers.get(SERVER_NAME));
             return Ok(entry.map(|entry| digest_of(entry.to_string().trim().as_bytes())));
         }
-        let document = json::Document::read(&text).map_err(|reason| not_exact(path, &reason))?;
+        let document = json::Document::read(text).map_err(|reason| not_exact(path, &reason))?;
         // A container that is not an object holds no entry of this host's.
-        let Ok(Some(entry)) = document.value_at(&text, &[key, SERVER_NAME]) else {
+        let Ok(Some(entry)) = document.value_at(text, &[key, SERVER_NAME]) else {
             return Ok(None);
         };
         let entry: Value = serde_json::from_str(entry).map_err(|error| {
@@ -1272,7 +1283,9 @@ impl Installer {
         created_document: bool,
         params: &AgentToolsParams,
     ) -> Result<Removal> {
-        let Some(present) = self.entry_digest_under(path, key)? else {
+        let before = self.server_document(path)?;
+        let text = before.text.as_deref().unwrap_or_default();
+        let Some(present) = Self::entry_digest(path, key, before.text.as_deref())? else {
             return Ok(Removal::Kept("it is already gone".to_owned()));
         };
         if present != digest {
@@ -1294,11 +1307,10 @@ impl Installer {
                 params.scope
             )));
         }
-        if path
+        let edited = if path
             .extension()
             .is_some_and(|extension| extension == "toml")
         {
-            let text = read_to_string(path)?.unwrap_or_default();
             let mut document: toml_edit::DocumentMut = text.parse().map_err(|error| {
                 ControllerError::InvalidArgument(format!("{}: {error}", display(path)))
             })?;
@@ -1313,9 +1325,8 @@ impl Installer {
             // nobody's business but the author's, and an empty-looking table is not evidence the
             // file holds nothing of theirs. The JSON branch below can delete one because it reads
             // the document exactly and can see that it holds nothing at all.
-            write_atomically(path, document.to_string().as_bytes(), PRIVATE)?;
+            document.to_string()
         } else {
-            let text = read_to_string(path)?.unwrap_or_default();
             // Only the entry the record names, the one member it spliced in. In a document this
             // host created, whose container it made too, the container goes with the entry when
             // nothing else is left in it; in anybody else's the container stays, as the TOML table
@@ -1328,17 +1339,29 @@ impl Installer {
                 0
             };
             let edited =
-                json::remove(&text, &members, made).map_err(|reason| not_exact(path, &reason))?;
+                json::remove(text, &members, made).map_err(|reason| not_exact(path, &reason))?;
             let empty = json::Document::read(&edited).is_ok_and(|document| document.is_empty());
             if created_document && empty {
                 // This host created the document and nothing else was ever added to it.
+                if self.server_changed(path, &before)? {
+                    return Err(configuration_changed(path));
+                }
                 std::fs::remove_file(path).map_err(storage)?;
                 if let Some(parent) = path.parent() {
                     sync_directory(parent, NameKind::File)?;
                 }
                 return Ok(Removal::Removed);
             }
-            write_atomically(path, edited.as_bytes(), PRIVATE)?;
+            edited
+        };
+        before.verify(self, path)?;
+        if !crate::catalogue::files::write_atomically_unless(
+            path,
+            edited.as_bytes(),
+            PRIVATE,
+            &|| self.server_changed(path, &before),
+        )? {
+            return Err(configuration_changed(path));
         }
         Ok(Removal::Removed)
     }
@@ -2702,6 +2725,11 @@ fn names_path(recorded: &str, path: &Path) -> bool {
 
 const SKILL_ACCESS_REMEDY: &str = "move the file aside before installing";
 
+struct InstallationWrites<'a> {
+    documents: Vec<SkillWrite>,
+    server: Option<(&'a Configuration, ServerDocument)>,
+}
+
 struct SkillWrite {
     path: PathBuf,
     contents: &'static str,
@@ -2786,27 +2814,158 @@ fn files() -> [(&'static str, &'static str); 3] {
     ]
 }
 
+/// One read supplies both the ownership check and the edit. Directory times change
+/// as we create the package and temporary files, so compare only directory identities.
+#[derive(PartialEq, Eq)]
+struct ServerDocument {
+    parents: Vec<(u64, u128)>,
+    identity: Option<FileIdentity>,
+    text: Option<String>,
+}
+
+fn configuration_changed(path: &Path) -> ControllerError {
+    ControllerError::PermissionDenied {
+        detail: format!("{} changed while this host was updating it", display(path)),
+    }
+}
+
+fn configuration_link(path: &Path) -> ControllerError {
+    ControllerError::PermissionDenied {
+        detail: format!(
+            "{} is not an ordinary configuration file or directory; {CONFIGURATION_BY_HAND}",
+            display(path)
+        ),
+    }
+}
+
+impl ServerDocument {
+    fn verify(&self, installer: &Installer, path: &Path) -> Result<()> {
+        if self.changed(installer, path)? {
+            return Err(configuration_changed(path));
+        }
+        Ok(())
+    }
+
+    fn changed(&self, installer: &Installer, path: &Path) -> Result<bool> {
+        if installer.server_document(path)? != *self {
+            return Ok(true);
+        }
+        if self.identity.is_some() {
+            guard_access_controls(path, CONFIGURATION_BY_HAND)?;
+        }
+        Ok(false)
+    }
+}
+
+impl Installer {
+    fn server_changed(&self, path: &Path, before: &ServerDocument) -> Result<bool> {
+        #[cfg(test)]
+        if let Some(save) = self.before_server_commit {
+            save(path);
+        }
+        before.changed(self, path)
+    }
+
+    fn server_parents(&self, path: &Path) -> Result<Vec<(u64, u128)>> {
+        let mut result = Vec::new();
+        let Some(parent) = path.parent() else {
+            return Err(configuration_link(path));
+        };
+        // A project stores its configuration directly in the project or one directory below it.
+        let root = if parent.starts_with(&self.home) {
+            self.home.as_path()
+        } else if parent.ends_with(".codex") || parent.ends_with(".gemini") {
+            parent.parent().unwrap_or(parent)
+        } else {
+            parent
+        };
+        let directories: Vec<_> = parent
+            .ancestors()
+            .take_while(|dir| dir.starts_with(root))
+            .collect();
+        for directory in directories.into_iter().rev() {
+            let metadata = match std::fs::symlink_metadata(directory) {
+                Ok(metadata) if metadata.is_dir() => metadata,
+                Ok(_) => return Err(configuration_link(directory)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => return Err(storage(error)),
+            };
+            #[cfg(unix)]
+            let id = FileIdentity::of(&metadata);
+            #[cfg(windows)]
+            let id = {
+                use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+                const REPARSE_POINT: u32 = 0x400;
+                const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+                const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                const READ_ATTRIBUTES: u32 = 0x80;
+                if metadata.file_attributes() & REPARSE_POINT != 0 {
+                    return Err(configuration_link(directory));
+                }
+                let handle = std::fs::OpenOptions::new()
+                    .access_mode(READ_ATTRIBUTES)
+                    .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
+                    .open(directory)
+                    .map_err(storage)?;
+                FileIdentity::of_file(&handle).map_err(storage)?
+            };
+            result.push((id.device, id.inode));
+        }
+        Ok(result)
+    }
+
+    fn server_document(&self, path: &Path) -> Result<ServerDocument> {
+        use std::io::Read as _;
+
+        let parents = self.server_parents(path)?;
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+                    if metadata.nlink() != 1 {
+                        return Err(configuration_link(path));
+                    }
+                }
+            }
+            Ok(_) => return Err(configuration_link(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(ServerDocument {
+                    parents,
+                    identity: None,
+                    text: None,
+                });
+            }
+            Err(error) => return Err(storage(error)),
+        }
+        let file = kr_ipc::install::open_regular_file(path).map_err(storage)?;
+        let identity = FileIdentity::of_file(&file).map_err(storage)?;
+        let mut text = String::new();
+        (&file)
+            .take(identity.size.saturating_add(1))
+            .read_to_string(&mut text)
+            .map_err(storage)?;
+        let named = kr_ipc::install::open_regular_file(path).map_err(storage)?;
+        if text.len() as u64 != identity.size
+            || FileIdentity::of_file(&named).map_err(storage)? != identity
+            || self.server_parents(path)? != parents
+        {
+            return Err(configuration_changed(path));
+        }
+        Ok(ServerDocument {
+            parents,
+            identity: Some(identity),
+            text: Some(text),
+        })
+    }
+}
+
 fn read_to_string(path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(storage(error)),
     }
-}
-
-/// Reads a JSON configuration document exactly, with the place of every member, or `None` when
-/// there is none.
-///
-/// The document is somebody's, so it is edited one member at a time with every other byte kept.
-/// A document this reader cannot read exactly is refused, naming it and why: one that names a
-/// member twice in any object among them, because which of the two a reader keeps is the reader's
-/// choice.
-fn read_exact(path: &Path) -> Result<Option<(String, json::Document)>> {
-    let Some(text) = read_to_string(path)? else {
-        return Ok(None);
-    };
-    let document = json::Document::read(&text).map_err(|reason| not_exact(path, &reason))?;
-    Ok(Some((text, document)))
 }
 
 /// The refusal of a JSON document this host cannot edit exactly.
