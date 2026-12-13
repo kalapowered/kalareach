@@ -1115,6 +1115,16 @@ fn start_printing(
     let mut config = config_at(temp, session_id, journal);
     config.shell =
         kr_worker::testing::posix_script("printf 'printed before any notice\\n'; sleep 30");
+    launch(config, privacy)
+}
+
+fn launch(
+    config: SessionConfig,
+    privacy: kr_protocol::worker::PrivacyLaunch,
+) -> Result<
+    std::sync::Arc<kr_worker::runtime::SessionRuntime>,
+    Box<kr_worker::runtime::LaunchFailure>,
+> {
     kr_worker::runtime::start_or_record(
         config,
         kr_protocol::session::SessionEnvironmentSources {
@@ -2825,4 +2835,102 @@ fn a_late_enable_does_not_overwrite_a_repaired_newer_record() {
         .disable_privacy(PrivacyGeneration::new(4))
         .expect("matching notice");
     assert_eq!(session.retained_output_bytes(), 4096);
+}
+
+fn marker_config(temp: &kr_ipc::testing::TempHost, id: SessionId) -> SessionConfig {
+    let mut config = config_at(temp, id, temp.environment().journal_database(id));
+    let marker = kr_worker::testing::shell_quoted(&temp.root().join("second-shell"));
+    config.shell =
+        kr_worker::testing::posix_script(&format!("printf started > {marker}; sleep 30"));
+    config
+}
+
+async fn refuse_root(
+    temp: &kr_ipc::testing::TempHost,
+    id: SessionId,
+    privacy: kr_protocol::worker::PrivacyLaunch,
+) {
+    let failure = match launch(marker_config(temp, id), privacy) {
+        Err(failure) => failure,
+        Ok(runtime) => {
+            end(&runtime).await;
+            panic!("occupied session started another shell");
+        }
+    };
+    assert!(!failure.shell_may_run && failure.closure.is_none());
+    assert!(!temp.root().join("second-shell").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_launch_cannot_recover_or_replace_the_original_journal() {
+    let (temp, mut session) = session_on_disk();
+    let id = session.id();
+    let pending = submission(31);
+    session.journal_mut().unwrap().accept(&pending).unwrap();
+    let journal = session.journal().unwrap();
+    let original = journal.read_privacy().unwrap();
+    let before = journal.read(actor(), pending.action_id).unwrap().unwrap();
+    drop(session);
+    std::fs::remove_dir_all(temp.environment().session_spool(id)).expect("lost spool");
+    refuse_root(&temp, id, launched(0, false)).await;
+    assert!(
+        !temp.environment().session_spool(id).exists(),
+        "a journal alone precludes a new execution"
+    );
+    let journal =
+        kr_worker::journal::Journal::open_read_only(temp.environment().journal_database(id))
+            .unwrap();
+    assert_eq!(journal.read_privacy().unwrap(), original);
+    assert_eq!(
+        journal.read(actor(), pending.action_id).unwrap(),
+        Some(before)
+    );
+    assert!(journal.read_session(id).unwrap().is_none());
+    assert!(journal.read_closure(id).unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_spool_is_not_a_new_execution_even_at_zero() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let id = SessionId::new(kr_ipc::new_uuid());
+    let path = temp.environment().journal_database(id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let spool = temp.environment().session_spool(id);
+    std::fs::create_dir_all(&spool).unwrap();
+    refuse_root(&temp, id, launched(0, false)).await;
+    assert!(!path.exists());
+    std::fs::write(spool.join("boundary"), b"broken").unwrap();
+    refuse_root(&temp, id, launched(0, false)).await;
+    assert_eq!(std::fs::read(spool.join("boundary")).unwrap(), b"broken");
+    assert!(!path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runtime_cannot_restart_a_zero_output_session() {
+    let (temp, session) = session_on_disk();
+    let id = session.id();
+    drop(session);
+    let result = kr_worker::runtime::start(
+        marker_config(&temp, id),
+        std::sync::Arc::new(kr_ipc::clock::SystemSharedClock),
+    );
+    if let Ok(runtime) = result {
+        end(&runtime).await;
+        panic!("runtime restarted an existing session");
+    }
+    assert!(!temp.root().join("second-shell").exists());
+}
+
+#[test]
+fn a_session_opened_for_recovery_cannot_launch_a_shell() {
+    let (temp, session) = session_on_disk();
+    let id = session.id();
+    drop(session);
+    let mut recovered = Session::open(marker_config(&temp, id)).unwrap();
+    if recovered.launch().is_ok() {
+        recovered.end_launched_shell(std::time::Duration::from_secs(10));
+        panic!("recovery allowed a second root");
+    }
+    assert!(recovered.closure().is_none());
+    assert!(!temp.root().join("second-shell").exists());
 }
