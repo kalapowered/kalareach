@@ -474,6 +474,7 @@ fn watch_suspension(app: &tauri::AppHandle) {
         let handle = app.clone();
         window.on_window_event(move |event| match event {
             tauri::WindowEvent::Suspended => {
+                launch::pause_shortcuts(&handle);
                 if let Ok(device) = handle.state::<AppState>().device() {
                     device.suspend();
                 }
@@ -502,6 +503,7 @@ fn watch_suspension(app: &tauri::AppHandle) {
         // the background still reaches the device after the window was made again.
         #[cfg(debug_assertions)]
         eprintln!("KalaReach scene probe (rust): the background entry reached the device");
+        launch::pause_shortcuts(&handle);
         handle.state::<AppState>().background();
         if let Ok(device) = handle.state::<AppState>().device() {
             device.suspend();

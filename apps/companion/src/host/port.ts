@@ -2415,6 +2415,8 @@ export interface HostPort {
    * is registered, with the function that stops it.
    */
   onStanding(listener: (event: StandingEvent) => void): Promise<() => void>
+  /** New local generation after a phone pause. It can only cancel a pending shortcut. */
+  onShortcutPause(listener: (foreground: number) => void): Promise<() => void>
 
   hostInfo(): Promise<HostInfoResult>
   environmentList(): Promise<EnvironmentListResult>
@@ -3798,7 +3800,7 @@ export interface TerminalView {
  * of a release that does not serve the read, or so is its session's worker.
  */
 export type LaunchSurfaceReading =
-  | { readonly state: 'served'; readonly surface: ShellLaunchSurfaceResult }
+  | { readonly state: 'served'; readonly surface: ShellLaunchSurfaceResult; readonly foreground?: number }
   | { readonly state: 'not_served' }
 
 /**
@@ -3823,6 +3825,8 @@ export type LaunchCommandsReading =
  * buffer revision of the read the button was drawn from. The session is the view's own.
  */
 export interface LaunchPress {
+  /** Only a pending Chat shortcut carries the local generation of its palette read. */
+  readonly expected_foreground?: number
   readonly command: ShellLaunchSurfaceResult['offers'][number]['command']
   readonly expected_prompt_generation: string
   readonly expected_buffer_revision: string

@@ -73,6 +73,7 @@ import {
   failureMessage,
   failureRetry,
   failureWords,
+  watch,
   type SessionSubject
 } from '../../host/port'
 import {
@@ -1143,6 +1144,25 @@ export function MobileSession({
     onLaunched: focusProgram,
     say
   })
+  const { interrupt } = start
+  useLayoutEffect(() => {
+    // Observe each change. A loss and recovery can share a React render.
+    const check = (state = port.connectionLatest(), resynced = false) => {
+      const record = openings.get(sessionId)
+      if (
+        resynced || !state?.connected || record?.token !== token ||
+        !rightsOf(record, state.rights)?.includes('terminal.input')
+      ) interrupt()
+    }
+    const stopOpening = openings.subscribe(check)
+    const stopConnection = port.watchConnection(check, () => interrupt())
+    const pauses = watch([port.onShortcutPause(interrupt)])
+    return () => {
+      stopOpening()
+      stopConnection()
+      pauses.stop()
+    }
+  }, [interrupt, openings, port, sessionId, token])
   // What the bound agent says of its own terminal commands: the read is of the instance that is live now, and the
   // agent's name is the one its start control shows.
   const terminalRead = session.agent.terminalCommands

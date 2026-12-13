@@ -8,6 +8,8 @@
 //! input can have a launch accepted. The page names the command to install and the prompt it was
 //! drawn at; the session is the view's own and no other.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use kr_protocol::ids::SessionId;
 use kr_protocol::launch_commands::ShellLaunchCommandsListResult;
 use kr_protocol::root::{
@@ -15,6 +17,29 @@ use kr_protocol::root::{
     ShellLaunchSurfaceResult,
 };
 use serde::{Deserialize, Serialize};
+
+// The native view can dequeue a launch before the page receives a pause event.
+// A generation can only veto a shortcut. It never goes to the host.
+static FOREGROUND: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn foreground() -> u32 {
+    FOREGROUND.load(Ordering::SeqCst)
+}
+
+#[cfg(mobile)]
+pub(crate) fn pause_shortcuts(app: &tauri::AppHandle) {
+    use tauri::Emitter as _;
+
+    let next = FOREGROUND.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let _ = app.emit("kr://shortcut-paused", next);
+}
+
+#[derive(Serialize)]
+pub(crate) struct PaletteRead {
+    pub foreground: u32,
+    #[serde(flatten)]
+    pub answer: LaunchSurfaceAnswer,
+}
 
 /// What a read of a launch surface came to, as the page is told.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -80,6 +105,8 @@ impl std::fmt::Debug for LaunchCommandsAnswer {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Press {
+    /// Local generation observed by Chat. Direct terminal actions have no pending shortcut.
+    pub expected_foreground: Option<u32>,
     /// What to install in the editor.
     pub command: LaunchCommand,
     /// The prompt generation the read named.
@@ -91,13 +118,48 @@ pub struct Press {
 impl Press {
     /// The launch for `session_id`.
     #[must_use]
-    pub fn for_session(self, session_id: SessionId) -> ShellLaunchParams {
-        ShellLaunchParams {
+    pub(crate) fn for_session(
+        self,
+        session_id: SessionId,
+        current: u32,
+    ) -> Option<ShellLaunchParams> {
+        if self
+            .expected_foreground
+            .is_some_and(|expected| expected != current)
+        {
+            return None;
+        }
+        Some(ShellLaunchParams {
             session_id,
             command: self.command,
             expected_prompt_generation: self.expected_prompt_generation,
             expected_buffer_revision: self.expected_buffer_revision,
             after_input: None,
-        }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_queued_shortcut_cannot_cross_a_pause() {
+        let session = SessionId::new(kr_ipc::new_uuid());
+        let mut direct = json!({
+            "command": {"arguments": ["example"]},
+            "expected_prompt_generation": "5",
+            "expected_buffer_revision": "2"
+        });
+        let mut pending = direct.clone();
+        pending["expected_foreground"] = json!(7);
+        let queued: Press = serde_json::from_value(pending).unwrap();
+        assert!(queued.clone().for_session(session, 8).is_none());
+        let same = queued.for_session(session, 7).unwrap();
+        let manual: Press = serde_json::from_value(direct.clone()).unwrap();
+        assert_eq!(manual.for_session(session, 8), Some(same.clone()));
+        direct["session_id"] = json!(session);
+        assert_eq!(serde_json::to_value(same).unwrap(), direct);
     }
 }

@@ -763,6 +763,9 @@ export interface FakeHostControls {
   loseNextConnectionEvent(): void
   /** Every state the connection went through that is still kept for a replay, oldest first. */
   connectionHistory(): readonly ConnectionState[]
+  /** Deliver a platform pause, or repeat an older notification. */
+  pauseShortcut(generation?: number): void
+  readonly shortcutPresses: readonly (number | null)[]
   /**
    * The host withdrew the connection and the application replaced it with one the host admits: the
    * connection state counts one more replacement, and says so to everything listening.
@@ -2156,6 +2159,9 @@ export function fakeHost(
   const opens: OpenRequest[] = []
   const leaves: { sessionId: string; opening: string }[] = []
   const carried: { command: string; sessionId: string; opening: string | undefined }[] = []
+  let foreground = 0
+  const shortcutPresses: (number | null)[] = []
+  const shortcutPauses = new Set<(generation: number) => void>()
   const standingListeners = new Set<(event: StandingEvent) => void>()
   /** Local owners have no grant. A paired device uses its pairing unless it names a share. */
   const defaultStanding = (grantId: string | null): SessionStanding => ({
@@ -2550,6 +2556,7 @@ export function fakeHost(
       return Promise.resolve()
     },
     onStanding: (listener) => register(standingListeners, listener),
+    onShortcutPause: (listener) => register(shortcutPauses, listener),
 
     environmentCapabilities: (params) => {
       requireConnection()
@@ -2847,7 +2854,8 @@ export function fakeHost(
         const viewHolds = terminalViews.some(
           (view) => view.sessionId === sessionId && !view.closed && !view.ended && view.control.state === 'controlling'
         )
-        return launching.read(sessionId, false, stockShellOf(sessionId), undefined, viewHolds)
+        const result = launching.read(sessionId, false, stockShellOf(sessionId), undefined, viewHolds)
+        return result.state === 'served' ? { ...result, foreground } : result
       }),
 
     // The host's own list, read on the connection for the host alone.
@@ -3386,6 +3394,7 @@ export function fakeHost(
               resolve(
                 reading('launch', () => {
                   requireConnection()
+                  shortcutPresses.push(press.expected_foreground ?? null)
                   return launching.press(sessionId, controls, press)
                 })
               )
@@ -4715,6 +4724,11 @@ export function fakeHost(
       loseNext = true
     },
     connectionHistory: () => [...connectionLog],
+    shortcutPresses,
+    pauseShortcut(generation = foreground + 1) {
+      foreground = Math.max(generation, foreground)
+      for (const listen of shortcutPauses) listen(generation)
+    },
     replaceConnection() {
       replacements += 1
       publishConnection()

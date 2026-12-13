@@ -494,6 +494,7 @@ export function tauriPort(): HostPort {
       call<undefined>('session_leave', { sessionId, opening }),
     onStanding: (listener: (event: StandingEvent) => void) =>
       listening<StandingEvent>(STANDING_EVENT, listener),
+    onShortcutPause: (listener) => listening<number>('kr://shortcut-paused', listener),
 
     hostInfo: () => call('host_info', {}),
     environmentList: () => call('environment_list', {}),

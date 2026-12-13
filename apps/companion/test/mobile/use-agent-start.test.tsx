@@ -156,7 +156,7 @@ describe('a press of a start in the conversation', () => {
     expect(view.calls.start).not.toHaveBeenCalled()
     view.row(true)
     expect(view.calls.start).toHaveBeenCalledTimes(1)
-    expect(view.calls.start).toHaveBeenCalledWith(FIRST)
+    expect(view.calls.start).toHaveBeenCalledWith(FIRST, 0)
     expect(view.hook.result.current.armed).toBeNull()
     view.set({ inputsSubmitted: 0 })
     view.row(true)
@@ -180,7 +180,7 @@ describe('a press of a start in the conversation', () => {
     view.set({ pane: 'terminal', control: CONTROLLING })
     view.row(true)
     expect(view.calls.start).toHaveBeenCalledTimes(1)
-    expect(view.calls.start).toHaveBeenCalledWith(FIRST)
+    expect(view.calls.start).toHaveBeenCalledWith(FIRST, 0)
   })
 
   it('starts_the_offer_that_was_pressed_and_not_another', () => {
@@ -188,7 +188,7 @@ describe('a press of a start in the conversation', () => {
     view.press(SECOND)
     view.set({ pane: 'terminal', control: CONTROLLING })
     view.row(true)
-    expect(view.calls.start).toHaveBeenCalledWith(SECOND)
+    expect(view.calls.start).toHaveBeenCalledWith(SECOND, 0)
   })
 
   it('goes_on_where_control_is_already_held_here', () => {
@@ -328,6 +328,37 @@ describe('a Chat shortcut interrupted before submission', () => {
       })
     }
   }
+
+  it('a delayed native pause cannot cancel a later press', () => {
+    const read = reading('free_no_fence')
+    if (read.state !== 'served') throw new Error('missing palette')
+    const view = screen({ paletteReading: { ...read, foreground: 7 } })
+    expect(view.press()).toBe(true)
+    act(() => view.hook.result.current.interrupt(8))
+    expect(view.hook.result.current.armed).toBeNull()
+    expect(view.press()).toBe(false)
+    view.set({ paletteReading: { ...read, foreground: 8 } })
+    expect(view.press()).toBe(true)
+    view.set({ pane: 'terminal', control: WATCHING })
+    act(() => {
+      view.hook.result.current.interrupt(8)
+      view.hook.result.current.interrupt(7)
+    })
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, reading('verified_held_here')) })
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+    expect(view.calls.start).toHaveBeenCalledTimes(1)
+    expect(view.calls.start).toHaveBeenCalledWith(FIRST, 8)
+  })
+
+  it('takes no input if the app pauses before the terminal is ready', () => {
+    const view = screen()
+    view.press()
+    act(() => { document.dispatchEvent(new Event('pause')) })
+    view.set({ pane: 'terminal', control: WATCHING })
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, reading('verified_held_here')) })
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    expect(view.calls.start).not.toHaveBeenCalled()
+  })
 
   it('allows ordinary focus to move while taking control', () => {
     const view = screen()

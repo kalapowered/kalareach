@@ -30,7 +30,7 @@ const TEXTS = [
 ] as const
 
 /** What the host says of the launch surface and its agents in a scene. */
-type Scene = 'lit' | 'verified' | 'none' | 'held' | 'prompt' | 'unserved'
+type Scene = 'lit' | 'resumed' | 'verified' | 'none' | 'held' | 'prompt' | 'unserved'
 
 /** What `touchAtCentre` says where nothing but the start, or what holds it, stands at the centre. */
 const NOTHING_ELSE = 'nothing else'
@@ -218,6 +218,7 @@ async function openSession(
     const host = window.krTestHost
     if (host === undefined) return ''
     host.offerAgents(name === 'none' ? 0 : 2)
+    if (name === 'resumed') host.pauseShortcut()
     if (name === 'held') host.computerHoldsInput(true)
     if (name === 'verified') host.launchScenario('verified_held_here')
     if (name === 'prompt') host.launchScenario('not_at_prompt')
@@ -834,10 +835,11 @@ test('an empty setup read leaves the shortcuts usable until the owner asks again
   expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
 })
 
-for (const cause of ['hidden', 'pagehide', 'pause', 'rights', 'connection', 'focus'] as const) {
+for (const cause of ['hidden', 'pagehide', 'pause', 'native', 'rights', 'connection', 'focus', 'stale'] as const) {
   test(`Chat shortcut interrupted during acquisition: ${cause}`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: cause === 'hidden' ? 'no-preference' : 'reduce' })
-    await openSession(page, PHONES[0], TEXTS[0], 'lit', 'ios')
+    await openSession(page, PHONES[0], TEXTS[0], cause === 'stale' ? 'resumed' : 'lit',
+      test.info().project.name === 'webkit' ? 'ios' : 'android')
     const shortcut = page.getByRole('button', { name: 'Try Claude Code' })
     await expect(shortcut).toBeEnabled()
     await page.evaluate(() => window.krTestHost?.holdTerminalControl())
@@ -857,6 +859,8 @@ for (const cause of ['hidden', 'pagehide', 'pause', 'rights', 'connection', 'foc
           document.dispatchEvent(new Event('visibilitychange'))
         }
         Reflect.deleteProperty(document, 'visibilityState')
+      } else if (how === 'native' || how === 'stale') {
+        host.pauseShortcut(1)
       } else if (how === 'rights') {
         const rights = host.connectionHistory().at(-1)?.rights
         if (!rights?.includes('terminal.input')) throw new Error('no input right')
@@ -875,7 +879,7 @@ for (const cause of ['hidden', 'pagehide', 'pause', 'rights', 'connection', 'foc
       window.krTestHost?.terminalViews.at(-1)?.grantControl()
     })
     const launches = () => page.evaluate(() => window.krTestHost?.launches.length)
-    if (cause === 'focus') {
+    if (cause === 'focus' || cause === 'stale') {
       await expect.poll(launches, { timeout: 6000 }).toBe(1)
     } else {
       await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })).toBeEnabled({
@@ -887,6 +891,8 @@ for (const cause of ['hidden', 'pagehide', 'pause', 'rights', 'connection', 'foc
       expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
       await page.screenshot({ path: screenshotPath(`interrupted-${cause}-${test.info().project.name}`) })
     }
+    const submitted = await page.evaluate(() => window.krTestHost?.shortcutPresses)
+    expect(submitted).toEqual(cause === 'stale' ? [1] : cause === 'focus' ? [0] : [])
     expect(await takes()).toBe(1)
   })
 }

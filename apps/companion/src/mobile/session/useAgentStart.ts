@@ -75,6 +75,8 @@ export interface AgentStartInput {
 
 /** What the screen is given back. */
 export interface AgentStart {
+  /** Drop pending work immediately, even when the next render already shows recovery. */
+  readonly interrupt: (foreground?: number) => void
   /** The plugin of the offer that is armed, or null. */
   readonly armed: string | null
   /** Presses a start of the palette. Whether it armed one: a press while one is armed, or while a launch is pending, arms none. */
@@ -82,6 +84,7 @@ export interface AgentStart {
 }
 
 interface Armed {
+  readonly foreground: number
   readonly offer: LaunchOffer
   /** The session and the opening under which it was pressed. */
   readonly session: string
@@ -110,6 +113,30 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     setArmed(null)
   }, [])
 
+  const resumed = useRef(0)
+  const interrupt = useCallback((foreground?: number) => {
+    if (foreground !== undefined) {
+      resumed.current = Math.max(resumed.current, foreground)
+      if ((armedNow.current?.foreground ?? 0) >= foreground) return
+    }
+    if (armedNow.current !== null) disarm()
+  }, [disarm])
+
+  useLayoutEffect(() => {
+    const stop = () => interrupt()
+    const visibility = () => {
+      if (document.visibilityState === 'hidden') stop()
+    }
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pagehide', stop)
+    window.addEventListener('pause', stop, true)
+    return () => {
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('pagehide', stop)
+      window.removeEventListener('pause', stop, true)
+    }
+  }, [interrupt])
+
   const latest = useRef(input)
   useLayoutEffect(() => {
     latest.current = input
@@ -118,8 +145,13 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
   const press = useCallback((offer: LaunchOffer): boolean => {
     if (armedNow.current !== null || latest.current.chips.flying) return false
     const { session: pressedIn, opening: pressedUnder } = latest.current
-    const next: Armed = { offer, session: pressedIn, opening: pressedUnder, deadline: Date.now() + ARMED_LIFE_MS }
+    if (!latest.current.connected || !latest.current.canControl || document.visibilityState === 'hidden') return false
     const palette = latest.current.paletteReading
+    const foreground = (palette?.state === 'served' ? palette.foreground : undefined) ?? resumed.current
+    if (foreground < resumed.current) return false
+    const next: Armed = {
+      offer, foreground, session: pressedIn, opening: pressedUnder, deadline: Date.now() + ARMED_LIFE_MS
+    }
     const editor = palette?.state === 'served' ? palette.surface.editor : null
     prompt.current = editor?.state === 'verified' ? editor : null
     armedNow.current = next
@@ -145,7 +177,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     if (armed === null) return
     const timer = window.setTimeout(
       () => {
-        if (armedNow.current === null) return
+        if (armedNow.current !== armed) return
         sayUnmade()
         disarm()
       },
@@ -158,13 +190,16 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
 
   // What the screen shows decides the armed offer at each drawing: it waits, it is spent, or it is made.
   useEffect(() => {
-    if (armed === null) return
+    if (armed === null || armedNow.current !== armed) return
     const verdict = ((): 'wait' | 'spent' | 'unmade' | 'not_at_prompt' | 'changed_since_fence' => {
       // Another session or another opening than the one it was pressed under: nothing of it is taken or made.
       if (armed.session !== session || armed.opening !== opening) return 'spent'
+      if (document.visibilityState === 'hidden' || over) return 'spent'
+      if (!input.connected) return 'unmade'
+      if (!canControl) return 'spent'
       if (pane === 'terminal') seen.current = true
       // Gone from the terminal, or the view or the opening ended: the person's own move, or no terminal to start in.
-      if (seen.current && (pane !== 'terminal' || over || viewEnded)) return 'spent'
+      if (seen.current && (pane !== 'terminal' || viewEnded)) return 'spent'
       if (pane !== 'terminal') return 'wait'
       // A take can temporarily remove the fence. It cannot move the press to a new prompt.
       const reading = chips.reading
@@ -200,9 +235,6 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       if (!took.current) {
         if (control.state === 'controlling') {
           took.current = true
-        } else if (!canControl) {
-          // This device may not type: the view's own status line says so, and there is nothing to start.
-          return 'spent'
         } else if (control.state === 'watching') {
           // The take waits for a read on the terminal view's own link, made after the press: control is taken
           // only where that read says that nobody holds the input. Another holder ends the start with no take.
@@ -226,7 +258,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       // The row's offer must be the one that was pressed: the same agent with the same complete command.
       const offer = chips.drawing.offers.find((each) => each.plugin_id === armed.offer.plugin_id)
       if (offer === undefined || JSON.stringify(offer.command) !== JSON.stringify(armed.offer.command)) return 'unmade'
-      if (!chips.start(offer)) return 'wait'
+      if (!chips.start(offer, armed.foreground)) return 'wait'
       latest.current.onLaunched?.()
       return 'spent'
     })()
@@ -240,5 +272,5 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     disarm()
   })
 
-  return { armed: armed?.offer.plugin_id ?? null, press }
+  return { armed: armed?.offer.plugin_id ?? null, press, interrupt }
 }
