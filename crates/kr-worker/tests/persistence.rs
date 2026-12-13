@@ -402,7 +402,9 @@ async fn output_bytes_write_no_row_to_the_journal_at_all() {
     {
         let mut session = host.runtime.session();
         for _ in 0..64 {
-            session.ingest_output(b"hello world\r\n");
+            session
+                .ingest_output(b"hello world\r\n")
+                .expect("ingest output");
         }
     }
     let after = host
@@ -429,7 +431,10 @@ async fn a_sessions_output_has_times_that_are_written_by_maintenance_and_finishe
     )
     .expect("an index beside the spool");
     let before = kr_ipc::now_ms().get();
-    host.runtime.session().ingest_output(b"first\r\n");
+    host.runtime
+        .session()
+        .ingest_output(b"first\r\n")
+        .expect("ingest output");
     host.service.maintain_now();
     let read = kr_worker::output_times::read(&index, 0, 64, 16).expect("the pass wrote the times");
     let first = read.marks.first().expect("an interval");
@@ -444,7 +449,10 @@ async fn a_sessions_output_has_times_that_are_written_by_maintenance_and_finishe
     // made first: this runtime runs the maintenance pass at an await, so nothing may await between
     // the output and the look at the file that shows the pass has not written it.
     let mut client = cli(&host).await;
-    host.runtime.session().ingest_output(b"last\r\n");
+    host.runtime
+        .session()
+        .ingest_output(b"last\r\n")
+        .expect("ingest output");
     let unfinished = kr_worker::output_times::read(&index, 0, 64, 16).expect("reads");
     assert_eq!(
         unfinished.marks.last().map(|mark| mark.to),
@@ -1573,8 +1581,10 @@ async fn no_terminal_body_and_no_provider_key_reaches_the_control_log() {
     let host = host().await;
     {
         let mut session = host.runtime.session();
-        session.ingest_output(TYPED.as_bytes());
-        session.ingest_output(b"\r\n");
+        session
+            .ingest_output(TYPED.as_bytes())
+            .expect("ingest output");
+        session.ingest_output(b"\r\n").expect("ingest output");
         // And a host event, which is the one thing an application can put into the journal: with
         // nothing holding the input lease, a notification becomes a durable record of its own.
         let effect = kr_term::sideeffect::SideEffect {
@@ -3150,7 +3160,7 @@ async fn a_live_session_applies_output_retention_and_leaves_a_gap_a_reader_is_to
     let evicted = {
         let mut session = host.runtime.session();
         for _ in 0..32 {
-            session.ingest_output(&[b'x'; 8192]);
+            session.ingest_output(&[b'x'; 8192]).expect("ingest output");
         }
         let before = session.retained_output_bytes();
         assert!(before > 0);
@@ -4072,7 +4082,7 @@ async fn the_output_spool_is_owner_only_like_every_other_state_directory() {
     let host = host().await;
     {
         let mut session = host.runtime.session();
-        session.ingest_output(b"hello\r\n");
+        session.ingest_output(b"hello\r\n").expect("ingest output");
     }
     let spool = host
         .journal_path
@@ -5018,7 +5028,7 @@ async fn a_history_page_is_bounded_by_the_cursor_and_the_range_it_names() {
     {
         let mut session = host.runtime.session();
         for _ in 0..8 {
-            session.ingest_output(&[b'x'; 1024]);
+            session.ingest_output(&[b'x'; 1024]).expect("ingest output");
         }
     }
     // The cursor bounds where it starts.
