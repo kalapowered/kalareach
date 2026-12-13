@@ -771,6 +771,8 @@ fn package_files(package: &BundledPackage) -> Vec<BundledFile> {
 #[cfg(any(test, feature = "testing"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeedPoint {
+    /// After the initial checks and before taking the enrolment write lock.
+    BeforeEnrolment,
     /// After the enrolment commits and before the generation is activated.
     AfterEnrolment,
     /// After the generation is activated and before any package is installed.
@@ -782,6 +784,31 @@ pub enum SeedPoint {
     AfterTesterRootDisabled,
     /// After that enrolment is removed, before the new bundle is seeded.
     AfterTesterRootRemoved,
+}
+
+/// Run one other writer at a seed boundary on the calling thread.
+#[cfg(feature = "testing")]
+pub mod interleave {
+    use super::SeedPoint;
+    use std::cell::RefCell;
+
+    type Step = (SeedPoint, Box<dyn FnOnce()>);
+
+    thread_local! {
+        static NEXT: RefCell<Option<Step>> = const { RefCell::new(None) };
+    }
+
+    /// Arrange for the next seed on this thread to call `then` once at `point`.
+    pub fn once(point: SeedPoint, then: impl FnOnce() + 'static) {
+        NEXT.with(|next| *next.borrow_mut() = Some((point, Box::new(then))));
+    }
+
+    pub(super) fn reached(point: SeedPoint) {
+        if let Some((_, then)) = NEXT.with(|next| next.borrow_mut().take_if(|(at, _)| *at == point))
+        {
+            then();
+        }
+    }
 }
 
 /// What one seeding did, for the daemon to report.
@@ -1291,6 +1318,8 @@ impl Catalogue {
     /// Stops the run here when a test asked it to.
     #[cfg(any(test, feature = "testing"))]
     fn stop_if(&self, point: SeedPoint) -> CatalogueResult<()> {
+        #[cfg(feature = "testing")]
+        interleave::reached(point);
         if self.seed_stop == Some(point) {
             return Err(CatalogueError::InvalidArgument {
                 detail: format!("the seed was stopped {point:?}"),
@@ -1389,6 +1418,8 @@ impl Catalogue {
         )?;
         let key = EnrolmentKey::generate()?;
         crate::Store::open(&self.root, &key)?;
+        #[cfg(any(test, feature = "testing"))]
+        self.stop_if(SeedPoint::BeforeEnrolment)?;
         committing(
             &mut self.db,
             &*self.broker,
