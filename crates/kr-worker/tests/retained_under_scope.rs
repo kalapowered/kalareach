@@ -1216,20 +1216,10 @@ async fn expect_output(runtime: &SessionRuntime, expected: &[u8]) {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_new_controller_adopts_the_live_worker_and_continues_its_output() {
+async fn terminal_keys(host: &Host, client: &mut LocalClient) -> common::Keys {
     use kr_protocol::attachment::{
         AttachMode, AttachmentCapability, SessionAttachParams, SessionAttachResult,
     };
-    let host =
-        running("stty -echo -echonl && printf keep && read -r line && printf second && exec cat")
-            .await;
-    let first = daemon(&host).await;
-    let runtime = host.service.runtime();
-    expect_output(runtime, b"keep").await;
-    drop(first);
-    let _second = daemon_at(&host, 2).await;
-    let mut client = owner(&host).await;
     let mut requested = CanonicalSet::new();
     requested.insert(AttachmentCapability::ObserveTerminal);
     requested.insert(AttachmentCapability::Input);
@@ -1254,16 +1244,30 @@ async fn a_new_controller_adopts_the_live_worker_and_continues_its_output() {
     .expect("attaches")
     .to_typed()
     .expect("decodes");
-    let mut keys = within(
+    within(
         "the input lease",
         common::take_the_keys(
-            &mut client,
+            client,
             host.environment_id,
             host.session_id,
             attached.attachment.attachment_id,
         ),
     )
-    .await;
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_controller_adopts_the_live_worker_and_continues_its_output() {
+    let host =
+        running("stty -echo -echonl && printf keep && read -r line && printf second && exec cat")
+            .await;
+    let first = daemon(&host).await;
+    let runtime = host.service.runtime();
+    expect_output(runtime, b"keep").await;
+    drop(first);
+    let _second = daemon_at(&host, 2).await;
+    let mut client = owner(&host).await;
+    let mut keys = terminal_keys(&host, &mut client).await;
     keys.type_bytes(runtime, b"go\n");
     expect_output(runtime, b"keepsecond").await;
     {
@@ -1571,4 +1575,198 @@ async fn a_result_is_not_shown_while_its_removal_is_owed() {
         (None, None)
     );
     assert_eq!(kept(&host, &device("phone").actor_id, answered), None);
+}
+
+async fn tell_privacy(host: &Host, controller: &mut BoundLink, generation: u64, enabled: bool) {
+    use kr_protocol::privacy::{PrivacyCompletion, PrivacyGenerationNotice};
+
+    within("privacy acknowledgement", async {
+        controller
+            .send(&ControlFrame::PrivacyGeneration(PrivacyGenerationNotice {
+                environment_id: host.environment_id,
+                generation: U64::new(generation),
+                enabled,
+            }))
+            .await
+            .expect("privacy notice");
+        for _ in 0..32 {
+            match controller.recv().await.expect("privacy reply") {
+                ControlFrame::PrivacyGenerationAck(ack) => {
+                    assert_eq!(ack.session_id, host.session_id);
+                    assert_eq!(ack.generation.get(), generation);
+                    assert_eq!(ack.enabled, enabled);
+                    assert!(matches!(ack.completion, PrivacyCompletion::Complete));
+                    return;
+                }
+                ControlFrame::Event(_) | ControlFrame::Notification(_) => {}
+                _ => panic!("unexpected privacy reply"),
+            }
+        }
+        panic!("missing privacy acknowledgement");
+    })
+    .await;
+}
+
+async fn wait_for_screen(runtime: &SessionRuntime, cursor: u64, line: &str) {
+    within("the completed terminal sequence", async {
+        loop {
+            {
+                let session = runtime.session();
+                assert!(session.closure().is_none());
+                assert!(session.output_cursor() <= cursor, "unexpected shell output");
+                if session.engine().ground_boundary() == Some(cursor) {
+                    assert_eq!(session.output_cursor(), cursor);
+                    assert_eq!(session.engine().settled_cursor(), cursor);
+                    assert_eq!(session.engine().visible_text().lines, [line]);
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+}
+
+// Each read holds the shell at a known byte offset. Both controllers must
+// authenticate the same worker, and the same root must finish the sequence.
+async fn adopt_between(prefix: &[u8], suffix: &[u8], line: &str, private: bool) {
+    fn octal(bytes: &[u8]) -> String {
+        use std::fmt::Write as _;
+        let mut escaped = String::new();
+        for byte in bytes {
+            write!(escaped, "\\{byte:03o}").expect("octal");
+        }
+        escaped
+    }
+    let host=running(&format!(
+        "stty -echo -echonl && printf 'keep{}' && read -r line && printf '{}second' && read -r line && printf '+' && read -r line",
+        octal(prefix),octal(suffix)
+    )).await;
+    let runtime = host.service.runtime();
+    let root = runtime.session().root_identity().expect("original root");
+    let first_bytes = [b"keep".as_slice(), prefix].concat();
+    let whole = [first_bytes.as_slice(), suffix, b"second"].concat();
+    let end = whole.len() as u64;
+    let check_live = || {
+        let session = runtime.session();
+        assert_eq!(session.id(), host.session_id);
+        assert_eq!(
+            session.root_identity().as_ref(),
+            Some(&root),
+            "adoption replaced the root"
+        );
+        assert!(session.closure().is_none());
+        assert!(
+            session
+                .journal()
+                .expect("journal")
+                .read_closure(host.session_id)
+                .expect("closure record")
+                .is_none(),
+            "premature closure"
+        );
+    };
+    let check_prefix = || {
+        check_live();
+        let session = runtime.session();
+        assert_eq!(session.output_cursor(), first_bytes.len() as u64);
+        assert_eq!(session.engine().settled_cursor(), 4);
+        assert_eq!(
+            session.engine().ground_boundary().is_some(),
+            prefix.is_empty()
+        );
+        if !prefix.is_empty() {
+            assert!(session.engine().output_cursor() < session.output_cursor());
+        }
+    };
+    let mut first = daemon(&host).await;
+    expect_output(runtime, &first_bytes).await;
+    check_prefix();
+    if private {
+        tell_privacy(&host, &mut first, 1, true).await;
+        assert_eq!(runtime.session().retained_output_bytes(), 0);
+    }
+    drop(first);
+    let mut second = daemon_at(&host, 2).await;
+    check_prefix();
+    let mut client = owner(&host).await;
+    let mut keys = terminal_keys(&host, &mut client).await;
+    check_prefix();
+    keys.type_bytes(runtime, b"finish\n");
+    wait_for_screen(runtime, end, line).await;
+    check_live();
+    if private {
+        let page = runtime
+            .session()
+            .history_page(0, 64)
+            .expect("private history");
+        assert!(page.bytes.is_empty() && page.gap.as_ref().is_some());
+        assert_eq!(runtime.session().retained_output_bytes(), 0);
+        tell_privacy(&host, &mut second, 2, false).await;
+    } else {
+        expect_output(runtime, &whole).await;
+    }
+    keys.type_bytes(runtime, b"continue\n");
+    wait_for_screen(runtime, end + 1, &format!("{line}+")).await;
+    check_live();
+    let page = runtime
+        .session()
+        .history_page(0, 64)
+        .expect("retained history");
+    assert_eq!(page.next_cursor.get(), end + 1);
+    if private {
+        assert_eq!(page.from_cursor.get(), end);
+        let gap = page.gap.as_ref().expect("private range");
+        assert_eq!(gap.from_cursor.get(), 0);
+        assert_eq!(gap.to_cursor.get(), end);
+        assert_eq!(page.bytes.as_slice(), b"+");
+        assert_eq!(runtime.session().retained_output_bytes(), 1);
+    } else {
+        assert_eq!(page.from_cursor.get(), 0);
+        assert!(page.gap.as_ref().is_none());
+        assert_eq!(page.bytes.as_slice(), [whole.as_slice(), b"+"].concat());
+    }
+    let (_, gate) = runtime.close(kr_protocol::session::ClosureReason::CloseRequested);
+    gate.release();
+    let closed = within("the original worker closes", runtime.wait_closed()).await;
+    assert_eq!(
+        closed.reason,
+        kr_protocol::session::ClosureReason::CloseRequested
+    );
+    assert_eq!(closed.session_id, host.session_id);
+    let recorded = kr_worker::journal::Journal::open_read_only(&host.journal_path)
+        .expect("reopen")
+        .read_closure(host.session_id)
+        .expect("read closure");
+    assert_eq!(recorded.as_ref(), Some(&closed));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_adoption_continues_plain_text() {
+    adopt_between(b"", b"", "keepsecond", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_adoption_completes_a_utf8_scalar() {
+    adopt_between(b"\xe2\x82", b"\xac", "keep€second", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_adoption_completes_a_cursor_movement() {
+    adopt_between(b"\x1b[3", b"C", "keep   second", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_adoption_completes_an_operating_system_command() {
+    adopt_between(b"\x1b]2;title", b"-tail\x07", "keepsecond", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_adoption_completes_a_device_control_string() {
+    adopt_between(b"\x1bPincomplete", b"-tail\x1b\\", "keepsecond", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_adoption_preserves_a_private_interval_across_a_split_scalar() {
+    adopt_between(b"\xe2\x82", b"\xac", "keep€second", true).await;
 }
