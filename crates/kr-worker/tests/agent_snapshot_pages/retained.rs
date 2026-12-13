@@ -1259,15 +1259,40 @@ async fn change_during_write(change: WriteChange) {
         ready = within("new bound", changed) => ready.expect("applied"),
         _ = &mut update => panic!("the new bound bypassed the gate"),
     }
-    if let Some((go, looking)) = start {
-        go.send(()).expect("start refusal");
-        within("first check", looking).await.expect("lookup");
-        tokio::time::sleep(
-            kr_worker::runtime::ACCEPTANCE_WRITE_TIMEOUT + std::time::Duration::from_millis(100),
-        )
-        .await;
+    if let Some((go, mut looking)) = start {
+        // The stalled writer can hold Tokio's timer driver. The thread that
+        // releases it must use an independent clock even to wait for entry.
+        let elapsed = tokio::task::spawn_blocking(move || {
+            let _release = release;
+            let waiting = std::time::Instant::now();
+            go.send(()).expect("start refusal");
+            loop {
+                match looking.try_recv() {
+                    Ok(()) => break,
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                        panic!("lookup dropped")
+                    }
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+                }
+                assert!(
+                    waiting.elapsed() < LIVENESS_DEADLINE,
+                    "first lookup timed out"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let stalled = std::time::Instant::now();
+            std::thread::sleep(
+                kr_worker::runtime::ACCEPTANCE_WRITE_TIMEOUT
+                    + std::time::Duration::from_millis(100),
+            );
+            stalled.elapsed()
+        })
+        .await
+        .expect("release clock lookup");
+        assert!(elapsed > kr_worker::runtime::ACCEPTANCE_WRITE_TIMEOUT);
+    } else {
+        drop(release);
     }
-    drop(release);
     let reply = within("writer reaction", client.recv()).await;
     drop(continue_statement);
     within("statement completed", update)
