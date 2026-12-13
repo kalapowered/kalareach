@@ -236,7 +236,9 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
             send(&mut client, 8, method, &params).await;
             after_check(&host, previous).await;
             held.send(()).expect("release session");
-            verify_content(method, within("reply", client.recv()).await, &original);
+            let reply = within("reply", client.recv()).await;
+            finish(host, client).await;
+            verify_content(method, reply, &original);
             return;
         }
         Pause::Prepared => {
@@ -266,6 +268,7 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
         if matches!(change, Change::Stuck) {
             let reply = within("busy refusal", client.recv()).await;
             held.send(()).expect("release session");
+            finish(host, client).await;
             assert!(
                 matches!(reply, Ok(ControlFrame::Response(Response { request_id, outcome: Outcome::Error(error) }))
                  if request_id == RequestId::new(8) && error.code == kr_protocol::error::ErrorCode::ResourceUnavailable),
@@ -277,6 +280,7 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
             after_check(&host, previous).await;
             held.send(()).expect("release session");
         });
+        finish(host, client).await;
         verify_content(method, reply, &original);
         return;
     }
@@ -287,6 +291,7 @@ async fn exercise(method: Method, pause: Pause, change: Change) {
         go.send(()).expect("resume");
     }
     let reply = within("remainder", client.recv()).await;
+    finish(host, client).await;
     if matches!(change, Change::None) {
         assert_eq!(success(reply, 8), original);
         return;
@@ -447,6 +452,7 @@ async fn a_withheld_page_extends_the_existing_gap_and_keeps_its_cause() {
             go.send(()).expect("resume");
         }
     );
+    finish(host, client).await;
     let after: HistoryPageResult = reply
         .expect("connected")
         .expect("page")
@@ -574,18 +580,42 @@ async fn a_held_summary_keeps_its_name_only_in_the_original_generation() {
                 go.send(()).expect("resume writer");
             }
         );
+        let session_id = host.session_id;
+        finish(host, client).await;
         let after: SessionReadResult = reply
             .expect("connected")
             .expect("summary")
             .to_typed()
             .expect("typed");
         assert!(after.held);
-        assert_eq!(after.session.session_id, host.session_id);
+        assert_eq!(after.session.session_id, session_id);
         assert_eq!(after.endpoint, original.endpoint);
         assert!(!after.last_command_block.is_present());
         assert!(
             after.session.application.is_none(),
             "stale published application reached the local caller"
         );
+    }
+}
+
+// Close before checking the saved reply. A failed assertion can otherwise
+// tear down Tokio while the session still needs its timers.
+async fn finish(host: Host, client: LocalClient) {
+    drop(client);
+    within("connection cleanup", async {
+        while host.service.served_connections() != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    host.serving.abort();
+    match within("listener stopped", host.serving).await {
+        Err(error) if error.is_cancelled() => {}
+        other => panic!("unexpected listener exit: {other:?}"),
+    }
+    let runtime = host.service.runtime();
+    drop(kr_worker::testing::ClosedOnDrop::of(runtime));
+    if cfg!(unix) {
+        within("session closed", runtime.wait_closed()).await;
     }
 }

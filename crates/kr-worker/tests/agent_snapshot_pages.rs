@@ -54,6 +54,7 @@ fn instance() -> ApplicationInstanceId {
 /// One worker serving a real session, with one agent instance whose history a test writes.
 struct Host {
     service: Arc<WorkerService>,
+    serving: tokio::task::JoinHandle<kr_worker::Result<()>>,
     session_id: SessionId,
     endpoint: kr_ipc::paths::Endpoint,
     /// The control daemon's identity, to forward a paired device's read as the daemon does.
@@ -150,12 +151,13 @@ async fn serving_shell(buffer: Option<usize>, script: &str) -> Host {
         )
         .expect("a worker service"),
     );
-    tokio::spawn(Arc::clone(&service).serve(listener));
+    let serving = tokio::spawn(Arc::clone(&service).serve(listener));
     service
         .broker()
         .register_instance(instance(), IntegrationMode::Gateway, None, None)
         .expect("the instance is registered");
     Host {
+        serving,
         _temp: temp,
         service,
         session_id,
