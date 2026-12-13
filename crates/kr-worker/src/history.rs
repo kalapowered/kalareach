@@ -1815,6 +1815,13 @@ impl OutputHistory {
     }
 }
 
+// Substitute only the reported lengths of the chosen files on the calling thread.
+#[cfg(test)]
+std::thread_local! {
+    static SEGMENT_LENGTHS: std::cell::RefCell<std::collections::BTreeMap<PathBuf, u64>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
 /// Returns how many bytes of retained output live under one directory of spools.
 ///
 /// One level of session directories, each holding fixed-size segments, so the walk is bounded by
@@ -1851,7 +1858,11 @@ pub fn retained_bytes_under(root: &Path) -> u64 {
         for file in files.flatten() {
             let path = file.path();
             if path.extension().is_some_and(|extension| extension == "out") {
-                total += std::fs::metadata(&path).map_or(0, |data| data.len());
+                let length = std::fs::metadata(&path).map_or(0, |data| data.len());
+                #[cfg(test)]
+                let length = SEGMENT_LENGTHS
+                    .with_borrow(|sizes| sizes.get(&path).copied().unwrap_or(length));
+                total += length;
             }
         }
     }
@@ -5216,6 +5227,97 @@ mod tests {
             "the host is under its cap, having given up only what it was over by to the segment"
         );
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    fn overflowing_host(
+        locked: bool,
+        session_cap: u64,
+    ) -> (OutputHistory, Vec<Eviction>, tempfile::TempDir) {
+        let root = tempfile::tempdir().expect("spools");
+        let mut history =
+            OutputHistory::with_spool(8, root.path().join("live"), SpoolLayout::new(8, 1 << 20))
+                .expect("spool");
+        history.append(&[b'x'; 32]).expect("append");
+        let paths = ["first", "second"].map(|name| {
+            let dir = root.path().join(name);
+            std::fs::create_dir(&dir).expect("another spool");
+            let file = dir.join("0.out");
+            std::fs::write(&file, [0; 35]).expect("segment");
+            file
+        });
+        // Each file length fits in an i64, but together with the live
+        // segments the host total exceeds u64::MAX.
+        let lengths = paths.clone();
+        let overflow = move || {
+            SEGMENT_LENGTHS.with_borrow_mut(|sizes| {
+                for path in &lengths {
+                    sizes.insert(path.clone(), i64::MAX as u64);
+                }
+            });
+        };
+        if locked {
+            history.before_host_cap_lock = Some(TestHook(Arc::new(overflow)));
+        } else {
+            overflow();
+        }
+        let retention =
+            OutputRetention::new(std::time::Duration::from_secs(3600), 100, session_cap);
+        let removed =
+            history.apply_retention_to_host(root.path(), retention, kr_ipc::now_ms(), false);
+        history.before_host_cap_lock = None;
+        SEGMENT_LENGTHS.with_borrow_mut(|sizes| sizes.clear());
+        std::fs::write(&paths[0], [0]).expect("back inside the cap");
+        (history, removed, root)
+    }
+
+    #[test]
+    fn a_host_total_overflow_invalidates_the_measurement_until_a_clean_pass() {
+        let (mut history, removed, root) = overflowing_host(false, 100);
+        assert!(
+            history
+                .left_behind()
+                .is_some_and(|s| s.contains("overflow")),
+            "missing host overflow"
+        );
+        assert!(history.host_reading.is_none() && removed.is_empty());
+        assert_eq!(history.oldest_retained_cursor(), 0);
+        let retention = OutputRetention::new(std::time::Duration::from_secs(3600), 100, 100);
+        assert!(
+            history
+                .apply_retention_to_host(root.path(), retention, kr_ipc::now_ms(), false)
+                .is_empty()
+        );
+        assert!(history.left_behind().is_none());
+        assert_eq!(
+            history.host_reading.expect("valid measurement").host_bytes,
+            68
+        );
+    }
+
+    #[test]
+    fn a_host_total_overflow_under_the_lock_cannot_evict_a_session() {
+        let (history, removed, _root) = overflowing_host(true, 100);
+        assert!(
+            history
+                .left_behind()
+                .is_some_and(|s| s.contains("overflow")),
+            "missing locked overflow"
+        );
+        assert!(history.host_reading.is_none() && removed.is_empty());
+        assert_eq!(history.oldest_retained_cursor(), 0);
+    }
+
+    #[test]
+    fn a_host_total_overflow_still_enforces_the_session_cap() {
+        let (history, removed, _root) = overflowing_host(false, 16);
+        assert_eq!(removed.iter().map(|entry| entry.bytes).sum::<u64>(), 16);
+        assert_eq!(history.oldest_retained_cursor(), 16);
+        assert!(
+            history
+                .left_behind()
+                .is_some_and(|s| s.contains("overflow")),
+            "lost overflow beside session cap"
+        );
     }
 
     /// KR-REQ-20.20: a session that cannot take the lock at all, as opposed to finding

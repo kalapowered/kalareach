@@ -549,3 +549,33 @@ fn a_pass_waiting_to_run_does_not_keep_its_daemon() {
         );
     });
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bad_host_measurement_leaves_closed_output_until_a_clean_pass() {
+    let temp = TempHost::create();
+    let controller = daemon(&temp).await;
+    after_passes(&controller, 1).await;
+    let archive = controller.archive();
+    let id = closed_session(&archive, 3, 0, 40, 3);
+    let retention = OutputRetention::new(Duration::from_secs(3600), 64, 1 << 20);
+    let broken = archive.paths().spool_dir().join("another").join("0.out");
+    std::fs::create_dir_all(&broken).expect("directory in place of a segment");
+    let collect = || {
+        let owner = std::sync::Arc::clone(&controller);
+        tokio::task::spawn_blocking(move || owner.collect_closed_sessions(retention, false))
+    };
+    let pass = collect().await.expect("collector");
+    assert!(
+        pass.failures
+            .iter()
+            .any(|failure| failure.contains("measure")),
+        "bad measurement not reported"
+    );
+    assert_eq!(pass.output_bytes, 0);
+    assert_eq!(oldest(&archive, id), 0);
+    std::fs::remove_dir(&broken).expect("repair");
+    let pass = collect().await.expect("collector");
+    assert!(pass.failures.is_empty(), "{pass:?}");
+    assert_eq!(pass.output_bytes, 0);
+    assert_eq!(oldest(&archive, id), 0);
+}
