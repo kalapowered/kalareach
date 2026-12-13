@@ -29,6 +29,9 @@ use kr_worker::privacy::{
 use kr_worker::pty::ShellCommand;
 use kr_worker::session::{Session, SessionConfig};
 
+#[path = "privacy/terminal_read.rs"]
+mod terminal_read;
+
 /// A live session on the internal disk, with a journal and a spool of its own.
 fn session_on_disk() -> (kr_ipc::testing::TempHost, Session) {
     let temp = kr_ipc::testing::TempHost::create();
