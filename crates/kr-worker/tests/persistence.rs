@@ -5401,7 +5401,7 @@ async fn a_host_looking_again_at_the_output_cap_removes_no_output_by_age() {
     let spools = environment.spool_dir();
     let cap = OutputRetention::DEFAULT.host_cap_bytes;
     assert_eq!(
-        kr_worker::history::retained_bytes_under(&spools),
+        kr_worker::history::retained_bytes_under(&spools).expect("host total"),
         cap + 4096,
         "this session's segment puts the host over its cap"
     );
@@ -5443,7 +5443,7 @@ async fn a_host_looking_again_at_the_output_cap_removes_no_output_by_age() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(
-        kr_worker::history::retained_bytes_under(&spools),
+        kr_worker::history::retained_bytes_under(&spools).expect("host total"),
         cap + 4096,
         "and removed nothing, by age or for the cap"
     );
@@ -5457,7 +5457,7 @@ async fn a_host_looking_again_at_the_output_cap_removes_no_output_by_age() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(
-        kr_worker::history::retained_bytes_under(&spools),
+        kr_worker::history::retained_bytes_under(&spools).expect("host total"),
         cap,
         "and gave up the output for the cap"
     );
@@ -5736,7 +5736,7 @@ async fn a_worker_says_why_it_left_output_behind_once_and_is_not_stopped_by_a_re
         std::fs::remove_dir(&lock).expect("the place is free again");
         host.service.maintain_now();
         assert_eq!(
-            kr_worker::history::retained_bytes_under(&spools),
+            kr_worker::history::retained_bytes_under(&spools).expect("host total"),
             cap,
             "the pass gave up output for the cap"
         );
@@ -5827,7 +5827,7 @@ async fn pass_and_stop_while_the_standard_error_is_stalled(host: &Host) {
     host.service.maintain_now();
     println!(
         "{}",
-        if kr_worker::history::retained_bytes_under(&spools) == cap {
+        if kr_worker::history::retained_bytes_under(&spools).expect("host total") == cap {
             "a later pass ran"
         } else {
             "a later pass did not give up the excess"
@@ -6047,6 +6047,7 @@ async fn a_pass_removes_output_by_age_only_while_the_hosts_wall_clock_can_be_pro
     .await;
     let retained = |host: &Host| {
         kr_worker::history::retained_bytes_under(&host._temp.environment().spool_dir())
+            .expect("host total")
     };
 
     let boundary = losing

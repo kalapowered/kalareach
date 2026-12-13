@@ -1045,7 +1045,7 @@ enum SessionWork {
     /// Detaches an attachment the connection kept. The entry carries the ticket of that detach, and
     /// the ticket ends when the entry is dropped, done or not, so that nothing waits for a detach
     /// that no entry is left to make.
-    Detach(AttachmentId, Ticket),
+    Detach(AttachmentId, DetachTicket),
 }
 
 /// What one try of a request that waits for the dispatch boundary came to.
@@ -1130,7 +1130,7 @@ struct Captured {
 }
 
 /// The detaches of a connection's attachments that are owed or running now, each under a
-/// [`Ticket`], which a statement of what the local owner may do looks at when its answer is due.
+/// [`DetachTicket`], which a statement of what the local owner may do looks at when its answer is due.
 ///
 /// A statement reads [`Self::limit`] once, after the sweeps it owes, and waits until no ticket
 /// below it is pending: the detaches that exist then, and not the ones that start later. The
@@ -1152,7 +1152,7 @@ struct TicketState {
 
 impl DetachTickets {
     /// Registers `count` tickets in one step, in the order of the numbers they get.
-    fn begin(self: &Arc<Self>, count: usize) -> Vec<Ticket> {
+    fn begin(self: &Arc<Self>, count: usize) -> Vec<DetachTicket> {
         let mut state = self
             .state
             .lock()
@@ -1162,7 +1162,7 @@ impl DetachTickets {
                 let number = state.next;
                 state.next += 1;
                 state.pending.insert(number);
-                Ticket {
+                DetachTicket {
                     tickets: Arc::clone(self),
                     number,
                 }
@@ -1171,7 +1171,7 @@ impl DetachTickets {
     }
 
     /// Registers one ticket.
-    fn begin_one(self: &Arc<Self>) -> Ticket {
+    fn begin_one(self: &Arc<Self>) -> DetachTicket {
         let mut ticket = self.begin(1);
         ticket.pop().expect("one ticket was registered")
     }
@@ -1199,12 +1199,12 @@ impl DetachTickets {
 /// handed on by moving it, and it ends wherever it is dropped, an error return or an unwinding
 /// included, so no path can leave a statement waiting for a detach that nothing will make.
 #[derive(Debug)]
-struct Ticket {
+struct DetachTicket {
     tickets: Arc<DetachTickets>,
     number: u64,
 }
 
-impl Drop for Ticket {
+impl Drop for DetachTicket {
     fn drop(&mut self) {
         // An unwinding may be what drops this, so a poisoned lock is not a reason to panic again.
         self.tickets
@@ -1216,21 +1216,21 @@ impl Drop for Ticket {
     }
 }
 
-impl PartialEq for Ticket {
+impl PartialEq for DetachTicket {
     fn eq(&self, other: &Self) -> bool {
         self.number == other.number
     }
 }
 
-impl Eq for Ticket {}
+impl Eq for DetachTicket {}
 
-impl PartialOrd for Ticket {
+impl PartialOrd for DetachTicket {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for Ticket {
+impl Ord for DetachTicket {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.number.cmp(&other.number)
     }
@@ -7925,7 +7925,7 @@ impl WorkerService {
     /// Each attachment comes with the ticket of its detach. The ticket ends when the detach is
     /// made, with the session let go first, and goes with the attachment into the entry that owes
     /// it: a ticket moves, and ends wherever it is dropped.
-    fn detach_or_owe(&self, attachments: Vec<(AttachmentId, Ticket)>) {
+    fn detach_or_owe(&self, attachments: Vec<(AttachmentId, DetachTicket)>) {
         let mut rest = attachments.into_iter();
         while let Some((attachment_id, ticket)) = rest.next() {
             let Some(mut session) = self.runtime.try_session() else {
@@ -14431,7 +14431,7 @@ impl ConnectionFacts {
     /// Takes every attachment this connection still owns, each with a ticket that `tickets`
     /// registers in the same hold of the list, so that no reader of the list sees it empty while
     /// the detaches have no ticket.
-    fn take_attachments(&self, tickets: &Arc<DetachTickets>) -> Vec<(AttachmentId, Ticket)> {
+    fn take_attachments(&self, tickets: &Arc<DetachTickets>) -> Vec<(AttachmentId, DetachTicket)> {
         let mut held = self
             .attachments
             .lock()
