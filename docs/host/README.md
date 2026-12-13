@@ -6461,6 +6461,15 @@ privacy mode acceptable the moment privacy mode ended.
 A live worker stops retaining new output while privacy mode is on or while it cannot establish
 the privacy state.
 
+The worker checks for privacy mode when it starts each read from the terminal. On Unix, it's
+possible for output written with privacy mode enabled to be recorded in the history, if the
+output sits in a kernel buffer long enough for the privacy mode to end and for a new read to
+start. On Windows, it's possible for output written after privacy mode ends to not be recorded
+in the history, if a read operation is still pending when privacy mode ends. The maximum amount
+of data that could be affected by that read is 64KiB. On both platforms the worker excludes data
+that was already sitting in its queue for processing terminal output when a privacy mode change
+happens.
+
 ### What privacy mode does not reach
 
 Stated here rather than left to be discovered, because the gap between what a mode is called and
