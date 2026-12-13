@@ -212,13 +212,7 @@ impl Records<'_> {
         environment: EnvironmentId,
         plugin: &PluginId,
     ) -> CatalogueResult<bool> {
-        self.transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM settings WHERE name=?1)",
-                [crate::seed::scoped_decision(environment, plugin)],
-                |row| row.get(0),
-            )
-            .map_err(|source| self.failure(&source))
+        self.has_setting(&crate::seed::scoped_decision(environment, plugin))
     }
 
     fn candidate(
@@ -274,13 +268,7 @@ impl Records<'_> {
     // A removal record can rule out owner origin even if its value is unreadable.
     // Only removed_tester_repository can establish a deliberate tester removal.
     pub(crate) fn has_seed_removal(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
-        self.transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM settings WHERE name=?1)",
-                [format!("{}{key}", crate::seed::REMOVED)],
-                |row| row.get(0),
-            )
-            .map_err(|source| self.failure(&source))
+        self.has_setting(&format!("{}{key}", crate::seed::REMOVED))
     }
 
     pub(crate) fn removed_seed_keys(&self) -> CatalogueResult<Vec<EnrolmentKey>> {
