@@ -2232,3 +2232,83 @@ fn kr_req_24_24_a_replay_step_that_made_no_client_call_is_applied_under_the_tick
     );
     assert_eq!(replay.sent, before.sent);
 }
+
+fn replay_with_two_pieces() -> (Arc<ObservationLane>, BrokerBindingId) {
+    let binding = binding_of(81);
+    let (lane, ticket) = ready_lane_with_ticket(binding);
+    let first = offer_news(&lane, &[binding], 40);
+    let covered = handle_of(&lane, binding, first.seq());
+    let checkpoint = checkpoint_of(&lane, &ticket);
+    assert!(lane.hold(&checkpoint, held_at(Some(covered), None, 10)));
+    offer_span(&lane, &[binding], 137);
+    offer_news(&lane, &[binding], 63);
+    (Arc::new(lane), binding)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn privacy_counts_a_step_before_the_pump_can_receive_it() {
+    let (lane, binding) = replay_with_two_pieces();
+    let mut privacy = ObservationPrivacy::over(Arc::clone(&lane));
+    let (arrived, resume) = lane.pause_extracted_replay();
+    let source = Arc::clone(&lane);
+    let (start, wait) = std::sync::mpsc::channel();
+    let bound = Duration::from_secs(15);
+    let extracting = tokio::task::spawn_blocking(move || {
+        let mut progress = source.replay_start(binding);
+        wait.recv_timeout(bound).expect("start extraction");
+        source
+            .replay_step(binding, &mut progress, 1024)
+            .expect("step")
+    });
+    assert_eq!(privacy.outstanding(), Ok(0));
+    start.send(()).expect("start");
+    tokio::time::timeout(bound, arrived)
+        .await
+        .expect("extraction deadline")
+        .expect("extracted");
+    let generation = PrivacyGeneration::new(1);
+    privacy.fence(generation).expect("fence");
+    privacy.remove_retained(generation).expect("clear windows");
+    assert!(lane.window_of(binding).is_none());
+    let during = privacy.outstanding();
+    resume.send(()).expect("resume");
+    let step = tokio::time::timeout(bound, extracting)
+        .await
+        .expect("return deadline")
+        .expect("step returned");
+    assert_eq!(step.pieces.len(), 2);
+    assert_eq!(during, Ok(200), "cleanup missed extracted pieces");
+    assert_eq!(privacy.outstanding(), Ok(200));
+    drop(step);
+    assert_eq!(privacy.outstanding(), Ok(0));
+}
+
+#[test]
+fn replay_clones_share_one_charge_until_the_last_copy_drops() {
+    let (lane, binding) = replay_with_two_pieces();
+    let mut progress = lane.replay_start(binding);
+    let first = lane
+        .replay_step(binding, &mut progress, 137)
+        .expect("first");
+    assert_eq!(first.pieces.len(), 1);
+    let copy = first.clone();
+    let second = lane
+        .replay_step(binding, &mut progress, 1024)
+        .expect("second");
+    assert_eq!(second.pieces.len(), 1);
+    assert_eq!(
+        lane.batches_in_flight(),
+        200,
+        "each replay step needs one charge"
+    );
+    drop(first);
+    assert_eq!(
+        lane.batches_in_flight(),
+        200,
+        "the copy still holds the first piece"
+    );
+    drop(second);
+    assert_eq!(lane.batches_in_flight(), 137);
+    drop(copy);
+    assert_eq!(lane.batches_in_flight(), 0);
+}

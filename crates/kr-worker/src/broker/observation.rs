@@ -833,6 +833,8 @@ pub struct ObservationLane {
     capturing: AtomicBool,
     /// The window of each binding that would be offered an entry, and the batches in flight.
     windows: Mutex<Windows>,
+    #[cfg(feature = "testing")]
+    after_extraction: crate::testing::Stall,
     #[cfg(test)]
     before_window_lock: Option<fn(&Self)>,
     /// What a test says the host's writer gate is, in place of the shipped constant: nought for the
@@ -1018,6 +1020,8 @@ impl ObservationLane {
             privacy_epoch: AtomicU64::new(0),
             capturing: AtomicBool::new(false),
             windows: Mutex::new(Windows::default()),
+            #[cfg(feature = "testing")]
+            after_extraction: crate::testing::Stall::default(),
             #[cfg(test)]
             before_window_lock: None,
             #[cfg(feature = "testing")]
@@ -2025,7 +2029,21 @@ impl ObservationLane {
         progress: &mut Progress,
         limit: u64,
     ) -> Result<ReplayStep, Broken> {
-        self.window_table().replay_step(binding, progress, limit)
+        let step = self.window_table().replay_step(binding, progress, limit)?;
+        #[cfg(feature = "testing")]
+        self.after_extraction.stand();
+        Ok(step)
+    }
+
+    /// Pause the next replay after it releases the window lock and before the pump receives it.
+    #[cfg(feature = "testing")]
+    pub fn pause_extracted_replay(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.after_extraction.arm_blocking()
     }
 
     /// Drops the state held for a binding and its anchors: the next recovery starts from the
