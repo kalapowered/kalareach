@@ -407,7 +407,25 @@ describe('closing a session', () => {
   }
 
   it('keeps an applied close without a result uncertain', async () => {
-    const { closes, onClosed } = draw({ answer: (done) => ({ ...done, value: null }) })
+    const { closes, onClosed } = draw({
+      answer: (done) => ({
+        ...done,
+        receipt: {
+          accepted_deadline_ms: '2',
+          action_id: SESSION,
+          actor_id: 'device-1',
+          error: null,
+          method: 'session.close',
+          method_version: 1,
+          payload_digest: 'f'.repeat(64),
+          reason: null,
+          revision: '1',
+          state: 'applied',
+          updated_at_ms: '1'
+        },
+        value: null
+      })
+    })
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
     await waitFor(() => {
@@ -418,9 +436,21 @@ describe('closing a session', () => {
     expect(closes).toHaveLength(1)
   })
 
+  it('shows a pre-dispatch refusal from the native link without retrying', async () => {
+    const { closes, onClosed } = draw({
+      close: () => Promise.reject(new FakeHostError('RESOURCE_UNAVAILABLE', 'No connection.').toPayload())
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    expect(await screen.findByTestId('close-session-refusal')).toHaveTextContent('No connection.')
+    expect(closes).toHaveLength(1)
+    expect(onClosed).not.toHaveBeenCalled()
+    await saidNothing()
+  })
+
   it('reports an uncertain close if the connection fails after dispatch', async () => {
     const { closes, onClosed } = draw({
-      close: () => Promise.reject(new FakeHostError('RESOURCE_UNAVAILABLE', 'Connection lost.').toPayload())
+      close: () => Promise.resolve({ receipt: null, value: null, action_id: SESSION, answer_lost: true })
     })
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))

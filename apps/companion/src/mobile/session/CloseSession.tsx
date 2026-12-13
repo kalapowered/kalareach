@@ -147,7 +147,11 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
   // The control is drawn over a pairing's own opening only. The reads that a close makes go over the
   // main connection, which a share's host can refuse: a close under a share waits for a read of the
   // session that goes on the opening, and is not offered until then.
-  if (!holdsClose || grantId !== null) return null
+  if (!holdsClose || grantId !== null) {
+    // End this sheet now. Keep the attempt until a submitted close answers.
+    if (open) setOpen(false)
+    return null
+  }
 
   // The sheet is dismissed by its own controls, by a drag and by the escape key, which it holds while a
   // close is on its way: the person has not dismissed what is being asked of the host. The platform's
@@ -289,11 +293,8 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
         },
         (failure: unknown) => {
           if (!end()) return
-          // A dropped connection after dispatch gives no evidence of refusal.
-          const hostsWord =
-            cameThroughBoundary(failure) &&
-            failure.code !== 'RESOURCE_UNAVAILABLE' &&
-            !leavesOutcomeUnknown(failure)
+          // Native code distinguishes a missing link from an uncertain submission.
+          const hostsWord = cameThroughBoundary(failure) && !leavesOutcomeUnknown(failure)
           if (attempt.sent && !hostsWord) leftUnknown()
           // Nothing was sent, and the failure is not the boundary's: a throw of the page's own code (a read
           // that holds no session, a subject that could not be made). The sheet says it in its own words,
