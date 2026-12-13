@@ -2706,10 +2706,10 @@ async fn a_tester_package_is_held_to_the_pin_at_the_seed_the_install_and_admissi
             admissions.not_admitted.iter().any(|left| matches!(
                 left.reason,
                 NotAdmittedReason::TesterPackageNotPinned(_)
-            ) && left
+            ) && !left
                 .detail()
                 .contains(tester::INSTALL_AGAIN)),
-            "{what}: the doctor is told to install it again"
+            "{what}: the current catalogue has no permitted replacement"
         );
         // An install: refused with the pin's words, and the installation is as it was.
         let refused = catalogue
@@ -3108,4 +3108,169 @@ async fn removal_proves_no_match_to_a_later_tester_pin() {
         assert_eq!(left.reason, reason, "removal after pin change: {case}");
         assert!(!left.detail().contains(tester::INSTALL_AGAIN));
     }
+}
+
+async fn replacement(
+    home: &std::path::Path,
+    revoked: bool,
+) -> (Catalogue, Installation, Generation) {
+    fn revoke(entry: &mut kr_plugin_sdk::catalogue::IndexEntry) {
+        use kr_plugin_sdk::catalogue::{RevocationReason, RevocationRecord};
+        use kr_plugin_sdk::text::Summary;
+        use kr_protocol::scalars::{Nullable, TimestampMs};
+        entry.revocation = Nullable(Some(RevocationRecord {
+            reason: RevocationReason::Vulnerable,
+            revoked_at: TimestampMs::new(1_760_000_100_000),
+            statement: Summary::new("Withdrawn release").expect("statement"),
+        }));
+    }
+    let (mut catalogue, first, original) = tester_store(home).await;
+    let next = Generation::build(
+        &home.join("newer"),
+        GenerationSpec {
+            keys: Some(first.keys()),
+            generation: 2,
+            package_version: "0.2.0".to_owned(),
+            builds: vec![build("current")],
+            capabilities: vec![PluginCapability::MetadataMatch],
+            edit_entry: revoked.then_some(revoke),
+            ..GenerationSpec::default()
+        },
+    )
+    .await;
+    let trust = tester_trust_of(&next);
+    catalogue.trust_as(trust.clone());
+    let source = seed_bundle_trusting(&next, trust);
+    let outcome = catalogue
+        .seed(&source, environment(), RepositoryBudgets::defaults())
+        .await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    assert_eq!(outcome.activated, Some(source.generation()));
+    assert_ne!(original.package_digest, next.manifest_digest());
+    (catalogue, original, next)
+}
+
+fn advises_install(catalogue: &Catalogue) -> bool {
+    let answer = catalogue
+        .admissions(environment(), &[], &this_host())
+        .expect("admissions");
+    assert!(answer.packages.is_empty());
+    assert_eq!(answer.not_admitted.len(), 1);
+    assert!(answer.releases[0].grant_cap.is_empty() && answer.releases[0].ends_at_next_boundary);
+    answer.not_admitted[0]
+        .detail()
+        .contains(tester::INSTALL_AGAIN)
+}
+
+#[tokio::test]
+async fn the_active_generation_must_offer_the_whole_replacement_build() {
+    let home = tempfile::tempdir().expect("store");
+    let (mut catalogue, _, next) = replacement(home.path(), false).await;
+    catalogue.trust_as(trusting_a_pin_edited_by(&next, |packages| {
+        packages[0].builds[0].executable_digest = PayloadDigest::of(b"different");
+    }));
+    assert!(
+        !advises_install(&catalogue),
+        "replacement has the wrong build"
+    );
+}
+
+#[tokio::test]
+async fn a_revoked_replacement_is_no_remedy() {
+    let home = tempfile::tempdir().expect("store");
+    let (catalogue, _, _) = replacement(home.path(), true).await;
+    assert!(!advises_install(&catalogue), "revoked replacement");
+}
+
+#[tokio::test]
+async fn an_installation_pin_blocks_replacement_advice() {
+    let home = tempfile::tempdir().expect("store");
+    let (mut catalogue, original, _) = replacement(home.path(), false).await;
+    catalogue
+        .pin_package(environment(), &plugin(), Some(original.package_digest))
+        .expect("pin");
+    assert!(
+        !advises_install(&catalogue),
+        "installation pin forbids replacement"
+    );
+}
+
+#[tokio::test]
+async fn policy_denial_takes_precedence_over_a_replacement() {
+    let home = tempfile::tempdir().expect("store");
+    let (mut catalogue, _, _) = replacement(home.path(), false).await;
+    catalogue
+        .set_allowed_adapters(Some(BTreeSet::new()), &Owner::acting())
+        .expect("deny");
+    assert!(
+        !advises_install(&catalogue),
+        "the policy excludes the replacement"
+    );
+    let answer = catalogue
+        .admissions(environment(), &[], &this_host())
+        .expect("admissions");
+    assert_eq!(answer.not_admitted[0].reason, NotAdmittedReason::NotAllowed);
+}
+
+#[tokio::test]
+async fn the_recommended_replacement_installs_and_is_admitted() {
+    let home = tempfile::tempdir().expect("store");
+    let (mut catalogue, original, next) = replacement(home.path(), false).await;
+    assert!(
+        advises_install(&catalogue),
+        "a permitted replacement is available"
+    );
+    catalogue
+        .install(
+            &original.repository,
+            environment(),
+            &plugin(),
+            &PackageVersion::parse("0.2.0").expect("version"),
+            next.manifest_digest(),
+            InstallationGrant::none(),
+        )
+        .await
+        .expect("install");
+    let answer = catalogue
+        .admissions(environment(), &[], &this_host())
+        .expect("admissions");
+    assert_eq!(answer.packages.len(), 1);
+    assert!(answer.not_admitted.is_empty());
+}
+
+#[tokio::test]
+async fn a_held_generation_cannot_supply_a_later_release() {
+    let home = tempfile::tempdir().expect("store");
+    let (mut catalogue, first, original) = tester_store(home.path()).await;
+    let next = Generation::build(
+        &home.path().join("newer"),
+        GenerationSpec {
+            keys: Some(first.keys()),
+            generation: 2,
+            package_version: "0.2.0".to_owned(),
+            ..GenerationSpec::default()
+        },
+    )
+    .await;
+    let trust = tester_trust_of(&next);
+    catalogue.trust_as(trust.clone());
+    let source = seed_bundle_trusting(&next, trust);
+    catalogue
+        .pin(
+            &original.repository,
+            Some(kr_protocol::ids::RepositoryGeneration::new(1)),
+        )
+        .expect("hold generation");
+    let outcome = catalogue
+        .seed(&source, environment(), RepositoryBudgets::defaults())
+        .await;
+    assert!(
+        outcome.failure.is_none() && outcome.activated.is_none(),
+        "{}",
+        outcome.report()
+    );
+    assert!(
+        !advises_install(&catalogue),
+        "the active generation lacks the release"
+    );
 }

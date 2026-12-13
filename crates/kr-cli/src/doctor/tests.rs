@@ -138,7 +138,18 @@ fn the_tester_removal_is_visible_beside_other_catalogue_results() {
                 "{output}"
             );
             assert!(!output.contains("private"), "{output}");
-            assert!(!output.contains("install the package again"), "{output}");
+            let repair = removed
+                && status == DoctorStatus::Warning
+                && !source.tester.untrusted
+                && source
+                    .repositories
+                    .iter()
+                    .all(|repo| !repo.tester && !repo.index_unread);
+            assert_eq!(
+                output.contains("install the package again"),
+                repair,
+                "wrong unrelated remedy: {output}"
+            );
         }
         (ordinary, verbose)
     };
@@ -164,7 +175,11 @@ fn the_tester_removal_is_visible_beside_other_catalogue_results() {
     evidence.warnings.push("private warning".to_owned());
     let (mixed, _) = render(&evidence, DoctorStatus::Warning, true);
     assert_eq!(mixed.matches("[message withheld,").count(), 2);
-    assert!(mixed.contains("generation 7") && mixed.contains("kr plugin list"));
+    assert!(mixed.contains("generation 7") && mixed.contains("install the package again"));
+    evidence.repositories[0].tester = true;
+    let (tester, _) = render(&evidence, DoctorStatus::Warning, true);
+    assert!(tester.contains("kr plugin list"));
+    evidence.repositories[0].tester = false;
     evidence.tester.untrusted = true;
     evidence.tester.removed = false;
     let (untrusted, _) = render(&evidence, DoctorStatus::Warning, false);

@@ -1613,3 +1613,76 @@ fn a_store_of_applied_policies_reads_back_the_bytes_the_host_wrote() {
         KEPT
     );
 }
+
+#[allow(dead_code)]
+#[path = "../../kr-plugin-catalogue/tests/support/mod.rs"]
+mod generations;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_denial_after_removal_does_not_recommend_installation() {
+    use kr_protocol::hostinfo::DoctorStatus;
+
+    let fixture = Fixture::start().await;
+    let (lock, files) = generations::committed_tester_bundle();
+    let trust = generations::tester_trust_of_files(&files, &[CODEX, CLAUDE_CODE]);
+    let bundle = kr_plugin_catalogue::SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
+        .expect("tester bundle");
+    let module = fixture.host.controller().catalogue();
+    module.catalogue().lock().await.trust_as(trust);
+    let result = module.seed(&bundle).await;
+    assert_eq!(result.installed.len(), 2, "{}", result.report());
+    module
+        .catalogue()
+        .lock()
+        .await
+        .remove_repository(&RepositoryId::new("official").expect("id"))
+        .expect("remove");
+    let _repository = install_the_example(&fixture).await;
+    assert!(is_admitted(&admission(&fixture).await));
+    let notice = "The owner removed the tester repository.";
+    let check = |report: kr_protocol::hostinfo::HostDoctorResult| {
+        report
+            .checks
+            .into_iter()
+            .find(|check| check.id() == "catalogue")
+            .expect("catalogue check")
+    };
+    let before = check(fixture.host.doctor().await);
+    assert!(before.title().contains(notice), "{before:?}");
+    assert_eq!(before.status, DoctorStatus::Ok);
+    apply(
+        &fixture,
+        fixture.organisation.policy(2, 1, Some(&[]), fixture.now()),
+        None,
+    )
+    .await
+    .expect("empty allowlist");
+    let mut client = fixture.host.client().await;
+    let listed: wire::PluginListResult = calls::read(
+        &mut client,
+        Method::PluginList,
+        &wire::PluginListParams {
+            environment_id: fixture.host.environment_id,
+        },
+    )
+    .await
+    .expect("plugins");
+    assert_eq!(listed.plugins.len(), 3);
+    for plugin in listed.plugins {
+        assert!(
+            matches!(plugin.admission.0, Some(wire::PluginAdmission::LeftOut {reason:wire::PluginLeftOutReason::NotAllowed, ref detail}) if detail.contains("organisation allows"))
+        );
+    }
+    drop(client);
+    let denied = check(fixture.host.doctor().await);
+    assert_eq!(denied.status, DoctorStatus::Warning);
+    assert!(!denied.title().contains(notice));
+    let advice = denied.remedy().expect("advice");
+    assert!(
+        advice.contains("organisation")
+            && !advice.contains("install")
+            && !advice.contains("Synchronise"),
+        "wrong policy remedy: {advice}"
+    );
+    fixture.host.stop().await;
+}
