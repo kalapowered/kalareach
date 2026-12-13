@@ -51,7 +51,7 @@ type Answers = ReturnType<typeof useApp>['sessionAnswers']
 
 function Screen({ where }: { readonly where?: Where }): ReactNode {
   const lifecycle = useLifecycle(null)
-  const { application } = useSessionStatus(SESSION, true, null)
+  const { application } = useSessionStatus(SESSION, true, null, where?.listedAt ?? null)
   return (
     <MobileSession
       sessionId={SESSION}
@@ -327,7 +327,7 @@ describe('the fade of the person’s own message', () => {
 })
 
 describe('the line that says where the session is', () => {
-  const listed: Where = { title: 'Work', application: 'Old program', folder: 'project', computer: null }
+  const listed = (): Where => ({ title: 'Work', application: 'Old program', listedAt: Date.now(), folder: 'project', computer: null })
 
   it('names the application that the host says is in front now, and not the one the list knew', async () => {
     const { port } = fakeHost()
@@ -336,7 +336,7 @@ describe('the line that says where the session is', () => {
     let hand: Answers | null = null
     render(
       <AppProvider port={waiting}>
-        <Screen where={listed} />
+        <Screen where={listed()} />
         <Hand
           onAnswers={(answers) => {
             hand = answers
@@ -359,7 +359,7 @@ describe('the line that says where the session is', () => {
     let hand: Answers | null = null
     render(
       <AppProvider port={waiting}>
-        <Screen where={listed} />
+        <Screen where={listed()} />
         <Hand
           onAnswers={(answers) => {
             hand = answers

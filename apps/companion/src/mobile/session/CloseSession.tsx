@@ -60,18 +60,9 @@ function reasonOf(result: Answer): string {
     : `${given.charAt(0).toUpperCase()}${given.slice(1)}${/[.!?]$/.test(given) ? '' : '.'}`
 }
 
-/** The name of the agent that is bound to a session, or null where a program of another kind runs. */
-function agentOf(session: {
-  readonly application?: string | null
-  readonly application_state: string | null
-}): string | null {
-  const name = session.application?.trim() ?? ''
-  const atPrompt = session.application_state === null || session.application_state === 'shell_ready'
-  return name === '' || atPrompt ? null : name
-}
-
 interface CloseSessionProps {
   readonly sessionId: string
+  readonly agent: string | null
   /** Whether this device holds the right to close a session. */
   readonly holdsClose: boolean
   /** The size of a target on this platform, in points. */
@@ -97,7 +88,7 @@ export function CloseSession(props: CloseSessionProps): ReactNode {
   return <SessionActions key={`${props.sessionId}/${opening ?? ''}`} {...props} />
 }
 
-function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessionProps): ReactNode {
+function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: CloseSessionProps): ReactNode {
   const { port, say, openings } = useApp()
   const [open, setOpen] = useState(false)
   // Whether the sheet shows the question that closing asks first, and not the list of actions. It
@@ -110,10 +101,8 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
   )
   const record = useSyncExternalStore(subscribe, () => openings.get(sessionId))
   const grantId = record?.grantId ?? null
-  // The name of the computer the opening is on, and of the agent bound to the session, read while the
-  // sheet is open.
+  // The sheet reads the computer name. The session bar supplies the current agent.
   const [computer, setComputer] = useState<string | null>(null)
-  const [agent, setAgent] = useState<string | null>(null)
   const controls = useRef<HTMLDivElement | null>(null)
   const [closing, setClosing] = useState(false)
   const pressed = useRef(false)
@@ -147,20 +136,6 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
       current = false
     }
   }, [port, open])
-
-  useEffect(() => {
-    if (!open) return
-    let current = true
-    port.sessionRead({ session_id: sessionId }).then(
-      (read) => {
-        if (current) setAgent(agentOf(read.session))
-      },
-      () => undefined
-    )
-    return () => {
-      current = false
-    }
-  }, [port, open, sessionId])
 
   // The question takes the place of the control that was pressed, which leaves the focus on the page:
   // it goes to the way out.
@@ -379,7 +354,7 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
           <div className="close-session-body" aria-busy={closing}>
             <p data-testid="close-session-words">
               {`Its terminal on ${computer ?? 'the computer'} ends. ${
-                agent === null ? 'A program that runs in it stops.' : `${agent} stops, and its work ends.`
+                !open || agent === null ? 'A program that runs in it stops.' : `${agent} stops, and its work ends.`
               }`}
             </p>
             {refusal === null ? null : (

@@ -42,7 +42,7 @@ function Bar({ sessionId, connected }: { readonly sessionId: string; readonly co
       openings.end(sessionId, token)
     }
   }, [openings, sessionId])
-  useSessionStatus(sessionId, connected, null)
+  useSessionStatus(sessionId, connected, null, null)
   return null
 }
 
@@ -79,19 +79,22 @@ async function delayed() {
   const busy = { ...read.session, application: 'Claude Code', application_state: 'agent_busy' as const }
   const shell = { ...busy, application: null, application_state: 'shell_ready' as const }
   const pending: ((session: typeof read.session) => void)[] = []
+  const denied: (() => void)[] = []
   const host: HostPort = {
     ...port,
-    sessionRead: () => new Promise((resolve) => {
+    sessionRead: () => new Promise((resolve, reject) => {
+      denied.push(() => reject({ code: 'PERMISSION_DENIED', message: 'Access ended.' }))
       pending.push((session) => resolve({ ...read, session }))
     })
   }
+  const listedAt = Date.now()
   const view = renderHook(
-    (environmentId: string) => ({
+    (environmentId: string | null) => ({
       ...useApp(),
-      ...useSessionStatus(FIRST, true, environmentId)
+      ...useSessionStatus(FIRST, environmentId !== null, environmentId, listedAt)
     }),
     {
-      initialProps: busy.environment_id,
+      initialProps: busy.environment_id as string | null,
       wrapper: ({ children }) => <AppProvider port={host}>{children}</AppProvider>
     }
   )
@@ -103,7 +106,7 @@ async function delayed() {
     })
   }
   open('one')
-  return { ...view, pending, open, busy, shell, draft: () => sessionAnswers.begin(FIRST) }
+  return { ...view, pending, denied, open, busy, shell, draft: () => sessionAnswers.begin(FIRST) }
 }
 
 describe('the session bar reads its session on a cadence', () => {
@@ -158,6 +161,43 @@ describe('the session bar reads its session on a cadence', () => {
     expect(reads(), 'the first read is asked').toBe(1)
     await pass(ATTENTION_READ_CADENCE_MS * 3)
     expect(reads(), 'a read that did not get an answer is asked again').toBeGreaterThanOrEqual(3)
+  })
+
+  it('clears the current name and ignores a late draft when access ends', async () => {
+    const { pending, denied, busy, draft, result } = await delayed()
+    pending[0](busy)
+    await pass(0)
+    expect(result.current.application).toBe('Claude Code')
+    const late = draft()
+    await pass(ATTENTION_READ_CADENCE_MS)
+    denied[1]()
+    await pass(0)
+    expect(result.current.application, 'a refusal must clear the live name').toBeNull()
+    act(() => late?.(busy))
+    expect(result.current.application).toBeNull()
+    await pass(ATTENTION_READ_CADENCE_MS * 3)
+    expect(pending).toHaveLength(2)
+  })
+
+  it('retires the initial list name when the first read is denied', async () => {
+    const { denied, result } = await delayed()
+    expect(result.current.application).toBeUndefined()
+    denied[0]()
+    await pass(0)
+    expect(result.current.application, 'a refusal must end the list fallback').toBeNull()
+  })
+
+  it('does not revive the first list name on reconnect before a successful read', async () => {
+    const { pending, busy, result, rerender } = await delayed()
+    expect(result.current.application).toBeUndefined()
+    rerender(null)
+    rerender(busy.environment_id)
+    pending[0](busy)
+    await pass(0)
+    expect(result.current.application, 'reconnection must end the list fallback').toBeNull()
+    pending.at(-1)?.(busy)
+    await pass(0)
+    expect(result.current.application).toBe('Claude Code')
   })
 
   it('updates both labels from ordinary reads and never revives a list name on expiry', async () => {

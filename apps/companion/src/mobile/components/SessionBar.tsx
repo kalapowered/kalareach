@@ -64,6 +64,7 @@ export function SessionBar({
   waiting,
   surface,
   status,
+  agent,
   onBack,
   onClosed,
   onSettings
@@ -77,6 +78,7 @@ export function SessionBar({
   readonly waiting: number | null
   readonly surface: Surface
   readonly status: Status | null
+  readonly agent: string | null
   readonly onBack: () => void
   /** Leads away from the session once the host has applied a close of it. */
   readonly onClosed: () => void
@@ -114,7 +116,7 @@ export function SessionBar({
         <div className="m-sessionbar-state">{status === null ? null : <StatusPill status={status} />}</div>
       </div>
       <span className="m-topbar-side">
-        <CloseSession sessionId={sessionId} holdsClose={holdsClose} target={target} onClosed={onClosed} />
+        <CloseSession sessionId={sessionId} agent={agent} holdsClose={holdsClose} target={target} onClosed={onClosed} />
         <SettingsButton surface={surface} onPress={onSettings} />
       </span>
     </header>

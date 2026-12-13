@@ -365,7 +365,8 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   const { status, application } = useSessionStatus(
     inSession ? place.sessionId : undefined,
     connection?.connected ?? null,
-    connection?.environmentId ?? null
+    connection?.environmentId ?? null,
+    place.where?.listedAt ?? null
   )
 
   const shell = (
@@ -380,6 +381,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
           waiting={waiting}
           surface={resolved}
           status={status}
+          agent={status?.kind === 'working' || status?.kind === 'needs' ? (application ?? null) : null}
           onBack={leaveSession}
           onClosed={leaveSession}
           onSettings={openSettings}

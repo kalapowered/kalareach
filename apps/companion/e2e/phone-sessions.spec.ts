@@ -631,3 +631,76 @@ for (const surface of ['ios', 'android'] as const) {
     await page.screenshot({ path: screenshotPath(`kr-phone-sessions-largest-${surface}-${test.info().project.name}`) })
   })
 }
+
+async function workingSession(page: Page, scheme: 'light' | 'dark') {
+  await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openPlace(page, 'attention')
+  const session = await page.evaluate(() => {
+    const host = window.krTestHost
+    if (!host) throw new Error('No host')
+    const id = host.addWorkingSession()
+    host.setForeground(id, 'Claude Code')
+    document.dispatchEvent(new Event('visibilitychange'))
+    return id
+  })
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+  const row = page.locator(`.pl-row[data-session="${session}"]`)
+  await expect(row.getByTestId('status-pill')).toHaveText('Working')
+  const caption = page.getByTestId('mobile-conversation').locator(':scope > .m-caption').first()
+  return { row, caption, session }
+}
+
+async function askToClose(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Session actions' }).click()
+  await page.getByTestId('close-session-action').click()
+  await expect(page.getByRole('dialog', { name: 'Close this session?' })).toBeVisible()
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`the close sheet drops a cleared foreground name, ${scheme}`, async ({ page }) => {
+    const { row, caption, session } = await workingSession(page, scheme)
+    await row.click()
+    await expect(caption).toHaveText('Claude Code · project-1')
+    await expect(page.locator('.m-sessionbar-state')).toHaveText('Working')
+    const title = page.locator('.m-sessionbar-title h1')
+    const original = await title.innerText()
+    await askToClose(page)
+    const words = page.getByTestId('close-session-words')
+    await expect(words).toContainText('Claude Code stops')
+    await page.screenshot({ path: shot('close-named', scheme) })
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(words).toHaveCount(0)
+    await page.evaluate((id) => {
+      window.krTestHost?.setForeground(id, null)
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, session)
+    await expect(caption).toHaveText('Terminal · project-1')
+    const held = await page.evaluateHandle(() => window.krTestHost?.hold('sessionRead'))
+    await askToClose(page)
+    await expect(words, 'cleared foreground must not return').toContainText('A program that runs in it stops.', { timeout: 2000 })
+    await expect(title).toHaveText(original)
+    await page.screenshot({ path: shot('close-cleared', scheme) })
+    await held.evaluate((gate) => gate?.release())
+    await page.keyboard.press('Escape')
+    await expect(words).toHaveCount(0)
+  })
+
+  test(`the initial foreground name expires from the original list request, ${scheme}`, async ({ page }) => {
+    await page.clock.install()
+    const { row, caption } = await workingSession(page, scheme)
+    const list = await page.evaluateHandle(() => window.krTestHost?.hold('sessionList'))
+    const reads = await page.evaluateHandle(() => window.krTestHost?.hold('sessionRead'))
+    await page.clock.fastForward(10_000)
+    await row.click()
+    await expect(caption).toHaveText('Claude Code · project-1')
+    await page.clock.fastForward(6000)
+    await expect(caption, 'the list request has expired').toHaveText('project-1', { timeout: 2000 })
+    await askToClose(page)
+    await expect(page.getByTestId('close-session-words')).toContainText('A program that runs in it stops.')
+    await page.screenshot({ path: shot('close-expired', scheme) })
+    await reads.evaluate((gate) => gate?.release())
+    await list.evaluate((gate) => gate?.release())
+    await expect(caption).toHaveText('Claude Code · project-1')
+  })
+}

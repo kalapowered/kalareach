@@ -13,6 +13,8 @@ export interface Where {
   readonly title: string
   /** The application in front in the session, or null for a shell. */
   readonly application: string | null
+  /** When the phone requested the original list. */
+  readonly listedAt: number | null
   /** The folder the session is in, by its own name, or null where it is not known. */
   readonly folder: string | null
   /** The computer the session runs on, or null where the phone has one computer only. */
