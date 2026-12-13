@@ -531,3 +531,61 @@ async fn busy_partial_session() {
 async fn a_held_page_times_out_with_a_retryable_refusal() {
     exercise(Method::HistoryPage, Pause::Prepared, Change::Stuck).await;
 }
+
+// A hung store leaves session.read with its published metadata. The name
+// needs the same protection even though the session itself is unavailable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_summary_keeps_its_name_only_in_the_original_generation() {
+    use kr_protocol::session::{SessionReadParams, SessionReadResult};
+    for resume in [false, true] {
+        let host = ready_host().await;
+        let mut client = owner(&host, ReceiveLimits::default()).await;
+        name_and_command(&host, "unpublished command");
+        let request = SessionReadParams {
+            session_id: host.session_id,
+        };
+        let held = hold(&host).await;
+        let original: SessionReadResult = within(
+            "held control",
+            client.request(Method::SessionRead, &request),
+        )
+        .await
+        .expect("connected")
+        .expect("summary")
+        .to_typed()
+        .expect("typed");
+        assert!(original.held);
+        assert_eq!(
+            original.session.application.as_deref(),
+            Some("private-script.py")
+        );
+        assert!(!original.last_command_block.is_present());
+
+        let (arrived, go) = host.service.stall_read_reply();
+        let (reply, ()) = tokio::join!(
+            within(
+                "held summary",
+                client.request(Method::SessionRead, &request)
+            ),
+            async {
+                within("prepared summary", arrived).await.expect("armed");
+                held.send(()).expect("release session");
+                change_privacy(&host, resume);
+                go.send(()).expect("resume writer");
+            }
+        );
+        let after: SessionReadResult = reply
+            .expect("connected")
+            .expect("summary")
+            .to_typed()
+            .expect("typed");
+        assert!(after.held);
+        assert_eq!(after.session.session_id, host.session_id);
+        assert_eq!(after.endpoint, original.endpoint);
+        assert!(!after.last_command_block.is_present());
+        assert!(
+            after.session.application.is_none(),
+            "stale published application reached the local caller"
+        );
+    }
+}
