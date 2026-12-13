@@ -15213,15 +15213,22 @@ impl<'a> ReadPrivacy<'a> {
             && self.service.broker.observation().privacy_mark() == self.observation
     }
 
-    // Local status can always return the lifecycle and endpoint. Other
-    // reads need a retry when we cannot verify their original generation.
+    // A privacy transition still permits lifecycle and endpoint status.
+    // Plain contention must not silently strip a prepared name or command.
     fn uncertain(
         &self,
         frame: &ControlFrame,
         replacement: &mut Option<Vec<u8>>,
     ) -> Option<Vec<u8>> {
         let redacted = replacement.take()?;
-        if self.method == Method::SessionRead {
+        if self.method == Method::SessionRead
+            && self
+                .service
+                .runtime
+                .published()
+                .privacy()
+                .is_none_or(|generation| !self.current(&ReadGuard::Summary(generation)))
+        {
             return Some(redacted);
         }
         let ControlFrame::Response(response) = frame else {
