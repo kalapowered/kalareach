@@ -181,6 +181,8 @@ pub enum NotAdmittedReason {
     /// The enrolment it came through is the tester catalogue's, which this build honours, and the
     /// release is not the one this build's pin holds.
     TesterPackageNotPinned(crate::tester::PinRefusal),
+    /// The active index offers the pinned release for this host.
+    TesterReplacementAvailable(crate::tester::PinRefusal),
     /// Its manifest does not support this host.
     Unsupported {
         /// What it does not support.
@@ -298,7 +300,12 @@ impl NotAdmitted {
             }
             NotAdmittedReason::TesterPackageNotPinned(refusal) => {
                 format!(
-                    "{subject} is left out: {refusal}; {}",
+                    "{subject} is left out because {refusal}. Check the package pin and the active catalogue generation."
+                )
+            }
+            NotAdmittedReason::TesterReplacementAvailable(refusal) => {
+                format!(
+                    "{subject} is left out because {refusal}. You can {}.",
                     crate::tester::INSTALL_AGAIN
                 )
             }
@@ -701,28 +708,41 @@ pub(crate) fn plan(
             package_digest: installation.package_digest,
             reason,
         };
-        if let Some(mut reason) =
+        if let Some(reason) =
             left_out_by_standing(installation, revocation, allowed, honoured, unpinned)
         {
-            // Explain an existing refusal without changing admission or its live cap.
-            if reason == NotAdmittedReason::TesterCatalogueNotTrusted
-                && let Some(set) = trust.tester()
-                && installation.repository.as_str() == crate::seed::OFFICIAL
-                && records.removed_tester_repository(&installation.enrolment, environment_id)
-            {
-                if !permitted(&installation.plugin_id) {
-                    reason = NotAdmittedReason::NotAllowed;
-                } else if set
-                    .pin()
-                    .packages()
-                    .iter()
-                    .any(|package| package.plugin_id == installation.plugin_id)
+            // Explain the refusal without changing admission or its live cap.
+            let reason = match reason {
+                NotAdmittedReason::TesterPackageNotPinned(_)
+                | NotAdmittedReason::TesterCatalogueNotTrusted
+                    if !permitted(&installation.plugin_id) =>
                 {
-                    // Removal deletes the authenticated generation. Only the supported
-                    // identifier matters for this notice, never a claim about a build.
-                    reason = NotAdmittedReason::TesterRepositoryRemoved;
+                    NotAdmittedReason::NotAllowed
                 }
-            }
+                NotAdmittedReason::TesterPackageNotPinned(refusal)
+                    if trust.tester().is_some_and(|set| {
+                        indexes.offers_replacement(installation, set.pin(), host)
+                    }) =>
+                {
+                    NotAdmittedReason::TesterReplacementAvailable(refusal)
+                }
+                // Removal deletes the authenticated generation. The notice
+                // identifies a supported package without claiming a build match.
+                NotAdmittedReason::TesterCatalogueNotTrusted
+                    if installation.repository.as_str() == crate::seed::OFFICIAL
+                        && trust.tester().is_some_and(|set| {
+                            set.pin()
+                                .packages()
+                                .iter()
+                                .any(|package| package.plugin_id == installation.plugin_id)
+                        })
+                        && records
+                            .removed_tester_repository(&installation.enrolment, environment_id) =>
+                {
+                    NotAdmittedReason::TesterRepositoryRemoved
+                }
+                other => other,
+            };
             not_admitted.push(refuse(reason));
             continue;
         }
@@ -987,6 +1007,25 @@ impl<'a> Indexes<'a> {
             Lookup::Entry(entry) => Ok(entry.map(|entry| *entry)),
             Lookup::Unreadable(error) => Err(error),
         }
+    }
+
+    // Use the same authenticated index that excluded the installed release.
+    fn offers_replacement(
+        &self,
+        installation: &Installation,
+        pin: &tester::TesterPin,
+        host: &HostPlatform,
+    ) -> bool {
+        let Some(Read::Index(Some((_, index)))) = self.read.get(&installation.enrolment) else {
+            return false;
+        };
+        index.entries.iter().any(|entry| {
+            entry.plugin_id == installation.plugin_id
+                && (!installation.pinned || installation.package_digest == entry.manifest_digest)
+                && entry.accepts_new_bindings()
+                && host.check(&entry.platforms).is_ok()
+                && pin.check(entry).is_ok()
+        })
     }
 
     /// The generation of the enrolment's index that was read for it, or zero where it had none.

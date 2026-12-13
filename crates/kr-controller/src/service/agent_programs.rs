@@ -389,8 +389,7 @@ mod tests {
                 package_digest: Digest256::from_bytes(*held.as_bytes()),
                 reason: kr_protocol::catalogue::PluginLeftOutReason::Disabled,
                 detail: "disabled".to_owned(),
-                tester_not_trusted: false,
-                tester_repository_removed: false,
+                denial: None,
                 index_unread: false,
             });
         assert!(matches!(

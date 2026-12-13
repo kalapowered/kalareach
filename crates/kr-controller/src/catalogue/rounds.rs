@@ -13,7 +13,7 @@ use kr_protocol::admission::{FrameId, LiveRelease, PluginAdmissions};
 use kr_protocol::catalogue::PluginLeftOutReason;
 use kr_protocol::ids::SessionId;
 
-use crate::catalogue::admissions::{Recipient, Snapshot};
+use crate::catalogue::admissions::{Denial, Recipient, Snapshot};
 use crate::catalogue::bridge::{Acceptance, LiveView, Report};
 
 use super::{Controller, LaunchPhase, UNACCOUNTED_WORKER, WORKER_EXCHANGE};
@@ -148,11 +148,17 @@ impl Controller {
         let said_once = repositories
             .iter()
             .any(|repository| repository.tester_not_trusted);
-        let mut tester = crate::config::catalogue::TesterExclusions::default();
+        let mut exclusions = crate::config::catalogue::Exclusions::default();
         if let Some(snapshot) = self.current_snapshot(start).await {
             for left in &snapshot.left_out {
-                tester.removed |= left.tester_repository_removed;
-                tester.untrusted |= left.tester_not_trusted;
+                match left.denial {
+                    Some(Denial::Policy) => exclusions.policy = true,
+                    Some(Denial::Removed) => exclusions.removed = true,
+                    Some(Denial::Untrusted) => exclusions.untrusted = true,
+                    Some(Denial::Pin) => exclusions.pin = true,
+                    Some(Denial::ReplacementAvailable) => exclusions.replacement = true,
+                    None => {}
+                }
             }
             // The repositories whose index the computation could not read, which the advice names a
             // repair for.
@@ -171,8 +177,8 @@ impl Controller {
                     .iter()
                     // The owner can disable an installation or remove its tester repository.
                     .filter(|left| left.reason != PluginLeftOutReason::Disabled)
-                    .filter(|left| !left.tester_repository_removed)
-                    .filter(|left| !(said_once && left.tester_not_trusted))
+                    .filter(|left| left.denial != Some(Denial::Removed))
+                    .filter(|left| !(said_once && left.denial == Some(Denial::Untrusted)))
                     // The note for the run says it once for the catalogue.
                     .filter(|left| !left.index_unread)
                     .map(|left| format!("{}, so no new binding uses it", left.detail)),
@@ -202,7 +208,7 @@ impl Controller {
         crate::catalogue::evidence::Evidence {
             repositories,
             warnings,
-            tester,
+            exclusions,
         }
     }
 

@@ -64,13 +64,19 @@ pub struct RepositoryEvidence {
     pub seed_updates: bool,
 }
 
-/// Independent reasons why the admissions excluded tester packages.
+/// Independent reasons why the admissions excluded packages.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct TesterExclusions {
+pub struct Exclusions {
     /// The owner removed the tester repository.
     pub removed: bool,
     /// This build does not trust the catalogue for at least one installation.
     pub untrusted: bool,
+    /// The organisation excludes a package.
+    pub policy: bool,
+    /// The package or generation pin rules out replacement.
+    pub pin: bool,
+    /// The active catalogue offers a permitted replacement.
+    pub replacement: bool,
 }
 
 /// What a synchronised catalogue tells this host about itself.
@@ -83,9 +89,9 @@ pub trait CatalogueEvidence: Send + Sync + std::fmt::Debug {
     /// The repositories this host has enrolled, in the order the catalogue lists them.
     fn repositories(&self) -> Vec<RepositoryEvidence>;
 
-    /// Which tester exclusions the admissions report.
-    fn tester_exclusions(&self) -> TesterExclusions {
-        TesterExclusions::default()
+    /// Which exclusions the admissions report.
+    fn exclusions(&self) -> Exclusions {
+        Exclusions::default()
     }
 
     /// What a person should know beyond the repositories: each package a worker said it would not
@@ -149,11 +155,8 @@ pub fn disable_policy_in_force(
 /// force.
 #[must_use]
 pub fn check(source: Option<&dyn CatalogueEvidence>, budgets: EnrolmentBudgets) -> DoctorCheck {
-    let tester = source.map_or_else(
-        TesterExclusions::default,
-        CatalogueEvidence::tester_exclusions,
-    );
-    let title = if tester.removed {
+    let exclusions = source.map_or_else(Exclusions::default, CatalogueEvidence::exclusions);
+    let title = if exclusions.removed {
         "Catalogue metadata and its capability evidence. The owner removed the tester repository."
     } else {
         "Catalogue metadata and its capability evidence"
@@ -204,6 +207,15 @@ pub fn check(source: Option<&dyn CatalogueEvidence>, budgets: EnrolmentBudgets) 
         }
         detail = detail.withheld(ContentClass::Message, warning);
     }
+    if exclusions.policy {
+        detail = detail.stated(" The organisation's policy excludes one or more packages.");
+    }
+    if exclusions.pin {
+        detail = detail.stated(" A package does not match the tester pin for this build.");
+    }
+    if exclusions.replacement {
+        detail = detail.stated(" The tester catalogue offers a permitted replacement.");
+    }
     DoctorCheck::new(
         CHECK_ID,
         title,
@@ -213,7 +225,7 @@ pub fn check(source: Option<&dyn CatalogueEvidence>, budgets: EnrolmentBudgets) 
             DoctorStatus::Ok
         },
         detail,
-        degraded.then_some(advice(&repositories, tester)),
+        degraded.then_some(advice(&repositories, exclusions)),
     )
 }
 
@@ -238,7 +250,7 @@ macro_rules! host_keeps {
 /// key of the tester set, and a pinned one, are left as they are by a newer build, and the advice
 /// does not promise the update for them. It never names a command that cannot work for the
 /// repository it speaks of.
-fn advice(repositories: &[RepositoryEvidence], tester: TesterExclusions) -> &'static str {
+fn advice(repositories: &[RepositoryEvidence], exclusions: Exclusions) -> &'static str {
     let unread = |tester: bool| {
         repositories
             .iter()
@@ -253,16 +265,24 @@ fn advice(repositories: &[RepositoryEvidence], tester: TesterExclusions) -> &'st
             .all(|repository| repository.seed_updates)
     });
     match (unread(false), updated) {
+        (false, None) if exclusions.policy => {
+            "Check the organisation's adapter policy. Run `kr plugin list` to see which packages this host allows."
+        }
+        (false, None) if exclusions.pin => {
+            "Run `kr plugin list` to check package pins. Check the active generation with `kr plugin repo list`."
+        }
+        (false, None) if exclusions.replacement => {
+            "Run `kr plugin list`. If the tester catalogue offers a replacement for an excluded package, install that release."
+        }
         (false, None) if repositories.is_empty() => {
             "Run `kr plugin list` to check which packages this host allows. Check the package \
              limits in this host's configuration."
         }
         (false, None)
-            if tester.removed
-                || tester.untrusted
+            if exclusions.untrusted
                 || repositories
                     .iter()
-                    .any(|repository| repository.tester_not_trusted) =>
+                    .any(|repository| repository.tester_not_trusted || repository.tester) =>
         {
             "Run `kr plugin list` to check which packages this host allows. For other packages, \
              check the limits and budgets. Synchronise only repositories that support it."
