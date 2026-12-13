@@ -54,7 +54,7 @@ use super::input::{Input, Lease, Owed, PROFILE, Refused, wheel_reports};
 use super::keys::{self, KeyAction, Keyboard, Pressed, TypedKey};
 use super::screen::{TerminalViewState, state_of};
 use super::window::{Answer, WindowReports};
-use super::wire::{Lost, Paired, Wire};
+use super::wire::{Delivery, Lost, Paired, Wire};
 use super::{Locate, Publish};
 
 /// What the page asks of a view once it is open.
@@ -1007,9 +1007,10 @@ impl View {
                 column: U64::new(sending.column),
             };
             let request_id = self.next_id();
-            if !self
-                .mutation(request_id, Method::AttachmentViewport, &params)
+            if self
+                .mutation(request_id, Method::AttachmentViewport, &params, None)
                 .await
+                != Delivery::Sent
             {
                 return Some(self.lost());
             }
@@ -1053,8 +1054,26 @@ impl View {
                         attachment_id: self.attachment.attachment_id,
                         expected_epoch: Nullable(self.lease.expected_epoch()),
                     };
-                    self.mutation(request_id, Method::InputAcquire, &params)
+                    match self
+                        .mutation(
+                            request_id,
+                            Method::InputAcquire,
+                            &params,
+                            self.lease.shortcut(),
+                        )
                         .await
+                    {
+                        Delivery::Sent => true,
+                        Delivery::Lost => false,
+                        Delivery::Unsent { reason, closed } => {
+                            self.lease.cancel_shortcut(reason);
+                            self.control_changed();
+                            if closed {
+                                return Some(self.lost());
+                            }
+                            continue;
+                        }
+                    }
                 }
                 Owed::Release(epoch) => {
                     let params = InputReleaseParams {
@@ -1064,8 +1083,9 @@ impl View {
                         after_input: None,
                         fenced_report: false,
                     };
-                    self.mutation(request_id, Method::InputRelease, &params)
+                    self.mutation(request_id, Method::InputRelease, &params, None)
                         .await
+                        == Delivery::Sent
                 }
             };
             if !sent {
@@ -1462,6 +1482,7 @@ impl View {
     /// attachment holds its input, and refuses a quote of a prompt that has moved before anything
     /// is typed; this view asks and says what the session answered.
     async fn launch(&mut self, press: Press, reply: Reply<ShellLaunchResult>) -> Option<Ending> {
+        let foreground = press.expected_foreground;
         let Some(params) = press.for_session(self.session_id, crate::launch::foreground()) else {
             let _ = reply.send(Err(CommandError::stated(
                 ErrorCode::TerminalUnavailable,
@@ -1473,13 +1494,24 @@ impl View {
         // Kept before the write: a write that failed may have left in part, and the launch is then
         // not known to have failed.
         self.launches.insert(request_id, reply);
-        if !self
-            .mutation(request_id, Method::ShellLaunch, &params)
+        match self
+            .mutation(request_id, Method::ShellLaunch, &params, foreground)
             .await
         {
-            return Some(self.lost());
+            Delivery::Sent => None,
+            Delivery::Lost => Some(self.lost()),
+            Delivery::Unsent { reason, closed } => {
+                let reply = self
+                    .launches
+                    .remove(&request_id)
+                    .expect("registered launch");
+                let _ = reply.send(Err(CommandError::stated(
+                    ErrorCode::TerminalUnavailable,
+                    reason,
+                )));
+                closed.then(|| self.lost())
+            }
         }
-        None
     }
 
     /// Answers every launch still waiting when the view ends: the session may have installed it
@@ -1526,26 +1558,25 @@ impl View {
         };
         let request_id = self.next_id();
         let _ = self
-            .mutation(request_id, Method::SessionDetach, &params)
+            .mutation(request_id, Method::SessionDetach, &params, None)
             .await;
     }
 
-    /// Writes one mutation on the link without waiting for its answer. Returns whether it left.
+    /// Writes one mutation on the link without waiting for its answer.
     async fn mutation<T: serde::Serialize>(
         &mut self,
         request_id: RequestId,
         method: Method,
         params: &T,
-    ) -> bool {
+        foreground: Option<u32>,
+    ) -> Delivery {
         let Ok(mutation) = self
             .wire
             .mutation(request_id, method, self.target.clone(), params)
         else {
-            return false;
+            return Delivery::Lost;
         };
-        self.wire
-            .send(&ControlFrame::Mutation(Box::new(mutation)))
-            .await
+        self.wire.send_mutation(mutation, foreground).await
     }
 
     fn next_id(&mut self) -> RequestId {
@@ -1840,3 +1871,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "testing"))]
+mod paused;

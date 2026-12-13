@@ -1,0 +1,357 @@
+//! Exercise the view's paired writes at a blocked first byte and after a prefix.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use kr_client::transport::{
+    ControlTransport, DeviceEnd, SendOutcome, StreamOpener, TransportFuture,
+};
+use kr_protocol::hello::{ActionWindow, ReceiveLimits};
+use kr_protocol::ids::{
+    ActionWindowId, AttachmentId, AttachmentOrdinal, BootEpoch, ConnectionId, EnvironmentId,
+    SessionEpoch,
+};
+use kr_protocol::scalars::{DurationMs, TimestampMs};
+use tokio::sync::{Notify, oneshot};
+use tokio::time::{Duration, Instant, timeout};
+
+use super::*;
+use crate::terminal::screen::ControlState;
+
+static FOREGROUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Debug)]
+struct Writer {
+    prefix: bool,
+    waiting: Notify,
+    resume: Notify,
+    bytes: std::sync::Mutex<Vec<u8>>,
+    writes: AtomicUsize,
+    closed: AtomicBool,
+    refuse: AtomicBool,
+}
+
+impl Writer {
+    async fn write(
+        &self,
+        frame: &ControlFrame,
+        wanted: &(dyn Fn() -> bool + Send + Sync),
+    ) -> SendOutcome {
+        let ControlFrame::Mutation(call) = frame else {
+            panic!("unexpected read")
+        };
+        assert!(matches!(
+            call.method.method(),
+            Some(Method::InputAcquire | Method::ShellLaunch)
+        ));
+        assert!(
+            wanted(),
+            "the generation must be current when transmission begins"
+        );
+        let encoded = kr_cbor::to_canonical_vec(frame).unwrap();
+        let split = usize::from(self.prefix);
+        self.bytes
+            .lock()
+            .unwrap()
+            .extend_from_slice(&encoded[..split]);
+        if self.writes.load(Ordering::SeqCst) == 0 {
+            self.waiting.notify_one();
+            self.resume.notified().await;
+        }
+        if !wanted() {
+            if self.prefix {
+                self.close();
+                return SendOutcome::PartWent;
+            }
+            return SendOutcome::NoneWent;
+        }
+        self.bytes
+            .lock()
+            .unwrap()
+            .extend_from_slice(&encoded[split..]);
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        SendOutcome::Whole
+    }
+
+    async fn pause(&self) {
+        self.waiting.notified().await;
+        crate::launch::pause_shortcuts_for_test();
+        self.resume.notify_one();
+    }
+}
+
+impl ControlTransport for Writer {
+    fn connection_id(&self) -> ConnectionId {
+        ConnectionId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16]))
+    }
+    fn limits(&self) -> ReceiveLimits {
+        ReceiveLimits::default()
+    }
+    fn initial_action_window(&self) -> ActionWindow {
+        ActionWindow {
+            action_window_id: ActionWindowId::new("window-1").unwrap(),
+            connection_id: self.connection_id(),
+            boot_epoch: BootEpoch::new(1),
+            issued_at_ms: TimestampMs::new(1),
+            valid_for_ms: DurationMs::new(60_000),
+        }
+    }
+    fn ended_by_this_device(&self) -> Option<DeviceEnd> {
+        None
+    }
+    fn send<'a>(&'a self, frame: &'a ControlFrame) -> TransportFuture<'a, ()> {
+        Box::pin(async move {
+            self.write(frame, &|| true).await;
+            Ok(())
+        })
+    }
+    fn send_before<'a>(
+        &'a self,
+        frame: &'a ControlFrame,
+        not_after: Instant,
+        wanted: &'a (dyn Fn() -> bool + Send + Sync),
+    ) -> TransportFuture<'a, SendOutcome> {
+        Box::pin(async move {
+            assert!(not_after > Instant::now());
+            if self.refuse.load(Ordering::SeqCst) {
+                return Ok(SendOutcome::NoneWent);
+            }
+            Ok(self.write(frame, wanted).await)
+        })
+    }
+    fn claim_receiver(&self) -> kr_client::error::Result<()> {
+        Ok(())
+    }
+    fn recv(&self) -> TransportFuture<'_, Option<ControlFrame>> {
+        Box::pin(std::future::pending())
+    }
+    fn stream_opener(&self) -> Option<Arc<dyn StreamOpener>> {
+        None
+    }
+    fn revoke_streams(&self) {}
+    fn host_states_placement_reading(&self) -> bool {
+        false
+    }
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
+fn paired(prefix: bool) -> (View, Arc<Writer>) {
+    let writer = Arc::new(Writer {
+        prefix,
+        waiting: Notify::new(),
+        resume: Notify::new(),
+        bytes: Default::default(),
+        writes: AtomicUsize::new(0),
+        closed: AtomicBool::new(false),
+        refuse: AtomicBool::new(false),
+    });
+    let size = Dimensions::new(80, 24);
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let view = View {
+        wire: Wire::Paired(Paired::over(writer.clone(), None).unwrap()),
+        target: ActionTarget {
+            environment_id: EnvironmentId::new(kr_ipc::new_uuid()),
+            session_id: Nullable::some(session_id),
+            session_epoch: Nullable::some(SessionEpoch::V1),
+            application_instance_id: Nullable::null(),
+            agent_binding_revision: Nullable::null(),
+        },
+        session_id,
+        attachment: AttachmentSummary {
+            attachment_id: AttachmentId::new(kr_ipc::new_uuid()),
+            ordinal: AttachmentOrdinal::new(1),
+            mode: AttachMode::Terminal,
+            claim_geometry: false,
+            dimensions: Nullable::some(size),
+            presentation: Nullable::null(),
+            presentation_reason: None,
+            terminal_profile_id: Nullable::some(PROFILE.to_owned()),
+            granted: CanonicalSet::new(),
+            attached_at_ms: TimestampMs::new(1),
+        },
+        projection: Projection::new(),
+        next_request: 10,
+        window: WindowReports::new(size, None),
+        lease: Lease::default(),
+        resubscription: None,
+        serves_launch_surface: None,
+        launch_reads: BTreeMap::new(),
+        launches: BTreeMap::new(),
+        replaced_stream: false,
+        recoveries: 0,
+        showing: false,
+        held: false,
+        note: None,
+        drawn: None,
+        told: 0,
+        last: None,
+        publish: Arc::new(|_| {}),
+    };
+    (view, writer)
+}
+
+fn press(shortcut: bool) -> Press {
+    serde_json::from_value(serde_json::json!({
+        "command":{"arguments":["example"]},
+        "expected_prompt_generation":"5",
+        "expected_buffer_revision":"2",
+        "expected_foreground":shortcut.then(crate::launch::foreground)
+    }))
+    .unwrap()
+}
+
+fn prepare_acquire(view: &mut View) {
+    assert!(view.lease.request_if_free(1, crate::launch::foreground()));
+    let id = RequestId::new(9);
+    view.lease.sent(Owed::ReadLease, id);
+    view.lease
+        .answered(id, crate::terminal::input::tests::snapshot(4, false));
+    assert!(view.lease.expected_epoch().is_some());
+}
+
+async fn acquire(prefix: bool, shortcut: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(prefix);
+    if shortcut {
+        prepare_acquire(&mut view);
+    } else {
+        assert!(view.lease.request(1, true));
+    }
+    let (ending, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.dispatch(), writer.pause())
+    })
+    .await
+    .expect("acquire blocked");
+    assert_eq!(
+        writer.writes.load(Ordering::SeqCst),
+        usize::from(!shortcut),
+        "unexpected acquire delivery"
+    );
+    if shortcut {
+        assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+    }
+    assert_eq!(writer.is_closed(), shortcut && prefix);
+    assert_eq!(ending.is_some(), shortcut && prefix);
+    if shortcut && !prefix {
+        assert_eq!(view.lease.control().state, ControlState::Watching);
+        assert_eq!(
+            view.lease.control().ended.as_deref(),
+            Some("Start cancelled because the app paused.")
+        );
+        assert!(view.lease.request(2, true));
+        writer.resume.notify_one();
+        assert!(view.dispatch().await.is_none());
+        assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+    }
+}
+
+async fn launch(prefix: bool, shortcut: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(prefix);
+    let (tx, rx) = oneshot::channel();
+    let (ending, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.launch(press(shortcut), tx), writer.pause())
+    })
+    .await
+    .expect("launch blocked");
+    assert_eq!(
+        writer.writes.load(Ordering::SeqCst),
+        usize::from(!shortcut),
+        "unexpected launch delivery"
+    );
+    if shortcut {
+        assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+    }
+    assert_eq!(writer.is_closed(), shortcut && prefix);
+    assert_eq!(ending.is_some(), shortcut && prefix);
+    if shortcut {
+        view.end_launches();
+        let error = rx.await.unwrap().expect_err("launch must fail");
+        if prefix {
+            assert_eq!(error.code, ErrorCode::OutcomeUnknown);
+        } else {
+            assert_eq!(error.code, ErrorCode::TerminalUnavailable);
+            assert_eq!(error.message, "Start cancelled because the app paused.");
+            writer.resume.notify_one();
+            let (tx, _rx) = oneshot::channel();
+            assert!(view.launch(press(false), tx).await.is_none());
+            assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+        }
+    } else {
+        assert_eq!(view.launches.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn pause_before_acquire() {
+    acquire(false, true).await;
+}
+#[tokio::test]
+async fn pause_during_acquire() {
+    acquire(true, true).await;
+}
+#[tokio::test]
+async fn pause_before_launch() {
+    launch(false, true).await;
+}
+#[tokio::test]
+async fn pause_during_launch() {
+    launch(true, true).await;
+}
+#[tokio::test]
+async fn manual_take_still_sends() {
+    acquire(true, false).await;
+}
+#[tokio::test]
+async fn manual_launch_still_sends() {
+    launch(true, false).await;
+}
+
+#[tokio::test]
+async fn a_current_shortcut_sends_both_mutations_and_tracks_the_replies() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(true);
+    writer.resume.notify_one();
+    prepare_acquire(&mut view);
+    assert!(view.dispatch().await.is_none());
+    let id = RequestId::new(view.next_request);
+    assert!(view.lease.owns(id));
+    assert!(
+        view.lease
+            .answered(id, crate::terminal::input::tests::acquired(5))
+    );
+    assert_eq!(view.lease.control().state, ControlState::Controlling);
+    let (reply, _rx) = oneshot::channel();
+    assert!(view.launch(press(true), reply).await.is_none());
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 2);
+    assert_eq!(view.launches.len(), 1);
+    assert!(!writer.is_closed());
+}
+
+#[tokio::test]
+async fn an_unsent_launch_is_definite_even_when_the_connection_has_ended() {
+    let _serial = FOREGROUND.lock().await;
+    for closed in [false, true] {
+        let (mut view, writer) = paired(false);
+        writer.refuse.store(true, Ordering::SeqCst);
+        writer.resume.notify_one();
+        if closed {
+            writer.close();
+        }
+        let (tx, rx) = oneshot::channel();
+        assert_eq!(view.launch(press(true), tx).await.is_some(), closed);
+        assert!(view.launches.is_empty());
+        let error = rx.await.unwrap().expect_err("no byte went");
+        assert_eq!(error.code, ErrorCode::TerminalUnavailable);
+        assert!(!error.message.contains("paused"));
+        assert!(writer.bytes.lock().unwrap().is_empty());
+        prepare_acquire(&mut view);
+        assert_eq!(view.dispatch().await.is_some(), closed);
+        assert_eq!(view.lease.control().state, ControlState::Watching);
+        assert!(view.lease.owed().is_none());
+    }
+}
