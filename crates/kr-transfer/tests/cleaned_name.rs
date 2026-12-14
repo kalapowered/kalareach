@@ -2,7 +2,9 @@
 //! the destination's own name test ([`kr_transfer::RelativeName`]) for every input, so that a file
 //! saved under it is one file in one place on every platform.
 
-use kr_protocol::offer::{OFFER_NAME_FALLBACK, OFFER_NAME_MAX_BYTES, cleaned_name};
+use kr_protocol::offer::{
+    OFFER_NAME_FALLBACK, OFFER_NAME_MAX_BYTES, check_offered_name, cleaned_name,
+};
 use kr_transfer::RelativeName;
 
 /// The inputs of the cleaned name's golden cases, and the ones that broke an earlier rule while it
@@ -41,7 +43,7 @@ fn corpus() -> Vec<Vec<u8>> {
     .iter()
     .map(|text| text.as_bytes().to_vec())
     .collect();
-    // A cut that leaves a device's name: the destination's test is the only check that sees it.
+    // A cut followed by a trim can leave a device name.
     inputs.push(format!("con{}abc.txt", " ".repeat(118)).into_bytes());
     inputs.push(format!("aux{}x", " ".repeat(117)).into_bytes());
     inputs.push(b"a\0b.txt".to_vec());
@@ -86,4 +88,12 @@ fn a_cleaned_name_passes_the_destinations_own_name_test_for_every_input() {
         too_long.is_empty(),
         "cleaned names past the bound: {too_long:?}"
     );
+}
+
+#[test]
+fn every_cleaned_name_in_the_corpus_passes_the_offer_decoder_check() {
+    for (index, input) in corpus().iter().enumerate() {
+        let cleaned = cleaned_name(input);
+        assert_eq!(check_offered_name(&cleaned), Ok(()), "corpus entry {index}");
+    }
 }
