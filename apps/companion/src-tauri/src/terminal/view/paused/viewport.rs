@@ -561,6 +561,10 @@ async fn launch_before_capacity(prefix: bool) {
     .await
     .expect("a viewport stalled the launch answer");
     assert!(end.is_none());
+    assert!(
+        view.lease.controls(1),
+        "an editor refusal must keep the lease"
+    );
     assert!(view.launches.is_empty());
     assert!(!writer.is_closed());
     returned(&writer.ordered.lock().unwrap()[0]);
@@ -852,4 +856,128 @@ async fn withdrawing_stale_text_preserves_other_command_order() {
     assert!(
         matches!(inbox.deferred.make_contiguous(),[Command::Resize(size),Command::LaunchSurface(_),Command::Move(Move::Live{number:2}),Command::Resize(end)] if *size==first && *end==last)
     );
+}
+
+async fn launch_loss_during_report(prefix: bool, queued: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = held_report(prefix).await;
+    let (reply, answer) = oneshot::channel();
+    writer.resume.notify_one();
+    assert!(view.launch(press(false), reply).await.is_none());
+    let launch = RequestId::new(view.next_request);
+    writer.waiting.notified().await;
+    assert_eq!(writer.writes.swap(0, Ordering::SeqCst), 1);
+    writer.bytes.lock().unwrap().clear();
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    let (tx, mut states) = unbounded_channel();
+    view.publish = Arc::new(move |state| tx.send(state).unwrap());
+    let peer = async {
+        writer.waiting.notified().await;
+        let text = views.input("1", text_input());
+        tokio::pin!(text);
+        if queued {
+            views.resize("1", Dimensions::new(92, 28));
+            queue(text.as_mut()).await;
+            tokio::task::yield_now().await;
+        }
+        writer
+            .deliver
+            .send(ControlFrame::Response(Response {
+                request_id: launch,
+                outcome: Outcome::Error(ProtocolError::new(
+                    ErrorCode::LeaseLost,
+                    "a different attachment took control",
+                )),
+            }))
+            .unwrap();
+        let error = answer.await.unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::LeaseLost);
+        assert_eq!(error.message, "a different attachment took control");
+        assert!(matches!(text.await, Err(Refused::NotControlling(_))));
+        let Some(TerminalViewState::Showing { control, .. }) = states.recv().await else {
+            panic!("missing control state")
+        };
+        assert_eq!(control.state, ControlState::Watching);
+        assert_eq!(control.number, 1);
+        assert!(control.ended.is_some());
+        assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+        assert!(writer.ordered.lock().unwrap().is_empty());
+        writer.resume.notify_one();
+        while writer.writes.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        views.lose_connection("1");
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.serve(&mut commands), peer)
+    })
+    .await
+    .expect("launch lease loss left text waiting for the report");
+    assert_eq!(end.cause, Cause::Lost);
+    assert!(!writer.is_closed());
+    assert!(view.launches.is_empty());
+    assert!(!view.lease.controls(1));
+    let sent = writer.ordered.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    returned(&sent[0]);
+    assert_eq!(
+        *writer.bytes.lock().unwrap(),
+        kr_cbor::to_canonical_vec(&sent[0]).unwrap()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn launch_loss_rejects_new_text_before_the_first_report_byte() {
+    launch_loss_during_report(false, false).await;
+}
+#[tokio::test(start_paused = true)]
+async fn launch_loss_rejects_new_text_after_a_report_prefix() {
+    launch_loss_during_report(true, false).await;
+}
+#[tokio::test(start_paused = true)]
+async fn launch_loss_rejects_queued_text_before_the_first_report_byte() {
+    launch_loss_during_report(false, true).await;
+}
+#[tokio::test(start_paused = true)]
+async fn launch_loss_rejects_queued_text_after_a_report_prefix() {
+    launch_loss_during_report(true, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_launch_cannot_end_a_reacquired_epoch() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = held_report(false).await;
+    writer.resume.notify_one();
+    let (reply, answer) = oneshot::channel();
+    assert!(view.launch(press(false), reply).await.is_none());
+    let launch = RequestId::new(view.next_request);
+    assert!(view.lease.request(2, false));
+    assert!(view.lease.request(3, true));
+    assert!(view.dispatch().await.is_none());
+    let acquire = RequestId::new(view.next_request);
+    assert!(view.lease.owns(acquire));
+    assert!(
+        view.response(Response {
+            request_id: acquire,
+            outcome: Outcome::Ok(crate::terminal::input::tests::acquired(7).unwrap())
+        })
+        .await
+        .is_none()
+    );
+    assert!(view.lease.controls(3));
+    assert!(
+        view.response(Response {
+            request_id: launch,
+            outcome: Outcome::Error(ProtocolError::new(ErrorCode::LeaseLost, "old lease"))
+        })
+        .await
+        .is_none()
+    );
+    assert_eq!(
+        answer.await.unwrap().unwrap_err().code,
+        ErrorCode::LeaseLost
+    );
+    assert!(view.lease.controls(3));
+    assert!(view.lease.owed().is_none());
 }

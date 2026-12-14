@@ -5756,3 +5756,77 @@ async fn a_pan_behind_a_restore_that_lands_on_its_place_with_a_note_is_not_made(
         "the probe is the first report after the restore, from where it landed"
     );
 }
+
+async fn launch_refusal_controls(reacquire: bool, refusal: ErrorCode) {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let mut lease = WorkerLease::at(4);
+    let (view, mut link) =
+        controlling(&page, &mut worker, 3, &reporting(Mouse::Sgr), &mut lease).await;
+    let pressing = page.invoke_later(
+        "terminal_view_launch",
+        json!({"view":view,"press":{
+            "command":{"arguments":["example"]},
+            "expected_prompt_generation":"12",
+            "expected_buffer_revision":"3"
+        }}),
+    );
+    let launch = link.expect(Method::ShellLaunch).await;
+    let take = if reacquire {
+        page.release(&view, 2);
+        page.take(&view, 3);
+        let release = link.expect(Method::InputRelease).await;
+        let acquire = link.expect(Method::InputAcquire).await;
+        lease.answer(&mut link, &release).await;
+        lease.answer(&mut link, &acquire).await;
+        page.newest(3, |state| control(state) == (3, "controlling".to_owned()))
+            .await;
+        3
+    } else {
+        1
+    };
+    link.refuse_with(&launch, refusal, "launch refused").await;
+    let error = pressing.await.unwrap().unwrap_err();
+    assert_eq!(
+        code(&error),
+        if refusal == ErrorCode::LeaseLost {
+            "LEASE_LOST"
+        } else {
+            "EDITOR_BUSY"
+        }
+    );
+    assert_eq!(error["message"], "launch refused");
+    let next = page.text(&view, take, "q");
+    if refusal == ErrorCode::LeaseLost && !reacquire {
+        let error = next.expect_err("the refused launch left local input active");
+        assert_eq!(code(&error), "LEASE_LOST");
+        let ended = page
+            .newest(3, |state| control(state) == (1, "watching".to_owned()))
+            .await;
+        assert!(ended["control"]["ended"].is_string());
+        assert!(link.quiet_for(QUIET).await);
+    } else {
+        next.expect("the current epoch still accepts text");
+        let written = link.expect(Method::InputWrite).await;
+        lease.answer(&mut link, &written).await;
+        assert_eq!(
+            control(&newest_now(&page, 3)),
+            (take, "controlling".to_owned())
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_launch_lease_loss_ends_only_the_current_epoch() {
+    launch_refusal_controls(false, ErrorCode::LeaseLost).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_local_launch_refusal_leaves_the_new_epoch_in_control() {
+    launch_refusal_controls(true, ErrorCode::LeaseLost).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_editor_keeps_local_input_active() {
+    launch_refusal_controls(false, ErrorCode::EditorBusy).await;
+}
