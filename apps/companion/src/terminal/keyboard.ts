@@ -113,39 +113,31 @@ interface Pressed {
   readonly take: number
   readonly key: TypedKey
   readonly latched: Latched
+  /** Android WebView can omit the repeat flag. Only a physical code identifies an unmarked repeat. */
+  readonly androidHardware: boolean
 }
 
-// A null entry holds a switch key until its release. It cannot type or activate the switch again.
+// A null entry is a switch press or an interrupted field press. Neither can type before release.
 type Presses = Map<string, Pressed | null>
-
-function switchKey(key: string): boolean {
-  return key === ' ' || key === 'Enter'
-}
 
 /** Watch the switch even while the program field is absent between takes. */
 function watchSwitch(id: string, presses: Presses, field: RefObject<HTMLTextAreaElement | null>): () => void {
   const down = (event: KeyboardEvent) => {
-    if (!switchKey(event.key)) return
+    if (!(event.target instanceof HTMLButtonElement) || event.target.id !== id) return
+    if (event.key !== ' ' && event.key !== 'Enter') return
     const reading = readingOf(event)
-    if (ownedByInputMethod(reading)) return
+    if (ownedByInputMethod(reading) || reading.code === 'Unidentified') return
     const identity = identityOf(reading)
-    const held = presses.get(identity)
-    if (held === undefined) {
-      if (!(event.target instanceof HTMLButtonElement) || event.target.id !== id) return
+    if (!presses.has(identity)) {
       if (presses.size < MOST_PRESSES) presses.set(identity, null)
       if (!event.repeat) return
-    } else if (held !== null && event.target === field.current) {
-      // Only the field that sent the press can repeat it.
-      return
     }
     event.preventDefault()
     event.stopPropagation()
   }
   const up = (event: KeyboardEvent) => {
     // The field reads its own press on release. All other releases just end the hold.
-    if (!switchKey(event.key)) return
-    const identity = identityOf(readingOf(event))
-    if (event.target !== field.current || presses.get(identity) === null) presses.delete(identity)
+    if (event.target !== field.current) presses.delete(identityOf(readingOf(event)))
   }
   const reset = () => presses.clear()
   const hidden = () => {
@@ -276,14 +268,17 @@ function attach(
     const identity = identityOf(reading)
     // Focus can move here while a key is held on another control. Discard its repeats
     // after preventing the browser from inserting them as text.
-    const repeat = reading.repeat ||
-      (latest.current.androidSwitchId !== null && switchKey(reading.key) && presses.has(identity))
-    const pressed = repeat ? presses.get(identity) : undefined
+    const held = presses.get(identity)
+    if (held === null) return
+    const repeat = reading.repeat || held?.androidHardware === true
+    const pressed = repeat ? held : undefined
     if (repeat && pressed?.take !== take) return
     const latched = pressed?.latched ?? latest.current.latched?.() ?? NOTHING_LATCHED
     const key: TypedKey = { ...typed, control: typed.control || latched.control, alt: typed.alt || latched.alt }
     if (!repeat && (presses.size < MOST_PRESSES || presses.has(identity))) {
-      presses.set(identity, { take, key, latched })
+      const androidHardware = latest.current.androidSwitchId !== null &&
+        reading.code !== '' && reading.code !== 'Unidentified'
+      presses.set(identity, { take, key, latched, androidHardware })
     }
     send({ kind: 'key', event: repeat ? 'repeat' : 'press', ...key })
   }
@@ -343,13 +338,13 @@ function attach(
     restore()
   }
 
-  // On Android a held switch key can still repeat without a flag after focus returns.
+  // A held Android key can still repeat after focus returns or the host grants a new take.
   // Keep only its identity until the document sees its release.
   const onLeave = () => {
     for (const [identity, pressed] of presses) {
-      if (latest.current.androidSwitchId !== null && (!pressed || switchKey(pressed.key.key))) {
-        presses.set(identity, null)
-      } else presses.delete(identity)
+      if (pressed === null) continue
+      if (pressed.androidHardware) presses.set(identity, null)
+      else presses.delete(identity)
     }
     exits.current.count += 1
   }
