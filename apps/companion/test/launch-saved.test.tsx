@@ -312,7 +312,7 @@ describe('the saved commands on the launch surface', () => {
     const listAgain = vi.fn()
     const again = vi.fn()
     const reads: LaunchSurfaceReads = {
-      reading: { state: 'served', surface: structuredClone(recorded.verified_held_here) as never },
+      reading: { state: 'served', foreground: 0, surface: structuredClone(recorded.verified_held_here) as never },
       unread: null,
       number: 1,
       newest: () => 1,

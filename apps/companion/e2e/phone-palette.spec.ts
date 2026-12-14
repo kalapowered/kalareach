@@ -1029,7 +1029,7 @@ for (const action of ['cancel', 'manual', 'reopen', 'resume'] as const) {
       await page.waitForTimeout(SETTLE_MS + 100)
       await start.press('Enter')
       await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length), { timeout: 6500 }).toBe(1)
-      expect(await inputs()).toEqual([{ kind: 'take', number: 1, only_if_free: true, expected_foreground: 1 }])
+      expect(await inputs()).toEqual([{ kind: 'take', number: 1, only_if_free: true, expected_foreground: 1, shortcut: expect.any(Number), expected_contact: expect.any(String) }])
       expect(await page.evaluate(() => window.krTestHost?.shortcutPresses)).toEqual([1])
       return
     }

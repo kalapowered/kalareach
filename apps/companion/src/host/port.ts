@@ -3576,8 +3576,8 @@ export type TerminalWheel = 'reaches' | 'unreported' | 'unwritable'
  * leaves it out takes the input from whoever holds it.
  */
 export type TerminalInput =
-  | { readonly kind: 'take'; readonly number: number; readonly only_if_free?: never; readonly expected_foreground?: never }
-  | { readonly kind: 'take'; readonly number: number; readonly only_if_free: true; readonly expected_foreground: number }
+  | { readonly kind: 'take'; readonly number: number; readonly only_if_free?: never }
+  | ({ readonly kind: 'take'; readonly number: number; readonly only_if_free: true } & PhoneShortcut)
   | { readonly kind: 'release'; readonly number: number }
   | ({ readonly take: number } & ProgramInput)
 
@@ -3780,6 +3780,8 @@ export interface TerminalView {
    * that say why, and the view keeps control.
    */
   input(input: TerminalInput): Promise<void>
+  /** Retire phone shortcuts on this view without waiting for ordinary terminal input. */
+  cancelShortcut(through: number): Promise<void>
   /**
    * Reads the launch surface on this view's own link, the one that holds the session's input once
    * the person takes control, so the answer says whether this view holds it. A view that has ended,
@@ -3802,7 +3804,7 @@ export interface TerminalView {
  * of a release that does not serve the read, or so is its session's worker.
  */
 export type LaunchSurfaceReading =
-  | { readonly state: 'served'; readonly surface: ShellLaunchSurfaceResult; readonly foreground?: number }
+  | { readonly state: 'served'; readonly surface: ShellLaunchSurfaceResult; readonly foreground: number; readonly contact?: string }
   | { readonly state: 'not_served' }
 
 /**
@@ -3822,17 +3824,25 @@ export type LaunchCommandsReading =
   | { readonly state: 'not_served' }
   | { readonly state: 'refused' }
 
+/** One press, with the foreground and contact that supplied its offer. */
+export interface PhoneShortcut {
+  readonly shortcut: number
+  readonly expected_foreground: number
+  readonly expected_contact: string
+}
+
 /**
  * A launch as a button presses it: the command its offer carries and the prompt generation and
  * buffer revision of the read the button was drawn from. The session is the view's own.
  */
-export interface LaunchPress {
-  /** Only a pending Chat shortcut carries the local generation of its palette read. */
-  readonly expected_foreground?: number
+export type LaunchPress = {
   readonly command: ShellLaunchSurfaceResult['offers'][number]['command']
   readonly expected_prompt_generation: string
   readonly expected_buffer_revision: string
-}
+} & (
+  | { readonly shortcut?: never; readonly expected_take?: never; readonly expected_foreground?: never; readonly expected_contact?: never }
+  | (PhoneShortcut & { readonly expected_take: number })
+)
 
 /** Whether a value is a host failure rather than an unexpected one. */
 export function isHostError(value: unknown): value is HostError {

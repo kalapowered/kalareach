@@ -31,10 +31,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import type { ShellLaunchSurfaceResult } from '@kalareach/protocol'
 
-import type { LaunchSurfaceReading, TerminalControl } from '../../host/port'
+import type { LaunchSurfaceReading, PhoneShortcut, TerminalControl } from '../../host/port'
 import { UNVERIFIED_WORDS, type LaunchOffer } from '../../model/launch'
 import { unmadeWords } from './palette-rules'
-import type { LaunchChipsState } from './useLaunchChips'
+import { newShortcut, type LaunchChipsState } from './useLaunchChips'
 
 /** How long a start stays armed, from its press. */
 export const ARMED_LIFE_MS = 10_000
@@ -66,7 +66,8 @@ export interface AgentStartInput {
   /** The session-link reading shown with the start button. */
   readonly paletteReading: LaunchSurfaceReading | null
   /** Take the free lease only in the foreground that supplied the shortcut. */
-  readonly takeControl: (foreground: number) => void
+  readonly takeControl: (attempt: PhoneShortcut) => void
+  readonly cancelShortcut: (foreground?: number) => void
   /** Shows the terminal. */
   readonly showTerminal: () => void
   /** Told once when the armed start has begun its launch: the focus goes to the program's keyboard. */
@@ -89,7 +90,7 @@ export interface AgentStart {
 
 interface Armed {
   readonly openingKey: string
-  readonly foreground: number
+  readonly attempt: PhoneShortcut
   readonly offer: LaunchOffer
   /** The session and the opening under which it was pressed. */
   readonly session: string
@@ -120,14 +121,17 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
 
   const [foreground, setForeground] = useState(0)
   const resumed = useRef(0)
+  const { cancelShortcut } = input
   const interrupt = useCallback((foreground?: number) => {
+    // A submitted launch remains cancellable after its offer has left Chat.
+    cancelShortcut(foreground)
     if (foreground !== undefined) {
       resumed.current = Math.max(resumed.current, foreground)
       setForeground(resumed.current)
-      if ((armedNow.current?.foreground ?? 0) >= foreground) return
+      if ((armedNow.current?.attempt.expected_foreground ?? 0) >= foreground) return
     }
     if (armedNow.current !== null) disarm()
-  }, [disarm])
+  }, [cancelShortcut, disarm])
 
   useLayoutEffect(() => {
     const stop = () => interrupt()
@@ -154,10 +158,10 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     const { session: pressedIn, opening: pressedUnder } = latest.current
     if (!latest.current.connected || !latest.current.canControl || document.visibilityState === 'hidden') return false
     const palette = latest.current.paletteReading
-    const foreground = (palette?.state === 'served' ? palette.foreground : undefined) ?? resumed.current
-    if (foreground < resumed.current) return false
+    const attempt = newShortcut(palette)
+    if (!attempt || attempt.expected_foreground < resumed.current) return false
     const next: Armed = {
-      offer, foreground, session: pressedIn, opening: pressedUnder,
+      offer, attempt, session: pressedIn, opening: pressedUnder,
       openingKey: latest.current.openingKey, deadline: Date.now() + ARMED_LIFE_MS
     }
     const editor = palette?.state === 'served' ? palette.surface.editor : null
@@ -187,14 +191,14 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       () => {
         if (armedNow.current !== armed) return
         sayUnmade()
-        disarm()
+        interrupt()
       },
       Math.max(0, armed.deadline - Date.now())
     )
     return () => {
       window.clearTimeout(timer)
     }
-  }, [armed, sayUnmade, disarm])
+  }, [armed, sayUnmade, interrupt])
 
   // What the screen shows decides the armed offer at each drawing: it waits, it is spent, or it is made.
   useEffect(() => {
@@ -252,7 +256,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
           took.current = true
           // The take reads the lease again on the view's link and quotes its epoch, and only where that read
           // shows no holder: a holder that came in since is refused at the host, and the take takes nothing.
-          takeControl(armed.foreground)
+          takeControl(armed.attempt)
           return 'wait'
         } else {
           return 'wait'
@@ -266,7 +270,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       // The row's offer must be the one that was pressed: the same agent with the same complete command.
       const offer = chips.drawing.offers.find((each) => each.plugin_id === armed.offer.plugin_id)
       if (offer === undefined || JSON.stringify(offer.command) !== JSON.stringify(armed.offer.command)) return 'unmade'
-      if (!chips.start(offer, armed.foreground)) return 'wait'
+      if (!chips.start(offer, armed.attempt)) return 'wait'
       latest.current.onLaunched?.()
       return 'spent'
     })()

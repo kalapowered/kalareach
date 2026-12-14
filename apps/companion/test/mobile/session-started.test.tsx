@@ -205,7 +205,7 @@ describe('the conversation of a session with no agent', () => {
     expect(controls.launches).toHaveLength(1)
   })
 
-  it.each(['free', 'taken before grant', 'lost after grant'])(
+  it.each(['free', 'taken before grant', 'lost after grant', 'contact lost during return'])(
     'palette return to live with control %s',
     async (lease) => {
       const { port, controls } = fakeHost()
@@ -262,6 +262,14 @@ describe('the conversation of a session with no agent', () => {
         await waitFor(() => {
           expect(document.activeElement?.hasAttribute('data-program-keyboard')).toBe(true)
         }, WAIT)
+        if (lease === 'contact lost during return') {
+          act(() => {
+            controls.setContact({ state: 'out_of_contact', since_ms: 1, escalates_at_ms: 60001 })
+            controls.setContact(null)
+          })
+          expect(view.closed).toBe(false)
+          expect(view.control.state).toBe('controlling')
+        }
         if (lease === 'lost after grant') {
           act(() => {
             view.loseControl()
@@ -967,7 +975,7 @@ it('keeps the setup sheet when a palette read fails and closes it when another d
 }, 25_000)
 
 describe('a shortcut waiting for the terminal writer', () => {
-  for (const interruption of ['none', 'manual release', 'contact loss', 'disconnect'] as const) {
+  for (const interruption of ['none', 'manual release', 'contact loss', 'disconnect', 'pagehide', 'input permission loss'] as const) {
     it('checks the pending write after ' + interruption, async () => {
       const person = userEvent.setup()
       const { port, controls } = fakeHost()
@@ -1015,6 +1023,15 @@ describe('a shortcut waiting for the terminal writer', () => {
         await person.click(toggle)
         expect(toggle).not.toBeChecked()
         expect(calls).toEqual(['take', 'launch', 'text'])
+      } else if (interruption === 'pagehide') {
+        act(() => { window.dispatchEvent(new Event('pagehide')) })
+      } else if (interruption === 'input permission loss') {
+        const rights = port.connectionLatest()?.rights
+        if (!rights?.includes('terminal.input')) throw new Error('Missing input right')
+        act(() => {
+          controls.setRights(rights.filter((right) => right !== 'terminal.input'))
+          controls.setRights(rights)
+        })
       } else if (interruption === 'contact loss') {
         act(() => {
           controls.setContact({ state: 'out_of_contact', since_ms: 1, escalates_at_ms: 60001 })
@@ -1133,7 +1150,7 @@ describe('the terminal visit that owns a shortcut', () => {
     await pressFirstStart(userEvent.setup())
     await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
     expect(controls.terminalViews[0]?.inputs).toEqual([
-      { kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 }
+      { kind: 'take', number: 1, only_if_free: true, expected_foreground: 0, shortcut: expect.any(Number), expected_contact: expect.any(String) }
     ])
     expect(controls.shortcutPresses).toEqual([0])
   })

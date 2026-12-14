@@ -293,14 +293,14 @@ describe('the scripted host reads input as native code does (KR-REQ-10.01)', () 
     host.attach()
     host.show()
     controls.pauseShortcut()
-    await view.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 })
+    await view.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0, shortcut: 1, expected_contact: '00000000-0000-4000-8000-000000000001' })
     expect(host.inputs).toEqual([])
     expect(host.control).toMatchObject({ state: 'watching', ended: 'Start cancelled because the app paused.' })
     await view.input({ kind: 'take', number: 2 })
     controls.pauseShortcut()
     host.grantControl()
     expect(host.control.state).toBe('controlling')
-    await view.input({ kind: 'take', number: 3, only_if_free: true, expected_foreground: 1 })
+    await view.input({ kind: 'take', number: 3, only_if_free: true, expected_foreground: 1, shortcut: 2, expected_contact: '00000000-0000-4000-8000-000000000001' })
     expect(host.control).toMatchObject({ number: 3, state: 'controlling', ended: null })
     await expect(view.input({ ...Q, take: 2 })).rejects.toMatchObject({ code: 'LEASE_LOST' })
     await view.input({ ...Q, take: 3 })
@@ -312,7 +312,7 @@ describe('the scripted host reads input as native code does (KR-REQ-10.01)', () 
       expected_prompt_generation: read.surface.editor.prompt_generation,
       expected_buffer_revision: read.surface.editor.buffer_revision
     }
-    await expect(view.launch({ ...press, expected_foreground: 1 })).rejects.toMatchObject({
+    await expect(view.launch({ ...press, expected_foreground: 1, shortcut: 2, expected_take: 3, expected_contact: '00000000-0000-4000-8000-000000000001' })).rejects.toMatchObject({
       code: 'TERMINAL_UNAVAILABLE', message: 'Start cancelled because the app paused.'
     })
     expect(controls.launches).toEqual([])
@@ -329,7 +329,7 @@ describe('the scripted host reads input as native code does (KR-REQ-10.01)', () 
     const host = controls.terminalViews[0]
     await view.input({ kind: 'take', number: 1 })
     controls.pauseShortcut()
-    await view.input({ kind: 'take', number: 2, only_if_free: true, expected_foreground: 0 })
+    await view.input({ kind: 'take', number: 2, only_if_free: true, expected_foreground: 0, shortcut: 1, expected_contact: '00000000-0000-4000-8000-000000000001' })
     expect(host.control).toMatchObject({ number: 2, state: 'taking' })
     host.grantControl()
     expect(host.control).toEqual({ number: 2, state: 'watching', ended: 'Start cancelled because the app paused.' })
@@ -345,12 +345,12 @@ describe('the scripted host reads input as native code does (KR-REQ-10.01)', () 
       controls.holdTerminalControl()
       const view = await port.openTerminalView(SESSION_MAIN, { columns: 80, rows: 8 }, () => {}, undefined, null)
       const host = controls.terminalViews[0]
-      await view.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 })
+      await view.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0, shortcut: 1, expected_contact: '00000000-0000-4000-8000-000000000001' })
       controls.pauseShortcut()
       await view.input({ kind: 'release', number: 2 })
       await view.input(next === 'manual'
         ? { kind: 'take', number: 3 }
-        : { kind: 'take', number: 3, only_if_free: true, expected_foreground: 1 })
+        : { kind: 'take', number: 3, only_if_free: true, expected_foreground: 1, shortcut: 2, expected_contact: '00000000-0000-4000-8000-000000000001' })
       host.grantControl()
       if (next === 'conditional') {
         expect(host.control).toMatchObject({ number: 3, state: 'taking' })

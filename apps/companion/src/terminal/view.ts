@@ -45,6 +45,7 @@ import {
   type HostPort,
   type LaunchPress,
   type LaunchSurfaceReading,
+  type PhoneShortcut,
   type ProgramInput,
   type TerminalControl,
   type TerminalGrid,
@@ -134,7 +135,9 @@ export interface TerminalViewing {
    * Takes control: brings a window in the history back to the live screen, and asks for control. With
    * a shortcut generation the take also requires the same foreground and a free input lease.
    */
-  readonly takeControl: (foreground?: number) => void
+  readonly takeControl: (shortcut?: PhoneShortcut) => void
+  /** Cancel the pending shortcut, or only one that predates a reported pause. */
+  readonly cancelShortcut: (foreground?: number) => void
   /** Gives control back, and sends the program nothing more from this moment. */
   readonly lookAround: () => void
   /**
@@ -230,6 +233,8 @@ interface Opening {
   ended: boolean
   /** The person's newest control request: its number, and whether it takes control. */
   asked: ControlRequest
+  shortcut: PhoneShortcut | null
+  cancelledThrough: number
   /** How many of its inputs native code has not yet answered. */
   unanswered: number
   /** Settles once the last input sent to native code is answered, whatever the answer. */
@@ -280,11 +285,11 @@ interface Needs<T> {
 }
 
 /**
- * Sends `input` to `view` once every input the opening sent before it is answered: at once when
+ * Sends an input once every input the opening sent before it is answered: at once when
  * none waits, so an input goes as soon as the person makes it.
  */
-function inTurn(open: Opening, view: TerminalView, input: TerminalInput): Promise<void> {
-  const answer = open.unanswered === 0 ? view.input(input) : open.sending.then(() => view.input(input))
+function inTurn(open: Opening, send: () => Promise<void>): Promise<void> {
+  const answer = open.unanswered === 0 ? send() : open.sending.then(send)
   open.unanswered += 1
   open.sending = answer.then(
     () => {
@@ -458,6 +463,8 @@ export function useTerminalView(
       since: null,
       ended: false,
       asked: NOTHING_ASKED,
+      shortcut: null,
+      cancelledThrough: 0,
       unanswered: 0,
       sending: Promise.resolve(),
       returning: null
@@ -653,19 +660,43 @@ export function useTerminalView(
     [returnNeeded, returnTo]
   )
 
+  // A pending writer can hold the next input's answer. Cancellation must bypass that queue.
+  const cancelShortcut = useCallback((foreground?: number) => {
+    const open = opening.current
+    if (!open?.view || open.ended || !open.shortcut) return
+    if (foreground !== undefined && open.shortcut.expected_foreground >= foreground) return
+    open.cancelledThrough = open.shortcut.shortcut
+    open.shortcut = null
+    void open.view.cancelShortcut(open.cancelledThrough).catch(() => {
+      // A closed view cancels its own work. The launch reports its own outcome.
+    })
+  }, [])
+
   /** Makes the person's next control request, and sends it. */
-  const ask = useCallback((take: boolean, foreground?: number) => {
+  const ask = useCallback((take: boolean, shortcut?: PhoneShortcut) => {
     const open = opening.current
     if (open?.view == null || open.ended) return
+    const view = open.view
     const asked = { number: open.asked.number + 1, take }
     open.asked = asked
     setAskedControl({ sessionId: open.sessionId, attempt: open.attempt, asked })
+    if (shortcut) open.shortcut = shortcut
     const input: TerminalInput = !take
       ? { kind: 'release', number: asked.number }
-      : foreground === undefined
+      : shortcut === undefined
         ? { kind: 'take', number: asked.number }
-        : { kind: 'take', number: asked.number, only_if_free: true, expected_foreground: foreground }
-    void inTurn(open, open.view, input).catch(() => {
+        : { kind: 'take', number: asked.number, only_if_free: true, ...shortcut }
+    void inTurn(open, () => {
+      if (shortcut && (opening.current !== open || open.ended || open.shortcut !== shortcut)) {
+        // Native code never saw this queued take, so settle it here unless another request replaced it.
+        if (opening.current === open && open.asked === asked) {
+          open.asked = { number: asked.number, take: false }
+          setAskedControl({ sessionId: open.sessionId, attempt: open.attempt, asked: open.asked })
+        }
+        return Promise.resolve()
+      }
+      return view.input(input)
+    }).catch(() => {
       // A failed call is a view that has gone; its end says so.
     })
   }, [])
@@ -678,18 +709,20 @@ export function useTerminalView(
   }, [mayControl])
 
   const takeControl = useCallback(
-    (foreground?: number) => {
+    (shortcut?: PhoneShortcut) => {
+      if (!shortcut) cancelShortcut()
       if (!mayNow.current) return
       // Control mode shows the program's live screen: a window in the history comes back first.
       live()
-      ask(true, foreground)
+      ask(true, shortcut)
     },
-    [live, ask]
+    [live, ask, cancelShortcut]
   )
 
   const lookAround = useCallback(() => {
+    cancelShortcut()
     ask(false)
-  }, [ask])
+  }, [ask, cancelShortcut])
 
   const published = state?.state === 'waiting' || state?.state === 'showing' ? state.control : null
   const asked =
@@ -776,6 +809,7 @@ export function useTerminalView(
       const open = opening.current
       const take = controlTake()
       if (open?.view == null || take === null) return Promise.resolve()
+      cancelShortcut()
       // The program's input is for the live screen: it is sent once the window is back there, as the
       // dispatch says. Where the window stands never changes who holds the input, so the return is
       // a move and nothing else. The input is not sent where the view is left or the take is lost
@@ -786,7 +820,7 @@ export function useTerminalView(
         open,
         () => {
           reached = true
-          return inTurn(open, view, { ...input, take })
+          return inTurn(open, () => view.input({ ...input, take }))
         },
         { take, lost: () => Promise.resolve() }
       )
@@ -820,7 +854,7 @@ export function useTerminalView(
       )
       return answer
     },
-    [controlTake, counting, dispatch]
+    [controlTake, counting, dispatch, cancelShortcut]
   )
 
   const refuse = useCallback(
@@ -919,12 +953,23 @@ export function useTerminalView(
             // sends it once the window is back there, and not at all where the view is left or the
             // take is lost meanwhile. The host says that as it says it for a view that does not hold
             // the input, and the chips word it.
-            press: (press: LaunchPress) =>
-              dispatch(
-                opening.current,
-                () => openView.launch(press),
-                { take: controlTake(), lost: () => fail(leaseLost()) }
-              )
+            press: (press: LaunchPress) => {
+              const open = opening.current
+              const take = controlTake()
+              if (press.shortcut === undefined) {
+                return dispatch(open, () => openView.launch(press), { take, lost: () => fail(leaseLost()) })
+              }
+              if (!open || open.view !== openView || take === null || take !== press.expected_take ||
+                  press.shortcut <= open.cancelledThrough) return fail(leaseLost())
+              open.shortcut = press
+              return dispatch(
+                open,
+                () => open.shortcut === press ? openView.launch(press) : fail(leaseLost()),
+                { take, lost: () => fail(leaseLost()) }
+              ).finally(() => {
+                if (open.shortcut === press) open.shortcut = null
+              })
+            }
           },
     [openView, dispatch, controlTake]
   )
@@ -952,6 +997,7 @@ export function useTerminalView(
     atLive,
     control,
     takeControl,
+    cancelShortcut,
     lookAround,
     toProgram,
     controlTake,

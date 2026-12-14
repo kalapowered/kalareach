@@ -451,7 +451,7 @@ for (const surface of ['ios', 'android'] as const) {
         await page.getByRole('button', { name: /^Back to sessions/ }).click()
         await expect(page.locator(`.pl-row[data-session="${id}"]`)).toBeVisible()
         await expect(page.locator('.m-session')).toHaveCount(0)
-        expect(await presses()).toEqual([null])
+        expect(await presses()).toEqual([0])
         expect(await page.evaluate(() => window.krTestHost?.sessionCreates)).toHaveLength(1)
       })
     }
