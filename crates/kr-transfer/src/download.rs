@@ -863,6 +863,7 @@ impl ReleasedOffer {
 }
 
 /// What staging a snapshot of an offered file came to.
+#[must_use = "confirm or refuse a staged offer to settle its reservation"]
 #[derive(Debug)]
 pub enum Staged {
     /// The copy is whole and its row is still reserving: it is not readable until its caller says
@@ -879,6 +880,7 @@ pub enum Staged {
 /// Confirming it or refusing it takes it by value, so a copy is confirmed or refused once and a
 /// row that is already serving is never closed by a second call. Dropping it without either
 /// leaves the copy reserving and charged until the next start.
+#[must_use = "confirm or refuse a staged offer to settle its reservation"]
 #[derive(Debug)]
 pub struct StagedOffer {
     reserved: SnapshotRow,
