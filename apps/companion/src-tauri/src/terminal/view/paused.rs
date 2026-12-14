@@ -17,6 +17,8 @@ use tokio::time::{Duration, Instant, timeout};
 use super::*;
 use crate::terminal::screen::ControlState;
 
+mod viewport;
+
 static FOREGROUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug)]
@@ -48,7 +50,7 @@ impl Writer {
         match frame {
             ControlFrame::Mutation(call) => assert!(matches!(
                 call.method.method(),
-                Some(Method::InputAcquire | Method::ShellLaunch)
+                Some(Method::InputAcquire | Method::ShellLaunch | Method::AttachmentViewport)
             )),
             ControlFrame::Request(call) => {
                 assert!(matches!(
@@ -104,6 +106,10 @@ impl Writer {
             .lock()
             .unwrap()
             .extend_from_slice(&encoded[split..]);
+        if matches!(frame, ControlFrame::Mutation(call) if call.method.method() == Some(Method::AttachmentViewport))
+        {
+            self.ordered.lock().unwrap().push(frame.clone());
+        }
         self.writes.fetch_add(1, Ordering::SeqCst);
         SendOutcome::Whole
     }
