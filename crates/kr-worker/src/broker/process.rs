@@ -730,8 +730,21 @@ mod tests {
     #[test]
     fn a_credential_is_never_written_where_its_protection_cannot_be_proved() {
         assert!(ManagedProcess::publishes_credential_file());
+        #[cfg(unix)]
+        let root = kr_ipc::testing::PrivateTempDir::create();
+        #[cfg(unix)]
+        let ordinary = root.path().join("ordinary");
+        #[cfg(not(unix))]
         let ordinary = std::env::temp_dir().join(format!("kr-broker-{}", kr_ipc::new_uuid()));
         std::fs::create_dir_all(&ordinary).expect("the directory is created");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            // A restrictive umask would otherwise make both directories owner-only.
+            std::fs::set_permissions(&ordinary, std::fs::Permissions::from_mode(0o755))
+                .expect("the child permits access by other accounts");
+        }
         let credential = Credential::from_bytes([9; CREDENTIAL_BYTES]);
         assert!(
             credential
