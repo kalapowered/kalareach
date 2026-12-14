@@ -8,6 +8,7 @@
 //! thing a test supplies in place of an upstream.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use kr_controller::registry::{LaunchPhase, Registry, WorkerRecord};
 use kr_controller::service::Clocks;
@@ -82,17 +83,20 @@ impl HeldBoundary {
 
 /// Serves the bridge endpoint of a managed session and connects the reference reader to it as the
 /// root shell, which is this process, with its hooks live.
-async fn managed_reader(
-    runtime: &Arc<SessionRuntime>,
+fn managed_reader(
+    runtime: Arc<SessionRuntime>,
     host_endpoint: HostEndpoint,
     session_id: SessionId,
-    process: &ProcessStartIdentity,
+    process: ProcessStartIdentity,
     numbers: ReaderNumbers,
-) -> (ScriptedReader, tokio::task::JoinHandle<()>) {
+) -> (
+    impl Future<Output = ScriptedReader>,
+    tokio::task::JoinHandle<()>,
+) {
     let address = host_endpoint.address().clone();
     let secret = host_endpoint.secret().clone();
     let server = kr_worker::fence::bridge::BridgeServer::new(
-        Arc::clone(runtime),
+        runtime,
         host_endpoint,
         WorkerExpectation {
             session_id,
@@ -105,30 +109,31 @@ async fn managed_reader(
         },
     );
     let task = tokio::spawn(server.serve());
-    let declared = ReferenceShell::new(ShellKind::Zsh, "/bin/cat", "5.9", "zle-5.9");
-    let hello = qualified_hello(&declared, session_id, &address, process.clone(), &secret)
-        .expect("a hello");
-    let (mut bridge, outcome) =
-        tokio::time::timeout(super::LONG_WAIT, ScriptedBridge::connect(&address, &hello))
+    // The test end of the bridge connects on its caller's reactor.
+    let connect = async move {
+        let declared = ReferenceShell::new(ShellKind::Zsh, "/bin/cat", "5.9", "zle-5.9");
+        let hello = qualified_hello(&declared, session_id, &address, process.clone(), &secret)
+            .expect("a hello");
+        let (mut bridge, outcome) =
+            tokio::time::timeout(super::LONG_WAIT, ScriptedBridge::connect(&address, &hello))
+                .await
+                .expect("the worker accepted a connection")
+                .expect("connects");
+        assert!(
+            matches!(outcome, HandshakeOutcome::Accepted(_)),
+            "a qualified root shell registers: {outcome:?}"
+        );
+        bridge
+            .send_event(BridgeEvent::HooksActivated(HooksActivated {
+                session_id,
+                prompt_generation: PromptGeneration::new(1),
+                modules: Vec::new(),
+            }))
             .await
-            .expect("the worker accepted a connection")
-            .expect("connects");
-    assert!(
-        matches!(outcome, HandshakeOutcome::Accepted(_)),
-        "a qualified root shell registers: {outcome:?}"
-    );
-    bridge
-        .send_event(BridgeEvent::HooksActivated(HooksActivated {
-            session_id,
-            prompt_generation: PromptGeneration::new(1),
-            modules: Vec::new(),
-        }))
-        .await
-        .expect("reports");
-    (
-        ScriptedReader::new(bridge, session_id, process.clone(), numbers),
-        task,
-    )
+            .expect("reports");
+        ScriptedReader::new(bridge, session_id, process, numbers)
+    };
+    (connect, task)
 }
 
 /// A worker for one session, in this process, on an environment tree a daemon of it serves.
@@ -139,12 +144,142 @@ pub struct Worker {
     secrets_dir: std::path::PathBuf,
     environment_id: EnvironmentId,
     _runtime: Arc<SessionRuntime>,
-    _closing: kr_worker::testing::ClosedOnDrop,
-    serving: tokio::task::JoinHandle<()>,
+    owner: Option<Owner>,
     /// The reference reader of a managed session ([`Self::start_managed`]); none for a session
     /// with no reader.
     reader: Option<tokio::sync::Mutex<ScriptedReader>>,
-    bridge_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+type Completion = Result<(), String>;
+
+struct Owner {
+    end: tokio::sync::oneshot::Sender<Stop>,
+    thread: std::thread::JoinHandle<Completion>,
+    listener: tokio::task::AbortHandle,
+}
+
+enum Stop {
+    Explicit(Instant),
+    Implicit,
+    Unwinding,
+}
+
+async fn cancel<T: std::fmt::Debug>(task: tokio::task::JoinHandle<T>, name: &str) -> Completion {
+    let ended = task.is_finished();
+    task.abort();
+    match task.await {
+        Err(error) if !ended && error.is_cancelled() => Ok(()),
+        Err(error) => Err(format!("{name} failed: {error}")),
+        Ok(result) => Err(format!("{name} ended before cancellation: {result:?}")),
+    }
+}
+
+fn close_session(runtime: &Arc<SessionRuntime>, deadline: Instant) -> Completion {
+    let mut session = runtime
+        .session_within(deadline.saturating_duration_since(Instant::now()))
+        .ok_or("worker session lock timed out")?;
+    let (_, gate) = runtime.close_locked(&mut session, ClosureReason::CloseRequested);
+    drop(session);
+    gate.release();
+    // Another request may own the gate until it has delivered the acceptance.
+    while Instant::now() < deadline {
+        if let Some(mut session) = runtime.try_session()
+            && session.closure().is_some()
+        {
+            return session
+                .root_has_ended()
+                .then_some(())
+                .ok_or_else(|| "worker root still running".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err("worker session drain timed out".to_owned())
+}
+
+async fn drain(
+    runtime: &Arc<SessionRuntime>,
+    serving: tokio::task::JoinHandle<kr_worker::Result<()>>,
+    bridge: Option<tokio::task::JoinHandle<()>>,
+    close: bool,
+    deadline: Instant,
+) -> Completion {
+    let mut result = if close {
+        close_session(runtime, deadline)
+    } else {
+        Ok(())
+    };
+    if let Some(task) = bridge {
+        result = result.and(cancel(task, "worker bridge").await);
+    }
+    if close && result.is_ok() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if !runtime
+            .closure_delivered(left.min(kr_worker::runtime::CLOSURE_NOTICE_TIMEOUT))
+            .await
+        {
+            result = Err("worker closure delivery timed out".to_owned());
+        }
+    }
+    result = result.and(cancel(serving, "worker listener").await);
+    if !runtime.stop_tasks_for_tests(deadline) {
+        return Err("worker session tasks did not stop".to_owned());
+    }
+    result
+}
+
+// The private runtime is already gone. Receipt reads and the ownership writer use OS threads.
+fn finish_writes(
+    runtime: &SessionRuntime,
+    service: &WorkerService,
+    deadline: Instant,
+) -> Completion {
+    while service.receipt_threads_alive() != 0 {
+        if Instant::now() >= deadline {
+            return Err("worker receipt readers did not stop".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let writer = runtime
+        .session_within(deadline.saturating_duration_since(Instant::now()))
+        .ok_or("worker final session lock timed out")?
+        .take_owned_writer_for_tests();
+    if writer.is_some_and(|writer| !writer.finish_for_tests()) {
+        return Err("worker ownership writer failed".to_owned());
+    }
+    Ok(())
+}
+
+async fn stop_workers(workers: impl IntoIterator<Item = Worker>, deadline: Instant) -> Completion {
+    let mut threads = Vec::new();
+    for mut worker in workers {
+        let owner = worker.owner.take().expect("worker owner");
+        owner
+            .end
+            .send(Stop::Explicit(deadline))
+            .map_err(|_| "worker owner ended early")?;
+        threads.push((owner.thread, owner.listener));
+    }
+    // A stalled worker must not delay destruction of the test runtime. Only this bounded
+    // observer runs on its blocking pool. All workers drain against the same wall deadline.
+    tokio::task::spawn_blocking(move || {
+        for (thread, listener) in threads {
+            while !thread.is_finished() {
+                if Instant::now() >= deadline {
+                    return Err("worker shutdown deadline expired".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            thread
+                .join()
+                .map_err(|_| "worker owner panicked".to_owned())??;
+            if !listener.is_finished() || Instant::now() >= deadline {
+                return Err("worker did not stop before its deadline".to_owned());
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("shutdown observer failed: {error}"))?
 }
 
 /// What the reader of a managed worker reports: all different, so that a report that reads one
@@ -159,8 +294,13 @@ pub const MANAGED_NUMBERS: ReaderNumbers = ReaderNumbers {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        if let Some(task) = self.bridge_task.take() {
-            task.abort();
+        if let Some(owner) = self.owner.take() {
+            let how = if std::thread::panicking() {
+                Stop::Unwinding
+            } else {
+                Stop::Implicit
+            };
+            let _ = owner.end.send(how);
         }
     }
 }
@@ -468,65 +608,106 @@ impl Worker {
             time,
             launch_profile: kr_protocol::session::LaunchProfile::default(),
         };
-        let host_endpoint = managed.map(|_| {
-            HostEndpoint::open_for_session(
-                environment.runtime_root(),
-                environment.runtime_dir(),
-                session_id,
-            )
-            .expect("binds the bridge")
-        });
-        let mut session = Session::open(config).expect("opens the session");
-        session.launch().expect("launches the shell");
-        if managed.is_some() {
-            // The machine reads a clock that only this test could move, and this test never moves
-            // it, so none of its deadlines passes because the test was slow to answer.
-            session.install_fence(FenceDriver::new(
-                session_id,
-                LeaseView::unheld(InputLeaseEpoch::new(0)),
-                Arc::new(kr_transport::clock::ManualClock::new()),
-            ));
-        }
-        let runtime =
-            Arc::new(SessionRuntime::start(session, shared_clock).expect("starts the runtime"));
-        let (reader, bridge_task) = match (managed, host_endpoint) {
-            (Some(numbers), Some(host_endpoint)) => {
-                let (reader, task) =
-                    managed_reader(&runtime, host_endpoint, session_id, &process, numbers).await;
-                (Some(tokio::sync::Mutex::new(reader)), Some(task))
-            }
-            _ => (None, None),
-        };
         let endpoint = environment
             .worker_endpoint(display_number)
             .expect("an endpoint");
-        let listener = Listener::bind(&endpoint).expect("binds the endpoint");
         let public_key = *identity.public_key();
-        let service = Arc::new(
-            WorkerService::new(
-                Arc::clone(&runtime),
-                identity,
-                endpoint.clone(),
-                ServiceBinding {
-                    environment_id,
-                    boot_identity: boot.clone(),
-                    controller_public_key: controller_key,
-                    controller_generation: ControllerGeneration::new(1),
-                    journal_path: Some(journal_path),
-                    build_id: build(),
-                },
-            )
-            .expect("a worker service"),
-        );
-        let serving = tokio::spawn({
-            let service = Arc::clone(&service);
-            async move {
-                service
-                    .serve(listener)
-                    .await
-                    .expect("worker listener failed");
+        let binding = ServiceBinding {
+            environment_id,
+            boot_identity: boot.clone(),
+            controller_public_key: controller_key,
+            controller_generation: ControllerGeneration::new(1),
+            journal_path: Some(journal_path),
+            build_id: build(),
+        };
+        let paths = environment.clone();
+        let address = endpoint.clone();
+        let root = process.clone();
+        let (publish, ready) = tokio::sync::oneshot::channel();
+        let (end, stopping) = tokio::sync::oneshot::channel();
+        let thread = std::thread::spawn(move || {
+            let executor = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("worker executor");
+            let (runtime, service, close, explicit, deadline, result) =
+                executor.block_on(async move {
+                    let host_endpoint = managed.map(|_| {
+                        HostEndpoint::open_for_session(
+                            paths.runtime_root(),
+                            paths.runtime_dir(),
+                            session_id,
+                        )
+                        .expect("binds the bridge")
+                    });
+                    let mut session = Session::open(config).expect("opens the session");
+                    session.launch().expect("launches the shell");
+                    if managed.is_some() {
+                        // The machine reads a clock that only this test could move, and this test never moves
+                        // it, so none of its deadlines passes because the test was slow to answer.
+                        session.install_fence(FenceDriver::new(
+                            session_id,
+                            LeaseView::unheld(InputLeaseEpoch::new(0)),
+                            Arc::new(kr_transport::clock::ManualClock::new()),
+                        ));
+                    }
+                    let runtime = Arc::new(
+                        SessionRuntime::start(session, shared_clock).expect("starts the runtime"),
+                    );
+
+                    let (reader, bridge_task) = match (managed, host_endpoint) {
+                        (Some(numbers), Some(host_endpoint)) => {
+                            let (reader, task) = managed_reader(
+                                Arc::clone(&runtime),
+                                host_endpoint,
+                                session_id,
+                                root,
+                                numbers,
+                            );
+                            (Some(reader), Some(task))
+                        }
+                        _ => (None, None),
+                    };
+                    let listener = Listener::bind(&address).expect("binds the endpoint");
+                    let service = Arc::new(
+                        WorkerService::new(Arc::clone(&runtime), identity, address, binding)
+                            .expect("a worker service"),
+                    );
+                    let serving = tokio::spawn(Arc::clone(&service).serve(listener));
+                    let _ = publish.send((
+                        Arc::clone(&runtime),
+                        Arc::clone(&service),
+                        reader,
+                        serving.abort_handle(),
+                    ));
+                    let how = stopping.await.unwrap_or(Stop::Implicit);
+                    let explicit = matches!(how, Stop::Explicit(_));
+                    let close = explicit || (cfg!(unix) && matches!(how, Stop::Implicit));
+                    let deadline = match how {
+                        Stop::Explicit(at) => at,
+                        _ => Instant::now() + super::LONG_WAIT,
+                    };
+                    let result = drain(&runtime, serving, bridge_task, close, deadline).await;
+                    (runtime, service, close, explicit, deadline, result)
+                });
+            // Only the owner thread waits for blocking tasks and detached server children.
+            drop(executor);
+            let result = if close && result.is_ok() {
+                finish_writes(&runtime, &service, deadline)
+            } else {
+                result
+            };
+            if !explicit && let Err(error) = &result {
+                eprintln!("implicit test worker shutdown failed: {error}");
             }
+            result
         });
+        let (runtime, service, reader, listener) = ready.await.expect("worker owner started");
+        let reader = match reader {
+            Some(connect) => Some(tokio::sync::Mutex::new(connect.await)),
+            None => None,
+        };
         let mut registry =
             Registry::open(environment.registry_database(), environment_id).expect("the registry");
         registry
@@ -569,11 +750,13 @@ impl Worker {
             endpoint,
             secrets_dir: environment.secrets_dir(),
             environment_id,
-            _closing: kr_worker::testing::ClosedOnDrop::of(&runtime),
             _runtime: runtime,
-            serving,
+            owner: Some(Owner {
+                end,
+                thread,
+                listener,
+            }),
             reader,
-            bridge_task,
         }
     }
 
@@ -627,60 +810,10 @@ impl Worker {
     }
 
     /// Stops only this worker's server, bridge and session tasks.
-    pub async fn stop(mut self) {
-        async fn cancel(task: &mut tokio::task::JoinHandle<()>) {
-            task.abort();
-            if let Err(error) = task.await {
-                assert!(error.is_cancelled(), "worker task failed: {error}");
-            }
-        }
-
-        // A cancelled stop must not try a second blocking close in Drop.
-        self._closing.disarm();
-        let deadline = tokio::time::Instant::now() + super::LONG_WAIT;
-        tokio::time::timeout_at(deadline, async {
-            cancel(&mut self.serving).await;
-            if let Some(task) = &mut self.bridge_task {
-                cancel(task).await;
-            }
-            let runtime = Arc::clone(&self._runtime);
-            // Admission can block on input or storage. Tokio waits for blocking
-            // tasks at shutdown, even after their caller has timed out.
-            let executor = tokio::runtime::Handle::current();
-            let shutdown = std::thread::spawn(move || {
-                let _entered = executor.enter();
-                let end = deadline.into_std();
-                let mut session = runtime
-                    .session_within(end.saturating_duration_since(std::time::Instant::now()))
-                    .expect("the fixture session");
-                let (_, gate) = runtime.close_locked(&mut session, ClosureReason::CloseRequested);
-                drop(session);
-                gate.release();
-                while runtime
-                    .try_session()
-                    .is_none_or(|session| session.closure().is_none())
-                {
-                    assert!(
-                        std::time::Instant::now() < end,
-                        "the session drain timed out"
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                // Other workers and the daemon may share this runtime.
-                assert!(
-                    runtime.stop_tasks_for_tests(end),
-                    "the worker's tasks did not stop"
-                );
-            });
-            while !shutdown.is_finished() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            if let Err(panic) = shutdown.join() {
-                std::panic::resume_unwind(panic);
-            }
-        })
-        .await
-        .expect("the worker stopped before the deadline");
+    pub async fn stop(self) {
+        stop_workers([self], Instant::now() + super::LONG_WAIT)
+            .await
+            .expect("worker shutdown failed");
     }
 
     /// The session's runtime, for a suite that stops the journal's next commit.
@@ -1438,12 +1571,42 @@ impl Adopted {
 
 /// Keep journals and sockets available until each worker finishes its drain.
 pub async fn stop_with_workers(host: Host, workers: impl IntoIterator<Item = Worker>) {
-    // A timed-out close may still use the tree. Remove it only on success.
-    let tree = std::mem::ManuallyDrop::new(host.stop_keeping_the_tree().await);
-    for worker in workers {
-        worker.stop().await;
-    }
+    finish_host(host, workers, Instant::now() + super::LONG_WAIT)
+        .await
+        .expect("worker shutdown failed");
+}
+
+async fn finish_host(
+    host: Host,
+    workers: impl IntoIterator<Item = Worker>,
+    deadline: Instant,
+) -> Completion {
+    let tree = tokio::time::timeout_at(deadline.into(), async move {
+        // As in Host::stop_keeping_the_tree, but retain the tree even if the host stop is cancelled.
+        let Host {
+            clients,
+            network,
+            controller,
+            temp,
+            ..
+        } = host;
+        let tree = std::mem::ManuallyDrop::new(temp);
+        clients.abort();
+        match clients.await {
+            Err(error) if error.is_cancelled() => {}
+            Err(error) => return Err(format!("host listener failed: {error}")),
+            Ok(Err(error)) => return Err(format!("host listener failed: {error}")),
+            Ok(Ok(())) => {}
+        }
+        network.shutdown().await;
+        drop(controller);
+        Ok::<_, String>(tree)
+    })
+    .await
+    .map_err(|_| "host shutdown timed out")??;
+    stop_workers(workers, deadline).await?;
     drop(std::mem::ManuallyDrop::into_inner(tree));
+    Ok(())
 }
 
 /// Offers `session_id` to the device `record` names, as the person at this machine does, under

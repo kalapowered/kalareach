@@ -2078,6 +2078,17 @@ impl Session {
         }
     }
 
+    /// Take the writer after the test executor has stopped. Join it outside the session lock.
+    ///
+    /// # Panics
+    /// Panics if the session has not recorded its closure.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn take_owned_writer_for_tests(&mut self) -> Option<crate::owned_writer::OwnedWriter> {
+        assert!(self.closure().is_some(), "the worker session is closed");
+        self.owned_writer.take()
+    }
+
     /// Makes every write of the record of the session's processes fail from now on, for this
     /// host's own tests. It is compiled away in every shipped build.
     #[cfg(feature = "testing")]

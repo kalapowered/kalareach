@@ -42,6 +42,8 @@ const RETRY: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 pub struct OwnedWriter {
     session_id: SessionId,
+    #[cfg(feature = "testing")]
+    thread: std::thread::JoinHandle<()>,
     sender: Sender<(OwnedRecord, Option<oneshot::Sender<bool>>)>,
     /// The record last handed to the thread, so an unchanged one is not sent again.
     sent: Mutex<Option<OwnedRecord>>,
@@ -77,7 +79,7 @@ impl OwnedWriter {
         let held: Arc<Mutex<Option<WriteHold>>> = Arc::new(Mutex::new(None));
         #[cfg(feature = "testing")]
         let holding = Arc::clone(&held);
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("kr-owned-record".to_owned())
             .spawn(move || {
                 let mut connection: Option<rusqlite::Connection> = None;
@@ -144,8 +146,12 @@ impl OwnedWriter {
                     }
                 }
             })?;
+        #[cfg(not(feature = "testing"))]
+        drop(thread);
         Ok(Self {
             session_id,
+            #[cfg(feature = "testing")]
+            thread,
             sender,
             sent: Mutex::new(None),
             failed,
@@ -154,6 +160,15 @@ impl OwnedWriter {
             #[cfg(feature = "testing")]
             held,
         })
+    }
+
+    /// Disconnect the sender and wait for the last queued write and the journal connection to end.
+    /// Call outside the session lock on the thread that owns the test worker.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn finish_for_tests(self) -> bool {
+        drop(self.sender);
+        self.thread.join().is_ok() && !self.failed.load(Ordering::Acquire)
     }
 
     /// Makes every write from now on fail, for this host's own tests. It is compiled away in every
@@ -219,5 +234,56 @@ impl OwnedWriter {
     #[must_use]
     pub const fn session_id(&self) -> SessionId {
         self.session_id
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+    use crate::journal::Journal;
+    use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
+
+    fn record(pid: u64) -> OwnedRecord {
+        let root = ProcessStartIdentity::new(pid, ProcessStartSource::MacosProcBsdInfo, pid * 3);
+        OwnedRecord {
+            boot: None,
+            processes: vec![root.clone()],
+            root,
+            cgroup: None,
+            boundary: "terminal process group".into(),
+            limits: Vec::new(),
+            backends: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_the_last_queued_record() {
+        let temp = kr_ipc::testing::PrivateTempDir::create();
+        let path = temp.path().join("journal.sqlite");
+        let session = SessionId::new(kr_ipc::new_uuid());
+        let journal = Journal::open(&path).unwrap();
+        let writer = OwnedWriter::start(path, session).unwrap();
+        let (held, release) = writer.hold_next_write();
+        writer.submit(record(1));
+        tokio::time::timeout(Duration::from_secs(60), held)
+            .await
+            .unwrap()
+            .unwrap();
+        writer.submit(record(2));
+        let finishing = std::thread::spawn(move || writer.finish_for_tests());
+        assert!(!finishing.is_finished());
+        release.send(()).unwrap();
+        assert!(finishing.join().unwrap());
+        assert_eq!(journal.read_owned(session).unwrap(), Some(record(2)));
+    }
+
+    #[test]
+    fn shutdown_reports_a_refused_final_write() {
+        let temp = kr_ipc::testing::PrivateTempDir::create();
+        let session = SessionId::new(kr_ipc::new_uuid());
+        let writer = OwnedWriter::start(temp.path().join("journal.sqlite"), session).unwrap();
+        writer.refuse_writes();
+        writer.submit(record(1));
+        assert!(!writer.finish_for_tests());
     }
 }
