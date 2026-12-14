@@ -2022,6 +2022,47 @@ pub(crate) mod tests {
         ))
     }
 
+    #[cfg(feature = "testing")]
+    fn live_screen() -> SessionStanding {
+        SessionStanding::Open {
+            via: "pairing",
+            actions: vec![ActionRight::TerminalInput],
+            grant_id: GrantId::new(kr_ipc::new_uuid()).to_string(),
+            history_from_ms: None,
+            ends_at_ms: None,
+            includes_live_screen: true,
+        }
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn live_links(env: EnvironmentId, session: SessionId) -> PairedLinks {
+        let worker = setup_worker(env, session, None);
+        let links = paired_links_holding(session, &worker, &worker);
+        links.lock().opened.get_mut(&session).unwrap().standing = live_screen();
+        links
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn reconnect(links: &PairedLinks, env: EnvironmentId, session: SessionId) {
+        let emit: Emitter = Arc::new(|_| {});
+        assert!(links.tell_standing(
+            &emit,
+            session,
+            "screen",
+            SessionStanding::Reconnecting {
+                reason: "lost contact".into(),
+                capacity: false,
+            },
+        ));
+        assert!(links.tell_reinstall(
+            &emit,
+            session,
+            "screen",
+            &setup_worker(env, session, None),
+            live_screen(),
+        ));
+    }
+
     #[tokio::test]
     async fn setup_requires_the_actual_paired_worker_and_current_right() {
         let env = EnvironmentId::new(kr_ipc::new_uuid());

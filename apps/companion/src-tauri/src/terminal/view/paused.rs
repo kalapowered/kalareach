@@ -1091,3 +1091,120 @@ async fn an_intentional_close_suppresses_control_updates_and_detaches_only_a_hea
         }
     }
 }
+
+#[tokio::test]
+async fn release_behind_unanswered_typing_stops_the_pending_launch() {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(false);
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    prepare_acquire(&mut view);
+    let id = RequestId::new(10);
+    view.lease.sent(Owed::Acquire, id);
+    assert!(
+        view.lease
+            .answered(id, crate::terminal::input::tests::acquired(5))
+    );
+    let (tx, _rx) = oneshot::channel();
+    let typing_then_release = async {
+        let input = serde_json::from_value(serde_json::json!({
+            "kind": "text", "take": 1, "text": "x"
+        }))
+        .unwrap();
+        views.input("1", input).await.unwrap();
+        views
+            .input("1", Input::Release { number: 2 })
+            .await
+            .unwrap();
+    };
+    tokio::pin!(typing_then_release);
+    let intent = async {
+        writer.waiting.notified().await;
+        queue(typing_then_release.as_mut()).await;
+        assert_eq!(commands.len(), 1);
+        // The page cannot submit the release to the actor until it acknowledges this text.
+        writer.resume.notify_one();
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.launch(press(true), tx), intent)
+    })
+    .await
+    .unwrap();
+    assert!(end.is_none());
+    assert_eq!(
+        writer.writes.load(Ordering::SeqCst),
+        0,
+        "launch overtook release intent"
+    );
+    assert!(writer.bytes.lock().unwrap().is_empty());
+    let Command::Input(Input::Text { .. }, ack) = commands.try_recv().unwrap() else {
+        panic!("text must precede release");
+    };
+    ack.send(Ok(())).unwrap();
+    queue(typing_then_release.as_mut()).await;
+    let Command::Input(Input::Release { number: 2 }, ack) = commands.try_recv().unwrap() else {
+        panic!("the release must still follow the text");
+    };
+    ack.send(Ok(())).unwrap();
+    typing_then_release.await;
+}
+
+async fn reconnect_during_shortcut(launch: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(false);
+    let (_ending, _commands) = register(&views, 1, "main", &view);
+    let session = view.session_id;
+    let env = view.target.environment_id;
+    let links = crate::standing::tests::live_links(env, session);
+    assert!(
+        links
+            .attach_view(session, "screen", views.closer("1"))
+            .is_ok()
+    );
+    prepare_acquire(&mut view);
+    if launch {
+        let id = RequestId::new(10);
+        view.lease.sent(Owed::Acquire, id);
+        assert!(
+            view.lease
+                .answered(id, crate::terminal::input::tests::acquired(5))
+        );
+    }
+    let (tx, _rx) = oneshot::channel();
+    let send = async {
+        if launch {
+            view.launch(press(true), tx).await
+        } else {
+            view.dispatch().await
+        }
+    };
+    let interrupt = async {
+        writer.waiting.notified().await;
+        crate::standing::tests::reconnect(&links, env, session);
+        writer.resume.notify_one();
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(send, interrupt)
+    })
+    .await
+    .unwrap();
+    assert!(end.is_none());
+    assert!(!writer.is_closed());
+    assert_eq!(
+        writer.writes.load(Ordering::SeqCst),
+        0,
+        "shortcut survived session reconnect"
+    );
+    assert!(writer.bytes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn session_reconnect_stops_the_pending_launch_on_a_live_terminal() {
+    reconnect_during_shortcut(true).await;
+}
+
+#[tokio::test]
+async fn session_reconnect_stops_the_pending_acquire_on_a_live_terminal() {
+    reconnect_during_shortcut(false).await;
+}
