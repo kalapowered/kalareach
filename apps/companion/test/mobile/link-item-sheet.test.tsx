@@ -371,6 +371,49 @@ describe('Open on a link item', () => {
     expect(world.controls.linkItems.opened).toHaveLength(1)
   })
 
+  it('keeps an opened item consumed when the reply arrives in another section', async () => {
+    const world = linkWorld()
+    world.controls.linkItems.answerNextOpen({ outcome: 'opened', ended: false })
+    let reply!: () => void
+    const held = new Promise<void>((resolve) => {
+      reply = resolve
+    })
+    start({
+      ...world.port,
+      linkItemOpen: async (params, opening) => {
+        // The phone has opened the link. Hold only the reply to this sheet.
+        const result = await world.port.linkItemOpen(params, opening)
+        await held
+        return result
+      }
+    })
+    await openSheet()
+    await stoodStill()
+    await userEvent.click(inFoot().getByRole('button', { name: 'Open' }))
+    await waitFor(() => expect(world.controls.linkItems.opened).toHaveLength(1))
+    expect(inFoot().getByRole('button', { name: 'Dismiss' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await waitFor(() => expect(screen.queryByTestId('needs-you-sheet')).toBeNull(), { timeout: 3000 })
+    const bar = () => within(screen.getByRole('navigation', { name: 'Sections' }))
+    await userEvent.click(bar().getByRole('button', { name: /^Sessions/ }))
+    await screen.findByRole('heading', { name: 'Sessions', level: 1 })
+    await act(async () => {
+      reply()
+      await held
+    })
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
+    expect(screen.queryByTestId('needs-you-sheet')).toBeNull()
+
+    await userEvent.click(bar().getByRole('button', { name: /^Needs you/ }))
+    await userEvent.click(await screen.findByRole('button', { name: CARD }))
+    expect(await screen.findByTestId('link-said')).toHaveTextContent(OPENED_NOT_ENDED)
+    expect(inFoot().queryByRole('button', { name: 'Open' })).toBeNull()
+    expect(world.calls).toEqual({ open: 1, dismiss: 0 })
+    await userEvent.click(inFoot().getByRole('button', { name: 'Dismiss' }))
+    expect(await screen.findByTestId('needs-you-ended')).toHaveTextContent(DISMISSED)
+    expect(world.calls).toEqual({ open: 1, dismiss: 1 })
+  })
+
   it.each<[LinkRefusalKind, string]>([
     ['ended', NO_LONGER_WAITING],
     ['unreachable', 'The computer cannot be reached.'],

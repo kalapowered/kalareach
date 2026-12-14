@@ -64,10 +64,11 @@ async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
 async function openLinkSheet(
   page: Page,
   size: { readonly width: number; readonly height: number },
-  over: Partial<LinkFacts> = {}
+  over: Partial<LinkFacts> = {},
+  surface: 'ios' | 'android' = 'ios'
 ): Promise<string> {
   await page.setViewportSize(size)
-  await page.goto('/harness.html?surface=ios&tab=attention')
+  await page.goto(`/harness.html?surface=${surface}&tab=attention`)
   const facts = { ...FACTS, ...over }
   const questionId = await page.evaluate(
     ({ session, given }) => {
@@ -221,6 +222,57 @@ test('a press just after the application returns to the foreground opens nothing
   expect(await press(page, page.getByTestId('link-open'))).toBe(true)
   await expect.poll(() => opened(page)).toBe(1)
 })
+
+for (const surface of ['ios', 'android'] as const) {
+  test.describe(`a held Open on ${surface}`, () => {
+    test.beforeEach(async ({ page }) => {
+      await openLinkSheet(page, { width: 390, height: 844 }, {}, surface)
+      await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+      const open = page.getByTestId('link-open')
+      await open.hover()
+      await page.mouse.down()
+      await expect(open).toHaveAttribute('data-pressed', 'true')
+    })
+
+    test('releasing over Dismiss triggers neither action', async ({ page }) => {
+      const dismiss = page.getByTestId('link-dismiss')
+      const box = await dismiss.boundingBox()
+      if (!box) throw new Error('Dismiss is missing')
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+      await expect(page.getByTestId('link-open')).not.toHaveAttribute('data-pressed', 'true')
+      await page.mouse.up()
+      expect(await opened(page)).toBe(0)
+      expect(await dismissed(page)).toBe(0)
+      await dismiss.click()
+      await expect(page.getByTestId('needs-you-ended')).toContainText('Dismissed.')
+      expect(await opened(page)).toBe(0)
+      expect(await dismissed(page)).toBe(1)
+    })
+
+    test('returning to the foreground invalidates a press even after the sheet settles', async ({ page }) => {
+      const sheet = page.getByTestId('needs-you-sheet')
+      // Observe the reset in the page so a slow round trip cannot miss it.
+      await sheet.evaluate((node) => new Promise<void>((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (node.getAttribute('data-settled') !== 'false') return
+          observer.disconnect()
+          resolve()
+        })
+        observer.observe(node, { attributes: true, attributeFilter: ['data-settled'] })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }))
+      await expect(sheet).toHaveAttribute('data-settled', 'true')
+      await page.mouse.up()
+      await expect(refusedLine(page)).toContainText('Nothing opened')
+      expect(await opened(page)).toBe(0)
+      await expect(sheet).toHaveAttribute('data-settled', 'true')
+      expect(await press(page, page.getByTestId('link-open'))).toBe(true)
+      await expect(page.getByTestId('needs-you-ended')).toContainText('Opened.')
+      expect(await opened(page)).toBe(1)
+      expect(await dismissed(page)).toBe(0)
+    })
+  })
+}
 
 test('a press with the line of the host out of view opens nothing', async ({ page }) => {
   // A path so long that the sheet scrolls and Open, at the end of it, lies far from the host.
