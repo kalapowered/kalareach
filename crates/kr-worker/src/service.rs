@@ -10374,8 +10374,7 @@ impl WorkerService {
                 redacted = Self::without_the_signals_key(mutation, params)?;
                 &redacted
             }
-            // A link item's address is never written down: the intent that is kept is the request
-            // with its address emptied, and it keeps its identity.
+            // The intent keeps the request identifier and empties the link address or file path.
             Method::ItemCreate => {
                 redacted = Self::without_the_address(mutation)?;
                 &redacted
@@ -10404,9 +10403,8 @@ impl WorkerService {
         })
     }
 
-    /// The link item's request with its address emptied, which is the form of it that anything
-    /// durable may cover: a digest of the request with its address would let whoever reads the
-    /// receipt journal test a guessed address against it. The request keeps its identity.
+    /// Redact the address or path before storage and hashing. A digest of the original
+    /// request would let a reader of the journal test guesses against it.
     fn without_the_address(mutation: &MutationRequest) -> Result<MutationRequest> {
         let params: kr_protocol::question::ItemCreateParams = parse(&mutation.params)?;
         Ok(MutationRequest {
@@ -10417,8 +10415,8 @@ impl WorkerService {
     }
 
     /// The mutation as the digests of its receipt cover it: as it arrived, except for a signal,
-    /// whose wait's key is emptied first ([`Self::without_the_signals_key`]), and a link item,
-    /// whose address is ([`Self::without_the_address`]).
+    /// whose wait's key is emptied first ([`Self::without_the_signals_key`]), and an item,
+    /// whose address or path is emptied ([`Self::without_the_address`]).
     fn as_digested(
         mutation: &MutationRequest,
         method: Method,
@@ -10957,13 +10955,10 @@ impl WorkerService {
     /// Returns the actor's uncertain outcome that a fresh `mutation` for `subject` has to show, if
     /// there is one.
     ///
-    /// It is the newest uncertain outcome of the subject, except for the methods whose subject is
-    /// shared by requests that ask for different things: an answer to a question, a cancellation of
-    /// one, a cancellation by the question's source, a question and an alert. A request about one
-    /// question, one request identifier or one alert asks for something else than a request about
-    /// another, so only an uncertain request of the same method with the same identity stands in its
-    /// way ([`Self::uncertain_with_identity`]). An uncertain request whose identity cannot be read
-    /// stands in the way of every request of its method.
+    /// The newest uncertain outcome for the subject normally blocks the request.
+    /// Answers and cancellations identify a question. Questions and items use their request
+    /// identifiers, and alerts use their deduplication identifiers. For these methods, an
+    /// uncertain receipt blocks a matching identity or any request if its identity is unreadable.
     fn uncertain_outcome_in_the_way(
         journal: &crate::journal::Journal,
         actor_id: &ActorId,
@@ -11018,14 +11013,14 @@ impl WorkerService {
             ),
             // Every local caller is one actor, so without an identity of its own one uncertain
             // item would hold back every later item of the session.
-            Method::ItemCreate => Self::uncertain_with_identity(
-                journal,
-                actor_id,
-                subject,
-                method,
-                mutation,
-                |params: &ItemCreateParams| params.request_id.clone(),
-            ),
+            Method::ItemCreate => {
+                let Ok(params) = parse::<ItemCreateParams>(&mutation.params) else {
+                    return journal.uncertain_for_subject(actor_id, method, subject);
+                };
+                journal.uncertain_for_subject_matching(actor_id, method, subject, |intent| {
+                    crate::action::dedup::item_holds_back(intent, &params.request_id)
+                })
+            }
             _ => journal.uncertain_for_subject(actor_id, method, subject),
         }
     }

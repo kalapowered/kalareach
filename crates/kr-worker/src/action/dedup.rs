@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use kr_protocol::envelope::MutationRequest;
+use kr_protocol::envelope::{MutationRequest, ParamsValue};
 use kr_protocol::ids::{ActionId, ActorId};
 use kr_protocol::limits::MAX_OUTSTANDING_MUTATIONS;
 use kr_protocol::method::Method;
@@ -139,22 +139,61 @@ pub fn holds_back<P: WireMessage, I: PartialEq>(
     identity: &I,
     identity_of: impl Fn(&P) -> I,
 ) -> bool {
-    let Some(intent) = intent else {
+    let Some(params) = retained_params(method, intent) else {
         return true;
     };
-    let Ok(earlier) =
-        kr_cbor::from_canonical_slice::<MutationRequest>(intent, &kr_cbor::Limits::DEFAULT)
-    else {
-        return true;
-    };
-    // The parameters of another method's request are not this method's, however they read.
-    if earlier.method.method() != Some(method) {
-        return true;
-    }
-    match earlier.params.to_typed::<P>() {
+    match params.to_typed::<P>() {
         Ok(params) => identity_of(&params) == *identity,
         Err(_) => true,
     }
+}
+
+fn retained_params(method: Method, intent: Option<&[u8]>) -> Option<ParamsValue> {
+    let earlier =
+        kr_cbor::from_canonical_slice::<MutationRequest>(intent?, &kr_cbor::Limits::DEFAULT)
+            .ok()?;
+    (earlier.method.method() == Some(method)).then_some(earlier.params)
+}
+
+/// An uncertain item blocks the same request or any request if its identity is unreadable.
+pub(crate) fn item_holds_back(intent: Option<&[u8]>, request_id: &str) -> bool {
+    let Some(params) = retained_params(Method::ItemCreate, intent) else {
+        return true;
+    };
+    retained_item_id(&params).is_none_or(|prior| prior == request_id)
+}
+
+/// A redacted file has an empty path, which the wire decoder must reject. Recognise only
+/// the exact journal shape in that case. A request identifier alone is insufficient.
+fn retained_item_id(params: &ParamsValue) -> Option<&str> {
+    use kr_cbor::CanonicalValue;
+    use kr_protocol::ids::SessionId;
+    use kr_protocol::question::ItemCreateParams;
+    use kr_protocol::scalars::Nullable;
+
+    let CanonicalValue::Map(fields) = params.as_value() else {
+        return None;
+    };
+    let id = fields.get("request_id")?.as_text()?;
+    if id.trim().is_empty() || id.len() > 256 {
+        return None;
+    }
+    if params.to_typed::<ItemCreateParams>().is_ok() {
+        return Some(id);
+    }
+    let CanonicalValue::Map(item) = fields.get("item")? else {
+        return None;
+    };
+    if fields.len() != 4
+        || item.len() != 2
+        || item.get("form")?.as_text()? != "file"
+        || !item.get("path")?.as_text()?.is_empty()
+    {
+        return None;
+    }
+    kr_cbor::from_canonical_value::<SessionId>(fields.get("session_id")?).ok()?;
+    kr_cbor::from_canonical_value::<Nullable<String>>(fields.get("agent_name")?).ok()?;
+    Some(id)
 }
 
 /// Decides whether a fresh action may be admitted for a subject that already carries an uncertain
@@ -279,7 +318,7 @@ mod tests {
     }
 
     /// The envelope a worker keeps of a request for `method`.
-    fn envelope(method: Method, params: kr_protocol::envelope::ParamsValue) -> Vec<u8> {
+    fn envelope(method: Method, params: ParamsValue) -> Vec<u8> {
         use kr_protocol::envelope::ActionTarget;
         use kr_protocol::ids::{ActionWindowId, EnvironmentId, RequestId};
         use kr_protocol::method::MethodVersion;
@@ -291,7 +330,7 @@ mod tests {
             action_id: action(1),
             grant_id: Nullable::null(),
             target: ActionTarget::environment(EnvironmentId::new(Uuid::from_bytes([9; 16]))),
-            expected: kr_protocol::envelope::ParamsValue::empty(),
+            expected: ParamsValue::empty(),
             action_window_id: ActionWindowId::new("window-1").expect("a window identifier"),
             requested_ttl_ms: DurationMs::new(60_000),
             params,
@@ -301,7 +340,6 @@ mod tests {
 
     #[test]
     fn an_envelope_of_another_method_holds_a_request_back_whatever_its_parameters_read_as() {
-        use kr_protocol::envelope::ParamsValue;
         use kr_protocol::ids::{QuestionId, QuestionRevision, SessionId};
         use kr_protocol::question::QuestionCancelParams;
         let params = |question: u8| {
@@ -338,6 +376,48 @@ mod tests {
             &asked,
             identity_of
         ));
+    }
+
+    #[test]
+    fn a_retained_file_needs_a_readable_identity_and_complete_redacted_fields() {
+        use kr_cbor::{CanonicalMap, CanonicalValue};
+        use kr_protocol::ids::SessionId;
+        use kr_protocol::question::{ItemCreateParams, ItemInput};
+        use kr_protocol::scalars::Nullable;
+
+        let file = ItemCreateParams {
+            session_id: SessionId::new(Uuid::from_bytes([3; 16])),
+            request_id: "prior".to_owned(),
+            agent_name: Nullable::some("test agent".to_owned()),
+            item: ItemInput::File {
+                path: String::new(),
+            },
+        };
+        let params = ParamsValue::from_typed(&file.redacted()).expect("encodes the stored form");
+        assert_eq!(retained_item_id(&params), Some("prior"));
+        assert!(params.to_typed::<ItemCreateParams>().is_err());
+        let CanonicalValue::Map(fields) = params.into_value() else {
+            panic!("item parameters are a map");
+        };
+        for (key, bad) in [
+            ("request_id", CanonicalValue::Null),
+            ("request_id", CanonicalValue::text("  ")),
+            ("request_id", CanonicalValue::text("a".repeat(257))),
+            ("agent_name", CanonicalValue::Bool(false)),
+            ("session_id", CanonicalValue::Null),
+            ("item", CanonicalValue::Null),
+            ("unknown", CanonicalValue::Null),
+        ] {
+            let mut entries = fields.clone().into_entries();
+            entries.retain(|(name, _)| name != key);
+            entries.push((key.to_owned(), bad));
+            let map = CanonicalMap::from_entries(entries).expect("unique keys");
+            let intent = envelope(
+                Method::ItemCreate,
+                ParamsValue::new(CanonicalValue::Map(map)),
+            );
+            assert!(item_holds_back(Some(&intent), "other"), "{key}");
+        }
     }
 
     #[test]
