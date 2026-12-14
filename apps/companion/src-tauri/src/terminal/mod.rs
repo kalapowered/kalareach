@@ -103,20 +103,50 @@ struct Requested {
     at_mark: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 
+struct Changes {
+    control: Arc<tokio::sync::Notify>,
+    contact: Option<crate::launch::contact::Contact>,
+}
+
+impl Changes {
+    async fn wait(&mut self) {
+        if let Some(contact) = &mut self.contact {
+            tokio::select! {
+                () = self.control.notified() => {},
+                () = contact.changed() => {},
+            }
+        } else {
+            self.control.notified().await;
+        }
+    }
+}
+
 impl Requested {
+    fn changes(&self) -> Changes {
+        Changes {
+            control: Arc::clone(&self.changed),
+            contact: self
+                .contact
+                .as_ref()
+                .map(crate::launch::contact::Contact::observe),
+        }
+    }
+
+    fn during<T>(&self, guard: crate::launch::Shortcut, run: impl FnOnce(bool) -> T) -> T {
+        if self.superseded(guard) || self.end.is_some() {
+            return run(false);
+        }
+        match &self.contact {
+            Some(contact) => contact.during(|current| run(current == Some(guard.contact))),
+            None => run(guard.contact == kr_protocol::scalars::Uuid::NIL),
+        }
+    }
+
     fn superseded(&self, guard: crate::launch::Shortcut) -> bool {
         self.cancelled_through >= guard.number
             || self
                 .latest
                 .is_some_and(|last| last.number >= guard.number && last != guard)
-    }
-
-    fn cancelled(&self, guard: crate::launch::Shortcut) -> bool {
-        self.superseded(guard)
-            || self
-                .contact
-                .as_ref()
-                .is_some_and(|contact| contact.during(|current| current != Some(guard.contact)))
     }
 
     fn admit(&mut self, command: &view::Command) -> bool {
@@ -163,10 +193,11 @@ impl Held {
         let wake = {
             let mut request = self.requested();
             let number = request.number;
+            let prior = request.latest;
             if !request.admit(&command) {
                 return false;
             }
-            (number != request.number || request.end.is_some())
+            (prior != request.latest || number != request.number || request.end.is_some())
                 .then(|| Arc::clone(&request.changed))
         };
         // The actor cannot read this command until its pending write finishes.

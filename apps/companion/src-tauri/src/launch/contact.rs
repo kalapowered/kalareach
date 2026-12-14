@@ -76,8 +76,18 @@ pub(crate) struct Contact {
 }
 
 impl Contact {
+    pub(crate) fn observe(&self) -> Self {
+        let mut next = self.clone();
+        next.session.mark_unchanged();
+        next.host.mark_unchanged();
+        next
+    }
+
     // Hold both read guards until the writer returns from this poll.
     pub(crate) fn during<T>(&self, run: impl FnOnce(Option<Uuid>) -> T) -> T {
+        if self.host.has_changed().is_err() || self.session.has_changed().is_err() {
+            return run(None);
+        }
         let host = self.host.borrow();
         let session = self.session.borrow();
         let id = session.and_then(|opening| {
@@ -95,8 +105,65 @@ impl Contact {
 
     pub(crate) async fn changed(&mut self) {
         tokio::select! {
-            _ = self.session.changed() => {},
-            _ = self.host.changed() => {},
+            Ok(()) = self.session.changed() => {},
+            Ok(()) = self.host.changed() => {},
+            () = std::future::pending() => {},
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_protocol::ids::DeviceId;
+    use kr_protocol::scalars::EndpointKey;
+
+    fn pairing(id: u8) -> PairingId {
+        PairingId {
+            host_device_id: DeviceId::new(Uuid::from_bytes([1; 16])),
+            host_endpoint_id: EndpointKey::from_bytes([2; 32]),
+            device_id: DeviceId::new(Uuid::from_bytes([id; 16])),
+        }
+    }
+
+    #[test]
+    fn pairing_rights_do_not_control_a_share_or_revive_a_cancelled_attempt() {
+        let id = pairing(3);
+        let (host, receiver) = watch::channel(Host::default());
+        let session = Opening::new(true);
+        let other = Opening::new(true);
+        let paired = session.observe(receiver.clone(), id, false);
+        let shared = other.observe(receiver.clone(), id, true);
+        let foreign = session.observe(receiver, pairing(4), false);
+        let observe = |contact: &Contact| contact.during(|token| token);
+        assert_eq!(observe(&paired), None);
+        host.send_if_modified(|h| h.update(Some(id), 2, true, 7));
+        let original = observe(&paired).unwrap();
+        let share = observe(&shared).unwrap();
+        assert_ne!(original, share);
+        assert_eq!(observe(&foreign), None);
+        assert!(!host.send_if_modified(|h| h.update(Some(id), 2, true, 8)));
+        assert_eq!(observe(&paired), Some(original));
+        host.send_if_modified(|h| h.update(Some(id), 2, false, 9));
+        assert_eq!(observe(&paired), None);
+        assert_eq!(observe(&shared), Some(share));
+        host.send_if_modified(|h| h.update(Some(id), 2, true, 10));
+        assert_ne!(observe(&paired).unwrap(), original);
+        assert_eq!(observe(&shared), Some(share));
+        session.set(false, false);
+        assert_eq!(observe(&paired), None);
+        assert_eq!(observe(&shared), Some(share));
+        session.set(true, false);
+        let resumed = observe(&paired).unwrap();
+        assert_ne!(resumed, original);
+        host.send_if_modified(|h| h.update(None, 2, false, 11));
+        assert_eq!(observe(&paired), None);
+        assert_eq!(observe(&shared), None);
+        host.send_if_modified(|h| h.update(Some(id), 3, true, 12));
+        assert_ne!(observe(&shared).unwrap(), share);
+        assert_ne!(observe(&paired).unwrap(), resumed);
+        host.send_if_modified(|h| h.update(Some(pairing(4)), 4, true, 13));
+        assert_eq!(observe(&paired), None);
+        assert_eq!(observe(&shared), None);
     }
 }

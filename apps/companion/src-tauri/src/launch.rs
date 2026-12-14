@@ -70,9 +70,12 @@ pub(crate) fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u6
 }
 
 pub(crate) fn contact_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Uuid>, D::Error> {
-    Uuid::deserialize(d)
+    String::deserialize(d)
+        .ok()
+        .filter(|text| !text.bytes().any(|byte| byte.is_ascii_uppercase()))
+        .and_then(|text| text.parse().ok())
         .map(Some)
-        .map_err(|_| serde::de::Error::custom("invalid shortcut contact"))
+        .ok_or_else(|| serde::de::Error::custom("invalid shortcut contact"))
 }
 
 // The native view can dequeue a launch before the page receives a pause event.

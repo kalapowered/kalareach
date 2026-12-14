@@ -752,6 +752,7 @@ struct View {
 
 /// What the loop reads next.
 enum Next {
+    ShortcutChanged,
     Command(Option<Command>),
     Frame(Result<ControlFrame, Lost>),
 }
@@ -794,10 +795,21 @@ impl View {
             if let Some(ended) = self.dispatch().await {
                 return ended;
             }
+            let mut changes = self.lease.pending().map(|_| {
+                self.control
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .changes()
+            });
+            if changes.is_some() && self.cancel_pending_take() {
+                self.control_changed();
+                continue;
+            }
             let next = tokio::select! {
                 // The page first: a close is answered before anything more is read or drawn.
                 biased;
                 command = commands.recv() => Next::Command(command),
+                () = async { if let Some(changes)=&mut changes {changes.wait().await;} }, if changes.is_some() => Next::ShortcutChanged,
                 frame = self.wire.recv() => Next::Frame(frame),
             };
             // Whatever the session says lets a size it did not take for now go again.
@@ -805,6 +817,7 @@ impl View {
                 self.window.heard();
             }
             let ended = match next {
+                Next::ShortcutChanged => continue,
                 Next::Command(Some(Command::Resize(size))) => {
                     self.window.measured(size);
                     None
@@ -902,15 +915,14 @@ impl View {
         self.control
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .cancelled(guard)
+            .during(guard, |valid| !valid)
     }
 
     fn cancel_pending_take(&mut self) -> bool {
         if self.lease.cancel_paused(crate::launch::foreground()) {
             return true;
         }
-        if let Some(guard) = self.lease.shortcut()
-            && self.lease.control().state == super::screen::ControlState::Taking
+        if let Some(guard) = self.lease.pending()
             && self.cancelled(guard)
         {
             return self
@@ -941,12 +953,28 @@ impl View {
                 Outcome::Ok(value) => Ok(value),
                 Outcome::Error(refusal) => Err(refusal),
             };
-            let cancelled = self.cancel_pending_take();
-            let changed = self.lease.answered(response.request_id, outcome);
+            // A loss concurrent with a reply must either precede acceptance or follow it.
+            let changed = if let Some(guard) = self.lease.pending() {
+                let _writing = crate::launch::shortcut_poll();
+                let request = self
+                    .control
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                request.during(guard, |valid| {
+                    let cancelled = self.lease.cancel_paused(crate::launch::foreground())
+                        || (!valid
+                            && self
+                                .lease
+                                .cancel_shortcut("Start cancelled because control changed."));
+                    self.lease.answered(response.request_id, outcome) || cancelled
+                })
+            } else {
+                self.lease.answered(response.request_id, outcome)
+            };
             // A take the session granted just before the program changed to a form the view does
             // not produce ends as its answer arrives, before the page is told it controls anything.
             let ended = !self.keyboard_supplied() && self.lease.unsupported();
-            if cancelled || changed || ended {
+            if changed || ended {
                 self.control_changed();
             }
             return None;

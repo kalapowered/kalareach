@@ -439,7 +439,11 @@ impl Lease {
         self.shortcut
     }
 
-    /// No acquire left the connection, so no lease reply can settle this take.
+    pub(super) fn pending(&self) -> Option<Shortcut> {
+        self.shortcut.filter(|_| self.wanted && self.held.is_none())
+    }
+
+    /// A late grant goes back unless a manual take supersedes this request.
     pub fn cancel_shortcut(&mut self, reason: &'static str) -> bool {
         self.expected = None;
         self.refused(reason.to_owned())
@@ -719,7 +723,7 @@ pub(super) mod tests {
         .expect("an answer"))
     }
 
-    fn refusal(code: ErrorCode) -> Result<ParamsValue, ProtocolError> {
+    pub(in crate::terminal) fn refusal(code: ErrorCode) -> Result<ParamsValue, ProtocolError> {
         Err(ProtocolError::new(code, "no"))
     }
 

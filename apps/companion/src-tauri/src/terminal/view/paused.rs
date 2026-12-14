@@ -1288,3 +1288,136 @@ async fn releasing_control_wakes_a_stalled_launch_without_waiting_for_room() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_delayed_press_cannot_cross_a_reconnect_or_change_its_original_take() {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(false);
+    let (_ending, _commands) = register(&views, 1, "main", &view);
+    let env = view.target.environment_id;
+    let session = view.session_id;
+    let links = crate::standing::tests::live_links(env, session);
+    let (contact, _host) = crate::standing::tests::test_contact(&links, session);
+    views.bind_contact("1", contact);
+    let original = guard_for(&view);
+    crate::standing::tests::reconnect(&links, env, session);
+    let mut fresh = guard_for(&view);
+    fresh.number = 2;
+    assert_ne!(original.contact, fresh.contact);
+    assert!(view.lease.request(1, true));
+    view.lease.sent(Owed::Acquire, RequestId::new(8));
+    assert!(view.lease.answered(
+        RequestId::new(8),
+        crate::terminal::input::tests::acquired(5)
+    ));
+    for (guard, take) in [(original, 1), (fresh, 2)] {
+        let (tx, rx) = oneshot::channel();
+        let mut delayed = press(true);
+        delayed.shortcut = Some((guard, take));
+        assert!(view.launch(delayed, tx).await.is_none());
+        assert_eq!(
+            rx.await.unwrap().unwrap_err().code,
+            ErrorCode::TerminalUnavailable
+        );
+        assert!(writer.bytes.lock().unwrap().is_empty());
+        assert!(view.lease.controls(1));
+    }
+    views.cancel_shortcut("1", 1);
+    let mut action = press(true);
+    action.shortcut = Some((fresh, 1));
+    let (tx, _rx) = oneshot::channel();
+    let stale = async {
+        writer.waiting.notified().await;
+        views.cancel_shortcut("1", 1);
+        views.cancel_shortcut("2", 2);
+        writer.resume.notify_one();
+    };
+    let (ending, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.launch(action, tx), stale)
+    })
+    .await
+    .unwrap();
+    assert!(ending.is_none());
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+    views.cancel_shortcut("1", 2);
+    assert_eq!(
+        view.launches.len(),
+        1,
+        "a full frame still needs its answer"
+    );
+    assert!(view.lease.controls(1));
+}
+
+#[tokio::test]
+async fn shortcut_cancellation_can_precede_the_take_or_its_grant() {
+    let _serial = FOREGROUND.lock().await;
+    for phase in 0..3 {
+        let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+        let (mut view, writer) = paired(false);
+        let (_ending, _commands) = register(&views, 1, "main", &view);
+        let id = RequestId::new(9);
+        if phase == 0 {
+            views.cancel_shortcut("1", 1);
+            assert!(view.lease.request_if_free(1, guard_for(&view)));
+            assert!(view.dispatch().await.is_none());
+        } else {
+            let env = view.target.environment_id;
+            let session = view.session_id;
+            let links = crate::standing::tests::live_links(env, session);
+            let (contact, _host) = crate::standing::tests::test_contact(&links, session);
+            views.bind_contact("1", contact);
+            let answer = if phase == 1 {
+                assert!(view.lease.request_if_free(1, guard_for(&view)));
+                view.lease.sent(Owed::ReadLease, id);
+                crate::terminal::input::tests::snapshot(4, false)
+            } else {
+                prepare_acquire(&mut view);
+                view.lease.sent(Owed::Acquire, id);
+                crate::terminal::input::tests::acquired(5)
+            };
+            crate::standing::tests::reconnect(&links, env, session);
+            assert!(
+                view.response(Response {
+                    request_id: id,
+                    outcome: Outcome::Ok(answer.unwrap())
+                })
+                .await
+                .is_none()
+            );
+        }
+        assert_eq!(view.lease.control().state, ControlState::Watching);
+        assert!(writer.bytes.lock().unwrap().is_empty());
+        if phase == 2 {
+            assert!(matches!(view.lease.owed(), Some(Owed::Release(_))));
+        }
+        assert_eq!(view.lease.owed(), None);
+        assert!(view.lease.request(2, true));
+        assert_eq!(view.lease.owed(), Some(Owed::Acquire));
+    }
+}
+
+#[tokio::test]
+async fn a_late_grant_or_refusal_cannot_settle_a_different_shortcut() {
+    let _serial = FOREGROUND.lock().await;
+    let id = RequestId::new(9);
+    for granted in [true, false] {
+        let (mut view, _writer) = paired(false);
+        prepare_acquire(&mut view);
+        view.lease.sent(Owed::Acquire, id);
+        let mut fresh = guard_for(&view);
+        fresh.number = 2;
+        assert!(view.lease.request_if_free(2, fresh));
+        let reply = if granted {
+            crate::terminal::input::tests::acquired(5)
+        } else {
+            crate::terminal::input::tests::refusal(ErrorCode::LeaseLost)
+        };
+        assert!(!view.lease.answered(id, reply));
+        if granted {
+            assert!(matches!(view.lease.owed(), Some(Owed::Release(_))));
+        }
+        assert_eq!(view.lease.owed(), Some(Owed::ReadLease));
+        assert_eq!(view.lease.control().state, ControlState::Taking);
+    }
+}
