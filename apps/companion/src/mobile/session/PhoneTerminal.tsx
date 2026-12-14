@@ -163,6 +163,7 @@ export function PhoneTerminal({
   // The one finger that may still be a tap: where it went down. A second finger or a move past the
   // tap's reach ends the chance.
   const tapping = useRef<{ pointer: number; x: number; y: number } | null>(null)
+  const touch = useRef<{ identifier: number; handled: boolean } | null>(null)
   // One cell in pixels, measured once laid out at each zoom and screen, and again as the probe changes
   // size (a change of text size leaves the zoom and the screen as they were), for drawing the shift and
   // the cursor.
@@ -255,6 +256,7 @@ export function PhoneTerminal({
   // the window nor reaches the program.
   useLayoutEffect(() => {
     pointers.current.clear()
+    touch.current = null
     start.current = null
     dragging.current = null
     turning.current = null
@@ -416,6 +418,19 @@ export function PhoneTerminal({
         drawDrag(step.offset)
         sendDragged(step.send)
       }}
+      onTouchStart={(event) => {
+        const finger = event.touches[0]
+        touch.current = event.touches.length === 1 && finger ? { identifier: finger.identifier, handled: false } : null
+      }}
+      onTouchCancel={() => { touch.current = null }}
+      onTouchEnd={(event) => {
+        // Opening the keyboard can move another control under the tap before WebKit sends
+        // mousedown and click. Cancel those events at the finger that toggled the keyboard.
+        const finger = touch.current
+        touch.current = null
+        if (finger?.handled && event.touches.length === 0 && event.changedTouches.length === 1 &&
+            event.changedTouches[0]?.identifier === finger.identifier) event.preventDefault()
+      }}
       onMouseDown={(event) => {
         // A touch's tap sends its `mousedown` after the `pointerup` that toggled the program's keyboard: left
         // alone, it moves the focus to the pane and lowers the keyboard again. The tap is the view's, as
@@ -435,7 +450,10 @@ export function PhoneTerminal({
         // A tap with control shows or hides the program's keyboard; without control it does nothing.
         const wasTap = tapping.current?.pointer === event.pointerId
         tapping.current = null
-        if (wasTap && mode === 'control' && controlling) onTap()
+        if (wasTap && mode === 'control' && controlling) {
+          if (event.pointerType === 'touch' && touch.current) touch.current.handled = true
+          onTap()
+        }
         const held = dragging.current
         if (held?.pointer === event.pointerId) {
           // A lifted finger sends only the cells rounding adds.
