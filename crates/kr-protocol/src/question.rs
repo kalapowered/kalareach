@@ -1821,6 +1821,29 @@ mod tests {
         assert!(read_file_item("name", serde_json::json!("my report.pdf")).is_ok());
     }
 
+    #[test]
+    fn a_file_item_requires_the_display_name_without_default_ignorables() {
+        for hidden in [
+            '\u{1160}',
+            '\u{17B5}',
+            '\u{180F}',
+            '\u{2065}',
+            '\u{FFF8}',
+            '\u{E0100}',
+            '\u{E0FFF}',
+        ] {
+            let name = format!("a{hidden}b.txt");
+            assert!(
+                read_file_item("name", serde_json::json!(name)).is_err(),
+                "{hidden:?}"
+            );
+            let cleaned = crate::offer::cleaned_name(name.as_bytes());
+            assert_eq!(cleaned, "ab.txt");
+            assert!(read_file_item("name", serde_json::json!(cleaned)).is_ok());
+        }
+        assert!(read_file_item("name", serde_json::json!("\u{1161}e\u{0301}.txt")).is_ok());
+    }
+
     /// A file item's size is at most the offer's cap, and the cap itself is read.
     #[test]
     fn a_file_item_refuses_a_size_above_the_offer_cap() {

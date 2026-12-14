@@ -587,6 +587,57 @@ mod tests {
     }
 
     #[test]
+    fn default_ignorables_are_removed_before_device_and_length_checks() {
+        for hidden in ['\u{1160}', '\u{2065}']
+            .into_iter()
+            .chain('\u{17B4}'..='\u{17B5}')
+            .chain('\u{180B}'..='\u{180F}')
+            .chain('\u{FFF0}'..='\u{FFF8}')
+            .chain('\u{E0000}'..='\u{E0FFF}')
+        {
+            assert_eq!(
+                cleaned(&format!("..{hidden}")),
+                OFFER_NAME_FALLBACK,
+                "{hidden:?}"
+            );
+            assert_eq!(
+                cleaned(&format!("CO{hidden}N.txt")),
+                "_CON.txt",
+                "{hidden:?}"
+            );
+        }
+        let stem = "a".repeat(OFFER_NAME_MAX_BYTES - "é.txt".len());
+        assert_eq!(
+            cleaned(&format!("{stem}\u{E0100}é.txt")),
+            format!("{stem}é.txt")
+        );
+    }
+
+    #[test]
+    fn ordinary_letters_marks_and_neighbours_of_default_ignorables_survive() {
+        let neighbours = "\u{0301}\u{034E}\u{0350}\u{115E}\u{1161}\u{17B3}\u{17B6}\u{180A}\u{1810}\
+                          \u{2070}\u{3163}\u{3165}\u{FE10}\u{FFA1}\u{FFEF}\u{1BC9F}\u{1BCA4}\
+                          \u{1D172}\u{1D17B}\u{DFFFF}\u{E1000}";
+        for kept in neighbours.chars() {
+            let name = format!("a{kept}b.txt");
+            assert_eq!(cleaned(&name), name, "{kept:?}");
+        }
+    }
+
+    #[test]
+    fn a_source_answer_keeps_the_real_name_and_parent_path() {
+        let name = "a\u{1160}b.txt";
+        let parent = "/work\u{E0100}";
+        assert_eq!(read_answer("name", json!(name)).expect("a name").name, name);
+        assert_eq!(
+            read_answer("parent_path", json!(parent))
+                .expect("a path")
+                .parent_path,
+            parent
+        );
+    }
+
+    #[test]
     fn direction_marks_and_a_nul_are_dropped_and_the_rest_of_the_name_stays() {
         assert_eq!(cleaned("report\u{202E}fdp.exe"), "reportfdp.exe");
         assert_eq!(cleaned("\u{200E}a\u{200F}.txt"), "a.txt");

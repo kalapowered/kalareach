@@ -19,6 +19,13 @@ fn corpus() -> Vec<Vec<u8>> {
         "..\u{200B}",
         "report\u{202E}fdp.exe",
         "\u{200E}a\u{200F}.txt",
+        "..\u{1160}",
+        "a\u{17B4}\u{17B5}b",
+        "CO\u{180B}\u{180C}\u{180D}\u{180F}N.txt",
+        "a\u{2065}\u{FFF0}\u{FFF8}b",
+        "\u{E0000}\u{E0100}\u{E01EF}\u{E0FFF}",
+        "report\u{E0100}.pdf",
+        "\u{1161}e\u{0301}.txt",
         "aux.c",
         "AUX",
         "nul .txt",
@@ -94,6 +101,11 @@ fn a_cleaned_name_passes_the_destinations_own_name_test_for_every_input() {
 fn every_cleaned_name_in_the_corpus_passes_the_offer_decoder_check() {
     for (index, input) in corpus().iter().enumerate() {
         let cleaned = cleaned_name(input);
+        assert_eq!(
+            cleaned_name(cleaned.as_bytes()),
+            cleaned,
+            "corpus entry {index}"
+        );
         assert_eq!(check_offered_name(&cleaned), Ok(()), "corpus entry {index}");
     }
 }
