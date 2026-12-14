@@ -292,7 +292,8 @@ impl Worker {
 
     /// The facts revision the worker has reached, which only a fact moves.
     fn revision(&self, generation: u64) -> u64 {
-        self._service
+        self.owned
+            .service
             .description_facts()
             .read(0, Some(generation))
             .facts
