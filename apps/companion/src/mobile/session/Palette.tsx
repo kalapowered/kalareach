@@ -181,6 +181,10 @@ export function Palette({
                 data-offer={offer.plugin_id}
                 disabled={!lit}
                 guard={guard}
+                // The release replaces this button. Its compatibility mousedown would focus the new pane.
+                onPointerDownCapture={(event) => {
+                  if (lit && event.isPrimary && event.pointerType === 'touch') event.preventDefault()
+                }}
                 aria-describedby={lit ? headingId : words !== null ? reasonId : undefined}
                 style={{ minBlockSize: size }}
                 onCommit={() => {
