@@ -12,6 +12,9 @@
 use std::sync::Arc;
 
 mod common;
+#[cfg(unix)]
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use kr_ipc::client::{BoundLink, LocalClient};
 use kr_ipc::endpoint::Listener;
@@ -87,6 +90,8 @@ fn asking_for_everything(session_id: SessionId) -> SessionAttachParams {
 
 /// One worker service with a real session behind it, and the daemon identity to forward through.
 struct Wired {
+    #[cfg(unix)]
+    _shutdown: shutdown::Shutdown,
     _service: Arc<WorkerService>,
     runtime: Arc<SessionRuntime>,
     session_id: SessionId,
@@ -95,7 +100,7 @@ struct Wired {
     controller: Arc<ControllerIdentity>,
     boot: kr_protocol::identity::BootIdentity,
     // Declared last: the directory is removed after every field above has let go of its files.
-    _temp: kr_ipc::testing::TempHost,
+    _temp: Arc<kr_ipc::testing::TempHost>,
 }
 
 impl Wired {
@@ -195,7 +200,7 @@ impl Wired {
 }
 
 async fn wired(script: &str) -> Wired {
-    let temp = kr_ipc::testing::TempHost::create();
+    let temp = Arc::new(kr_ipc::testing::TempHost::create());
     let environment = temp.environment();
     let environment_id = temp.environment_id();
     let session_id = SessionId::new(kr_ipc::new_uuid());
@@ -260,8 +265,13 @@ async fn wired(script: &str) -> Wired {
         )
         .expect("a worker service"),
     );
+    #[cfg(unix)]
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
+    #[cfg(not(unix))]
     tokio::spawn(Arc::clone(&service).serve(listener));
     Wired {
+        #[cfg(unix)]
+        _shutdown: shutdown::Shutdown::new(&runtime, Some(serving)).with_tree(&temp),
         _temp: temp,
         _service: service,
         runtime,

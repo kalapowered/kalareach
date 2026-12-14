@@ -68,7 +68,7 @@ struct Host {
     /// The boot the daemon proves its generation against.
     boot: kr_protocol::identity::BootIdentity,
     // Declared last: the directory is removed after every field above has let go of its files.
-    _temp: kr_ipc::testing::TempHost,
+    _temp: Arc<kr_ipc::testing::TempHost>,
 }
 
 impl Host {
@@ -148,7 +148,7 @@ async fn host_with(
     palette: Option<PaletteChoice>,
     send_queue_bytes: usize,
 ) -> Host {
-    let temp = kr_ipc::testing::TempHost::create();
+    let temp = Arc::new(kr_ipc::testing::TempHost::create());
     let environment = temp.environment();
     let environment_id = temp.environment_id();
     let session_id = SessionId::new(kr_ipc::new_uuid());
@@ -229,7 +229,7 @@ async fn host_with(
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Host {
         #[cfg(unix)]
-        shutdown: shutdown::Shutdown::new(&runtime, Some(serving)),
+        shutdown: shutdown::Shutdown::new(&runtime, Some(serving)).with_tree(&temp),
         #[cfg(not(unix))]
         _serving: serving,
         _temp: temp,
