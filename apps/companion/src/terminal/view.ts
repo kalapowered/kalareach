@@ -137,7 +137,7 @@ export interface TerminalViewing {
    */
   readonly takeControl: (shortcut?: PhoneShortcut) => void
   /** Cancel the pending shortcut, or only one that predates a reported pause. */
-  readonly cancelShortcut: (foreground?: number) => void
+  readonly cancelShortcut: (reason?: { beforeForeground: number } | { only: number }) => void
   /** Gives control back, and sends the program nothing more from this moment. */
   readonly lookAround: () => void
   /**
@@ -663,10 +663,12 @@ export function useTerminalView(
   )
 
   // A pending writer can hold the next input's answer. Cancellation must bypass that queue.
-  const cancelShortcut = useCallback((foreground?: number) => {
+  const cancelShortcut = useCallback<TerminalViewing['cancelShortcut']>((reason) => {
     const open = opening.current
     if (!open?.view || open.ended || !open.shortcut) return
-    if (foreground !== undefined && open.shortcut.expected_foreground >= foreground) return
+    if (reason && ('only' in reason
+      ? open.shortcut.shortcut !== reason.only
+      : open.shortcut.expected_foreground >= reason.beforeForeground)) return
     open.cancelledThrough = Math.max(open.cancelledThrough, open.shortcut.shortcut)
     open.shortcut = null
     // A take still behind another input has no native state to settle the switch.

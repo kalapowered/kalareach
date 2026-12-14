@@ -16,7 +16,7 @@ import { act, renderHook } from '@testing-library/react'
 
 import recorded from '../../../../fixtures/shell-launch/answers.json'
 import { fakeHost, type FakeTerminalView } from '../../src/host/fake'
-import type { LaunchSurfaceReading, TerminalControl, TerminalView } from '../../src/host/port'
+import type { LaunchSurfaceReading, PhoneShortcut, TerminalControl, TerminalView } from '../../src/host/port'
 import { SURFACE_WORDS, UNVERIFIED_WORDS, type LaunchOffer } from '../../src/model/launch'
 import { unmadeWords } from '../../src/mobile/session/palette-rules'
 import { ARMED_LIFE_MS, useAgentStart, type AgentStartInput } from '../../src/mobile/session/useAgentStart'
@@ -67,7 +67,7 @@ function chipsOf(
 /** The screen's side of the controller: its calls are the spies, and a case changes what the screen shows. */
 function screen(given: Partial<AgentStartInput> = {}) {
   const calls = {
-    takeControl: vi.fn(),
+    takeControl: vi.fn<(attempt: PhoneShortcut) => void>(),
     cancelShortcut: vi.fn(),
     showTerminal: vi.fn(),
     say: vi.fn(),
@@ -345,6 +345,26 @@ describe('a Chat shortcut interrupted before submission', () => {
     expect(view.hook.result.current.armed).toBeNull()
     expect(view.calls.start).not.toHaveBeenCalled()
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+  })
+
+  it('retires an abandoned take and hands a higher attempt to the next launch', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    const first = view.calls.takeControl.mock.calls[0][0]
+    view.set({ control: TAKING, chips: chipsOf(view.calls.start, false, reading('not_at_prompt')) })
+    expect(view.calls.cancelShortcut).toHaveBeenCalledExactlyOnceWith({ only: first.shortcut })
+    view.set({ pane: 'semantic', control: null, chips: chipsOf(view.calls.start, false, null) })
+    expect(view.press()).toBe(true)
+    view.set({ pane: 'terminal', control: WATCHING })
+    const second = view.calls.takeControl.mock.calls[1][0]
+    expect(second.shortcut).toBeGreaterThan(first.shortcut)
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, reading('verified_held_here')) })
+    expect(view.calls.start).toHaveBeenCalledExactlyOnceWith(FIRST, second)
+    expect(view.calls.cancelShortcut).toHaveBeenCalledTimes(1)
+    expect(view.hook.result.current.armed).toBeNull()
+    act(() => { view.hook.result.current.interrupt() })
+    expect(view.calls.cancelShortcut).toHaveBeenCalledTimes(2)
   })
 
   it('requires the original contact before taking control and before launch', () => {

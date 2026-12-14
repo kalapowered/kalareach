@@ -32,6 +32,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { ShellLaunchSurfaceResult } from '@kalareach/protocol'
 
 import type { LaunchSurfaceReading, PhoneShortcut, TerminalControl } from '../../host/port'
+import type { TerminalViewing } from '../../terminal/view'
 import { UNVERIFIED_WORDS, type LaunchOffer } from '../../model/launch'
 import { unmadeWords } from './palette-rules'
 import { newShortcut, type LaunchChipsState } from './useLaunchChips'
@@ -67,7 +68,7 @@ export interface AgentStartInput {
   readonly paletteReading: LaunchSurfaceReading | null
   /** Take the free lease only in the foreground that supplied the shortcut. */
   readonly takeControl: (attempt: PhoneShortcut) => void
-  readonly cancelShortcut: (foreground?: number) => void
+  readonly cancelShortcut: TerminalViewing['cancelShortcut']
   /** Shows the terminal. */
   readonly showTerminal: () => void
   /** Told once when the armed start has begun its launch: the focus goes to the program's keyboard. */
@@ -123,13 +124,13 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
   const resumed = useRef(0)
   const { cancelShortcut } = input
   const interrupt = useCallback((foreground?: number) => {
-    // A submitted launch remains cancellable after its offer has left Chat.
-    cancelShortcut(foreground)
     if (foreground !== undefined) {
       resumed.current = Math.max(resumed.current, foreground)
       setForeground(resumed.current)
       if ((armedNow.current?.attempt.expected_foreground ?? 0) >= foreground) return
     }
+    // A submitted launch remains cancellable after its offer has left Chat.
+    cancelShortcut(foreground === undefined ? undefined : { beforeForeground: foreground })
     if (armedNow.current !== null) disarm()
   }, [cancelShortcut, disarm])
 
@@ -191,19 +192,20 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       () => {
         if (armedNow.current !== armed) return
         sayUnmade()
-        interrupt()
+        cancelShortcut({ only: armed.attempt.shortcut })
+        disarm()
       },
       Math.max(0, armed.deadline - Date.now())
     )
     return () => {
       window.clearTimeout(timer)
     }
-  }, [armed, sayUnmade, interrupt])
+  }, [armed, sayUnmade, cancelShortcut, disarm])
 
   // What the screen shows decides the armed offer at each drawing: it waits, it is spent, or it is made.
   useEffect(() => {
     if (armed === null || armedNow.current !== armed) return
-    const verdict = ((): 'wait' | 'spent' | 'unmade' | 'not_at_prompt' | 'changed_since_fence' => {
+    const verdict = ((): 'wait' | 'spent' | 'launched' | 'unmade' | 'not_at_prompt' | 'changed_since_fence' => {
       // Another session or another opening than the one it was pressed under: nothing of it is taken or made.
       if (armed.session !== session || armed.opening !== opening || armed.openingKey !== input.openingKey) return 'spent'
       if (document.visibilityState === 'hidden' || over) return 'spent'
@@ -246,10 +248,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       // A launch that the row made while this start waited is the person's own: this start ends with no words and
       // makes none, so one press gives at most one launch.
       if (chips.flying) return 'spent'
-      if (Date.now() >= armed.deadline) {
-        cancelShortcut()
-        return 'unmade'
-      }
+      if (Date.now() >= armed.deadline) return 'unmade'
       if (!took.current) {
         if (control.state === 'controlling') {
           took.current = true
@@ -278,9 +277,11 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       if (offer === undefined || JSON.stringify(offer.command) !== JSON.stringify(armed.offer.command)) return 'unmade'
       if (!chips.start(offer, armed.attempt)) return 'wait'
       latest.current.onLaunched?.()
-      return 'spent'
+      return 'launched'
     })()
     if (verdict === 'wait') return
+    // The writer owns a submitted launch. Retire only a take abandoned by this offer.
+    if (verdict !== 'launched') cancelShortcut({ only: armed.attempt.shortcut })
     if (verdict === 'unmade') sayUnmade()
     if (verdict === 'not_at_prompt' || verdict === 'changed_since_fence') {
       const notice = verdict === 'not_at_prompt' ? 'Terminal busy.' : 'Prompt changed.'

@@ -783,7 +783,11 @@ for (const [change, size] of [
     if (change === 'same') {
       await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length), { timeout: 6000 }).toBe(1)
     } else {
-      if (size === 0) {
+      if (change === 'departure') {
+        await expect.poll(() => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state)).toBe('watching')
+        await expect(page.getByRole('switch', { name: 'Take control' })).not.toBeChecked()
+        await expect.poll(reads, { timeout: 6000 }).toBeGreaterThan(beforeGrant)
+      } else if (size === 0) {
         await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })).toBeEnabled({
           timeout: 6000
         })

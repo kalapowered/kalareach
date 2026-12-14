@@ -1118,7 +1118,22 @@ describe('a shortcut waiting for the terminal writer', () => {
     expect(view.closed).toBe(false)
     expect(view.control.state).toBe('watching')
     expect(controls.launches).toEqual([])
-  }, 15_000)
+    const person = userEvent.setup()
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await pressFirstStart(person)
+    await waitFor(() => { expect(takes(controls)).toBe(2) }, WAIT)
+    const next = controls.terminalViews[1]
+    const oldTake = view.inputs[0]
+    const newTake = next.inputs[0]
+    if (oldTake.kind !== 'take' || !oldTake.only_if_free || newTake.kind !== 'take' || !newTake.only_if_free) {
+      throw new Error('Expected two conditional takes')
+    }
+    expect(newTake.shortcut).toBeGreaterThan(oldTake.shortcut)
+    expect(newTake.expected_contact).not.toBe(oldTake.expected_contact)
+    act(() => { next.grantControl() })
+    await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
+    expect(takes(controls)).toBe(2)
+  }, 25_000)
 })
 
 describe('the terminal visit that owns a shortcut', () => {

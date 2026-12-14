@@ -150,7 +150,7 @@ const KEY: ProgramInput = {
 /** A launch as a chip presses it: the host decides what it makes of it. */
 const PRESS = { command: 'claude', expected_prompt_generation: 1, expected_buffer_revision: 1 } as never
 
-it('cancels a queued shortcut take before dispatch and lets a later manual take through', async () => {
+it.each(['abandon', 'take', 'release'])('cancels a queued shortcut before dispatch on %s', async (action) => {
   const { port, controls } = fakeHost()
   let answer!: () => void
   const gate = new Promise<void>((resolve) => { answer = resolve })
@@ -181,18 +181,24 @@ it('cancels a queued shortcut take before dispatch and lets a later manual take 
   act(() => {
     view.result.current.lookAround()
     view.result.current.takeControl({ shortcut: 17, expected_foreground: 0, expected_contact: '00000000-0000-4000-8000-000000000001' })
-    view.result.current.cancelShortcut()
+    view.result.current.cancelShortcut({ only: 16 })
+    view.result.current.cancelShortcut({ beforeForeground: 0 })
+    expect(cancelled).toEqual([])
+    if (action === 'abandon') view.result.current.cancelShortcut({ only: 17 })
+    else if (action === 'take') view.result.current.takeControl()
+    else view.result.current.lookAround()
   })
   const host = controls.terminalViews[0]
   expect(cancelled).toEqual([17])
-  expect(view.result.current.control?.state).toBe('watching')
+  expect(view.result.current.control?.state).toBe(action === 'take' ? 'taking' : 'watching')
   expect(host.inputs).toEqual([{ kind: 'take', number: 1 }])
   await act(async () => { answer() })
-  await waitFor(() => { expect(view.result.current.control?.state).toBe('watching') })
-  expect(host.inputs).toEqual([{ kind: 'take', number: 1 }, { kind: 'release', number: 2 }])
-  act(() => { view.result.current.takeControl() })
-  await waitFor(() => { expect(view.result.current.controlTake()).toBe(4) })
-  expect(host.inputs.at(-1)).toEqual({ kind: 'take', number: 4 })
+  if (action === 'abandon') act(() => { view.result.current.takeControl() })
+  const final = action === 'release' ? 'release' : 'take'
+  await waitFor(() => {
+    expect(host.inputs).toEqual([{ kind: 'take', number: 1 }, { kind: 'release', number: 2 }, { kind: final, number: 4 }])
+    expect(view.result.current.controlTake()).toBe(final === 'take' ? 4 : null)
+  })
   view.unmount()
 })
 
