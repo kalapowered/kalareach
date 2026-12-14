@@ -278,7 +278,12 @@ async fn controlled_launch(
     reply: Reply<ShellLaunchResult>,
 ) -> Option<Ending> {
     if !view.lease.controls(1) {
-        assert!(view.lease.request(1, true));
+        if view.lease.requested() == 0 {
+            assert!(view.lease.request(1, true));
+        } else {
+            assert_eq!(view.lease.requested(), 1);
+            assert!(view.lease.expected_epoch().is_some());
+        }
         view.lease.sent(Owed::Acquire, RequestId::new(8));
         assert!(view.lease.answered(
             RequestId::new(8),
@@ -293,7 +298,8 @@ async fn controlled_launch(
 }
 
 fn prepare_acquire(view: &mut View) {
-    assert!(view.lease.request_if_free(1, guard_for(view)));
+    let number = view.lease.requested() + 1;
+    assert!(view.lease.request_if_free(number, guard_for(view)));
     let id = RequestId::new(9);
     view.lease.sent(Owed::ReadLease, id);
     view.lease
@@ -550,12 +556,17 @@ async fn deadline_without_delivery_keeps_the_connection_usable() {
         rx.await.unwrap().unwrap_err().code,
         ErrorCode::TerminalUnavailable
     );
+    assert!(view.lease.controls(1));
+    assert!(view.lease.request(2, false));
+    let release = view.lease.owed().unwrap();
+    assert!(matches!(release, Owed::Release(_)));
+    view.lease.sent(release, RequestId::new(7));
     prepare_acquire(&mut view);
     assert!(view.dispatch().await.is_none());
     assert_eq!(view.lease.control().state, ControlState::Watching);
     assert!(writer.bytes.lock().unwrap().is_empty());
     writer.resume.notify_one();
-    assert!(view.lease.request(2, true));
+    assert!(view.lease.request(4, true));
     assert!(view.dispatch().await.is_none());
     assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
 }
@@ -978,7 +989,7 @@ async fn the_actor_processes_the_replacement_after_an_unsent_shortcut() {
             std::task::Poll::Ready(())
         })
         .await;
-        writer.resume.notify_one();
+        // The cancellation wakes the stalled write. Only the replacement receives room.
         request.await.expect("the actor took the replacement");
         writer.waiting.notified().await;
         assert!(writer.bytes.lock().unwrap().is_empty());
