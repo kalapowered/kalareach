@@ -412,6 +412,35 @@ describe('the scripted host reads input as native code does (KR-REQ-10.01)', () 
     })
   }
 
+  it('passes the same shortcut identity back to the worker but refuses its reuse after a pause', async () => {
+    const { port, controls } = fakeHost()
+    controls.holdTerminalViews()
+    controls.holdTerminalControl()
+    const id = controls.addShellSession()
+    const view = await port.openTerminalView(id, { columns: 80, rows: 8 }, () => {}, undefined, null)
+    const host = controls.terminalViews[0]
+    host.attach()
+    host.show()
+    await view.input({ kind: 'take', number: 1 })
+    host.grantControl()
+    await view.launchSurface()
+    const read = await view.launchSurface()
+    if (read.state !== 'served' || !read.contact || read.surface.editor.state !== 'verified') throw new Error('Missing prompt')
+    const press = {
+      command: read.surface.offers[0].command, expected_take: 1, shortcut: 2,
+      expected_foreground: read.foreground, expected_contact: read.contact,
+      expected_prompt_generation: read.surface.editor.prompt_generation,
+      expected_buffer_revision: read.surface.editor.buffer_revision
+    }
+    await view.launch(press)
+    await expect(view.launch(press)).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' })
+    controls.pauseShortcut()
+    await expect(view.launch({ ...press, expected_foreground: 1 })).rejects.toMatchObject({ code: 'TERMINAL_UNAVAILABLE' })
+    expect(controls.shortcutPresses).toEqual([0, 0])
+    expect(controls.launches).toHaveLength(1)
+    await view.close()
+  })
+
   it.each(['manual', 'conditional'])('a stale refusal leaves a newer %s request pending', async (next) => {
     const { port, controls } = fakeHost()
     controls.holdTerminalControl()
