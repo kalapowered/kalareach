@@ -95,28 +95,46 @@ struct Held {
 struct Requested {
     number: u64,
     end: Option<view::Cause>,
+    #[cfg(all(test, feature = "testing"))]
+    at_mark: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+}
+
+impl Requested {
+    fn admit(&mut self, command: &view::Command) -> bool {
+        if self.end.is_some() {
+            return false;
+        }
+        match command {
+            view::Command::Input(Input::Take { number, .. } | Input::Release { number }, _) => {
+                self.number = self.number.max(*number);
+            }
+            view::Command::Close => {
+                self.end = Some(view::Cause::Closed);
+                #[cfg(all(test, feature = "testing"))]
+                if let Some((reached, proceed)) = self.at_mark.take() {
+                    reached.send(()).expect("the reload observer is waiting");
+                    proceed
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .expect("the observer let the reload proceed");
+                }
+            }
+            view::Command::Lose => self.end = Some(view::Cause::Lost),
+            _ => {}
+        }
+        true
+    }
 }
 
 impl Held {
-    fn mark_end(&self, cause: view::Cause) {
-        self.control
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .end
-            .get_or_insert(cause);
+    fn requested(&self) -> std::sync::MutexGuard<'_, Requested> {
+        self.control.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn send(&self, command: view::Command) -> bool {
-        // Never hold the registry or the control lock when waking the receiver.
-        match &command {
-            view::Command::Input(Input::Take { number, .. } | Input::Release { number }, _) => {
-                let mut request = self.control.lock().unwrap_or_else(PoisonError::into_inner);
-                request.number = request.number.max(*number);
-            }
-            view::Command::Close => self.mark_end(view::Cause::Closed),
-            view::Command::Lose => self.mark_end(view::Cause::Lost),
-            _ => {}
+        if !self.requested().admit(&command) {
+            return false;
         }
+        // Release the control lock before waking the receiver.
         self.commands.send(command).is_ok()
     }
 }
@@ -432,11 +450,17 @@ impl TerminalViews {
             .filter(|entry| entry.page == page)
             .cloned()
             .collect();
-        // A receiver can wake synchronously and resume another writer on this page.
-        for entry in &closing {
-            entry.mark_end(view::Cause::Closed);
-        }
-        for entry in closing {
+        // Only reload takes several control locks. Every reload uses the registry's
+        // ascending view IDs, and never holds the registry or the foreground guard.
+        let mut requests: Vec<_> = closing.iter().map(|entry| entry.requested()).collect();
+        let notify: Vec<_> = closing
+            .iter()
+            .zip(&mut requests)
+            .filter_map(|(entry, request)| request.admit(&view::Command::Close).then_some(entry))
+            .collect();
+        drop(requests);
+        // A synchronous wake can re-enter the registry or resume a different writer.
+        for entry in notify {
             let _ = entry.commands.send(view::Command::Close);
         }
     }

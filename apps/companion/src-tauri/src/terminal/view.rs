@@ -288,14 +288,7 @@ pub(super) async fn run(
     };
     view.publish_state();
     let ended = view.serve(&mut commands).await;
-    view.end_launches();
-    if let Some(reason) = ended.reason {
-        (view.publish)(TerminalViewState::Ended { reason });
-    }
-    if ended.detach {
-        view.detach().await;
-    }
-    ended.cause
+    view.finish(ended).await
 }
 
 /// Opens the link, has the worker prove who it is, attaches and subscribes.
@@ -764,6 +757,17 @@ enum Next {
 }
 
 impl View {
+    async fn finish(&mut self, ended: Ending) -> Cause {
+        self.end_launches();
+        if let Some(reason) = ended.reason {
+            (self.publish)(TerminalViewState::Ended { reason });
+        }
+        if ended.detach {
+            self.detach().await;
+        }
+        ended.cause
+    }
+
     /// The end of a view whose link is gone, in the account's words when this device ended the
     /// link because the account it was opened under left.
     fn lost(&self) -> Ending {
@@ -1421,6 +1425,15 @@ impl View {
     /// is not the page's yet, so the change goes with the state the page was last sent, its screen
     /// and settlement as they were.
     fn control_changed(&mut self) {
+        if self
+            .control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .end
+            == Some(Cause::Closed)
+        {
+            return;
+        }
         if self.holding() {
             if let Some(last) = self.last.take() {
                 let state = last.with_control(self.lease.control());
