@@ -986,6 +986,11 @@ test('leaving a pending manual take keeps the next shell and the return visit in
 
   await openRow(first)
   await expect.poll(views).toEqual([...previous, { sessionId: first, closed: false, inputs: [] }])
+  await ask()
+  await expect.poll(views).toEqual([...previous, original])
+  await page.evaluate(() => window.krTestHost?.terminalViews[2]?.grantControl())
+  await expect(toggle).toBeChecked()
+  expect(await page.evaluate(() => window.krTestHost?.shortcutPresses)).toEqual([])
   expect(await page.evaluate(() => window.krTestHost?.sessionCreates)).toEqual([])
   expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
   expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
