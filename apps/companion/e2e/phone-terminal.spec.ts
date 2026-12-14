@@ -9,7 +9,7 @@ import { platform } from 'node:os'
 
 import { expect, test, type Page } from './page-errors'
 
-import { bringAboveKeyboard, keyboard, expectKeyboardDown } from './keyboard'
+import { androidWindow, bringAboveKeyboard, keyboard, expectKeyboardDown } from './keyboard'
 import { expectGivingWay, roomSums } from './layout'
 import { screenshotPath } from './evidence'
 import { LARGEST, SCREENS, TARGET, withSystemTextScale } from './phone-sizes'
@@ -217,6 +217,45 @@ test.describe('the viewport notice in the terminal tray', () => {
     await afterTasks(page)
     expect(await programInputs(page)).toEqual([])
   })
+
+  for (const surface of ['ios', 'android'] as const) {
+    for (const [size, scale] of [['default', 1], ['largest', LARGEST]] as const) {
+      test(`both edges of the statement open the tray above the keyboard on ${surface} at ${size} text`, async ({ page }) => {
+        await withSystemTextScale(page, scale)
+        await page.setViewportSize({ width: 320, height: 568 })
+        await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+        await page.getByRole('tab', { name: 'Terminal' }).tap()
+        await takeControl(page)
+        const field = page.getByLabel('Type to the program')
+        await field.focus()
+        if (surface === 'android') await androidWindow(page, 308, true)
+        else await keyboard(page, 260)
+        await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'program')
+        const notice = page.getByTestId('terminal-presentation')
+        for (const edge of ['top', 'bottom']) {
+          await waitForTheFoot(page)
+          const area = await notice.evaluate((node) => {
+            const box = node.getBoundingClientRect()
+            const screen = document.querySelector('[data-testid="mobile-terminal"]')?.getBoundingClientRect()
+            const keys = document.querySelector('.ms-keyrow')?.getBoundingClientRect()
+            if (!screen || !keys) throw new Error('Missing terminal or keys')
+            return { top: box.top, bottom: box.bottom, x: box.left + box.width / 2, screen: screen.bottom, keys: keys.top }
+          })
+          expect(area.bottom - area.top).toBeGreaterThanOrEqual(TARGET[surface])
+          expect(area.screen).toBeLessThanOrEqual(area.top)
+          expect(area.bottom).toBeLessThanOrEqual(area.keys)
+          await page.touchscreen.tap(area.x, edge === 'top' ? area.top + 1 : area.bottom - 1)
+          await expect(notice).toHaveAttribute('aria-expanded', 'true')
+          await expect(page.getByTestId('terminal-presentation-whole')).toHaveText(sentence)
+          await expect(field).toBeFocused()
+          await page.keyboard.press('Escape')
+          await expect(notice).toHaveAttribute('aria-expanded', 'false')
+          await expect(field).toBeFocused()
+        }
+        expect(await inputs(page)).toEqual(['take'])
+      })
+    }
+  }
 
   for (const [screen, scale] of [[SCREENS[0], 1], [SCREENS[1], LARGEST]] as const) {
     for (const action of ['tap', 'Enter'] as const) {

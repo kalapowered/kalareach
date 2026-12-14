@@ -2279,17 +2279,8 @@ test.describe('how the host presents a raw view', () => {
     })
   }
 
-  // KR-REQ-08.02: the control that is the host's statement takes the room of one caption line, so the terminal above
-  // it keeps its rows, and its touch area (the platform's target) takes no room. Where that area reaches a control of
-  // the rows under it, the control takes the tap: a hit test at each control's top edge finds the control, and one at
-  // the statement's words and at its own area above and below the line finds the statement. Its focus ring is drawn
-  // around the line that a person sees, not around the touch area. The area reaches the row under it only where the
-  // layout leaves less room between them than the area needs (the gap is printed): where it does, the controls win;
-  // where it does not, the area ends above the row. The statement stands in the group above the field's line, which
-  // is a scroll box and clips the area at its own edge; only while the program's field has the keyboard does the group
-  // let the area reach, so the area reaches the controls under it there alone. One context with the keyboard up sets
-  // the rows against each other (the gaps between the group, the foot and its rows taken to nothing by the case), so
-  // that the controls win over an area that certainly reaches them.
+  // KR-REQ-08.02: the statement and the controls below it each keep their own touch target,
+  // even when the keyboard is up and the rows meet. The focus ring follows the caption.
   for (const surface of ['ios', 'android'] as const) {
     for (const [width, height, up, tight] of [
       [390, 844, false, false],
@@ -2297,7 +2288,7 @@ test.describe('how the host presents a raw view', () => {
       [320, 720, true, false],
       [390, 844, true, true]
     ] as const) {
-      test(`the host's statement takes one line of room and gives way to the controls under it, ${surface} at ${String(width)} by ${String(height)}${up ? ' with the keyboard up' : ''}${tight ? ' and the rows set against it' : ''}`, async ({
+      test(`the host's statement keeps its own target above the controls under it, ${surface} at ${String(width)} by ${String(height)}${up ? ' with the keyboard up' : ''}${tight ? ' and the rows set against it' : ''}`, async ({
         page,
         browserName
       }) => {
@@ -2338,7 +2329,6 @@ test.describe('how the host presents a raw view', () => {
           }
           const target = Number.parseFloat(getComputedStyle(node).getPropertyValue('--target'))
           const box = node.getBoundingClientRect()
-          const reach = Math.max(0, (target - box.height) / 2)
           const x = box.left + box.width / 2
           const takenBy = (px: number, py: number, control: Element): boolean =>
             document.elementFromPoint(px, py)?.closest('button, [role="switch"]') === control
@@ -2360,41 +2350,23 @@ test.describe('how the host presents a raw view', () => {
               found: takenBy(rect.left + rect.width / 2, rect.top + 1, control)
             })
           }
-          const gap = rowTop - box.bottom
           return {
             target,
             height: box.height,
-            reach,
-            gap,
-            meetsRow: reach > gap,
-            words: takenBy(x, box.top + box.height / 2, node),
-            above: reach >= 2 ? takenBy(x, box.top - 1, node) : null,
-            // What a hit test finds there, so that a red says what lies over the area.
-            aboveFound:
-              reach >= 2
-                ? ((hit) => (hit === null ? 'nothing' : `${hit.tagName.toLowerCase()}.${String(hit.className)}`))(document.elementFromPoint(x, box.top - 1))
-                : null,
-            // Just inside the area below the line, where no control stands (the gap is wider than a pixel).
-            below: reach >= 2 && gap > 1 ? takenBy(x, box.bottom + 1, node) : null,
-            // Just past the ends of the area: the statement does not take a tap there.
-            aboveEnds: !takenBy(x, box.top - reach - 1, node),
-            belowEnds: !takenBy(x, box.bottom + reach + 1, node),
+            gap: rowTop - box.bottom,
+            hits: [box.left + 1, x, box.right - 1].map((px) =>
+              [box.top + 1, box.top + box.height / 2, box.bottom - 1].every((py) => takenBy(px, py, node))
+            ),
+            aboveEnds: !takenBy(x, box.top - 1, node),
+            belowEnds: !takenBy(x, box.bottom + 1, node),
             controls
           }
         })
         const said = JSON.stringify(seen)
         console.log(`STATEMENT-OPENER ${test.info().project.name}, ${surface}, ${String(width)}x${String(height)}${up ? ' keyboard up' : ''}${tight ? ' rows set against it' : ''}: ${said}`)
-        expect(seen.height, `the statement takes the room of one caption line, not of the target: ${said}`).toBeLessThan(seen.target)
-        // The area reaches the row under it where the room between them is less than the area needs. With the program's
-        // keyboard up the group holds the statement alone and lets its area out, and the row is a gap or two under it, so
-        // the area reaches it; with none, the group is a scroll box that cuts the area at its own edge and the foot
-        // stands a gap further down, so the area ends above the row. The case that sets the rows against each other holds
-        // the proof for every size.
-        if (up) expect(seen.meetsRow, `the area reaches the row under the statement, so the proof below is not empty: ${said}`).toBe(true)
-        if (!seen.meetsRow) expect(seen.gap, `the area ends above the row under it by the gap's number: ${said}`).toBeGreaterThanOrEqual(seen.reach)
-        expect(seen.words, `a hit test at the statement's words finds the statement: ${said}`).toBe(true)
-        expect(seen.above, `a hit test in the statement's area above its line finds the statement: ${said}`).toBe(true)
-        expect(seen.below, `a hit test in the statement's area below its line finds the statement: ${said}`).not.toBe(false)
+        expect(seen.height, `the button is a full target: ${said}`).toBeGreaterThanOrEqual(surface === 'ios' ? 44 : 48)
+        expect(seen.gap, `no overlap with the row below: ${said}`).toBeGreaterThanOrEqual(-0.5)
+        expect(seen.hits, `the corners, edges and centre belong to the button: ${said}`).toEqual([true, true, true])
         expect(seen.aboveEnds, `the area ends where the target ends, above the line: ${said}`).toBe(true)
         expect(seen.belowEnds, `the area ends where the target ends, below the line: ${said}`).toBe(true)
         expect(seen.controls.length, `the controls of the rows under it that a hit test reached: ${said}`).toBeGreaterThanOrEqual(3)
@@ -2429,8 +2401,8 @@ test.describe('how the host presents a raw view', () => {
         expect(ring.ownRing, `no ring around the touch area: ${ringSaid}`).toBe('none')
         expect(ring.lineRing, `the ring is drawn around the line: ${ringSaid}`).toBe('solid')
         expect(ring.lineRingWidth, `the ring is seen: ${ringSaid}`).toBeGreaterThan(0)
-        expect(Math.abs(ring.lineHeight - ring.openerHeight), `the ring is as high as the line, not the touch area: ${ringSaid}`).toBeLessThanOrEqual(0.5)
-        expect(ring.openerHeight, `the line is lower than the target: ${ringSaid}`).toBeLessThan(seen.target)
+        expect(ring.lineHeight, `the ring follows the caption: ${ringSaid}`).toBeLessThan(ring.openerHeight)
+        expect(ring.openerHeight, `the button keeps its target: ${ringSaid}`).toBeGreaterThanOrEqual(seen.target)
       })
     }
   }

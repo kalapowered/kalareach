@@ -578,16 +578,7 @@
   clip-path: inset(50%);
 }
 
-/* Centre the caption in its target. An overhang below the group makes it scroll and fades the underline. */
-.ms-above:not([data-typing='program']):has(> .ms-thin-row .ms-thin-opener) {
-  --summary-height: calc(1.5 * var(--text-caption, 0.8125rem));
-  padding-block-start: max(0px, (var(--target) - var(--summary-height)) / 2);
-}
-
-/*
- * While the program's field has the keyboard the group holds the status row alone, at its own height: the room that the
- * keys and the program's place leave is the body's, and the row keeps its touch area, which a scroll box would cut.
- */
+/* With the program keyboard up, keep the status row whole between the terminal and the keys. */
 .m-session[data-typing='program'] .ms-above {
   flex: none;
   min-block-size: 0;
@@ -1074,27 +1065,19 @@
   text-align: start;
 }
 
-/*
- * The summary opens the full explanation in the tray. Its touch area extends past the line
- * to the platform's target size. The controls below it keep their own taps.
- */
+/* The button owns its entire touch target. The caption and its focus ring stay on one line. */
 .ms-thin-opener {
-  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
   inline-size: 100%;
+  min-block-size: var(--target);
   padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: start;
-  overflow: visible;
-}
-
-.ms-thin-opener::after {
-  content: '';
-  position: absolute;
-  inset-inline: 0;
-  inset-block: min(0px, calc((100% - var(--target)) / 2));
 }
 
 /* Let the screen glyph give way before the text. The focus ring follows the visible line. */
