@@ -536,6 +536,38 @@ test.describe('reading session sheets', () => {
 
   for (const surface of SURFACES) {
     for (const scene of SCENES.filter(({ name }) => name === 'new-session' || name === 'close-question')) {
+      test(`the pending ${scene.name} label fits at the largest text size on ${surface}`, async ({ page }) => {
+        const close = scene.name === 'close-question'
+        await begin(page, surface, combo, scene.query)
+        await page.evaluate((closing) => {
+          if (closing) window.krTestHost?.withCloseAnswer('held')
+          else window.krTestHost?.withCreateAnswer('held')
+        }, close)
+        await scene.open(page)
+        await atRest(page)
+        const sheet = page.locator(OPEN)
+        await sheet.getByRole('button', { name: close ? 'Close session' : 'Start', exact: true }).tap()
+        const pending = sheet.getByRole('button', { name: close ? 'Closing…' : 'Starting…', exact: true })
+        await expect(pending).toBeDisabled()
+        await aboveInset(pending, combo.inset)
+        const label = await pending.evaluate(async (node) => {
+          await document.fonts.ready
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          const box = node.getBoundingClientRect()
+          return {
+            font: parseFloat(getComputedStyle(node).fontSize),
+            lines: range.getClientRects().length,
+            fits: node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight,
+            target: Math.min(box.width, box.height)
+          }
+        })
+        expect(label.font).toBeCloseTo((close ? 12 : 17) * combo.text.scale, 1)
+        expect(label.lines).toBe(1)
+        expect(label.fits).toBe(true)
+        expect(label.target).toBeGreaterThanOrEqual(TARGET[surface])
+      })
+
       test(`read the ${scene.name} sheet at the largest text size on ${surface}`, async ({ page, browserName }) => {
         await begin(page, surface, combo, scene.query)
         await scene.open(page)
