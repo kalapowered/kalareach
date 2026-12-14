@@ -772,6 +772,12 @@ impl WindowReports {
         }
     }
 
+    /// The writer yielded this report to control before sending its first byte.
+    pub(super) fn unsent(&self) -> bool {
+        self.in_flight
+            .is_some_and(|flight| flight.request.is_none())
+    }
+
     /// Whether `request` is the report in flight.
     #[must_use]
     pub fn is_in_flight(&self, request: RequestId) -> bool {

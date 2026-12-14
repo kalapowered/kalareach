@@ -1185,7 +1185,9 @@ impl View {
                 }
             }
         }
-        if !self.lease.awaiting_lease() && self.lease.pending().is_none() {
+        let waiting = self.lease.awaiting_lease();
+        let conditional = self.lease.pending().is_some() || self.lease.awaiting_shortcut();
+        if !waiting && !conditional {
             while !self.control_queued()
                 && let Some(read) = self.deferred_reads.pop_front()
             {
@@ -1193,11 +1195,13 @@ impl View {
                     return Some(end);
                 }
             }
-            if !self.control_queued()
-                && let Some(end) = self.report_window().await
-            {
-                return Some(end);
-            }
+        }
+        // A manual take leaves fresh pans and returns available. A report that
+        // already stalled must let the take it yielded to settle before retrying.
+        if !(conditional || waiting && self.window.unsent() || self.control_queued())
+            && let Some(end) = self.report_window().await
+        {
+            return Some(end);
         }
         // A restore that was settled while the next report was chosen has no event of its own.
         self.weighed();

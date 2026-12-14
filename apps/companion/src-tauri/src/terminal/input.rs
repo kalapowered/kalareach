@@ -444,6 +444,10 @@ impl Lease {
         self.reading.is_some() || self.acquiring.is_some()
     }
 
+    pub(super) const fn awaiting_shortcut(&self) -> bool {
+        self.reading.is_some() || self.quoting.is_some()
+    }
+
     pub(super) fn pending(&self) -> Option<Shortcut> {
         self.shortcut.filter(|_| self.wanted && self.held.is_none())
     }

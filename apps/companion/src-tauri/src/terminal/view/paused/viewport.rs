@@ -163,3 +163,28 @@ async fn the_release_of_a_late_grant_precedes_the_return() {
     assert_eq!(first.method.method(), Some(Method::InputRelease));
     returned(&ordered[1]);
 }
+
+#[tokio::test]
+async fn a_fresh_return_does_not_wait_for_a_manual_grant() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    history(&mut view);
+    assert!(view.lease.request(1, true));
+    writer.resume.notify_one();
+    assert!(view.dispatch().await.is_none());
+    let request_id = RequestId::new(view.next_request);
+    assert!(view.lease.owns(request_id));
+    view.window.take(Move::Live { number: 1 });
+    assert!(view.dispatch().await.is_none());
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 2);
+    returned(&writer.ordered.lock().unwrap()[0]);
+    assert!(
+        view.response(Response {
+            request_id,
+            outcome: Outcome::Ok(crate::terminal::input::tests::acquired(6).unwrap())
+        })
+        .await
+        .is_none()
+    );
+    assert!(view.lease.controls(1));
+}
