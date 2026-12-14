@@ -131,6 +131,7 @@ import type {
   VoiceAllowed,
   VoiceAllowRequest,
   LaunchPress,
+  PhoneShortcut,
   LaunchSurfaceReading,
   VoiceCallState,
   VoiceDelegationRow,
@@ -2157,7 +2158,6 @@ export function fakeHost(
   const opens: OpenRequest[] = []
   const leaves: { sessionId: string; opening: string }[] = []
   const carried: { command: string; sessionId: string; opening: string | undefined }[] = []
-  let foreground = 0
   const shortcutPresses: (number | null)[] = []
   const shortcutPauses = new Set<(generation: number) => void>()
   const standingListeners = new Set<(event: StandingEvent) => void>()
@@ -2870,8 +2870,7 @@ export function fakeHost(
         const viewHolds = terminalViews.some(
           (view) => view.sessionId === sessionId && !view.closed && !view.ended && view.control.state === 'controlling'
         )
-        const result = launching.read(sessionId, false, stockShellOf(sessionId), undefined, viewHolds)
-        return result.state === 'served' ? { ...result, foreground } : result
+        return launching.read(sessionId, false, stockShellOf(sessionId), undefined, viewHolds)
       }),
 
     // The host's own list, read on the connection for the host alone.
@@ -3394,7 +3393,8 @@ export function fakeHost(
           rowsAbove: terminalRowsAbove
         },
         {
-          foreground: () => foreground,
+          foreground: () => launching.phoneForeground,
+          contact: () => launching.contact,
           // Read and pressed on the view's own link, which is the one that can hold the input.
           read: (controls) =>
             reading('launchSurface', () => {
@@ -3411,9 +3411,6 @@ export function fakeHost(
               resolve(
                 reading('launch', () => {
                   requireConnection()
-                  if (press.expected_foreground !== undefined && press.expected_foreground !== foreground) {
-                    refuse('TERMINAL_UNAVAILABLE', PAUSED_START)
-                  }
                   shortcutPresses.push(press.expected_foreground ?? null)
                   return launching.press(sessionId, controls, press)
                 })
@@ -4713,6 +4710,7 @@ export function fakeHost(
       for (const listener of pairingListeners) listener({ unavailable: RECORDS_UNAVAILABLE_WORDS })
     },
     setConnected(next, reason = UNREACHABLE) {
+      if (!next && connected) launching.contactNumber += 1
       connected = next
       lostBecause = reason
       lostAt = next ? null : (lostAt ?? Date.now())
@@ -4730,6 +4728,7 @@ export function fakeHost(
       publishConnection()
     },
     setContact(contact) {
+      if (contact?.state === 'out_of_contact') launching.contactNumber += 1
       statedContact = contact
       publishConnection()
     },
@@ -4745,12 +4744,13 @@ export function fakeHost(
     },
     connectionHistory: () => [...connectionLog],
     shortcutPresses,
-    pauseShortcut(generation = foreground + 1) {
-      foreground = Math.max(generation, foreground)
+    pauseShortcut(generation = launching.phoneForeground + 1) {
+      launching.phoneForeground = Math.max(generation, launching.phoneForeground)
       for (const listen of shortcutPauses) listen(generation)
       return shortcutPauses.size
     },
     replaceConnection() {
+      launching.contactNumber += 1
       replacements += 1
       publishConnection()
     },
@@ -4977,6 +4977,7 @@ export function fakeHost(
       settleActionFailure = code
     },
     setRights(next) {
+      if (rights.includes('terminal.input') && !next.includes('terminal.input')) launching.contactNumber += 1
       rights = next
       // A session opened as the owner holds what the connection holds, and is told when it changes.
       for (const [sessionId, held] of openings) {
@@ -5815,12 +5816,14 @@ function fakeTerminalView(
   } = { holdingMoves: false, holdingControl: false, wheel: 'reaches', rowsAbove: true },
   launch: {
     readonly foreground: () => number
+    readonly contact: () => string
     readonly read: (controls: boolean) => Promise<LaunchSurfaceReading>
     readonly press: (controls: boolean, press: LaunchPress) => Promise<ShellLaunchResult>
     /** The view's lease on the session's input was granted. */
     readonly took: () => void
   } = {
     foreground: () => 0,
+    contact: () => '',
     read: () => Promise.resolve({ state: 'not_served' }),
     press: () => refused('LEASE_LOST', 'This view does not control the program.'),
     took: () => undefined
@@ -5898,7 +5901,7 @@ function fakeTerminalView(
   let asked = 0
   let wanted = false
   let leased = false
-  let acquiring: { foreground?: number; epoch: number | null } | null = null
+  let acquiring: { shortcut?: number; epoch: number | null } | null = null
   let endedWhy: string | null = null
   // The session's input lease as the host shows it to this view: whether another connection holds it, and
   // its epoch. A change of holder that a test makes and a granted take move the epoch; a release, a loss and a
@@ -5906,7 +5909,14 @@ function fakeTerminalView(
   // free reads both when it is made and quotes the epoch it read, as native code does on the view's own link.
   let otherHolds = false
   let leaseEpoch = 1
-  let shortcutForeground: number | undefined
+  let requested: PhoneShortcut | undefined
+  let cancelledThrough = 0
+  let lastPress = 0
+  const invalid = (attempt: PhoneShortcut): string | null => {
+    if (attempt.expected_foreground !== launch.foreground()) return PAUSED_START
+    if (attempt.expected_contact !== launch.contact() || attempt.shortcut <= cancelledThrough) return CANCELLED_START
+    return null
+  }
   const controlNow = (): TerminalControl => ({
     number: asked,
     state: !wanted ? 'watching' : leased ? 'controlling' : 'taking',
@@ -5951,23 +5961,24 @@ function fakeTerminalView(
     }, 0)
   }
   const beginTake = () => {
-    if (shortcutForeground !== undefined && otherHolds) {
+    if (requested !== undefined && otherHolds) {
       wanted = false
       endedWhy = HELD_ELSEWHERE
       controlChanged()
       return
     }
-    acquiring = shortcutForeground === undefined ? { epoch: null } : { foreground: shortcutForeground, epoch: leaseEpoch }
+    acquiring = requested === undefined ? { epoch: null } : { shortcut: requested.shortcut, epoch: leaseEpoch }
     if (!held.holdingControl) setTimeout(() => { answerTake(true) }, 0)
   }
   const answerTake = (granted: boolean, reason = '') => {
     if (!acquiring) return
-    const { foreground, epoch: quotedEpoch } = acquiring
+    const { shortcut, epoch: quotedEpoch } = acquiring
     acquiring = null
     if (!wanted) return
-    if (shortcutForeground !== undefined && shortcutForeground !== launch.foreground()) {
+    const reasonNow = requested && invalid(requested)
+    if (reasonNow) {
       wanted = false
-      endedWhy = PAUSED_START
+      endedWhy = reasonNow
       controlChanged()
       return
     }
@@ -5977,8 +5988,8 @@ function fakeTerminalView(
       // A takeover moves the epoch, and whoever held the lease loses it.
       leaseEpoch += 1
       otherHolds = false
-      // As in Lease::acquired, a manual take can use any grant. A shortcut needs its own foreground.
-      if (shortcutForeground !== undefined && foreground !== shortcutForeground) {
+      // As in Lease::acquired, a manual take can use any grant. A shortcut needs its own grant.
+      if (requested !== undefined && shortcut !== requested.shortcut) {
         beginTake()
         return
       }
@@ -6163,16 +6174,16 @@ function fakeTerminalView(
           case 'take':
           case 'release': {
             if (input.number <= asked) return Promise.resolve()
-            const expected = input.kind === 'take' ? input.expected_foreground : undefined
+            requested = input.kind === 'take' && input.only_if_free ? input : undefined
             asked = input.number
             wanted = input.kind === 'take'
-            shortcutForeground = expected
             endedWhy = null
             if (!wanted) leased = false
             // A held lease follows the new number. A pending grant checks the pause at its answer.
-            if (!leased && !acquiring && expected !== undefined && expected !== launch.foreground()) {
+            const reason = requested && invalid(requested)
+            if (!leased && !acquiring && reason) {
               wanted = false
-              endedWhy = PAUSED_START
+              endedWhy = reason
               controlChanged()
               return Promise.resolve()
             }
@@ -6210,12 +6221,27 @@ function fakeTerminalView(
             ? refused('TERMINAL_UNAVAILABLE', 'This view is still opening.')
             : launch.read(wanted && leased)
       },
-      launch: (press) =>
-        closed || ended
-          ? refused('LEASE_LOST', 'This view has ended, and took nothing.')
-          : last === null
-            ? refused('TERMINAL_UNAVAILABLE', 'This view is still opening.')
-            : launch.press(wanted && leased, press),
+      cancelShortcut: (through) => {
+        cancelledThrough = Math.max(cancelledThrough, through)
+        if (wanted && !leased && requested && requested.shortcut <= cancelledThrough) {
+          wanted = false
+          endedWhy = invalid(requested)
+          controlChanged()
+        }
+        return Promise.resolve()
+      },
+      launch: (press) => {
+        if (closed || ended) return refused('LEASE_LOST', 'This view has ended, and took nothing.')
+        if (last === null) return refused('TERMINAL_UNAVAILABLE', 'This view is still opening.')
+        if (press.shortcut !== undefined) {
+          const reason = invalid(press)
+          if (reason || press.shortcut <= lastPress || press.expected_take !== asked) {
+            return refused('TERMINAL_UNAVAILABLE', reason ?? CANCELLED_START)
+          }
+          lastPress = press.shortcut
+        }
+        return launch.press(wanted && leased, press)
+      },
       close: () => {
         closed = true
         return Promise.resolve()
@@ -6230,6 +6256,7 @@ export const LOST_CONTROL = 'Control ended: another view took it, or the program
 /** What the host says when a take quotes an epoch that has moved on. */
 const LEASE_MOVED_ON = 'the input lease has moved on'
 const PAUSED_START = 'Start cancelled because the app paused.'
+const CANCELLED_START = 'Start cancelled because control changed.'
 
 /** What native code says where a take's own read of the lease shows that another holds the input. */
 const HELD_ELSEWHERE = "Another connection holds this terminal's input."
@@ -6522,7 +6549,9 @@ const INPUT_VARIANTS: Readonly<Record<string, readonly InputField[]>> = {
   take: [
     { name: 'number', problem: wholeNumber(U64) },
     { name: 'only_if_free', problem: aFlag, defaulted: true },
-    { name: 'expected_foreground', problem: wholeNumber(U32), defaulted: true }
+    { name: 'expected_foreground', problem: wholeNumber(U32), defaulted: true },
+    { name: 'shortcut', problem: (n) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? null : 'invalid shortcut number', defaulted: true },
+    { name: 'expected_contact', problem: (id) => isSessionId(id) && id === id.toLowerCase() ? null : 'invalid shortcut contact', defaulted: true }
   ],
   release: [{ name: 'number', problem: wholeNumber(U64) }],
   wheel: [
@@ -6633,8 +6662,12 @@ function inputOf(kind: string, field: (name: string) => unknown): TerminalInput 
       if ((flag('only_if_free') === true) !== (field('expected_foreground') !== undefined)) {
         return 'a shortcut takeover requires only_if_free and expected_foreground together'
       }
+      if (['shortcut', 'expected_contact'].some((name) => (field(name) !== undefined) !== (flag('only_if_free') === true))) {
+        return 'a shortcut requires expected_foreground, shortcut and expected_contact together'
+      }
       return flag('only_if_free') === true
-        ? { kind, number: whole('number'), only_if_free: true, expected_foreground: whole('expected_foreground') }
+        ? { kind, number: whole('number'), only_if_free: true, expected_foreground: whole('expected_foreground'),
+            shortcut: whole('shortcut'), expected_contact: field('expected_contact') as string }
         : { kind, number: whole('number') }
     case 'release':
       return { kind, number: whole('number') }

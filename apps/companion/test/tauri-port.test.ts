@@ -120,6 +120,26 @@ describe('the desktop port and a raw terminal view', () => {
     ])
   })
 
+  it('cancels a shortcut through its own command on the original view', async () => {
+    shell.answers.set('terminal_view_open', '7')
+    const view = await tauriPort().openTerminalView(SESSION, { columns: 80, rows: 24 }, () => undefined, undefined, null)
+    const attempt = { shortcut: 42, expected_contact: '00000000-0000-4000-8000-000000000001', expected_foreground: 8 }
+    const input = { kind: 'take', number: 3, only_if_free: true, ...attempt } as const
+    const press = {
+      ...attempt, expected_take: 3, command: { arguments: ['claude'] },
+      expected_buffer_revision: '3', expected_prompt_generation: '7'
+    }
+    await view.input(input)
+    const pending = view.launch(press)
+    await view.cancelShortcut(42)
+    await pending
+    expect(shell.invoked.slice(1)).toStrictEqual([
+      { command: 'terminal_view_input', args: { view: '7', input } },
+      { command: 'terminal_view_launch', args: { view: '7', press } },
+      { command: 'terminal_view_cancel_shortcut', args: { view: '7', through: 42 } }
+    ])
+  })
+
   it("sends the person's input to the view's own command, in the shape native code reads", async () => {
     shell.answers.set('terminal_view_open', '7')
     const view = await tauriPort().openTerminalView(SESSION, { columns: 80, rows: 24 }, () => undefined, undefined, null)

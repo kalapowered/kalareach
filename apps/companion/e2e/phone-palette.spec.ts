@@ -783,7 +783,11 @@ for (const [change, size] of [
     if (change === 'same') {
       await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length), { timeout: 6000 }).toBe(1)
     } else {
-      if (size === 0) {
+      if (change === 'departure') {
+        await expect.poll(() => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state)).toBe('watching')
+        await expect(page.getByRole('switch', { name: 'Take control' })).not.toBeChecked()
+        await expect.poll(reads, { timeout: 6000 }).toBeGreaterThan(beforeGrant)
+      } else if (size === 0) {
         await expect(page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })).toBeEnabled({
           timeout: 6000
         })
@@ -903,13 +907,9 @@ for (const cause of ['hidden', 'pagehide', 'pause', 'native', 'rights', 'connect
       await expect.poll(launches, { timeout: 6000 }).toBe(1)
     } else {
       const chip = page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })
-      if (cause === 'native') {
-        await expect.poll(() => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state)).toBe('watching')
-        await expect(page.getByRole('switch', { name: 'Take control' })).not.toBeChecked()
-        await expect(chip).toBeDisabled({ timeout: 6000 })
-      } else {
-        await expect(chip).toBeEnabled({ timeout: 6000 })
-      }
+      await expect.poll(() => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state)).toBe('watching')
+      await expect(page.getByRole('switch', { name: 'Take control' })).not.toBeChecked()
+      await expect(chip).toBeDisabled({ timeout: 6000 })
       expect(Date.now() - began).toBeLessThan(10_000)
       await page.waitForTimeout(350)
       expect(await launches()).toBe(0)
@@ -1029,7 +1029,7 @@ for (const action of ['cancel', 'manual', 'reopen', 'resume'] as const) {
       await page.waitForTimeout(SETTLE_MS + 100)
       await start.press('Enter')
       await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length), { timeout: 6500 }).toBe(1)
-      expect(await inputs()).toEqual([{ kind: 'take', number: 1, only_if_free: true, expected_foreground: 1 }])
+      expect(await inputs()).toEqual([{ kind: 'take', number: 1, only_if_free: true, expected_foreground: 1, shortcut: expect.any(Number), expected_contact: expect.any(String) }])
       expect(await page.evaluate(() => window.krTestHost?.shortcutPresses)).toEqual([1])
       return
     }

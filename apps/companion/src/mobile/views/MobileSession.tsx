@@ -757,6 +757,7 @@ export function MobileSession({
     atLive,
     control,
     takeControl,
+    cancelShortcut,
     lookAround,
     toProgram,
     controlTake,
@@ -1141,6 +1142,7 @@ export function MobileSession({
     inputsSubmitted: inputs.rendered.submitted,
     chips,
     takeControl,
+    cancelShortcut,
     showTerminal: showTerminalOnTab,
     onLaunched: focusProgram,
     say
@@ -1208,7 +1210,7 @@ export function MobileSession({
     session.agent.instances?.find((each) => each.application_instance_id === liveInstance)?.plugin_id ?? null,
     terminalCommands?.state === 'listed'
   )
-  const stale = paletteReading?.state === 'served' && (paletteReading.foreground ?? 0) < start.foreground
+  const stale = paletteReading?.state === 'served' && paletteReading.foreground < start.foreground
   const refreshPalette = paletteReads.again
   useEffect(() => {
     if (stale) refreshPalette()

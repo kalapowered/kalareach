@@ -78,7 +78,11 @@ function activate(target: Element): void {
 function reading(name: keyof typeof recorded, count?: number): LaunchSurfaceReading {
   const surface = structuredClone(recorded[name]) as unknown as { offers: unknown[] }
   if (count !== undefined) surface.offers = surface.offers.slice(0, count)
-  return { state: 'served', surface } as unknown as LaunchSurfaceReading
+  return { state: 'served', foreground: 0, contact: '00000000-0000-4000-8000-000000000001', surface } as unknown as LaunchSurfaceReading
+}
+
+const QUOTE = {
+  expected_take: 1, shortcut: expect.any(Number) as number, expected_foreground: 0, expected_contact: '00000000-0000-4000-8000-000000000001'
 }
 
 const READY = (): LaunchSurfaceReading => reading('verified_held_here', 2)
@@ -436,6 +440,7 @@ describe('the row of agent controls', () => {
     expect(host.pressed).toEqual([
       {
         command: { arguments: ['codex'] },
+        ...QUOTE,
         expected_prompt_generation: '1',
         expected_buffer_revision: '1'
       }
@@ -461,6 +466,7 @@ describe('the row of agent controls', () => {
     expect(host.pressed).toEqual([
       {
         command: { arguments: ['codex'] },
+        ...QUOTE,
         expected_prompt_generation: '2',
         expected_buffer_revision: '7'
       }
@@ -707,7 +713,7 @@ async function reread(host: { readonly reads: { readonly count: number } }, view
 
 describe('a press on a control of the row', () => {
   const SHOWN = [
-    { command: { arguments: ['claude'] }, expected_prompt_generation: '1', expected_buffer_revision: '1' }
+    { ...QUOTE, command: { arguments: ['claude'] }, expected_prompt_generation: '1', expected_buffer_revision: '1' }
   ]
 
   it('starts nothing where it begins within the settle time after the row is drawn, and says nothing', async () => {

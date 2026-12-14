@@ -16,7 +16,7 @@ import { act, renderHook } from '@testing-library/react'
 
 import recorded from '../../../../fixtures/shell-launch/answers.json'
 import { fakeHost, type FakeTerminalView } from '../../src/host/fake'
-import type { LaunchSurfaceReading, TerminalControl, TerminalView } from '../../src/host/port'
+import type { LaunchSurfaceReading, PhoneShortcut, TerminalControl, TerminalView } from '../../src/host/port'
 import { SURFACE_WORDS, UNVERIFIED_WORDS, type LaunchOffer } from '../../src/model/launch'
 import { unmadeWords } from '../../src/mobile/session/palette-rules'
 import { ARMED_LIFE_MS, useAgentStart, type AgentStartInput } from '../../src/mobile/session/useAgentStart'
@@ -27,13 +27,17 @@ const OFFERS = (recorded.verified_held_here as unknown as { offers: LaunchOffer[
 const FIRST = OFFERS[0]
 const SECOND = OFFERS[1]
 
+const quote = (expected_foreground: number) => ({
+  shortcut: expect.any(Number) as number, expected_foreground, expected_contact: '00000000-0000-4000-8000-000000000001'
+})
+
 const WATCHING: TerminalControl = { number: 1, state: 'watching', ended: null }
 const TAKING: TerminalControl = { number: 2, state: 'taking', ended: null }
 const CONTROLLING: TerminalControl = { number: 2, state: 'controlling', ended: null }
 
 /** A reading the host recorded. */
 function reading(name: keyof typeof recorded): LaunchSurfaceReading {
-  return { state: 'served', surface: structuredClone(recorded[name]) } as unknown as LaunchSurfaceReading
+  return { state: 'served', foreground: 0, contact: '00000000-0000-4000-8000-000000000001', surface: structuredClone(recorded[name]) } as unknown as LaunchSurfaceReading
 }
 
 /**
@@ -63,7 +67,8 @@ function chipsOf(
 /** The screen's side of the controller: its calls are the spies, and a case changes what the screen shows. */
 function screen(given: Partial<AgentStartInput> = {}) {
   const calls = {
-    takeControl: vi.fn(),
+    takeControl: vi.fn<(attempt: PhoneShortcut) => void>(),
+    cancelShortcut: vi.fn(),
     showTerminal: vi.fn(),
     say: vi.fn(),
     start: vi.fn((): boolean => true)
@@ -79,7 +84,8 @@ function screen(given: Partial<AgentStartInput> = {}) {
     canControl: true,
     connected: true,
     inputsSubmitted: 0,
-    paletteReading: null,
+    paletteReading: reading('free_no_fence'),
+    cancelShortcut: calls.cancelShortcut,
     chips: chipsOf(calls.start, false, null),
     takeControl: calls.takeControl,
     showTerminal: calls.showTerminal,
@@ -133,7 +139,7 @@ describe('a press of a start in the conversation', () => {
     view.press()
     view.set({ pane: 'terminal', control: WATCHING })
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
-    expect(view.calls.takeControl).toHaveBeenCalledWith(0)
+    expect(view.calls.takeControl).toHaveBeenCalledWith(quote(0))
     view.set({ control: TAKING })
     view.set({ control: TAKING })
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
@@ -157,7 +163,7 @@ describe('a press of a start in the conversation', () => {
     expect(view.calls.start).not.toHaveBeenCalled()
     view.row(true)
     expect(view.calls.start).toHaveBeenCalledTimes(1)
-    expect(view.calls.start).toHaveBeenCalledWith(FIRST, 0)
+    expect(view.calls.start).toHaveBeenCalledWith(FIRST, quote(0))
     expect(view.hook.result.current.armed).toBeNull()
     view.set({ inputsSubmitted: 0 })
     view.row(true)
@@ -181,7 +187,7 @@ describe('a press of a start in the conversation', () => {
     view.set({ pane: 'terminal', control: CONTROLLING })
     view.row(true)
     expect(view.calls.start).toHaveBeenCalledTimes(1)
-    expect(view.calls.start).toHaveBeenCalledWith(FIRST, 0)
+    expect(view.calls.start).toHaveBeenCalledWith(FIRST, quote(0))
   })
 
   it('starts_the_offer_that_was_pressed_and_not_another', () => {
@@ -189,7 +195,7 @@ describe('a press of a start in the conversation', () => {
     view.press(SECOND)
     view.set({ pane: 'terminal', control: CONTROLLING })
     view.row(true)
-    expect(view.calls.start).toHaveBeenCalledWith(SECOND, 0)
+    expect(view.calls.start).toHaveBeenCalledWith(SECOND, quote(0))
   })
 
   it('goes_on_where_control_is_already_held_here', () => {
@@ -207,7 +213,7 @@ describe('the shell prompt that owns an armed press', () => {
     const read = reading('verified_held_here')
     if (read.state !== 'served' || read.surface.editor.state !== 'verified') throw new Error('missing prompt')
     return {
-      state: 'served',
+      ...read,
       surface: {
         ...read.surface,
         input: free ? 'free' : 'held_here',
@@ -341,6 +347,46 @@ describe('a Chat shortcut interrupted before submission', () => {
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
   })
 
+  it('retires an abandoned take and hands a higher attempt to the next launch', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    const first = view.calls.takeControl.mock.calls[0][0]
+    view.set({ control: TAKING, chips: chipsOf(view.calls.start, false, reading('not_at_prompt')) })
+    expect(view.calls.cancelShortcut).toHaveBeenCalledExactlyOnceWith({ only: first.shortcut })
+    view.set({ pane: 'semantic', control: null, chips: chipsOf(view.calls.start, false, null) })
+    expect(view.press()).toBe(true)
+    view.set({ pane: 'terminal', control: WATCHING })
+    const second = view.calls.takeControl.mock.calls[1][0]
+    expect(second.shortcut).toBeGreaterThan(first.shortcut)
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, reading('verified_held_here')) })
+    expect(view.calls.start).toHaveBeenCalledExactlyOnceWith(FIRST, second)
+    expect(view.calls.cancelShortcut).toHaveBeenCalledTimes(1)
+    expect(view.hook.result.current.armed).toBeNull()
+    act(() => { view.hook.result.current.interrupt() })
+    expect(view.calls.cancelShortcut).toHaveBeenCalledTimes(2)
+  })
+
+  it('requires the original contact before taking control and before launch', () => {
+    const offered = reading('free_no_fence')
+    const ready = reading('verified_held_here')
+    if (offered.state !== 'served' || ready.state !== 'served') throw new Error('Missing offer')
+    const contact = '00000000-0000-4000-8000-000000000002'
+    const missing = screen({ paletteReading: { ...offered, contact: undefined } })
+    expect(missing.press()).toBe(false)
+    const before = screen()
+    before.press()
+    before.set({ pane: 'terminal', control: WATCHING, chips: chipsOf(before.calls.start, false, { ...offered, contact }) })
+    expect(before.calls.takeControl).not.toHaveBeenCalled()
+    const after = screen()
+    after.press()
+    after.set({ pane: 'terminal', control: WATCHING })
+    expect(after.calls.takeControl).toHaveBeenCalledTimes(1)
+    after.set({ control: CONTROLLING, chips: chipsOf(after.calls.start, true, { ...ready, contact }) })
+    expect(after.calls.start).not.toHaveBeenCalled()
+    expect(after.hook.result.current.armed).toBeNull()
+  })
+
   it('a delayed native pause cannot cancel a later press', () => {
     const read = reading('free_no_fence')
     if (read.state !== 'served') throw new Error('missing palette')
@@ -351,16 +397,18 @@ describe('a Chat shortcut interrupted before submission', () => {
     expect(view.press()).toBe(false)
     view.set({ paletteReading: { ...read, foreground: 8 } })
     expect(view.press()).toBe(true)
-    view.set({ pane: 'terminal', control: WATCHING })
+    view.set({ pane: 'terminal', control: WATCHING, chips: chipsOf(view.calls.start, false, { ...read, foreground: 8 }) })
     act(() => {
       view.hook.result.current.interrupt(8)
       view.hook.result.current.interrupt(7)
     })
-    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, reading('verified_held_here')) })
+    const ready = reading('verified_held_here')
+    if (ready.state !== 'served') throw new Error('missing terminal')
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, { ...ready, foreground: 8 }) })
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
     expect(view.calls.start).toHaveBeenCalledTimes(1)
-    expect(view.calls.start).toHaveBeenCalledWith(FIRST, 8)
-    expect(view.calls.takeControl).toHaveBeenCalledWith(8)
+    expect(view.calls.start).toHaveBeenCalledWith(FIRST, quote(8))
+    expect(view.calls.takeControl).toHaveBeenCalledWith(quote(8))
   })
 
   it('takes no input if the app pauses before the terminal is ready', () => {
@@ -691,7 +739,7 @@ describe('the take is only where the lease was read free', () => {
     view.press()
     view.set({ pane: 'terminal', control: WATCHING })
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
-    expect(view.calls.takeControl).toHaveBeenLastCalledWith(0)
+    expect(view.calls.takeControl).toHaveBeenLastCalledWith(quote(0))
   })
 
   it('ends_the_start_with_no_launch_and_no_second_take_where_the_view_reports_the_take_refused_on_its_condition', () => {
@@ -727,7 +775,7 @@ describe('the stand-in host honours the condition of a take', () => {
 
   it('takes_where_no_holder_is_in_its_read_and_the_host_grants_the_epoch_it_quoted', async () => {
     const { handle, host } = await opened()
-    await handle.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 })
+    await handle.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0, shortcut: 1, expected_contact: '00000000-0000-4000-8000-000000000001' })
     expect(host.control.state).toBe('taking')
     host.grantControl()
     expect(host.control).toEqual({ number: 1, state: 'controlling', ended: null })
@@ -736,7 +784,7 @@ describe('the stand-in host honours the condition of a take', () => {
   it('sends_no_acquire_where_a_holder_is_in_its_read', async () => {
     const { handle, host } = await opened()
     host.anotherHolds(true)
-    await handle.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 })
+    await handle.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0, shortcut: 1, expected_contact: '00000000-0000-4000-8000-000000000001' })
     // The read shows the holder: the person gets the holder's words, which the palette says for that state.
     expect(host.control).toEqual({ number: 1, state: 'watching', ended: SURFACE_WORDS.heldElsewhere })
     // Nothing was asked of the host: a grant has nothing to answer.
@@ -752,7 +800,7 @@ describe('the stand-in host honours the condition of a take', () => {
 
   it('refuses_the_take_at_the_host_where_a_holder_came_in_between_the_read_and_the_take', async () => {
     const { handle, host } = await opened()
-    await handle.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 })
+    await handle.input({ kind: 'take', number: 1, only_if_free: true, expected_foreground: 0, shortcut: 1, expected_contact: '00000000-0000-4000-8000-000000000001' })
     expect(host.control.state).toBe('taking')
     host.anotherHolds(true)
     host.grantControl()

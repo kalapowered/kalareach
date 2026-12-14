@@ -38,7 +38,7 @@ function reading(
   const surface = structuredClone(recorded[name]) as unknown as { offers: unknown[]; input: string }
   if (count !== undefined) surface.offers = surface.offers.slice(0, count)
   if (input !== undefined) surface.input = input
-  return { state: 'served', surface } as unknown as LaunchSurfaceReading
+  return { state: 'served', foreground: 0, contact: '00000000-0000-4000-8000-000000000001', surface } as unknown as LaunchSurfaceReading
 }
 
 /** A session with no agent, settled, with its launch surface read: what the palette is drawn from. */

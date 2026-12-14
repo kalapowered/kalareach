@@ -19,7 +19,7 @@ import { LAUNCH_SURFACE_CADENCE_MS } from '../../src/app/launch-surface'
 import { AppProvider, useApp } from '../../src/app/state'
 import { Toast } from '../../src/components/ui'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
-import type { HostPort, SessionStanding } from '../../src/host/port'
+import type { HostPort, LaunchPress, SessionStanding } from '../../src/host/port'
 import { SURFACE_WORDS, UNVERIFIED_WORDS } from '../../src/model/launch'
 import { READING_WORDS } from '../../src/mobile/session/palette-rules'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
@@ -205,7 +205,7 @@ describe('the conversation of a session with no agent', () => {
     expect(controls.launches).toHaveLength(1)
   })
 
-  it.each(['free', 'taken before grant', 'lost after grant'])(
+  it.each(['free', 'taken before grant', 'lost after grant', 'contact lost during return'])(
     'palette return to live with control %s',
     async (lease) => {
       const { port, controls } = fakeHost()
@@ -262,6 +262,14 @@ describe('the conversation of a session with no agent', () => {
         await waitFor(() => {
           expect(document.activeElement?.hasAttribute('data-program-keyboard')).toBe(true)
         }, WAIT)
+        if (lease === 'contact lost during return') {
+          act(() => {
+            controls.setContact({ state: 'out_of_contact', since_ms: 1, escalates_at_ms: 60001 })
+            controls.setContact(null)
+          })
+          expect(view.closed).toBe(false)
+          expect(view.control.state).toBe('controlling')
+        }
         if (lease === 'lost after grant') {
           act(() => {
             view.loseControl()
@@ -966,6 +974,168 @@ it('keeps the setup sheet when a palette read fails and closes it when another d
   expect(controls.launches).toEqual([])
 }, 25_000)
 
+describe('a shortcut waiting for the terminal writer', () => {
+  const interruptions = ['none', 'tray', 'release', 'manual release', 'contact loss', 'disconnect', 'pagehide', 'input permission loss'] as const
+  for (const interruption of interruptions) {
+    it.each(['Chat', 'Terminal'])('%s checks the pending write after ' + interruption, async (source) => {
+      const person = userEvent.setup()
+      const { port, controls } = fakeHost()
+      let writable!: () => void
+      const capacity = new Promise<void>((resolve) => { writable = resolve })
+      let answerInput!: () => void
+      const inputAnswer = new Promise<void>((resolve) => { answerInput = resolve })
+      const calls: string[] = []
+      const cancellations: number[] = []
+      const pressed: LaunchPress[] = []
+      const held: HostPort = {
+        ...port,
+        openTerminalView: async (...args) => {
+          const view = await port.openTerminalView(...args)
+          return {
+            ...view,
+            cancelShortcut: (through) => {
+              cancellations.push(through)
+              return view.cancelShortcut(through)
+            },
+            launch: async (press) => {
+              pressed.push(press)
+              calls.push('launch')
+              await capacity
+              try {
+                return await view.launch(press)
+              } finally {
+                calls.push('answered')
+              }
+            },
+            input: async (input) => {
+              calls.push(input.kind)
+              if (input.kind === 'text') await inputAnswer
+              await view.input(input)
+            }
+          }
+        }
+      }
+      openShellSession(held, controls)
+      if (source === 'Terminal') {
+        await litPalette()
+        await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+        await person.click(await screen.findByRole('switch', SWITCH, WAIT))
+        await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+      }
+      await pressFirstStart(person)
+      await waitFor(() => { expect(calls).toEqual(['take', 'launch']) }, WAIT)
+      const view = controls.terminalViews[0]
+      const toggle = screen.getByRole('switch', { ...SWITCH, checked: true })
+      const press = pressed[0]
+      expect(press).toMatchObject({
+        expected_take: 1, expected_foreground: 0, expected_contact: expect.any(String) as string, shortcut: expect.any(Number) as number
+      })
+      if (source === 'Chat') {
+        expect(view.inputs[0]).toEqual({
+          kind: 'take', number: 1, only_if_free: true, expected_foreground: press.expected_foreground,
+          expected_contact: press.expected_contact, shortcut: press.shortcut
+        })
+      } else {
+        expect(view.inputs[0]).toEqual({ kind: 'take', number: 1 })
+      }
+      expect(controls.launches).toEqual([])
+      const shouldLaunch = interruption === 'none' || interruption === 'tray'
+      if (interruption === 'tray') {
+        await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+        const output = screen.getByTestId('tray-output')
+        act(() => { output.focus() })
+        await person.keyboard('{Escape}')
+        expect(screen.queryByTestId('tray-output')).toBeNull()
+      } else if (interruption === 'release') {
+        await person.click(toggle)
+        expect(toggle).not.toBeChecked()
+      } else if (interruption === 'manual release') {
+        const field = screen.getByLabelText<HTMLTextAreaElement>('Type to the program')
+        act(() => {
+          for (const data of ['a', 'b']) {
+            field.value = '\u200b' + data
+            field.dispatchEvent(new InputEvent('input', { bubbles: true, data, inputType: 'insertText' }))
+          }
+        })
+        await waitFor(() => { expect(calls).toEqual(['take', 'launch', 'text']) }, WAIT)
+        expect(cancellations).toEqual([press.shortcut])
+        await person.click(toggle)
+        expect(toggle).not.toBeChecked()
+        expect(calls).toEqual(['take', 'launch', 'text'])
+      } else if (interruption === 'pagehide') {
+        act(() => { window.dispatchEvent(new Event('pagehide')) })
+      } else if (interruption === 'input permission loss') {
+        const rights = port.connectionLatest()?.rights
+        if (!rights?.includes('terminal.input')) throw new Error('Missing input right')
+        act(() => {
+          controls.setRights(rights.filter((right) => right !== 'terminal.input'))
+          controls.setRights(rights)
+        })
+      } else if (interruption === 'contact loss') {
+        act(() => {
+          controls.setContact({ state: 'out_of_contact', since_ms: 1, escalates_at_ms: 60001 })
+          controls.setContact(null)
+        })
+      } else if (interruption === 'disconnect') {
+        act(() => {
+          controls.setConnected(false)
+          controls.setConnected(true)
+        })
+      }
+      expect(cancellations).toEqual(shouldLaunch ? [] : [press.shortcut])
+      expect(controls.terminalViews).toHaveLength(1)
+      expect(view.closed).toBe(false)
+      expect(view.control.state).toBe(interruption === 'release' ? 'watching' : 'controlling')
+      await act(async () => { writable() })
+      await waitFor(() => { expect(calls).toContain('answered') }, WAIT)
+      if (interruption !== 'release') expect(calls).not.toContain('release')
+      await act(async () => { answerInput() })
+      if (interruption === 'manual release') {
+        await waitFor(() => { expect(calls).toEqual(['take', 'launch', 'text', 'answered', 'text', 'release']) }, WAIT)
+        expect(view.inputs.slice(1)).toEqual([
+          { kind: 'text', take: 1, text: 'a' }, { kind: 'text', take: 1, text: 'b' }, { kind: 'release', number: 2 }
+        ])
+      } else if (interruption !== 'release') {
+        expect(view.control.state).toBe('controlling')
+      }
+      expect(controls.launches).toHaveLength(shouldLaunch ? 1 : 0)
+      expect(controls.submissions).toBe(0)
+    }, 15_000)
+  }
+
+  it('drops a pending acquisition across contact loss and immediate recovery', async () => {
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    openShellSession(port, controls)
+    await pressFirstStart(userEvent.setup())
+    await waitFor(() => { expect(takes(controls)).toBe(1) }, WAIT)
+    const view = controls.terminalViews[0]
+    act(() => {
+      controls.setContact({ state: 'out_of_contact', since_ms: 1, escalates_at_ms: 60001 })
+      controls.setContact(null)
+      view.grantControl()
+    })
+    expect(view.closed).toBe(false)
+    expect(view.control.state).toBe('watching')
+    expect(controls.launches).toEqual([])
+    const person = userEvent.setup()
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await pressFirstStart(person)
+    await waitFor(() => { expect(takes(controls)).toBe(2) }, WAIT)
+    const next = controls.terminalViews[1]
+    const oldTake = view.inputs[0]
+    const newTake = next.inputs[0]
+    if (oldTake.kind !== 'take' || !oldTake.only_if_free || newTake.kind !== 'take' || !newTake.only_if_free) {
+      throw new Error('Expected two conditional takes')
+    }
+    expect(newTake.shortcut).toBeGreaterThan(oldTake.shortcut)
+    expect(newTake.expected_contact).not.toBe(oldTake.expected_contact)
+    act(() => { next.grantControl() })
+    await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
+    expect(takes(controls)).toBe(2)
+  }, 25_000)
+})
+
 describe('the terminal visit that owns a shortcut', () => {
   for (const action of ['cancel', 'manual', 'reopen'] as const) {
     it('does not reuse a shortcut after ' + action, async () => {
@@ -1039,7 +1209,7 @@ describe('the terminal visit that owns a shortcut', () => {
     await pressFirstStart(userEvent.setup())
     await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
     expect(controls.terminalViews[0]?.inputs).toEqual([
-      { kind: 'take', number: 1, only_if_free: true, expected_foreground: 0 }
+      { kind: 'take', number: 1, only_if_free: true, expected_foreground: 0, shortcut: expect.any(Number) as number, expected_contact: expect.any(String) as string }
     ])
     expect(controls.shortcutPresses).toEqual([0])
   })

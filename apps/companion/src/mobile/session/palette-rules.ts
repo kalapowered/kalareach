@@ -258,7 +258,7 @@ export function paletteOf(input: PaletteInput): PaletteState {
   if (connected === null) return { kind: 'waiting' }
   // Contact is told before the holder and the editor's state: out of contact an old reading names a holder
   // that may be gone, and the Terminal act it would offer cannot reach the terminal.
-  if (!connected) return { kind: 'starts', offers, lit: false, words: SURFACE_WORDS.notInContact, act: false, prompt }
+  if (!connected || (holdsRight && !reading.contact)) return { kind: 'starts', offers, lit: false, words: SURFACE_WORDS.notInContact, act: false, prompt }
   // The holder is told before the editor's state, and the Terminal act is offered with it.
   const holder = holderReason(reading, holdsRight)
   if (holder !== null) return { kind: 'starts', offers, lit: false, words: holder.words, act: holder.act, prompt }
