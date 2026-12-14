@@ -70,9 +70,8 @@ async fn exercise(path: Path) {
         assert_eq!(registered, if path == Path::Ordinary { 1 } else { 2 });
         assert_eq!(retained, 1, "terminal path retained the reset watcher");
         assert_eq!(Arc::strong_count(&witness), 1);
-        if path == Path::Ordinary {
-            assert_eq!(witness.wakes.load(Ordering::Relaxed), 0);
-        }
+        // A driver wake would also remove the watch and mask a missed cleanup.
+        assert_eq!(witness.wakes.load(Ordering::Relaxed), 0);
         device.close(0u32.into(), b"done");
         server.close(0u32.into(), b"done");
     })

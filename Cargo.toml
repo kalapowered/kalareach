@@ -383,9 +383,10 @@ noq-proto = { git = "https://github.com/kalapowered/noq", rev = "d8d5e9153f22f52
 # releases the reader after FIN or a terminal reset and drops its waker outside
 # the connection lock. Remove this entry and its Git source in Cargo.lock when
 # a compatible release passes `orderly_fin_removes_the_cancelled_watch` in
-# kr-transport's stream_waker test without this patch and covers both ends
-# without re-entering the lock. Keep the separate protocol and UDP pins until
-# their own fixes ship. Cargo audit skips this Git source.
+# kr-transport's stream_waker test without this patch. First check the release
+# source for cleanup on FIN and terminal reset, with waker destruction outside
+# the lock. Keep the separate protocol and UDP pins until their own fixes ship.
+# Cargo audit skips this Git source.
 noq = { git = "https://github.com/kalapowered/noq", rev = "115e7d28ece889f3de97e98f7cb54d8bf8c82efd" }
 # `simple-dns` 0.12.0, a library that parses and writes DNS packets, lacks two fixes that upstream
 # released in 0.13.1: "limit items vec capacity when parsing packets" and "Return write errors
