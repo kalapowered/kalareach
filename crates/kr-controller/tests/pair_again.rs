@@ -483,7 +483,7 @@ async fn a_replacement_waits_for_the_barrier_and_a_first_pairing_does_not() {
             .map(|record| record.device_id),
         Some(second.device_id)
     );
-    host.stop().await;
+    net_support::worker::stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-10.08: the moment the refusal names is the moment the invitation advertised, not one
@@ -609,7 +609,7 @@ async fn the_barrier_refusal_names_the_expiry_the_invitation_advertised() {
     );
     boundary.release();
     drop(connection);
-    host.stop().await;
+    net_support::worker::stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-10.06: the owner's local client carries a proof that an owner device signed, as the

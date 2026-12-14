@@ -279,7 +279,7 @@ impl Rig {
     }
 
     async fn stop(self) {
-        self.host.stop().await;
+        net_support::worker::stop_with_workers(self.host, [self.worker]).await;
     }
 }
 
@@ -812,6 +812,8 @@ async fn a_paired_device_cannot_pan_above_the_live_screen_into_output_from_befor
         assert_eq!(refusal.code, ErrorCode::UnsupportedCapability, "{what}");
         connection.close();
     }
+    // The owner attached without subscribing. Release that attachment before the close.
+    drop(owner);
     rig.stop().await;
 }
 
