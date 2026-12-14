@@ -201,6 +201,64 @@ fn harness_with_a_small_cap() -> Harness {
     harness
 }
 
+/// Replacing the directory entry after the host opens the file must not change the source.
+#[tokio::test]
+async fn staging_uses_the_host_open_handle_and_its_facts_after_a_name_is_replaced() {
+    let harness = harness_with_a_small_cap();
+    let tree = tempfile::tempdir().expect("a temporary directory");
+    let base = std::fs::canonicalize(tree.path()).expect("an absolute directory");
+    let path = base.join(MARKER);
+    let bytes = pattern(ONE_MIB + 17);
+    std::fs::write(&path, &bytes).expect("writes the source");
+    let opened = kr_transfer::host_open::open_host_file(
+        harness.environment_id(),
+        path.to_str().expect("a text path"),
+        std::time::Duration::from_millis(kr_protocol::offer::OFFER_OPEN_DEADLINE.get()),
+    )
+    .await
+    .expect("the public host open succeeds");
+    let (source, recorded) = opened.into_parts();
+    assert_eq!(source.identity(), recorded.identity);
+    assert_eq!(recorded.byte_len, bytes.len() as u64);
+    assert_eq!(recorded.modified_ms, modified_ms(&path));
+    let mut offer = Offered {
+        tree,
+        source,
+        offered: OfferedFile {
+            identity: recorded.identity,
+            byte_len: recorded.byte_len,
+            modified_ms: Some(recorded.modified_ms),
+        },
+    };
+    std::fs::rename(&path, base.join("original.dat")).expect("moves the opened file");
+    let replacement = vec![0x5a; bytes.len()];
+    std::fs::write(&path, &replacement).expect("reuses the original name");
+    let result = begun(&harness, &mut offer);
+    drop(offer.source);
+    assert_eq!(result.byte_len.get(), recorded.byte_len);
+    assert_eq!(result.chunks.len(), 2);
+    assert_eq!(
+        chunk(&harness, result.transfer_id, 0).expect("first chunk"),
+        bytes[..ONE_MIB]
+    );
+    assert_eq!(
+        chunk(&harness, result.transfer_id, 1).expect("last chunk"),
+        bytes[ONE_MIB..]
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("the replacement remains"),
+        replacement
+    );
+    let released = harness
+        .service
+        .download_release(&harness.actor, result.transfer_id)
+        .expect("releases the copy")
+        .expect("an offer");
+    assert_eq!(released.offer_id, offer_id());
+    assert_eq!(payloads_on_disk(&harness), 0);
+    assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
+}
+
 #[test]
 fn an_offered_file_is_staged_confirmed_and_served_in_two_chunks_from_a_row_with_no_scope() {
     let harness = harness_with_a_small_cap();
