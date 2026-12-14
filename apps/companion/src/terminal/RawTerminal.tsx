@@ -346,7 +346,7 @@ export function RawTerminal({
     stamp,
     note,
     restoring
-  } = useTerminalView(port, sessionId, measure, true, undefined, true, useKeptPlace(sessionId))
+  } = useTerminalView(port, sessionId, measure, true, undefined, () => true, useKeptPlace(sessionId))
 
   // What a launch could do at the session's prompt, read on this view's own link: the link that
   // holds the session's input once the person takes control, so it is the one whose answer can

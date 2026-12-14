@@ -88,8 +88,10 @@ function gated(port: HostPort) {
 async function aboveTheLiveScreen() {
   const { port, controls } = fakeHost()
   const calls = gated(port)
+  const access = { input: true, pending: 0 }
   const view = renderHook(() =>
-    useTerminalView(calls.port, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined, true, kept)
+    useTerminalView(calls.port, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined,
+      (shortcut) => access.input || shortcut === access.pending, kept)
   )
   await waitFor(() => {
     expect(view.result.current.frame).not.toBeNull()
@@ -108,7 +110,7 @@ async function aboveTheLiveScreen() {
   })
   calls.order.length = 0
   calls.gate.holding = true
-  return { view, controls, ...calls }
+  return { view, controls, access, ...calls }
 }
 
 /**
@@ -173,7 +175,7 @@ it.each(['abandon', 'take', 'release'])('cancels a queued shortcut before dispat
     }
   }
   const view = renderHook(() =>
-    useTerminalView(wrapped, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined, true, kept)
+    useTerminalView(wrapped, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined, () => true, kept)
   )
   await waitFor(() => { expect(view.result.current.frame).not.toBeNull() })
   act(() => { view.result.current.takeControl() })
@@ -290,6 +292,37 @@ describe('what is sent to the program from a window above the live screen', () =
     expect(order).toEqual(['move', 'answered'])
     expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'text')).toEqual([])
   })
+
+  it.each(['text', 'paste', 'older shortcut', 'current shortcut'])(
+    'limits a delayed permission exception to the exact pending press on return: %s',
+    async (action) => {
+      const { view, controls, access, order, held } = await aboveTheLiveScreen()
+      let finished!: Promise<unknown>
+      act(() => {
+        const launch = view.result.current.launch
+        if (!launch) throw new Error('Missing terminal')
+        finished = action === 'text' || action === 'paste'
+          ? view.result.current.toProgram(action === 'text' ? TEXT : PASTE)
+          : launch.press({
+              command: { arguments: ['claude'] }, expected_prompt_generation: '7', expected_buffer_revision: '12',
+              expected_take: 1, shortcut: 17, expected_foreground: 0, expected_contact: '00000000-0000-4000-8000-000000000001'
+            })
+      })
+      expect(order).toEqual(['move'])
+      access.input = false
+      access.pending = action === 'older shortcut' ? 18 : 17
+      expect(view.result.current.controlTake()).toBeNull()
+      await act(async () => {
+        held[0].answer()
+        if (action === 'older shortcut') await expect(finished).rejects.toMatchObject({ code: 'LEASE_LOST' })
+        else await finished
+      })
+      const sent = action === 'current shortcut'
+      expect(order).toEqual(sent ? ['move', 'answered', 'launch'] : ['move', 'answered'])
+      expect(controls.launches).toHaveLength(sent ? 1 : 0)
+      expect(controls.terminalViews[0].inputs).toEqual([{ kind: 'take', number: 1 }])
+    }
+  )
 
   it('presses a launch only after the move to the live screen has answered', async () => {
     const { view, order, held } = await aboveTheLiveScreen()
@@ -509,7 +542,7 @@ describe('where the view can move', () => {
   it('can move while it is attached and shows a screen, and not once it has ended', async () => {
     const { port, controls } = fakeHost()
     const view = renderHook(() =>
-      useTerminalView(port, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined, true, kept)
+      useTerminalView(port, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined, () => true, kept)
     )
     await waitFor(() => {
       expect(view.result.current.frame).not.toBeNull()
@@ -529,7 +562,7 @@ describe('where the view can move', () => {
   it('cannot move across a reconnect until the new view has answered', async () => {
     const { port, controls } = fakeHost()
     const view = renderHook(() =>
-      useTerminalView(port, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined, true, kept)
+      useTerminalView(port, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined, () => true, kept)
     )
     await waitFor(() => {
       expect(view.result.current.frame).not.toBeNull()

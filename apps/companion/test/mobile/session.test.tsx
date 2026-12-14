@@ -3022,7 +3022,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     // The session's own, as the store gives it: the same one at every render.
     const kept = { begin: () => ({ place: null, keep: () => undefined }) }
     const view = renderHook(
-      ({ may }) => useTerminalView(port, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined, may, kept),
+      ({ may }) => useTerminalView(port, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined, () => may, kept),
       { initialProps: { may: false } }
     )
     await waitFor(() => {

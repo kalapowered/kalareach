@@ -732,6 +732,32 @@ export function MobileSession({
     )
   }, [held, currentTarget, book])
 
+  // A surface read can reach the page before the loss and recovery it followed.
+  // These are separate feeds. Never compare a host revision with a session revision.
+  const quoted = useRef<{ token: string; shortcut: number; host: number; session: number } | null>(null)
+  const claim = useCallback((read: LaunchSurfaceReading | null) => {
+    if (!token || read?.state !== 'served' || read.host_revision === undefined || read.session_revision === undefined) return null
+    const attempt = newShortcut(read)
+    if (attempt) quoted.current = { token, shortcut: attempt.shortcut, host: read.host_revision, session: read.session_revision }
+    return attempt
+  }, [token])
+  const olderLoss = useCallback((state = port.connectionLatest(), resynced = false) => {
+    const record = openings.get(sessionId)
+    const stamp = quoted.current
+    if (!state || !record || stamp === null || record.token !== token || stamp.token !== token) return false
+    const own = record.standing
+    const lostSession = own?.state !== 'open' || !own.actions.includes('terminal.input') || !own.includes_live_screen
+    const lostHost = resynced || !state.connected || state.contact.state === 'out_of_contact' ||
+      (record.held?.via !== 'share' && !state.rights?.includes('terminal.input'))
+    if (lostSession && record.sessionRevision > stamp.session) return false
+    if (lostHost && state.revision > stamp.host) return false
+    return lostSession || lostHost
+  }, [openings, port, sessionId, token])
+  // A return to live can finish between a late loss and its recovery. Only the press
+  // that already quoted the recovery may finish then. Manual input still needs current rights.
+  const mayControl = useCallback((pending: number | null) =>
+    canControl || (pending !== null && quoted.current?.shortcut === pending && olderLoss()), [canControl, olderLoss])
+
   // The terminal's grid: as many cells as its surface shows at the current zoom.
   const grid = useTerminalGrid()
 
@@ -775,7 +801,7 @@ export function MobileSession({
     grid.measure,
     terminalShown,
     token,
-    canControl,
+    mayControl,
     useKeptPlace(sessionId)
   )
   const mode = modeOf(control)
@@ -784,27 +810,6 @@ export function MobileSession({
   // them (the view's mode words) are not live.
   useSessionSay(controlling, 'control-taken', 'control-ended')
   const cannotControl = rights !== null && !canControl && !over
-  // A surface read can reach the page before the loss and recovery it followed.
-  // These are separate feeds. Never compare a host revision with a session revision.
-  const quoted = useRef<{ token: string; host: number; session: number } | null>(null)
-  const claim = useCallback((read: LaunchSurfaceReading | null) => {
-    if (!token || read?.state !== 'served' || read.host_revision === undefined || read.session_revision === undefined) return null
-    const attempt = newShortcut(read)
-    if (attempt) quoted.current = { token, host: read.host_revision, session: read.session_revision }
-    return attempt
-  }, [token])
-  const olderLoss = useCallback((state = port.connectionLatest(), resynced = false) => {
-    const record = openings.get(sessionId)
-    const stamp = quoted.current
-    if (!state || !record || stamp === null || record.token !== token || stamp.token !== token) return false
-    const own = record.standing
-    const lostSession = own?.state !== 'open' || !own.actions.includes('terminal.input') || !own.includes_live_screen
-    const lostHost = resynced || !state.connected || state.contact.state === 'out_of_contact' ||
-      (record.held?.via !== 'share' && !state.rights?.includes('terminal.input'))
-    if (lostSession && record.sessionRevision > stamp.session) return false
-    if (lostHost && state.revision > stamp.host) return false
-    return lostSession || lostHost
-  }, [openings, port, sessionId, token])
   // A lease the person holds is given back when the opening no longer lets them type: the keys, the
   // program's keyboard and the wheel all stop with it, and the view says so.
   useEffect(() => {
