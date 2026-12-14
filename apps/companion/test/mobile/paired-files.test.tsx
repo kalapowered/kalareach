@@ -58,30 +58,21 @@ if (typeof File.prototype.arrayBuffer !== 'function') {
   }
 }
 
-/** Gives a case the draft store that the screens share. */
-const shared: { drafts: ReturnType<typeof useApp>['drafts'] | null } = { drafts: null }
-function Probe(): null {
-  const { drafts } = useApp()
+type Stores = { current: Pick<ReturnType<typeof useApp>, 'drafts' | 'uploads'> | null }
+
+function Probe({ stores }: { stores: Stores }): null {
+  const { drafts, uploads } = useApp()
   useEffect(() => {
-    shared.drafts = drafts
-  }, [drafts])
+    stores.current = { drafts, uploads }
+  }, [drafts, uploads, stores])
   return null
 }
 
-async function open(
-  rights: readonly ActionRight[] = RIGHTS,
-  surface: 'ios' | 'android' = 'ios'
-): Promise<{
-  controls: FakeHostControls
-  person: ReturnType<typeof userEvent.setup>
-  port: ReturnType<typeof fakeHost>['port']
-  drafts: NonNullable<typeof shared.drafts>
-}> {
-  const { port, controls } = fakeHost()
-  controls.reachAsPhone({ rights })
+async function mountPhone(port: ReturnType<typeof fakeHost>['port'], surface: 'ios' | 'android') {
+  const stores: Stores = { current: null }
   render(
     <AppProvider port={port} uploadPollMs={10}>
-      <Probe />
+      <Probe stores={stores} />
       <MobileApp surface={surface} storage={null} />
     </AppProvider>
   )
@@ -89,8 +80,14 @@ async function open(
   await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
   await openRow(person)
   await attachControl()
-  if (shared.drafts === null) throw new Error('the draft store was not read')
-  return { controls, person, port, drafts: shared.drafts }
+  if (stores.current === null) throw new Error('the stores were not read')
+  return { person, ...stores.current }
+}
+
+async function open(rights: readonly ActionRight[] = RIGHTS, surface: 'ios' | 'android' = 'ios') {
+  const { port, controls } = fakeHost()
+  controls.reachAsPhone({ rights })
+  return { controls, port, ...(await mountPhone(port, surface)) }
 }
 
 function filesInput(): HTMLInputElement {
@@ -1081,4 +1078,148 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
     expect(screen.getAllByTestId('m-upload')).toHaveLength(1)
     expect(controls.pairedUploads.ended).toEqual([])
   })
+})
+
+describe('a paired file bound while the phone replaces its window', () => {
+  async function replaceWindow(timing: 'before the read' | 'after the read' | 'during the write') {
+    const { controls, port, person, drafts } = await open()
+    const uploads = controls.pairedUploads
+    const firstOpening = controls.standings.tokenOf(SESSION)
+    expect(firstOpening).toEqual(expect.any(String))
+    await pick(person, 'shown.pdf')
+    const first = await started(controls)
+    act(() => {
+      uploads.finish(first)
+    })
+    await waitFor(() => {
+      expect(line()).toBe('Added to this draft')
+    })
+    await drafts.settled()
+    const shown = drafts.draft(SESSION).attachments[0]?.handle
+    if (!shown) throw new Error('missing first upload')
+    const initial = uploads.kept(SESSION)
+    expect(initial.revision).toBe('2')
+
+    // The old page goes away before the second bind answers. The device still owns the command.
+    const sent = vi.spyOn(port, 'attachmentUploadBytes')
+    const bind = port.draftAddAttachment.bind(port)
+    const pending = vi.spyOn(port, 'draftAddAttachment').mockImplementationOnce(() => new Promise<never>(() => {}))
+    await pick(person, 'later.pdf')
+    const second = await started(controls, 2)
+    act(() => {
+      uploads.finish(second)
+    })
+    await waitFor(() => {
+      expect(pending).toHaveBeenCalledTimes(1)
+    })
+    const request = pending.mock.calls[0]
+    const published = sent.mock.results[0]
+    if (!request || published?.type !== 'return') throw new Error('missing second upload')
+    const handle = await published.value
+    expect(handle.original_file_name).toBe('later.pdf')
+    await drafts.settled()
+    cleanup()
+    pending.mockRestore()
+    expect(controls.standings.leaves).toContainEqual({ sessionId: SESSION, opening: firstOpening })
+    uploads.leave([{
+      key: second, sessionId: SESSION, state: 'published', fileName: handle.original_file_name,
+      byteLen: Number(handle.byte_len), acknowledgedChunks: 1, chunks: 1, stage: 'published', handle, said: null
+    }])
+    const finish = async () => {
+      const confirmed = await bind(...request)
+      expect(confirmed.value).toMatchObject({ draftId: initial.draftId, revision: '3' })
+      uploads.leave([])
+    }
+    if (timing === 'before the read') await finish()
+    // Native code keeps the old files with a null revision while the bind awaits the host.
+    const create = port.draftCreate.bind(port)
+    const read = vi.spyOn(port, 'draftCreate')
+    if (timing === 'during the write') {
+      read.mockImplementationOnce(async (...args) => {
+        const reply = await create(...args)
+        return { ...reply, value: { ...(reply.value as object), revision: null } }
+      })
+    }
+    const current = await mountPhone(port, 'ios')
+    const opening = controls.standings.tokenOf(SESSION)
+    expect(opening).toEqual(expect.any(String))
+    expect(opening).not.toBe(firstOpening)
+    expect(screen.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    expect(controls.standings.opens.at(-1)).toMatchObject({ sessionId: SESSION, grantId: null, opening })
+    await waitFor(() => {
+      expect(screen.getAllByTestId('m-upload')).toHaveLength(2)
+    })
+    expect(read).toHaveBeenCalledTimes(1)
+    const revision = timing === 'during the write' ? null : timing === 'before the read' ? '3' : '2'
+    await expect(read.mock.results[0]?.value).resolves.toMatchObject({ value: { draftId: initial.draftId, revision } })
+    expect(lineOfFile('shown.pdf').getByTestId('upload-line')).toHaveTextContent('Added to this draft')
+    if (timing !== 'before the read') {
+      expect(lineOfFile('later.pdf').getByTestId('upload-line')).toHaveTextContent('Not added to a draft yet')
+      await finish()
+    }
+    const ids = [shown.transfer_id, handle.transfer_id]
+    expect(uploads.kept(SESSION).attachments).toMatchObject(ids.map((transfer_id) => ({ handle: { transfer_id } })))
+    return { ...current, controls, port, opening, ids, draftId: initial.draftId }
+  }
+
+  for (const action of ['Send', 'Queue'] as const) {
+    for (const timing of ['before the read', 'after the read', 'during the write'] as const) {
+      it(`${action} requires the files shown at the press when the second bind finishes ${timing}`, async () => {
+        const { person, drafts, uploads, controls, port, opening, ids, draftId } = await replaceWindow(timing)
+        const refresh = vi.spyOn(uploads, 'reconcile')
+        const bind = vi.spyOn(port, 'draftAddAttachment')
+        const submit = vi.spyOn(port, 'composerSubmit')
+        const queue = vi.spyOn(port, 'composerQueue')
+        const chosen = action === 'Send' ? submit : queue
+        const other = action === 'Send' ? queue : submit
+        const press = async () => {
+          const button = action === 'Send' ? screen.getByRole('button', { name: /^Send/ }) : await reach(person, 'Queue')
+          await waitFor(() => {
+            expect(button).toBeEnabled()
+          })
+          await person.click(button)
+        }
+        const field = screen.getByRole('textbox', { name: 'Message this session' })
+        await person.type(field, 'check the draft')
+        await drafts.settled()
+        const claim = vi.spyOn(port, 'deviceDraftSave')
+        if (timing !== 'before the read') {
+          expect(lineOfFile('later.pdf').getByTestId('upload-line')).toHaveTextContent('Not added to a draft yet')
+          expect(drafts.draft(SESSION).attachments.map((file) => file.name)).toEqual(['shown.pdf'])
+          await press()
+          await waitFor(() => {
+            const sent = submit.mock.calls.length + queue.mock.calls.length > 0
+            expect(sent || screen.queryAllByText('Added to this draft').length === 2).toBe(true)
+          })
+          expect(chosen).not.toHaveBeenCalled()
+          expect(other).not.toHaveBeenCalled()
+          expect(refresh).toHaveBeenCalledTimes(1)
+          expect(refresh).toHaveBeenCalledWith(SESSION)
+          expect(field).toHaveValue('check the draft')
+          expect(controls.pairedUploads.ended).toEqual([])
+        }
+        // Both files were visible before the press, or the person can see them now and press again.
+        expect(screen.getAllByText('Added to this draft')).toHaveLength(2)
+        expect(drafts.draft(SESSION).attachments.map((file) => file.handle?.transfer_id)).toEqual(ids)
+        expect(lineOfFile('shown.pdf').getByTestId('upload-line')).toHaveTextContent('Added to this draft')
+        expect(lineOfFile('later.pdf').getByTestId('upload-line')).toHaveTextContent('Added to this draft')
+        expect(bind).not.toHaveBeenCalled()
+        await drafts.settled()
+        expect(chosen).not.toHaveBeenCalled()
+        claim.mockClear()
+        await press()
+        await waitFor(() => {
+          expect(chosen).toHaveBeenCalledTimes(1)
+        })
+        expect(other).not.toHaveBeenCalled()
+        expect(chosen.mock.calls[0]?.[0]).toMatchObject({ draft_id: draftId, text: null })
+        expect(chosen.mock.calls[0]?.[1]).toBe(opening)
+        expect(claim.mock.calls[0]?.[0].attachments.map((file) => file.transfer_id)).toEqual(ids)
+        await expect(claim.mock.results[0]?.value).resolves.toMatchObject({ outcome: 'stored' })
+        await waitFor(() => {
+          expect(screen.queryByTestId('m-upload')).toBeNull()
+        })
+      })
+    }
+  }
 })
