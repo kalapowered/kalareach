@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use kr_client::services::account::{AccountToken, IssuedGrant, RefreshToken};
 use kr_client::services::storage::STORAGE_PART_SIZE_BYTES;
-use kr_client::services::voice::VOICE_METADATA_PATH;
 use kr_client::services::{
     BackupManifestService, HttpService, ManagedBackupManifestService, ServiceFuture, ServiceHttp,
     ServiceSigner, managed_response_limits,
@@ -73,6 +72,7 @@ use kr_transport::clock::ManualClock;
 const CREATE: &str = "/api/storage/upload/create";
 const PART: &str = "/api/storage/upload/part";
 const ABORT: &str = "/api/storage/upload/abort";
+const VOICE_METADATA_PATH: &str = "/api/voice/metadata";
 const STATUS: &str = "/api/storage/status";
 const MANIFEST: &str = "/api/backup/manifest";
 const OBJECT_READ: &str = "/api/storage/object/read";
@@ -10427,5 +10427,14 @@ async fn storage_that_moves_between_the_managed_service_and_one_the_owner_runs_l
             .skip(before)
             .map(|request| (request.path.as_str(), request.token.is_some()))
             .collect::<Vec<_>>()
+    );
+    assert_eq!(managed.web().requests_to(VOICE_METADATA_PATH), 1);
+    assert!(
+        managed
+            .web()
+            .arrived()
+            .iter()
+            .all(|request| request.token.as_deref() != Some(OWNER_TOKEN)),
+        "the managed service received no token from the owner-run service"
     );
 }
