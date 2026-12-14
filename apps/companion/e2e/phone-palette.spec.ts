@@ -939,17 +939,16 @@ for (const result of ['lost', 'busy', 'reacquired'] as const) {
     if (result === 'lost') await page.evaluate(() => window.krTestHost?.terminalViews[0]?.loseControl())
     await held.evaluate((gate) => { gate.release() })
     const toast = page.locator('.toast:not([data-leaving]) .toast-text')
-    if (result === 'busy') {
-      await expect(toast).toHaveText('The terminal was busy, so the launch was not installed. Nothing was typed.')
-    } else {
-      const words = 'Launch failed. This command could not use the terminal. Nothing was typed.'
-      await expect(toast.locator('.spoken-form')).toHaveText(words)
-      await expect(toast.locator('[aria-hidden="true"]')).toHaveText('Launch failed. Nothing was typed.')
-      await expect(page.locator('[data-announcements][aria-live="polite"] p', { hasText: words })).toHaveCount(1)
-      await expect.poll(() => toast.evaluate(node =>
-        node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1
-      )).toBe(true)
-    }
+    const words = result === 'busy'
+      ? 'The terminal was busy, so the launch was not installed. Nothing was typed.'
+      : 'Launch failed. This command could not use the terminal. Nothing was typed.'
+    const brief = result === 'busy' ? 'Terminal busy. Nothing was typed.' : 'Launch failed. Nothing was typed.'
+    await expect(toast.locator('.spoken-form')).toHaveText(words)
+    await expect(toast.locator('[aria-hidden="true"]')).toHaveText(brief)
+    await expect(page.locator('[data-announcements][aria-live="polite"] p', { hasText: words })).toHaveCount(1)
+    await expect.poll(() => toast.evaluate(node =>
+      node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1
+    )).toBe(true)
     await expect(toggle).not.toHaveAttribute('aria-busy', 'true')
     const control = () => page.evaluate(() => window.krTestHost?.terminalViews[0]?.control)
     if (result === 'lost') {
