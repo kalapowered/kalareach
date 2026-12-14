@@ -717,6 +717,60 @@ async fn an_older_task_that_takes_the_gate_after_its_stream_was_replaced_calls_n
     host.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_download_chunk_is_refused_by_name_and_the_same_stream_takes_the_next_upload_chunk() {
+    use kr_protocol::transfer::DownloadChunkParams;
+
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let host = Host::start(&owner).await;
+    let device = paired(
+        &host,
+        &owner,
+        &[ActionRight::FilesUpload, ActionRight::FilesRead],
+    )
+    .await;
+    let transfer = begin(&host, &device.actor(), None);
+    let mut stream = device
+        .raw
+        .open_stream(header(&host, &device.raw, transfer))
+        .await;
+    let (request_id, read) = device.raw.read_frame_for(
+        Method::DownloadChunk,
+        &DownloadChunkParams {
+            transfer_id: transfer,
+            index: U64::ZERO,
+        },
+    );
+    stream.write_message(&read).await.expect("the read is sent");
+    let Ok(Some(ControlFrame::Response(response))) = next(&mut stream).await else {
+        panic!("the host must answer the read on the upload stream");
+    };
+    assert_eq!(response.request_id, request_id);
+    let Outcome::Error(refusal) = response.outcome else {
+        panic!("the host served a download on an upload stream");
+    };
+    assert_eq!(refusal.code, ErrorCode::UnsupportedCapability);
+    // The stream policy uses the same code for an unrelated read, but never names the method.
+    assert!(
+        refusal.message.starts_with(Method::DownloadChunk.as_str()),
+        "expected a refusal by name: {refusal:?}"
+    );
+    assert_eq!(received(&host, &device.actor(), transfer), 0);
+
+    ask(
+        &mut stream,
+        &chunk_frame(&host, &device.raw, transfer, &CHUNK),
+    )
+    .await
+    .expect("the same stream takes the upload chunk");
+    assert_eq!(
+        received(&host, &device.actor(), transfer),
+        CHUNK.len() as u64
+    );
+    device.raw.close();
+    host.stop().await;
+}
+
 /// KR-REQ-23.21 and KR-REQ-23.41: a chunk on the control stream is refused by name with nothing
 /// staged. On a chunk stream, a read and a mutation that is not a chunk are refused and the stream
 /// ends, and a chunk that names another upload of the same device than the header's is refused with
