@@ -3,9 +3,6 @@ use super::*;
 use crate::terminal::window::Move;
 use kr_protocol::projection::ProjectionEvent;
 
-#[path = "../../../../tests/scripted_worker/projection.rs"]
-mod projection;
-
 fn history(view: &mut View) {
     let mut header = projection::snapshot(1, 40, 80, 24, 2, 1);
     header.viewport.screen_top_row = U64::new(8);

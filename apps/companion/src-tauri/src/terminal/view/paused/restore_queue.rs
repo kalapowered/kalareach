@@ -4,9 +4,6 @@ use crate::terminal::window::Move;
 use kr_protocol::ids::{EventSequence, EventType, StreamId};
 use kr_protocol::projection::{PROJECTION_ROWS_EVENT, PROJECTION_SNAPSHOT_EVENT, ProjectionEvent};
 
-#[path = "../../../../tests/scripted_worker/projection.rs"]
-mod projection;
-
 fn saved_history() -> Anchor {
     let mut previous = Projection::new();
     let mut header = projection::snapshot(1, 40, 80, 24, 2, 1);

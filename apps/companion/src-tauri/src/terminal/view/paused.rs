@@ -18,6 +18,8 @@ use super::*;
 use crate::terminal::screen::ControlState;
 
 mod interleavings;
+#[path = "../../../tests/scripted_worker/projection.rs"]
+mod projection;
 mod restore_queue;
 mod viewport;
 
