@@ -63,6 +63,8 @@ use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 /// How long a case waits for something it waits for by condition, and fails after. Nothing is
 /// decided by it.
@@ -334,6 +336,7 @@ struct Rig {
     endpoint: kr_ipc::paths::Endpoint,
     controller: Arc<ControllerIdentity>,
     boot: kr_protocol::identity::BootIdentity,
+    serving: tokio::task::JoinHandle<kr_worker::Result<()>>,
     proxy: Option<BoundLink>,
     proxy_connection: ConnectionId,
     grant: GrantId,
@@ -482,7 +485,7 @@ impl Rig {
             Some(bound) => service.with_lane_close_bound(bound),
             None => service,
         });
-        tokio::spawn(Arc::clone(&service).serve(listener));
+        let serving = tokio::spawn(Arc::clone(&service).serve(listener));
         common::produced(&runtime, b"kr-ready.").await;
         let mut rig = Self {
             _temp: temp,
@@ -496,6 +499,7 @@ impl Rig {
             endpoint,
             controller,
             boot,
+            serving,
             proxy: None,
             proxy_connection: ConnectionId::new(kr_ipc::new_uuid()),
             grant: GrantId::new(kr_ipc::new_uuid()),
@@ -3434,6 +3438,10 @@ async fn the_close_counts_what_the_root_editors_machine_holds_in_the_notice() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_roots_end_counts_what_the_machine_dropped_with_the_attachment_in_the_notice() {
     let mut rig = Rig::start_fenced().await;
+    let _shutdown = shutdown::Shutdown::new(
+        &rig.runtime,
+        Some(kr_ipc::testing::Serving::guarding(&rig.serving)),
+    );
     let attachment = rig.attach().await;
     let epoch = rig.acquire(attachment).await;
     let mut lane = rig.lane(attachment).await;
