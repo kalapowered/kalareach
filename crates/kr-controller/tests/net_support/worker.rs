@@ -521,7 +521,10 @@ impl Worker {
         let serving = tokio::spawn({
             let service = Arc::clone(&service);
             async move {
-                let _ = service.serve(listener).await;
+                service
+                    .serve(listener)
+                    .await
+                    .expect("worker listener failed");
             }
         });
         let mut registry =
@@ -632,6 +635,8 @@ impl Worker {
             }
         }
 
+        // A cancelled stop must not try a second blocking close in Drop.
+        self._closing.disarm();
         let deadline = tokio::time::Instant::now() + super::LONG_WAIT;
         tokio::time::timeout_at(deadline, async {
             cancel(&mut self.serving).await;
@@ -639,7 +644,11 @@ impl Worker {
                 cancel(task).await;
             }
             let runtime = Arc::clone(&self._runtime);
-            tokio::task::spawn_blocking(move || {
+            // Admission can block on input or storage. Tokio waits for blocking
+            // tasks at shutdown, even after their caller has timed out.
+            let executor = tokio::runtime::Handle::current();
+            let shutdown = std::thread::spawn(move || {
+                let _entered = executor.enter();
                 let end = deadline.into_std();
                 let mut session = runtime
                     .session_within(end.saturating_duration_since(std::time::Instant::now()))
@@ -662,10 +671,13 @@ impl Worker {
                     runtime.stop_tasks_for_tests(end),
                     "the worker's tasks did not stop"
                 );
-            })
-            .await
-            .expect("the worker shutdown task finished");
-            self._closing.disarm();
+            });
+            while !shutdown.is_finished() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            if let Err(panic) = shutdown.join() {
+                std::panic::resume_unwind(panic);
+            }
         })
         .await
         .expect("the worker stopped before the deadline");
@@ -1426,11 +1438,12 @@ impl Adopted {
 
 /// Keep journals and sockets available until each worker finishes its drain.
 pub async fn stop_with_workers(host: Host, workers: impl IntoIterator<Item = Worker>) {
-    let tree = host.stop_keeping_the_tree().await;
+    // A timed-out close may still use the tree. Remove it only on success.
+    let tree = std::mem::ManuallyDrop::new(host.stop_keeping_the_tree().await);
     for worker in workers {
         worker.stop().await;
     }
-    drop(tree);
+    drop(std::mem::ManuallyDrop::into_inner(tree));
 }
 
 /// Offers `session_id` to the device `record` names, as the person at this machine does, under
