@@ -333,7 +333,8 @@ names another. Core's lock takes these crates from Git:
   `finl_unicode`
 - from the upstream noq repository, in place of the registry crate through `[patch.crates-io]` in
   the root `Cargo.toml`: `noq-udp`
-- from the project's noq fork, in place of the registry crate through the same table: `noq-proto`
+- from the project's noq fork, in place of the registry crates through the same table: `noq`,
+  `noq-proto`
 - from the project's simple-dns fork, in place of the registry crate through the same table:
   `simple-dns`
 - from the project's iroh fork, in place of the registry crates through the same table: `iroh`,
