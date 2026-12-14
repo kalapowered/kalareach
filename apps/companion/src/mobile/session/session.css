@@ -578,9 +578,10 @@
   clip-path: inset(50%);
 }
 
-/* The host's statement opens the tray by a touch area that reaches past its line: the group's start leaves it room. */
+/* Centre the caption in its target. An overhang below the group makes it scroll and fades the underline. */
 .ms-above:not([data-typing='program']):has(> .ms-thin-row .ms-thin-opener) {
-  padding-block-start: calc(var(--target) / 3);
+  --summary-height: calc(1.5 * var(--text-caption, 0.8125rem));
+  padding-block-start: max(0px, (var(--target) - var(--summary-height)) / 2);
 }
 
 /*

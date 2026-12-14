@@ -2077,10 +2077,8 @@ test.describe('how the host presents a raw view', () => {
     })
   }
 
-  // KR-REQ-08.02: the host's reason for a viewport is read by a sighted person. The thin line is one line and cuts a
-  // sentence of up to 150 characters; the control that it is opens the tray with ONE press, and the tray holds the
-  // whole sentence, wrapped: no ellipsis rule applies to it and every line of its text is brought inside the tray and the
-  // window by the tray's own scroll (the tray is capped in height).
+  // KR-REQ-08.02: one press on the short label opens the tray. Its scroll must bring every line of the
+  // complete explanation into view.
   for (const [width, height, size] of [
     [320, 720, { label: 'the ordinary text', percent: '100%' }],
     [320, 720, { label: 'the largest text', percent: '312%' }],

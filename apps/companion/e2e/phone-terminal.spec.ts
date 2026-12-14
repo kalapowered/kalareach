@@ -281,6 +281,7 @@ test.describe('the viewport notice in the terminal tray', () => {
             await page.mouse.wheel(0, 1000)
           }
           await expect.poll(async () => (await edges()).last).toBe(true)
+          await page.screenshot({ path: screenshotPath(`viewport-end-${surface}-${String(screen.width)}-${action}`) })
         }
         await page.keyboard.press('Escape')
         await expect(notice).toHaveAttribute('aria-expanded', 'false')
@@ -1345,7 +1346,9 @@ test.describe("the host's statement", () => {
       range.selectNodeContents(words)
       const text = range.getBoundingClientRect()
       const bounds = words.getBoundingClientRect()
-      const fade = group.getAttribute('data-cut')?.includes('after') ? parseFloat(getComputedStyle(group).getPropertyValue('--target')) / 3 : 0
+      const style = getComputedStyle(group)
+      const masked = style.maskImage !== 'none' && group.getAttribute('data-cut')?.includes('after')
+      const fade = masked ? parseFloat(style.getPropertyValue('--target')) / 3 : 0
       return {
         lines: range.getClientRects().length,
         beyond: Math.max(bounds.left - text.left, text.right - bounds.right, text.right - innerWidth),
