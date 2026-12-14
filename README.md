@@ -155,7 +155,7 @@ shows the choice and `kr host power --set mains_only` or `--set battery_too` cha
 
 ## Update
 
-If you need `kr host rollback` to work with `0.1.0+623d3877c9c6` or earlier, wait. Those releases cannot read plugin catalogue formats 3 or 4.
+If you need `kr host rollback` to work with `0.1.0+623d3877c9c6` or earlier, wait and pause any scheduled updates. Those releases cannot read plugin catalogue formats 3 or 4.
 
 To update KalaReach, run `kr host update`. A tester build will read one small file from the site you downloaded your install script from (the "pointer file"), then it will download an archive for your system. It will verify that the archive matches the pointer file and a signed manifest. If KalaReach is already up to date, it will say so and not make any changes. If you want to check without installing, you can run `kr host update --check`. If you have sessions running, they will continue to run with the release they started with.
 
