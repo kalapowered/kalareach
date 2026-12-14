@@ -23,6 +23,8 @@ static FOREGROUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 struct Writer {
     control: Arc<std::sync::Mutex<crate::terminal::Requested>>,
     prefix: bool,
+    incoming: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<ControlFrame>>,
+    deliver: tokio::sync::mpsc::UnboundedSender<ControlFrame>,
     waiting: Notify,
     resume: Notify,
     bytes: std::sync::Mutex<Vec<u8>>,
@@ -193,7 +195,7 @@ impl ControlTransport for Writer {
         Ok(())
     }
     fn recv(&self) -> TransportFuture<'_, Option<ControlFrame>> {
-        Box::pin(std::future::pending())
+        Box::pin(async move { Ok(self.incoming.lock().await.recv().await) })
     }
     fn stream_opener(&self) -> Option<Arc<dyn StreamOpener>> {
         None
@@ -211,7 +213,10 @@ impl ControlTransport for Writer {
 }
 
 fn paired(prefix: bool) -> (View, Arc<Writer>) {
+    let (deliver, incoming) = tokio::sync::mpsc::unbounded_channel();
     let writer = Arc::new(Writer {
+        incoming: tokio::sync::Mutex::new(incoming),
+        deliver,
         control: Arc::default(),
         prefix,
         waiting: Notify::new(),
@@ -1851,4 +1856,77 @@ async fn cancelling_a_partial_surface_refresh_ends_the_view() {
 #[tokio::test(start_paused = true)]
 async fn an_earlier_surface_refresh_cannot_hold_a_cancelled_take_in_the_queue() {
     blocked_refresh(false, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_grant_can_settle_before_the_stalled_refresh_has_room() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    prepare_acquire(&mut view);
+    writer.resume.notify_one();
+    assert!(view.dispatch().await.is_none());
+    writer.waiting.notified().await;
+    let id = RequestId::new(view.next_request);
+    assert!(view.lease.owns(id));
+    assert_eq!(writer.writes.swap(0, Ordering::SeqCst), 1);
+    writer.bytes.lock().unwrap().clear();
+    let grant = async {
+        writer.waiting.notified().await;
+        writer
+            .deliver
+            .send(ControlFrame::Response(Response {
+                request_id: id,
+                outcome: Outcome::Ok(crate::terminal::input::tests::acquired(5).unwrap()),
+            }))
+            .unwrap();
+    };
+    let (reply, answer) = oneshot::channel();
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.launch_surface(reply), grant)
+    })
+    .await
+    .expect("the refresh held the grant");
+    assert!(end.is_none());
+    assert_eq!(
+        answer.await.unwrap().unwrap_err().code,
+        ErrorCode::TerminalUnavailable
+    );
+    let frame = timeout(Duration::from_secs(5), view.wire.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let ControlFrame::Response(response) = frame else {
+        panic!("the grant must stay in the queue")
+    };
+    assert!(view.response(response).await.is_none());
+    assert!(view.lease.controls(1));
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
+    assert!(!writer.is_closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_session_read_fallback_yields_to_a_cancelled_shortcut() {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(false);
+    let (_ending, _commands) = register(&views, 1, "main", &view);
+    prepare_acquire(&mut view);
+    view.lease.sent(Owed::Acquire, RequestId::new(9));
+    let cancel = async {
+        writer.waiting.notified().await;
+        views.cancel_shortcut("1", 1);
+    };
+    let params = SessionReadParams {
+        session_id: view.session_id,
+    };
+    let (request, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.ask(Method::SessionRead, &params), cancel)
+    })
+    .await
+    .expect("the fallback held the cancelled take");
+    assert!(matches!(request, Err(None)));
+    assert!(view.dispatch().await.is_none());
+    assert_eq!(view.lease.control().state, ControlState::Watching);
+    assert!(writer.bytes.lock().unwrap().is_empty());
+    assert!(!writer.is_closed());
 }
