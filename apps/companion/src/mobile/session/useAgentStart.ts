@@ -35,7 +35,7 @@ import type { LaunchSurfaceReading, PhoneShortcut, TerminalControl } from '../..
 import type { TerminalViewing } from '../../terminal/view'
 import { UNVERIFIED_WORDS, type LaunchOffer } from '../../model/launch'
 import { unmadeWords } from './palette-rules'
-import { newShortcut, type LaunchChipsState } from './useLaunchChips'
+import type { LaunchChipsState, LaunchChipsInput } from './useLaunchChips'
 
 /** How long a start stays armed, from its press. */
 export const ARMED_LIFE_MS = 10_000
@@ -69,6 +69,8 @@ export interface AgentStartInput {
   /** Take the free lease only in the foreground that supplied the shortcut. */
   readonly takeControl: (attempt: PhoneShortcut) => void
   readonly cancelShortcut: TerminalViewing['cancelShortcut']
+  readonly claim: LaunchChipsInput['claim']
+  readonly olderLoss: () => boolean
   /** Shows the terminal. */
   readonly showTerminal: () => void
   /** Told once when the armed start has begun its launch: the focus goes to the program's keyboard. */
@@ -159,7 +161,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     const { session: pressedIn, opening: pressedUnder } = latest.current
     if (!latest.current.connected || !latest.current.canControl || document.visibilityState === 'hidden') return false
     const palette = latest.current.paletteReading
-    const attempt = newShortcut(palette)
+    const attempt = latest.current.claim(palette)
     if (!attempt || attempt.expected_foreground < resumed.current) return false
     const next: Armed = {
       offer, attempt, session: pressedIn, opening: pressedUnder,
@@ -209,6 +211,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       // Another session or another opening than the one it was pressed under: nothing of it is taken or made.
       if (armed.session !== session || armed.opening !== opening || armed.openingKey !== input.openingKey) return 'spent'
       if (document.visibilityState === 'hidden' || over) return 'spent'
+      if ((!input.connected || !canControl) && input.olderLoss()) return 'wait'
       if (!input.connected) return 'unmade'
       if (!canControl) return 'spent'
       if (pane === 'terminal') seen.current = true

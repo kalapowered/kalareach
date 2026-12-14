@@ -970,7 +970,9 @@ export function useTerminalView(
               open.shortcut = press
               return dispatch(
                 open,
-                () => open.shortcut === press ? openView.launch(press) : fail(leaseLost()),
+                () => open.shortcut === press
+                  ? openView.launch(press)
+                  : fail({ code: 'TERMINAL_UNAVAILABLE', message: 'Start cancelled.', retry: 'no_retry' }),
                 { take, lost: () => fail(leaseLost()) }
               ).finally(() => {
                 if (open.shortcut === press) open.shortcut = null

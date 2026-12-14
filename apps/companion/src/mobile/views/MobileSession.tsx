@@ -74,6 +74,7 @@ import {
   failureRetry,
   failureWords,
   watch,
+  type LaunchSurfaceReading,
   type SessionSubject
 } from '../../host/port'
 import {
@@ -139,7 +140,7 @@ import { AgentSetup, setupPrompt } from '../session/AgentSetup'
 import { Palette } from '../session/Palette'
 import { NO_LIVE_SCREEN_WORDS, emptyWordsOf, paletteOf } from '../session/palette-rules'
 import { useAgentStart } from '../session/useAgentStart'
-import { useLaunchChips } from '../session/useLaunchChips'
+import { newShortcut, useLaunchChips } from '../session/useLaunchChips'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
 import { Stream } from '../session/Stream'
 import { useStreamKeeper } from '../session/stream-keeper'
@@ -783,11 +784,32 @@ export function MobileSession({
   // them (the view's mode words) are not live.
   useSessionSay(controlling, 'control-taken', 'control-ended')
   const cannotControl = rights !== null && !canControl && !over
+  // A surface read can reach the page before the loss and recovery it followed.
+  // These are separate feeds. Never compare a host revision with a session revision.
+  const quoted = useRef<{ token: string; host: number; session: number } | null>(null)
+  const claim = useCallback((read: LaunchSurfaceReading | null) => {
+    if (!token || read?.state !== 'served' || read.host_revision === undefined || read.session_revision === undefined) return null
+    const attempt = newShortcut(read)
+    if (attempt) quoted.current = { token, host: read.host_revision, session: read.session_revision }
+    return attempt
+  }, [token])
+  const olderLoss = useCallback((state = port.connectionLatest(), resynced = false) => {
+    const record = openings.get(sessionId)
+    const stamp = quoted.current
+    if (!state || !record || stamp === null || record.token !== token || stamp.token !== token) return false
+    const own = record.standing
+    const lostSession = own?.state !== 'open' || !own.actions.includes('terminal.input') || !own.includes_live_screen
+    const lostHost = resynced || !state.connected || state.contact.state === 'out_of_contact' ||
+      (record.held?.via !== 'share' && !state.rights?.includes('terminal.input'))
+    if (lostSession && record.sessionRevision > stamp.session) return false
+    if (lostHost && state.revision > stamp.host) return false
+    return lostSession || lostHost
+  }, [openings, port, sessionId, token])
   // A lease the person holds is given back when the opening no longer lets them type: the keys, the
   // program's keyboard and the wheel all stop with it, and the view says so.
   useEffect(() => {
-    if (controlling && rights !== null && !rights.includes('terminal.input')) lookAround()
-  }, [controlling, rights, lookAround])
+    if (controlling && rights !== null && !rights.includes('terminal.input') && !olderLoss()) lookAround()
+  }, [controlling, rights, lookAround, olderLoss])
   const viewEnded = terminal?.state === 'ended'
   // While the view controls the program, the field's place holds the program's keyboard.
   const typingToProgram = pane === 'terminal' && controlling && canControl
@@ -1080,6 +1102,7 @@ export function MobileSession({
 
   // The row of agent starts in the terminal's foot, read on the terminal view's own link.
   const chips = useLaunchChips({
+    claim,
     launch,
     inputs,
     stamp,
@@ -1129,6 +1152,8 @@ export function MobileSession({
   const paletteReads = useLaunchSurface(port, paletteWanted ? paletteRead : null, 0)
   const paletteReading = paletteWanted ? paletteReads.reading : null
   const start = useAgentStart({
+    claim,
+    olderLoss,
     openingKey,
     paletteReading,
     session: sessionId,
@@ -1164,7 +1189,7 @@ export function MobileSession({
       setSetupOffline(offline)
       const rights = !offline && state?.connected && record && record.token === token ? rightsOf(record, state.rights) : null
       const input = rights?.includes('terminal.input') === true
-      if (resynced || !input) interrupt()
+      if ((resynced || !input) && !olderLoss(state, resynced)) interrupt()
       // Setup can be offered without terminal input when there are no launch offers.
       const permitted = Boolean(state?.paired && record?.standing?.state === 'open' &&
         record.standing.via === 'pairing' && record.standing.includes_live_screen && rights?.includes('host.manage'))
@@ -1181,7 +1206,7 @@ export function MobileSession({
       stopOpening()
       stopConnection()
     }
-  }, [interrupt, openings, port, sessionId, token])
+  }, [interrupt, olderLoss, openings, port, sessionId, token])
 
   useLayoutEffect(() => {
     // Registration is asynchronous. A previous cleanup must only remove its own listener.
@@ -1211,6 +1236,11 @@ export function MobileSession({
     terminalCommands?.state === 'listed'
   )
   const stale = paletteReading?.state === 'served' && paletteReading.foreground < start.foreground
+  const staleTerminal = chips.reading?.state === 'served' && chips.reading.foreground < start.foreground
+  const refreshTerminal = chips.again
+  useEffect(() => {
+    if (staleTerminal) refreshTerminal()
+  }, [staleTerminal, start.foreground, refreshTerminal])
   const refreshPalette = paletteReads.again
   useEffect(() => {
     if (stale) refreshPalette()
@@ -2455,7 +2485,7 @@ export function MobileSession({
         {/* The foot's body holds the row of agent starts (where it follows control) and the composer; one box that takes the height of its rows and never scrolls, so a line that stands in it or leaves it moves only what lies above it. */}
         <div className="m-composer-body">
           <LaunchChips
-            chips={chips}
+            chips={staleTerminal ? { ...chips, lit: false } : chips}
             controlNumber={control?.number ?? null}
             typing={typingToProgram}
             target={target}

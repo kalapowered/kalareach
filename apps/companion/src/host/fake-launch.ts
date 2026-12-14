@@ -56,10 +56,6 @@ export interface LinkState {
 /** The test host's launch surface. */
 export class ScriptedLaunching {
   phoneForeground = 0
-  contactNumber = 1
-  get contact(): string {
-    return '00000000-0000-4000-8000-' + String(this.contactNumber).padStart(12, '0')
-  }
 
   /** What the host answers now. */
   scenario: LaunchScenario = 'follow'
@@ -184,7 +180,7 @@ export class ScriptedLaunching {
             }
           : surface.editor
     }
-    return { state: 'served', surface: moved, foreground: this.phoneForeground, contact: this.contact }
+    return { state: 'served', surface: moved, foreground: this.phoneForeground }
   }
 
   /**

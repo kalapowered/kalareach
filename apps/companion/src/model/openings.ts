@@ -33,6 +33,8 @@ export interface OpeningRecord {
   readonly heardAtMs: number
   /** How many standings this opening has been told, which a screen reads as "something was said". */
   readonly told: number
+  /** The initial answer precedes all standing publications on this opening. */
+  readonly sessionRevision: number
 }
 
 /** The sessions this window has an opening for. */
@@ -72,6 +74,7 @@ export class Openings {
       standing: null,
       held: null,
       heardAtMs: nowMs,
+      sessionRevision: 0,
       told: 0
     })
     this.#changed()
@@ -82,14 +85,15 @@ export class Openings {
    * Takes in what the host said of `token`'s opening. A standing for an opening that is not the
    * newest is dropped. Answers whether it was kept.
    */
-  apply(sessionId: string, token: string, standing: SessionStanding, nowMs: number): boolean {
+  apply(sessionId: string, token: string, standing: SessionStanding, nowMs: number, revision?: number): boolean {
     const record = this.#records.get(sessionId)
-    if (record?.token !== token) return false
+    if (record?.token !== token || (revision !== undefined && revision <= record.sessionRevision)) return false
     this.#records.set(sessionId, {
       ...record,
       standing,
       held: standing.state === 'open' ? standing : record.held,
       heardAtMs: nowMs,
+      sessionRevision: revision ?? record.sessionRevision,
       told: record.told + 1
     })
     this.#changed()

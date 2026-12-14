@@ -756,6 +756,7 @@ describe('the desktop port and a session screen’s opening', () => {
     const event = {
       session_id: SESSION,
       opening: OPENING,
+      session_revision: 1,
       standing: { state: 'ended', reason: 'revoked' }
     }
     shell.handlers.get(STANDING_EVENT)?.({ payload: event })

@@ -67,7 +67,7 @@ export function useSessionOpening(sessionId: string, grantId: string | null): Op
     const listening = port.onStanding((event) => {
       if (event.opening !== token || event.session_id !== sessionId) return
       heard = true
-      openings.apply(sessionId, token, event.standing, Date.now())
+      openings.apply(sessionId, token, event.standing, Date.now(), event.session_revision)
     })
     // The open is asked once the listener is registered, so no change falls between the two.
     listening
