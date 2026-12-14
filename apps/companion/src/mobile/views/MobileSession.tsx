@@ -864,6 +864,7 @@ export function MobileSession({
     toProgram,
     refuse,
     apple: surface === 'ios',
+    androidSwitchId: surface === 'android' ? modeButtonId : null,
     latched,
     dropLeftComposition: true
   })

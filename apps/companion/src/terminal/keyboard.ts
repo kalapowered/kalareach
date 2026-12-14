@@ -61,6 +61,8 @@ export interface ProgramKeyboardOptions {
   readonly refuse: (words: string) => void
   /** Whether the keys are typed on an Apple platform. */
   readonly apple: boolean
+  /** The Android terminal's control switch. Its WebView can omit the hardware repeat flag. */
+  readonly androidSwitchId: string | null
   /**
    * The modifiers the phone's terminal keys hold for the next key, which that key takes: they are
    * let go as it takes them if they were held for one key only.
@@ -113,6 +115,55 @@ interface Pressed {
   readonly latched: Latched
 }
 
+// A null entry holds a switch key until its release. It cannot type or activate the switch again.
+type Presses = Map<string, Pressed | null>
+
+function switchKey(key: string): boolean {
+  return key === ' ' || key === 'Enter'
+}
+
+/** Watch the switch even while the program field is absent between takes. */
+function watchSwitch(id: string, presses: Presses, field: RefObject<HTMLTextAreaElement | null>): () => void {
+  const down = (event: KeyboardEvent) => {
+    if (!switchKey(event.key)) return
+    const reading = readingOf(event)
+    if (ownedByInputMethod(reading)) return
+    const identity = identityOf(reading)
+    const held = presses.get(identity)
+    if (held === undefined) {
+      if (!(event.target instanceof HTMLButtonElement) || event.target.id !== id) return
+      if (presses.size < MOST_PRESSES) presses.set(identity, null)
+      if (!event.repeat) return
+    } else if (held !== null && event.target === field.current) {
+      // Only the field that sent the press can repeat it.
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  const up = (event: KeyboardEvent) => {
+    // The field reads its own press on release. All other releases just end the hold.
+    if (!switchKey(event.key)) return
+    const identity = identityOf(readingOf(event))
+    if (event.target !== field.current || presses.get(identity) === null) presses.delete(identity)
+  }
+  const reset = () => presses.clear()
+  const hidden = () => {
+    if (document.visibilityState === 'hidden') reset()
+  }
+  document.addEventListener('keydown', down, true)
+  document.addEventListener('keyup', up, true)
+  document.addEventListener('visibilitychange', hidden)
+  window.addEventListener('blur', reset)
+  return () => {
+    document.removeEventListener('keydown', down, true)
+    document.removeEventListener('keyup', up, true)
+    document.removeEventListener('visibilitychange', hidden)
+    window.removeEventListener('blur', reset)
+    reset()
+  }
+}
+
 /** Where a platform offers its keyboard layout. */
 interface LayoutSource {
   readonly keyboard?: {
@@ -149,14 +200,14 @@ function attach(
   element: HTMLTextAreaElement,
   latest: RefObject<ProgramKeyboardOptions>,
   setComposing: (composing: string | null) => void,
-  exits: RefObject<Exits>
+  exits: RefObject<Exits>,
+  presses: Presses
 ): () => void {
   let composition = false
   // The take and the count of exits at the composition's start.
   let began: number | null = null
   let begunAmong = 0
   let layout: KeyPlatform['layout'] = null
-  const presses = new Map<string, Pressed>()
   const platform = (): KeyPlatform => ({ apple: latest.current.apple, layout })
 
   /** Puts the field back to the invisible character alone, with the caret after it. */
@@ -225,22 +276,24 @@ function attach(
     const identity = identityOf(reading)
     // Focus can move here while a key is held on another control. Discard its repeats
     // after preventing the browser from inserting them as text.
-    const pressed = reading.repeat ? presses.get(identity) : undefined
-    if (reading.repeat && pressed?.take !== take) return
+    const repeat = reading.repeat ||
+      (latest.current.androidSwitchId !== null && switchKey(reading.key) && presses.has(identity))
+    const pressed = repeat ? presses.get(identity) : undefined
+    if (repeat && pressed?.take !== take) return
     const latched = pressed?.latched ?? latest.current.latched?.() ?? NOTHING_LATCHED
     const key: TypedKey = { ...typed, control: typed.control || latched.control, alt: typed.alt || latched.alt }
-    if (!reading.repeat && (presses.size < MOST_PRESSES || presses.has(identity))) {
+    if (!repeat && (presses.size < MOST_PRESSES || presses.has(identity))) {
       presses.set(identity, { take, key, latched })
     }
-    send({ kind: 'key', event: reading.repeat ? 'repeat' : 'press', ...key })
+    send({ kind: 'key', event: repeat ? 'repeat' : 'press', ...key })
   }
 
   const onKeyUp = (event: KeyboardEvent) => {
     const reading = readingOf(event)
     const identity = identityOf(reading)
     const pressed = presses.get(identity)
-    if (pressed === undefined) return
     presses.delete(identity)
+    if (!pressed) return
     // A release goes only under the take its press went under.
     if (latest.current.controlTake() !== pressed.take) return
     const own = releasedWith(reading, pressed.key, platform())
@@ -290,10 +343,14 @@ function attach(
     restore()
   }
 
-  // A key can be released elsewhere while the field is away. A later press of the same
-  // key on a different control must not match that old record.
+  // On Android a held switch key can still repeat without a flag after focus returns.
+  // Keep only its identity until the document sees its release.
   const onLeave = () => {
-    presses.clear()
+    for (const [identity, pressed] of presses) {
+      if (latest.current.androidSwitchId !== null && (!pressed || switchKey(pressed.key.key))) {
+        presses.set(identity, null)
+      } else presses.delete(identity)
+    }
     exits.current.count += 1
   }
   const onHidden = () => {
@@ -353,7 +410,7 @@ function attach(
   document.addEventListener('visibilitychange', onHidden)
   return () => {
     // The field going is a way out of a composition too.
-    exits.current.count += 1
+    onLeave()
     element.removeEventListener('blur', onLeave)
     document.removeEventListener('visibilitychange', onHidden)
     element.removeEventListener('keydown', onKeyDown)
@@ -378,10 +435,16 @@ export function useProgramKeyboard(options: ProgramKeyboardOptions): ProgramKeyb
   const field = useRef<HTMLTextAreaElement | null>(null)
   const exits = useRef<Exits>({ count: 0 })
 
+  const presses = useRef<Presses>(new Map())
+  useLayoutEffect(() => {
+    if (options.androidSwitchId === null) return undefined
+    return watchSwitch(options.androidSwitchId, presses.current, field)
+  }, [options.androidSwitchId])
+
   const attachTo = useCallback((element: HTMLTextAreaElement | null) => {
     if (element === null) return undefined
     field.current = element
-    const detach = attach(element, latest, setComposing, exits)
+    const detach = attach(element, latest, setComposing, exits, presses.current)
     return () => {
       detach()
       if (field.current === element) field.current = null

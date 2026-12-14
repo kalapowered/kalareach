@@ -376,7 +376,9 @@ export function RawTerminal({
   const draggable = mode === 'view' && !ended
   const controlling = control?.state === 'controlling' && !ended
   const [apple] = useState(() => applePlatform(navigator.userAgent))
-  const { attach, composing, focus } = useProgramKeyboard({ controlTake, toProgram, refuse, apple })
+  const { attach, composing, focus } = useProgramKeyboard({
+    controlTake, toProgram, refuse, apple, androidSwitchId: null
+  })
   const modeButtonId = useId()
   const sentenceId = useId()
   const attachAgainId = useId()
